@@ -30,12 +30,13 @@ WHITE := '\033[37m'
 DOCS := ""
 PACKAGE := "Biscuit File"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
     echo
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "{{ PACKAGE }}"
@@ -43,14 +44,15 @@ default:
     fi
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-file ../justfile
     echo
 
 # Uses TTS if available but never error
 _speak *args:
     @so-you-say "{{ args }}" --background >/dev/null 2>&1 || exit 0
 
-# Build the library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-file "biscuit-file Library" {{ args }}
     @just _build biscuit-file-cli "biscuit-file CLI" {{ args }}
@@ -58,15 +60,18 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "biscuit-file biscuit-file-cli"
 
-# run tests for biscuit-file packages
+# Run L1 source tests and check the minimal feature set
+[group("testing")]
 test *args="":
     @just _test_all "biscuit-file --features fetch,delimited; biscuit-file-cli" {{args}}
     @just test-minimal {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
@@ -91,6 +96,7 @@ slow-tests *args="":
 # is owned by the three native runners. The signal is `--archive-file` rather
 # than "Cargo is missing" on purpose: the latter would also swallow a native
 # runner whose toolchain failed to provision.
+[group("testing"), doc("Test the library without default features")]
 test-minimal *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -122,23 +128,28 @@ test-minimal *args="":
     cargo nextest run -p biscuit-file --no-default-features --features file-reference-syntax,yaml \
         --test l1 -E 'test(/^reference_syntax_only::/)'
 
-# not applicable: biscuit-file has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for biscuit-file"
 
-# not applicable: biscuit-file has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-file"
 
 # not applicable: biscuit-file emits files, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-file"
 
-# not applicable: biscuit-file has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-file"
 
-# run clippy on biscuit-file packages
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @echo ""
     @echo "Linting {{ BOLD }}biscuit-file{{ RESET }} Packages"
@@ -153,39 +164,35 @@ lint:
     @cargo clippy -p biscuit-file --features delimited --all-targets -- -D warnings
     @just _lint biscuit-file-cli
 
-# Criterion benches for biscuit-file format parsers.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench biscuit-file {{ args }}
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage biscuit-file {{ args }}
     @just _coverage biscuit-file-cli {{ args }}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest biscuit-file {{ args }}
     @just _doctest biscuit-file-cli {{ args }}
 
-# Fuzz targets for biscuit-file parsers and round-tripping.
+# Run the available fuzz targets
+[group("testing")]
 fuzz *args="":
     @just _fuzz lib pdf_extract {{ args }}
     @just _fuzz lib toml_roundtrip {{ args }}
     @just _fuzz lib yaml_roundtrip {{ args }}
     @just _fuzz lib json5_roundtrip {{ args }}
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# install the biscuit-file CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @echo ""
     @echo "Installing biscuit-file CLI"
@@ -198,31 +205,37 @@ install *args="":
     @cargo install --locked --path ./cli {{ args }}
     @echo ""
 
-# check biscuit-file lib and CLI
+# Check the Rust source without building executables
+[group("development")]
 check:
     @echo ""
     @echo "Checking {{ BOLD }}biscuit-file{{ RESET }}"
     @echo ""
     @cargo check -p biscuit-file -p biscuit-file-cli
 
-# Open Opencode
+# Start OpenCode with provider API keys available
+[group("agentic")]
 oc *args="":
     @claudine opencode --include GEMINI_API_KEY --include X_AI_API_KEY --include ZAI_API_KEY --include ZENMUX_API_KEY --include OPEN_ROUTER_API_KEY {{ args }}
 
-# Open Claude Code in YOLO mode
+# Start Claude Code in YOLO mode
+[group("agentic")]
 cc *args="":
     @claudine claude --yolo {{ args }}
 
-# Open codex in YOLO mode
+# Start Codex in YOLO mode
+[group("agentic")]
 codex *args="":
     @claudine codex --yolo {{ args }}
 
-# Open Claude Code
+# Start Gemini in YOLO mode, then start Codex
+[group("agentic")]
 gem *args="":
     @claudine gemini --yolo --include GEMINI_API_KEY {{ args }}
     @claudine codex {{ args }}
 
-# commits all the staged changes using model from MODEL or COMMIT_MODEL in OpenCode
+# Use OpenCode to commit staged changes
+[group("operations")]
 commit:
     @echo ""
     @echo -e "Committing staged changes in the {{ BOLD }}Rusty Biscuit{{ RESET }} monorepo to git"
@@ -235,7 +248,8 @@ commit:
     @sniff repo git-status 2>/dev/null || exit 0
     @echo
 
-# fix documentation drift, refresh the skill, and review CLAUDE.md
+# Refresh documentation and the repository skill, then review CLAUDE.md
+[group("documentation")]
 drift *args="":
     @echo
     @printf "%b\n" "Running drift workflow for {{ BOLD }}biscuit-file{{ RESET }} via Rust drift script"

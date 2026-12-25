@@ -12,35 +12,42 @@ BOLD := '\033[1m'
 RESET := '\033[0m'
 ROOT := justfile_directory() + "/../.."
 
+[private]
 default:
     @echo
     @echo -e "{{ BOLD }}test-audit{{ RESET }} (shared test-suite audit tooling)"
     @echo "======================================================================================"
     @echo
-    @just --list | grep -v 'default'
+    @just _list_recipes tools/test-audit ../../justfile
     @echo
 
-# Install pinned Node dependencies through the root pnpm workspace lockfile.
+# Install pinned Node dependencies with pnpm
+[group("operations")]
 install *args="":
     pnpm --dir "{{ ROOT }}" install --frozen-lockfile {{ args }}
 
 # Type-check the tool (tsc --noEmit).
+[group("development"), doc("Check TypeScript types without emitting files")]
 typecheck:
     pnpm --dir "{{ justfile_directory() }}" typecheck
 
-# Run the tool's own vitest suite.
+# Run the test audit tool’s Vitest suite
+[group("testing")]
 test *args="":
     @eval "$(just _test_run_scope)"; pnpm --dir "{{ justfile_directory() }}" exec vitest run {{ args }}
 
 # typecheck → test, for local use. CI invokes each half separately, as the two
 # companion suites `SUITE_REGISTRY` registers to `test-toolkit`, so that it can
 # record a per-suite outcome, count, and duration instead of one shared result.
+[group("development"), doc("Run TypeScript checks and the test suite")]
 check: typecheck test
 
 # Run a test-audit command, e.g. `just run junit <dir> --config <cfg>`.
+[group("development"), doc("Run a test audit command with the supplied arguments")]
 run *args="":
     pnpm --dir "{{ justfile_directory() }}" exec tsx src/cli.ts {{ args }}
 
-# Validate an area configuration file.
+# Validate an area configuration file
+[group("development")]
 validate config:
     @just run config validate --config "{{ config }}"

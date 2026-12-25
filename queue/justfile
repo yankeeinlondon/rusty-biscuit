@@ -19,12 +19,14 @@ RESET := '\033[0m'
 RED := '\033[31m'
 DOCS := ""
 
+[private]
 default:
     @echo "{{ BOLD }}Queue CLI and Library{{ RESET }}"
     @echo
-    @just --list | grep -v 'default'
+    @just _list_recipes queue ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @echo "Building ..."
     @echo
@@ -35,67 +37,71 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "queue queue-cli"
 
-# test library and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "queue queue-cli" {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: queue has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for queue"
 
-# not applicable: queue has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for queue"
 
 # not applicable: queue emits queue data, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for queue"
 
-# not applicable: queue has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for queue"
 
-# lint with clippy
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @cargo clippy -p queue -p queue-cli {{ args }}
 
 # not applicable: no criterion benches yet
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for queue"
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage queue {{ args }}
     @just _coverage queue-cli {{ args }}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest queue {{ args }}
     @just _doctest queue-cli {{ args }}
 
 # not applicable: no cargo-fuzz targets
+[group("testing"), doc("No fuzz targets in this area")]
 fuzz:
     @echo "fuzz: not applicable for queue"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# install latest release version of CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @echo ""
     @echo "{{ BOLD }}Building Queue Library"
@@ -107,17 +113,13 @@ install *args="":
     @echo "{{ BOLD }}{{ BLUE }}Queue CLI Installed!{{ RESET }}"
     @echo ""
 
-# build and show the docs for the library code
-docs:
-    @echo "Building and then showing latest docs for the library code"
-    @echo ""
-    @cargo doc -p queue --open
-
-# run the debug release of the Queue CLI
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p queue-cli -- {{ args }}
 
-# commits all the staged changes using model from MODEL or COMMIT_MODEL in OpenCode
+# Use OpenCode to commit staged changes
+[group("operations")]
 commit:
     @echo ""
     @echo -e "Committing staged changes in the {{ BOLD }}Rusty Biscuit{{ RESET }} monorepo to git"
@@ -130,7 +132,8 @@ commit:
     @sniff repo git-status 2>/dev/null || exit 0
     @echo
 
-# fix documentation drift, refresh the skill, and review CLAUDE.md
+# Refresh documentation and the repository skill, then review CLAUDE.md
+[group("documentation")]
 drift *args="":
     @echo
     @printf "%b\n" "Running drift workflow for {{ BOLD }}queue{{ RESET }} via Rust drift script"

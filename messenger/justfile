@@ -29,11 +29,12 @@ PACKAGE := "Messenger"
 LIBRARY := lowercase(PACKAGE)
 CLI := lowercase(PACKAGE) + "-cli"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -41,10 +42,11 @@ default:
     echo -e "{{ BOLD }}{{ PACKAGE }} ({{ RESET }}Library & CLI{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes messenger ../justfile
     echo
 
-# Build the library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build messenger "Messenger" {{ args }}
     @just _build messenger-cli "Messenger CLI" {{ args }}
@@ -56,69 +58,74 @@ build *args="":
 # `--features desktop,research` for the library only: messenger's default
 # feature set omits the desktop implementation and the research contract its
 # test contract covers (`local-features` in `lib/Cargo.toml`).
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "messenger --features desktop,research; messenger-cli"
 
-# Test both library and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "messenger --features desktop,research; messenger-cli" {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: messenger has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for messenger"
 
-# not applicable: messenger has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for messenger"
 
 # not applicable: messenger renders Markdown for providers, not for a browser
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for messenger"
 
 # not applicable: messenger has no real-resource tier — provider transports are
 # covered by stub binaries and wiremock, never by a live account
+[group("testing"), doc("No live resource tests in this area")]
 test-real:
     @echo "test-real: not applicable for messenger"
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @echo "Linting {{ BOLD }}messenger{{ RESET }} (features: desktop, research)"
     @cargo clippy -p messenger --features desktop,research --all-targets -- -D warnings
     @just _lint messenger-cli
 
-# not applicable: messenger has no criterion benches
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for messenger"
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{ args }}
     @just _coverage {{ CLI }} {{ args }}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} --features desktop,research {{ args }}
     @just _doctest {{ CLI }} {{ args }}
 
-# not applicable: messenger has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for messenger"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @cargo clippy -p messenger --features desktop,research --all-targets -- -D warnings || just _lint_fix messenger
     @just _lint messenger-cli || just _lint_fix messenger-cli
@@ -129,27 +136,33 @@ lint-fix:
 # cleanup) never reach the network or start an agent. Only `research-refresh`
 # runs research agents, and only within the limits it is given.
 
-# Validate the research roster, schemas, accepted documents, overrides, and mappings
+# Validate the roster, schemas, accepted research, overrides and mappings
+[group("research")]
 research-validate *args:
     @cargo run -q -p messenger-cli -- research validate "$@"
 
-# Generate catalog.json and the summary tables, then publish the snapshot
+# Generate the catalog and publish the research snapshot
+[group("research")]
 research-generate *args:
     @cargo run -q -p messenger-cli -- research generate "$@"
 
-# Read-only drift check of the published research snapshot (fails on drift)
+# Check for drift in the published research snapshot
+[group("research")]
 research-check *args:
     @cargo run -q -p messenger-cli -- research generate --check "$@"
 
-# Report constraints, gaps, freshness, and handoffs from the published catalog
+# Report constraints, gaps and freshness from the published catalog
+[group("research")]
 research-report *args:
     @cargo run -q -p messenger-cli -- research report "$@"
 
-# List local refresh runs, their stages, and their budget ledgers
+# List local refresh runs, stages and budget usage
+[group("research")]
 research-runs *args:
     @cargo run -q -p messenger-cli -- research runs "$@"
 
-# Refresh due platforms (all, or the named ones) with agents, one at a time, within the given limits
+# Refresh due platforms with agents, one at a time
+[group("research")]
 research-refresh max_seconds max_invocations *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -197,41 +210,29 @@ research-refresh max_seconds max_invocations *args:
         exit 1
     fi
 
-# Publish reviewed runs together under a named maintainer's approval
+# Publish reviewed research runs with named maintainer approval
+[group("research")]
 research-publish approved_by +run_ids:
     @cargo run -q -p messenger-cli -- research promote --approved-by "$1" "${@:2}"
 
 # Preview which old local run records cleanup would remove (add --apply to delete)
+[group("research"), doc("Preview old run records or delete them with --apply")]
 research-cleanup *args:
     @cargo run -q -p messenger-cli -- research cleanup "$@"
 
-# Install the CLI (enables native playback on macOS/Windows; Linux requires libasound2-dev)
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build
     @just _install "./cli" "Messenger" "" {{ args }}
 
-# stages all files in package area and then commits and pushes
-cp:
-    @echo ""
-    @echo "Staging all {{ BOLD }}modified{{ RESET }} or {{ BOLD }}untracked{{ RESET }} files for the {{ PACKAGE }} package area."
-    @echo ""
-    @git add .
-    @echo ""
-    @echo "Files have been added"
-    @echo ""
-    @just commit
-    @echo ""
-    @git push
-    @echo ""
-    @just _play select-4
-    @echo "All committed files from {{ BOLD }}{{ PACKAGE }}{{ RESET }} have now been pushed to remote."
-    @echo
-
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ LIBRARY }} -p {{ CLI }}
 
-# Show the dependencies for this package
+# Show package dependencies for this area
+[group("development")]
 deps:
     @echo "Dependencies:"
     @echo "$(just -f ../justfile repo-deps 2>/dev/null)" | rg "{{ LIBRARY }}*:"

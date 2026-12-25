@@ -85,7 +85,11 @@ Scope of a read:
 **Prompt folders are never test inputs.** A change under `prompts/`,
 `darkmatter/prompts/`, or `claudine/prompts/` schedules nothing. Test a prompt
 itself in the package's opt-in `prompts` binary (`required-features =
-["prompt-tests"]`, run by `just test-prompts`); a behavior test that needs a
+["prompt-tests"]`, run by `just test-prompts all`). The default
+`just test-prompts` covers implementation and review. The broader suite
+also owns Claudine's live research workflows. The planner keeps the
+provider data and schema files in the same tree eligible for source tests
+(`docs/cicd/test-inputs.md`). A behavior test that needs a
 prompt as input reads a frozen copy under `tests/fixtures/frozen_prompts/`.
 
 **Another package's source** (a script your tests execute) is scanned only if

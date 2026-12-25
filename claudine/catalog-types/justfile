@@ -26,6 +26,7 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 LIBRARY := "claudine-catalog-types"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -35,62 +36,64 @@ default:
     echo "=============================="
     echo
 
-    just --list | grep -v 'default'
+    just _list_recipes claudine/catalog-types ../../justfile
 
-# build the library
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{LIBRARY}} "Claudine Catalog Types Library" {{args}}
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }}
 
-# run L1 tests for the library
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test {{ LIBRARY }} {{args}}
 
-# not applicable: claudine-catalog-types has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for claudine-catalog-types"
 
-# not applicable: claudine-catalog-types has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for claudine-catalog-types"
 
 # not applicable: claudine-catalog-types emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for claudine-catalog-types"
 
-# run clippy on the library
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @just _lint {{ LIBRARY }} {{args}}
 
-# not applicable: claudine-catalog-types has no benchmarks
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for claudine-catalog-types"
 
-# Per-package LCOV coverage for the library.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{args}}
 
-# run doctests for the library
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{args}}
 
-# not applicable: claudine-catalog-types has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for claudine-catalog-types"
-
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
 
 # ----------------------------------------------------------------------------
 

@@ -27,6 +27,7 @@ CYAN := '\033[36m'
 PACKAGE := "Biscuit Test Harness"
 LIBRARY := "biscuit-test-harness"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -40,24 +41,28 @@ default:
         echo
     fi
 
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-test-harness ../justfile
     echo
 
 # build the library and the `biscuit-harness-broker` binary
+[group("operations"), doc("Build the packages in this area")]
 build *args="":
     @just _build {{ LIBRARY }} "Biscuit Test Harness" {{ args }}
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }}
 
-# Level-1 tests for the library.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test {{ LIBRARY }} {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
@@ -65,57 +70,59 @@ slow-tests *args="":
 # in-process, but the harness's contract with the *host shell* is only
 # observable in a real pane, so those cases live here. The consumer areas still
 # own the rendering tier.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @just _test_l2 {{ LIBRARY }} {{ args }}
 
-# not applicable: biscuit-test-harness has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-test-harness"
 
 # not applicable: biscuit-test-harness emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-test-harness"
 
-# not applicable: biscuit-test-harness has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-test-harness"
 
-# Clippy + fmt check for the library.
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint {{ LIBRARY }}
 
-# not applicable: biscuit-test-harness has no criterion benches
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for biscuit-test-harness"
 
-# Per-package LCOV coverage for the library.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{ args }}
 
-# Doctests for the library.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{ args }}
 
-# not applicable: biscuit-test-harness has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-test-harness"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) the library
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint {{ LIBRARY }} || just _fix_lint {{ LIBRARY }}
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ LIBRARY }}
 

@@ -25,19 +25,21 @@ PACKAGE := "sniff"
 LIB := lowercase(PACKAGE)
 CLI := "sniff-detection-cli"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
-        @echo "{{ BOLD }}Sniff CLI and Library{{ RESET }}"
+        echo -e "{{ BOLD }}Sniff CLI and Library{{ RESET }}"
         echo "=================================="
     fi
     echo
-    just --list | grep -v 'default'
+    just _list_recipes sniff ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @echo "Building ..."
     @echo
@@ -48,6 +50,7 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "sniff --features remote; sniff-detection-cli --features test-fixtures"
 
@@ -57,6 +60,7 @@ sanity:
 # `cargo check` falls back to the whole workspace (libduckdb-sys et al).
 # `remote` is required for the same reason as `lint`: without it the provider
 # and remote-observation modules are never handed to rustc at all.
+[group("development"), doc("Check the Rust source without building executables")]
 check *args="":
     @cargo check -p sniff --features remote -p sniff-detection-cli {{ args }}
 
@@ -73,6 +77,7 @@ check *args="":
 #   - `-Wa,-mbig-obj` — a unity C build reached through the dev-dependency graph
 #     emits objects past COFF's 32767-section limit, which mingw's assembler
 #     rejects until told to use the big-object format.
+[group("ci"), doc("Cross-check compilation for native Windows")]
 check-windows:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -91,6 +96,7 @@ check-windows:
 # `test-fixtures` is intentionally absent from local L1: it gates only the
 # real-terminal helper binaries and their L2 tests. CI enables it while building
 # the reusable all-tier archive, and `test-l2` enables it explicitly.
+[group("testing"), doc("Run L1 source tests for this area")]
 test *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -102,23 +108,28 @@ test *args="":
     fi
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # Real-terminal (Level-2) tests: CI/CD status-cell styling in sniff-detection-cli.
 # `--features test-fixtures` builds the `render_cicd_fixture` helper the test spawns.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @just _test_l2 sniff-detection-cli --features test-fixtures {{ args }}
 
-# not applicable: sniff has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for sniff"
 
 # not applicable: sniff emits CLI output, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for sniff"
 
-# Real-resource tests (network probes, host filesystem). Skip-clean when absent.
+# Test network probes and the host filesystem
+[group("testing")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real sniff --features network {{ args }}; \
@@ -128,35 +139,31 @@ test-real *args="":
 #
 # `remote` is required for the same reason as `test`: without it the provider
 # and remote-observation modules are never handed to clippy at all.
+[group("operations"), doc("Run Clippy with warnings treated as errors")]
 lint *args="":
     @cargo clippy -p sniff --features remote -p sniff-detection-cli -- {{ args }}
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage sniff --features remote {{ args }}
     @just _coverage sniff-detection-cli --features test-fixtures {{ args }}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest sniff --features remote {{ args }}
     @just _doctest sniff-detection-cli --features test-fixtures {{ args }}
 
-# not applicable: sniff has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for sniff"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# install latest release version of CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @echo ""
     @echo -e "{{ BOLD }}Building Sniff Library{{ RESET }}"
@@ -170,58 +177,61 @@ install *args="":
     @echo ""
     @playa effect drop-4 2>/dev/null || exit 0
 
-# build and show the docs for the library code
-docs:
-    @echo -e "Building and then showing latest docs for the library code"
-    @echo ""
-    @cargo doc -p {{ LIB }} --open
-    @just _speak "Documentation for the {{ PACKAGE }} library has been built"
-
-# build and show the docs for the Sniff CLI
+# Build and open CLI documentation
+[group("documentation")]
 docs_cli:
     @echo -e "Building and then showing latest docs for the Sniff CLI"
     @echo ""
     @cargo doc -p {{ CLI }} --open
 
-# Outdated packages
+# Check for outdated dependencies
+[group("development")]
 outdated:
     @cargo outdated --root-deps-only
 
 # ---------- benchmarking + profiling ----------
 
-# run the full Criterion bench suite for sniff-lib
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @echo -e "Running Criterion benches for {{ BOLD }}sniff{{ RESET }}"
     @cargo bench -p sniff --features network,bench-internals --bench perf -- {{ args }}
 
-# run only the system-level benches
+# Benchmark system detection
+[group("performance")]
 bench-system *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- ^system {{ args }}
 
-# run only the hardware benches
+# Benchmark hardware detection
+[group("performance")]
 bench-hardware *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- ^hardware {{ args }}
 
-# run only the filesystem benches
+# Benchmark filesystem detection
+[group("performance")]
 bench-filesystem *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- ^filesystem {{ args }}
 
-# run only the programs + services inventory benches
+# Benchmark program and service inventory
+[group("performance")]
 bench-inventory *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- '^(inventory|workloads_service_listing)' {{ args }}
 
-# run only the network benches (wiremock-backed)
+# Benchmark network detection against mock services
+[group("performance")]
 bench-network *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- ^network {{ args }}
 
-# run the narrow CI subset of benches (matches sniff-performance.yml)
+# Run the benchmark subset used in CI
+[group("performance")]
 bench-ci *args="":
     #!/usr/bin/env bash
     set -euo pipefail
     filter="$(paste -sd'|' lib/benches/ci-bench-ids.txt | sed 's/\./\\./g')"
     cargo bench -p sniff --features network,bench-internals --bench perf -- "^(${filter})$" {{ args }}
 
-# end-to-end CLI benchmarks via hyperfine (requires hyperfine on PATH)
+# Measure end-to-end CLI performance with Hyperfine
+[group("performance")]
 bench-cli:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -245,7 +255,8 @@ bench-cli:
 # arguments profiles the same workload as the Criterion benches. Pass
 # `--rebuild` as an extra arg to force a fresh fixture, or a path to
 
-# profile that path instead.
+# Generate a flamegraph for a selected target
+[group("performance")]
 profile target *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -256,7 +267,8 @@ profile target *args="":
     fi
     cargo flamegraph --profile profiling -p sniff --features network --example "{{ target }}" -- {{ args }}
 
-# generate a flamegraph for the sniff CLI binary
+# Generate a flamegraph for the Sniff CLI
+[group("performance")]
 profile-cli *args="":
     #!/usr/bin/env bash
     set -euo pipefail

@@ -1,5 +1,6 @@
 import 'notify.just'
 import 'shell.just'
+[private]
 mod util
 
 # `pcre2-sys` (sniff → hyperpolyglot → pcre2) links the host's libpcre2-8
@@ -397,7 +398,8 @@ _install path pkg_name binary="" *args="":
     fi
     just _play drop-4 || exit 0
 
-# Compose the commit prompt with any supplied parameters
+# Run the Claudine commit workflow on staged changes
+[group("operations")]
 commit *args="":
     claudine compose prompts/commit.md {{ args }}
 
@@ -444,7 +446,8 @@ _fix_lint pkg agent="claude" *args="":
     echo
     sniff repo git-status
 
-# Show dependencies for this package area
+# Show package dependencies for this area
+[group("development")]
 deps:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -455,6 +458,7 @@ deps:
 # Keep the GitNexus index fresh. Interactive runs start a background watcher for
 # this worktree; finite callers retain the one-shot refresh used by hooks and
 # agents. Every run first stops watchers whose worktree has been removed.
+[group("maintenance"), doc("Check or refresh the GitNexus index for this worktree")]
 gitnexus:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1040,6 +1044,7 @@ _run_all recipe specs *args="":
 # integers; both are checked before anything is built.
 #
 # Run a filtered slice of this area's L1 tests on the `just test` build, one per host at a time
+[group("testing"), doc("Run matching L1 tests on the same build as just test")]
 [positional-arguments]
 test-slice filter *args="":
     #!/usr/bin/env bash
@@ -2381,9 +2386,9 @@ _check_tier_coverage *args="":
 # ---------------------------------------------------------------------------
 # Canonical lifecycle recipes (testing-best-practices spec, Phase 2).
 #
-# Each package-area justfile exposes the canonical 13-recipe set
+# Each package-area justfile exposes the canonical 12-recipe set
 # (sanity, test, slow-tests, test-l2, test-l3, test-browser, test-real, lint,
-# bench, coverage, doctest, fuzz, all) and delegates the per-package
+# bench, coverage, doctest, fuzz) and delegates the per-package
 # boilerplate to the shared `_*` recipes below. Tier filter expressions are
 # documented in `.config/nextest.toml`. Recipes that don't apply to a package
 # are explicit no-ops with an explanatory comment in the package's own
@@ -3036,28 +3041,12 @@ _fuzz fuzz_dir target *args="": _storage_preflight
     cp "$(git rev-parse --show-toplevel)/Cargo.lock" fuzz/Cargo.lock
     cargo +nightly fuzz run "{{ target }}" {{ args }}
 
-# Composite "everything that is part of the PR gate" runner.
-# Order: sanity → lint → doctest → test → test-l2 → test-browser (D7).
-# Tiers that skip cleanly when their resource is absent do not fail `_all`.
-_all pkg:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo
-    echo -e "🚦 Running {{ bold }}all{{ reset }} canonical tiers for {{ bold }}{{ pkg }}{{ reset }}"
-    echo
-    just _sanity      "{{ pkg }}"
-    just _lint        "{{ pkg }}"
-    just _doctest     "{{ pkg }}"
-    just _test        "{{ pkg }}"
-    just _test_l2     "{{ pkg }}"
-    just _test_browser "{{ pkg }}"
-
 # Validate that the *current* package-area justfile exposes the canonical
 # recipe set (D6). Run from inside a package area:  `just _check_canonical`.
 _check_canonical:
     #!/usr/bin/env bash
     set -euo pipefail
-    required=(sanity test slow-tests test-l2 test-l3 test-browser test-real lint bench coverage doctest fuzz all)
+    required=(sanity test slow-tests test-l2 test-l3 test-browser test-real lint bench coverage doctest fuzz)
     summary="$(just --summary 2>/dev/null | tr ' ' '\n')"
     missing=()
     for r in "${required[@]}"; do
@@ -3072,18 +3061,14 @@ _check_canonical:
     fi
     echo -e "{{ green }}✅ Justfile defines all {{ bold }}${#required[@]}{{ reset }}{{ green }} canonical recipes{{ reset }}"
 
-# Show all README.md files in the package
-_readme_files:
-    @sniff docs --readme --json "$(sniff repo package-area)"
-
 #   just status                 full overview of this package area
 #   just status <subject>       fuzzy-match one feature/fix and list it
 #   just status --recent        only listings touched in the last 7 days
 #   just status --recent-all    the same, every package area, grouped
 #
-# The summary sits last because that is the only line `just --list` shows.
 # feature and fix status; --recent / --recent-all narrow to the last 7 days,
 # skipping listings dated older than that whose spec says `implemented: true`
+[group("specifications"), doc("Show features and fixes, optionally filtered by name or recent activity")]
 status subject="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -3517,6 +3502,7 @@ _doc package open="false":
 # green.
 #
 # Compare a branch's CI failures against main's (exit 2 = it regressed)
+[group("ci"), doc("Compare CI failures on this branch with main")]
 ci-diff ref="":
     #!/usr/bin/env bash
     set -euo pipefail

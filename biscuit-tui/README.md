@@ -159,7 +159,6 @@ just test       # run tests for both crates
 just lint       # clippy both crates
 just install    # install the `question` binary
 just cli <args> # run CLI in development mode
-just docs       # build and open library docs
 ```
 
 ### Testing Strategy

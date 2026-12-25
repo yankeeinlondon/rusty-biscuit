@@ -26,11 +26,12 @@ BLUE := '\033[34m'
 MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo
@@ -40,83 +41,90 @@ default:
     echo
 
 
-    just --list | grep -v 'default'
+    just _list_recipes renderable ../justfile
     echo
 
-# Build the Library
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build renderable "Renderable Library" {{ args }}
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity renderable
 
-# Test Library
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test renderable {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: renderable has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for renderable"
 
-# not applicable: renderable has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for renderable"
 
 # not applicable: renderable emits structured data, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for renderable"
 
-# not applicable: renderable has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for renderable"
 
-# Lint Library
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint renderable
 
-# Criterion benches for renderable tree rendering.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench renderable {{ args }}
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage renderable {{ args }}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest renderable {{ args }}
 
-# not applicable: renderable has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for renderable"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint library (and fix)
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint renderable || just _fix_lint renderable
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p renderable
 
-# the directory structure of both CLI and Library
+# Show the module trees for the library and CLI
+[group("development")]
 structure:
     @echo
     @echo "{{ BOLD }}{{ GREEN }}Renderable Library{{ RESET }}"
@@ -124,11 +132,13 @@ structure:
     @just _structure src
     @echo
 
-# produce documentation for renderable (without dependencies)
+# Build library documentation without dependencies
+[group("documentation")]
 doc open="false":
     @just _doc renderable "{{ open }}"
 
-# test parity between old and new rendering
+# Compare rendering across implementations
+[group("testing")]
 parity:
     @echo Parity Test for biscuit-terminal
     @echo
@@ -136,6 +146,8 @@ parity:
     @echo
     @cargo run -p darkmatter --example parity
 
+# Run the layout examples across renderers
+[group("testing")]
 layout_matrix:
     @echo Layout Matrix Test for Renderers
     @echo
@@ -143,7 +155,8 @@ layout_matrix:
     @echo
     @cargo run -p darkmatter --example layout_matrix
 
-# Report tree-vs-bespoke render drift, split by which renderer is correct
+# Report differences between tree and custom rendering
+[group("testing")]
 drift-report:
     #!/usr/bin/env bash
     set -euo pipefail

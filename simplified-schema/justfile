@@ -24,6 +24,7 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 LIBRARY := "simplified-schema"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -33,21 +34,24 @@ default:
     echo "========================"
     echo
 
-    just --list | grep -v 'default'
+    just _list_recipes simplified-schema ../justfile
     echo
 
-# build the library
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{LIBRARY}} "SimplifiedSchema Library" {{args}}
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }}
 
 # run L1 tests for the library (default features plus the test-only
 # `work-counters` and the opt-in `terminal`, then without default features)
+[group("testing"), doc("Run L1 tests with and without default features")]
 test *args="":
     @just _test {{ LIBRARY }} --features work-counters,terminal {{args}}
     @just test-minimal {{args}}
@@ -56,6 +60,7 @@ test *args="":
 # whose absence keeps `gix`, `walkdir`, and `sniff` out of the graph. A
 # separate feature resolution, so it is skipped in archive mode (prebuilt
 # binaries, no Rust toolchain; see biscuit-file's `test-minimal`).
+[group("testing"), doc("Test the library without default features")]
 test-minimal *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -79,60 +84,62 @@ test-minimal *args="":
 # code that lowers them. `--check` instead fails when it is stale. It has no
 # lower artifact; the root `just shipped-schemas` also regenerates the
 # artifacts built over this one.
+[group("generation"), doc("Regenerate shipped schemas or pass --check to detect drift")]
 shipped-schemas *args="--write":
     cargo run --quiet -p {{ LIBRARY }} --example shipped_schemas -- {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: simplified-schema has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for simplified-schema"
 
-# not applicable: simplified-schema has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for simplified-schema"
 
 # not applicable: simplified-schema emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for simplified-schema"
 
-# not applicable: simplified-schema has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for simplified-schema"
 
 # run clippy on the library: default features, with `work-counters` and
 # `terminal`, and without default features
+[group("operations"), doc("Run Clippy with warnings treated as errors")]
 lint *args="":
     @just _lint {{ LIBRARY }} {{args}}
     cargo clippy -p {{ LIBRARY }} --features work-counters,terminal --all-targets -- -D warnings
     cargo clippy -p {{ LIBRARY }} --no-default-features --all-targets -- -D warnings
 
-# not applicable: simplified-schema has no benchmarks yet
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for simplified-schema"
 
-# Per-package LCOV coverage for the library.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{args}}
 
-# run doctests for the library
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{args}}
 
-# not applicable: simplified-schema has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for simplified-schema"
-
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
 
 # ----------------------------------------------------------------------------
 

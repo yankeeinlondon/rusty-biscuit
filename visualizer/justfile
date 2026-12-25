@@ -31,11 +31,12 @@ DOCS := ""
 TODAY := `date +%F`
 
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -43,33 +44,39 @@ default:
     echo -e "{{BOLD}}{{PACKAGE}} ({{RESET}}Tauri 2 Desktop App{{BOLD}}){{RESET}}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes visualizer ../justfile
     echo
 
 # run the app (embeds the static `dist/` frontend; no tauri CLI required)
+[group("development"), doc("Run the desktop app with its bundled frontend")]
 run *args="":
     @cargo run -p {{CRATE}} {{args}}
 
 # run with the Tauri CLI dev loop (requires `cargo install tauri-cli`)
+[group("development"), doc("Run the desktop app in Tauri development mode")]
 dev *args="":
     @cargo tauri dev {{args}}
 
-# bundle a distributable build (requires the Tauri CLI and platform icons)
+# Package the desktop app with the Tauri CLI
+[group("release")]
 bundle *args="":
     @cargo tauri build {{args}}
 
-# build the app crate
+# Build the desktop app
+[group("operations")]
 build *args="":
     @echo -e "Building {{BOLD}}{{CRATE}}{{RESET}}..."
     @echo
     @cargo build -p {{CRATE}} {{args}}
     @echo
 
-# test the app crate
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test {{CRATE}} {{ args }}
 
-# lint with clippy
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @cargo clippy -p {{CRATE}} -- {{args}}
 

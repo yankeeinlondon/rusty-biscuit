@@ -26,6 +26,7 @@ CORE := "rendezvous-core"
 DAEMON := "rendezvous-daemon"
 CLIENT := "rendezvous-client"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -33,36 +34,43 @@ default:
     echo -e "{{ BOLD }}Rendezvous ({{ RESET }}core / daemon / test-client{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes claudine/rendezvous ../../justfile
     echo
 
-# Build all three rendezvous crates.
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{ CORE }} "Rendezvous Core" {{ args }}
     @just _build {{ DAEMON }} "Rendezvous Daemon" {{ args }}
     @just _build {{ CLIENT }} "Rendezvous Test Client" {{ args }}
 
-# Fast confidence subset (lib + bins, !slow) across all three crates.
+# Run the fast subset of L1 library and binary tests
+[group("testing")]
 sanity:
     @just _sanity_all "{{ CORE }} {{ DAEMON }} {{ CLIENT }}"
 
-# Test all three rendezvous crates.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "{{ CORE }} {{ DAEMON }} {{ CLIENT }}" {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # Level-2 (real-terminal) tests are not applicable to rendezvous.
+[group("testing"), doc("No real-terminal tests in this area")]
 test-l2 *args="":
     @echo "test-l2: not applicable for rendezvous"
 
 # not applicable: rendezvous injects no OS keyboard or mouse input.
+[group("testing"), doc("No keyboard or mouse tests in this area")]
 test-l3:
     @echo "test-l3: not applicable for rendezvous"
 
 # not applicable: rendezvous serves gRPC over a local endpoint, not HTML.
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for rendezvous"
 
@@ -71,61 +79,62 @@ test-browser:
 # daemon over it. They are named `real_*`, so every other recipe's tier filter
 # excludes them — before this recipe existed they compiled on every run and
 # executed on none.
+[group("testing"), doc("Test live mDNS discovery between peers")]
 test-real *args="":
     @just _test_real {{ DAEMON }} {{ args }}
 
-# Doctests for all three rendezvous crates.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ CORE }} {{ args }}
     @just _doctest {{ DAEMON }} {{ args }}
     @just _doctest {{ CLIENT }} {{ args }}
 
 # not applicable: rendezvous declares no criterion benchmark targets.
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for rendezvous"
 
-# Per-crate LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ CORE }} {{ args }}
     @just _coverage {{ DAEMON }} {{ args }}
     @just _coverage {{ CLIENT }} {{ args }}
 
-# not applicable: rendezvous has no cargo-fuzz targets.
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for rendezvous"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
-# Lint all three rendezvous crates.
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint {{ CORE }}
     @just _lint {{ DAEMON }}
     @just _lint {{ CLIENT }}
 
-# Lint (and fix) all three rendezvous crates.
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint {{ CORE }} || just _fix_lint {{ CORE }}
     @just _lint {{ DAEMON }} || just _fix_lint {{ DAEMON }}
     @just _lint {{ CLIENT }} || just _fix_lint {{ CLIENT }}
 
-# Validate the source code without doing a full build.
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ CORE }} -p {{ DAEMON }} -p {{ CLIENT }}
 
-# Install the daemon and test-client binaries.
+# Install the daemon and test client
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./daemon" "Rendezvous Daemon" "" {{ args }}
     @just _install "./client" "Rendezvous Test Client" "" {{ args }}
 
-# Run the Phase-6 POC demo script (multi-node pair + sync flow).
+# Demonstrate pairing and synchronization across nodes
+[group("development")]
 poc-demo:
     @just build
     @bash {{ justfile_directory() }}/scripts/poc-demo.sh

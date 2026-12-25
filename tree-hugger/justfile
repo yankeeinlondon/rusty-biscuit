@@ -18,12 +18,14 @@ ITALIC := '\033[3m'
 RESET := '\033[0m'
 
 
+[private]
 default:
     @echo "{{BOLD}}Tree Hugger{{RESET}} CLI and Library"
     @echo
-    @just --list | grep -v 'default'
+    @just _list_recipes tree-hugger ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build tree-hugger "Tree Hugger Library" {{args}}
     @just _build tree-hugger-cli "Tree Hugger CLI" {{args}}
@@ -31,89 +33,91 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "tree-hugger tree-hugger-cli"
 
-# test library and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "tree-hugger tree-hugger-cli" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # real-terminal (Level-2) tests for the `hug god-files` styled report.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @just _test_l2 tree-hugger-cli --features terminal-tests {{args}}
 
-# not applicable: tree-hugger has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for tree-hugger"
 
 # not applicable: tree-hugger emits symbol data, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for tree-hugger"
 
-# not applicable: tree-hugger has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for tree-hugger"
 
-# lint with clippy
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint tree-hugger
     @just _lint tree-hugger-cli
 
-# Criterion benches for tree-hugger symbol extraction.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench tree-hugger {{ args }}
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage tree-hugger {{args}}
     @just _coverage tree-hugger-cli {{args}}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest tree-hugger {{args}}
     @just _doctest tree-hugger-cli {{args}}
 
-# not applicable: tree-hugger has no cargo-fuzz targets yet
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for tree-hugger"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint tree-hugger || just _fix_lint tree-hugger
     @just _lint tree-hugger-cli || just _fix_lint tree-hugger-cli
 
-# install latest release version of CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Tree Hugger" "" {{args}}
 
-# build and show the docs for the library code
-docs:
-    @echo "Building and then showing latest docs for the library code"
-    @echo ""
-    @cargo doc -p tree-hugger --open
-
-# build and show the docs for the tree-hugger CLI
+# Build and open CLI documentation
+[group("documentation")]
 cli_docs:
     @echo "Building and then showing latest docs for the tree-hugger CLI"
     @echo ""
     @cargo doc -p tree-hugger --open
 
-# run the latest debug build of the CLI
+# Run the local development build of the Hug CLI
+[group("development")]
 hug *args="":
     @cargo run -p tree-hugger-cli -- {{args}}
 

@@ -30,11 +30,12 @@ CLI := "git-wt-cli"
 DOCS := ""
 TODAY := `date +%F`
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -42,10 +43,11 @@ default:
     echo -e "{{ BOLD }}{{ PACKAGE }} ({{ RESET }}Library & CLI{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes worktree ../justfile
     echo
 
-# Build the library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-terminal "Biscuit Terminal" {{ args }}
     @just _build worktree "Worktree Library" {{ args }}
@@ -54,12 +56,14 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (<=15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "{{ LIBRARY }} {{ CLI }}"
 
 # Test both library and CLI (Level-1 only -- `test-l2` runs real-terminal tests).
 # `perf_` tests are excluded here: their wall-clock SLAs only hold under the
-# contention-free `-j 1` run in `test-perf`, which `all` invokes separately.
+# contention-free `-j 1` run in `test-perf`. Run it separately.
+[group("testing"), doc("Run L1 source tests for this area")]
 test *args="":
     #!/usr/bin/env bash
     set -uo pipefail
@@ -74,30 +78,36 @@ test *args="":
     exit "${exit_code}"
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # Level-2 real-terminal tests for the CLI. Skips cleanly if the harness is
 # unavailable unless `BISCUIT_TEST_LEVEL_REQUIRED=2` is set in the environment.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @just _test_l2 {{ CLI }} --features terminal-tests {{ args }}
 
-# Not applicable: worktree has no OS-keyboard-injection (Level-3) tests.
+# Run L3 keyboard and mouse tests with RUN_LEVEL3=1
+[group("testing")]
 test-l3 *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_l3 {{ LIBRARY }} {{ args }}; \
         just _test_l3 {{ CLI }} {{ args }}
 
-# Not applicable: worktree has no browser-target tests.
+# No browser tests in this area
+[group("testing")]
 test-browser:
     @echo "test-browser: not applicable for worktree"
 
-# Not applicable: worktree has no real-resource (device / network) tier.
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for worktree"
 
 # Performance SLA + subprocess-count tests, run serially for contention-free
 # wall-clock measurement. Enforces the 1-second SLA without parallel-test load.
+[group("testing"), doc("Check the one-second performance limit without parallel test load")]
 test-perf *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -107,71 +117,68 @@ test-perf *args="":
     echo
     cargo nextest run -p {{ CLI }} -E 'test(/(^|::)perf_/)' -j 1 --no-tests=pass --nocapture {{ args }}
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint worktree
     @just _lint git-wt-cli
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{ args }}
     @just _coverage {{ CLI }} {{ args }}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{ args }}
     @just _doctest {{ CLI }} {{ args }}
 
-# Criterion benches for worktree gather performance.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench {{ LIBRARY }} {{ args }}
 
-# Save the current bench run as this host's baseline (run before a change).
+# Save the current benchmark run as the host baseline
+[group("performance")]
 bench-save *args="":
     @just _bench_save {{ LIBRARY }} {{ args }}
 
-# Compare the current bench run against this host's saved baseline.
+# Compare benchmarks with a saved baseline
+[group("performance")]
 bench-compare *args="":
     @just _bench_compare {{ LIBRARY }} {{ args }}
 
-# Not applicable: worktree has no cargo-fuzz targets.
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for worktree"
 
-# Canonical PR-gate runner: sanity -> lint -> doctest -> test -> test-perf -> test-l2 -> test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-perf
-    @just test-l2
-    @just test-browser
-
 # ---------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint worktree || just _fix_lint worktree
     @just _lint git-wt-cli || just _fix_lint git-wt-cli
 
-# install the worktree CLI binary (wt)
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Worktree (wt)" "" {{ args }}
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ LIBRARY }} -p {{ CLI }}
 
-# Show the dependencies for this package
+# Show package dependencies for this area
+[group("development")]
 deps:
     @echo "Dependencies:"
     @echo "$(just -f ../justfile repo-deps 2>/dev/null)" | rg "{{ LIBRARY }}*:"
-
-# Build and open rustdoc
-docs:
-    @cargo doc -p {{ LIBRARY }} --open
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 _colors:

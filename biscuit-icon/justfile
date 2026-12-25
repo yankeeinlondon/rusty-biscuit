@@ -18,17 +18,20 @@ ITALIC := '\033[3m'
 RESET := '\033[0m'
 RED := '\033[31m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
     echo "biscuit-icon Library & CLI"
     echo "=========================="
     echo
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-icon ../justfile
 
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-icon "Biscuit Icon Library" {{ args }}
     @just _build biscuit-icon-cli "Biscuit Icon CLI" {{ args }}
@@ -38,59 +41,77 @@ build *args="":
 # unconditionally ("Always include it"), and `test-l2` does too — so the
 # no-feature build is a configuration this area never ships, and only the L1
 # tier was still measuring it.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "biscuit-icon --features image; biscuit-icon-cli --features image"
 
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "biscuit-icon --features image; biscuit-icon-cli --features image" {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
+# Run L2 tests in real terminals
+[group("testing")]
 test-l2 *args="":
     @just _test_l2 biscuit-icon-cli --features image,terminal-tests {{ args }}
 
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-icon"
 
+# No browser tests in this area
+[group("testing")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-icon"
 
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-icon"
 
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint biscuit-icon
     @just _lint biscuit-icon-cli
 
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage biscuit-icon --features image {{ args }}
     @just _coverage biscuit-icon-cli --features image {{ args }}
 
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest biscuit-icon --features image {{ args }}
     @just _doctest biscuit-icon-cli --features image {{ args }}
 
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench biscuit-icon {{ args }}
     @just _bench biscuit-icon-cli {{ args }}
 
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-icon"
 
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint biscuit-icon || just _fix_lint biscuit-icon
     @just _lint biscuit-icon-cli || just _fix_lint biscuit-icon-cli
 
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     # `--features image` enables inline-image rendering (Kitty/iTerm2/etc.).
@@ -104,14 +125,14 @@ install *args="":
     @echo -e "✅ \033[1m\033[32mBiscuit Icon installed!\033[0m"
     @just _play drop-4 || exit 0
 
-docs:
-    @cargo doc -p biscuit-icon --open
-
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     # `--features image` enables inline-image rendering. See `install`.
     @cargo run -p biscuit-icon-cli --features image -- {{ args }}
 
-# Dev-only: fetch curated icon bodies from the Iconify API into assets + generated.rs.
+# Download curated Iconify assets and regenerate Rust icon data
+[group("generation")]
 populate-assets *args="":
     @cargo run -p biscuit-icon --bin populate_assets -- {{ args }}
 

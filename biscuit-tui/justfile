@@ -22,19 +22,21 @@ LIBRARY := "biscuit-tui"
 CLI := "biscuit-tui-cli"
 CLI_PATH := "./cli"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
     echo "biscuit-tui Library & CLI (binary: question)"
     echo "==========================================="
     echo
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-tui ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{LIBRARY}} "biscuit-tui Library" {{args}}
     @just _build {{CLI}} "biscuit-tui CLI" {{args}}
@@ -42,14 +44,17 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "{{LIBRARY}} {{CLI}}"
 
-# Full L1 suite for library and CLI.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "{{LIBRARY}} {{CLI}}" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
@@ -58,6 +63,7 @@ slow-tests *args="":
 # By default, missing harnesses (WezTerm / Kitty / tmux) cause individual
 # tests to skip cleanly. Set `BISCUIT_TEST_LEVEL_REQUIRED=2` in the
 # environment to convert missing harnesses into hard failures (CI use).
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @echo
     @echo -e "Running {{BOLD}}Level-2{{RESET}} real-terminal tests"
@@ -73,53 +79,53 @@ test-l2 *args="":
 # for choose-one and choose-many (`level3_chord_select.rs`) — the always-on L2
 # byte-injection tests in `level2/terminal_render.rs` remain the headless
 # contract; L3 is the opt-in physical-keypress proof. These steal desktop focus,
-# so they are intentionally NOT part of `test`/`all`.
+# so they are intentionally NOT part of `test`.
+[group("testing"), doc("Run L3 keyboard and mouse tests with RUN_LEVEL3=1")]
 test-l3 *args="":
     @just _test_l3 {{CLI}} --features terminal-tests {{args}}
 
-# Not applicable: biscuit-tui has no browser-target tests.
+# No browser tests in this area
+[group("testing")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-tui"
 
-# Not applicable: biscuit-tui has no real-resource (device / network) tier.
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-tui"
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint {{LIBRARY}}
     @just _lint {{CLI}}
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{LIBRARY}} {{args}}
     @just _coverage {{CLI}} {{args}}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{LIBRARY}} {{args}}
     @just _doctest {{CLI}} {{args}}
 
-# Not applicable: biscuit-tui has no Criterion benches (opted out).
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for biscuit-tui (opted out via package metadata)"
 
-# Not applicable: biscuit-tui has no fuzz targets.
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-tui"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ---------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint {{LIBRARY}} || just _fix_lint {{LIBRARY}}
     @just _lint {{CLI}} || just _fix_lint {{CLI}}
@@ -127,28 +133,26 @@ lint-fix:
 # Run the env-gated PTY/shell verification suites
 # (keyboard protocol, completions shell, choose-cli PTY).
 # Requires bash + zsh on the host. macOS/Linux only.
+[group("testing"), doc("Check terminal input and shell completions with Bash and Zsh on macOS or Linux")]
 test-pty:
     @eval "$(just _test_run_scope)"; \
         RUN_PTY_TESTS=1 cargo test -p {{CLI}} --test l1 keyboard_protocol:: -- --nocapture; \
         RUN_SHELL_TESTS=1 cargo test -p {{CLI}} --test l1 completions_shell:: -- --nocapture; \
         QUESTION_INTERACTIVE_PTY=1 cargo test -p {{CLI}} --test l1 choose_cli::pty:: -- --nocapture
 
-# install CLI binary
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "{{CLI_PATH}}" "biscuit-tui" "question" {{args}}
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{LIBRARY}} -p {{CLI}}
 
-# build and show the docs for the library code
-docs:
-    @echo "Build and then show latest docs for the biscuit-tui library code"
-    @echo ""
-    @cargo doc -p {{LIBRARY}} --open
-
-# run CLI in development mode
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p {{CLI}} -- {{args}}
 

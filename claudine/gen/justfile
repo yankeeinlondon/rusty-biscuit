@@ -26,6 +26,7 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 LIBRARY := "claudine-gen"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -35,70 +36,74 @@ default:
     echo "=============================="
     echo
 
-    just --list | grep -v 'default'
+    just _list_recipes claudine/gen ../../justfile
 
 # build the generator (lib + `claudine-gen` binary)
+[group("operations"), doc("Build the packages in this area")]
 build *args="":
     @just _build {{LIBRARY}} "Claudine Catalog Generator" {{args}}
 
-# regenerate the committed data fragments from roster/research/facts/overrides
+# Regenerate provider data from the roster, research, facts and overrides
+[group("generation")]
 generate:
     @cargo run -q -p {{ LIBRARY }} -- generate
 
-# report-only drift check (same code path as the nextest drift test)
+# Report drift in the generated provider catalog without changing files
+[group("development")]
 check:
     @cargo run -q -p {{ LIBRARY }} -- check
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }}
 
-# run L1 tests for the generator (includes the catalog drift test)
+# Run generator tests including the catalog drift check
+[group("testing")]
 test *args="":
     @just _test {{ LIBRARY }} {{args}}
 
-# run real-terminal (Level-2) tests for the generator reports
+# Run L2 tests in real terminals
+[group("testing")]
 test-l2 *args="":
     @just _test_l2 {{ LIBRARY }} --features terminal-tests {{args}}
 
-# not applicable: claudine-gen has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for claudine-gen"
 
 # not applicable: claudine-gen emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for claudine-gen"
 
-# run clippy on the generator
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @just _lint {{ LIBRARY }} {{args}}
 
-# not applicable: claudine-gen has no benchmarks
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for claudine-gen"
 
-# Per-package LCOV coverage for the generator.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{args}}
 
-# run doctests for the generator
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{args}}
 
-# not applicable: claudine-gen has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for claudine-gen"
-
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
 
 # ----------------------------------------------------------------------------
 

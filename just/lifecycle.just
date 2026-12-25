@@ -22,6 +22,7 @@ cyan := '\033[36m'
 #   just schedule          — fzf picker across features/_unscheduled and fixes/_unscheduled
 #   just schedule <name>   — auto-match <name> under either _unscheduled folder if unique
 #
+[group("specifications"), doc("Move an unscheduled feature or fix into a dated active directory")]
 schedule name="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -102,10 +103,11 @@ schedule name="":
 # Mark a scheduled feature or fix as completed.
 #
 # Usage:
-#   just complete          — fzf picker across features/ and fixes/
-#   just complete <name>   — auto-match YYYY-MM-DD-<name> if unique
+#   just archive          — fzf picker across features/ and fixes/
+#   just archive <name>   — auto-match YYYY-MM-DD-<name> if unique
 #
-complete name="":
+[group("specifications"), doc("Archive a reviewed feature or fix in _completed (author only)")]
+archive name="":
     #!/usr/bin/env bash
     set -euo pipefail
 

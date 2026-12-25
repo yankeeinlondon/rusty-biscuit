@@ -12,7 +12,8 @@ blue := '\033[34m'
 magenta := '\033[35m'
 cyan := '\033[36m'
 
-# creates a new feature and then prompts for next steps
+# Create a feature specification and choose the next step
+[group("specifications")]
 feature feat:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,7 +40,7 @@ feature feat:
                     clarify_model="--model $(just _choose_model)"
                 fi
                 abs_spec="$(just _abs_path "${file}")"
-                claudine compose @prompts/clarify.md --${clarify_agent} -y -i doc="${abs_spec}" ${clarify_model}
+                just clarify --"${clarify_agent}" -y -i spec="${abs_spec}" ${clarify_model}
             fi
             if [[ "$(just _confirm "Do you want to create a {{ bold }}{{ italic }}technical design{{ reset }} now from the specification file?")" == y ]]; then
                 just design "${dasherized}"
@@ -58,7 +59,7 @@ feature feat:
                             clarify_model="--model $(just _choose_model)"
                         fi
                         abs_spec="$(just _abs_path "${file}")"
-                        claudine compose @prompts/clarify.md --${clarify_agent} -y -i doc="${abs_spec}" ${clarify_model}
+                        just clarify --"${clarify_agent}" -y -i spec="${abs_spec}" ${clarify_model}
                     fi
                     if [[ "$(just _confirm "Do you want to create a {{ bold }}{{ italic }}technical design{{ reset }} now from the specification file?")" == y ]]; then
                         just design "${dasherized}"
@@ -88,7 +89,7 @@ feature feat:
                 clarify_model="--model $(just _choose_model)"
             fi
             abs_spec="$(just _abs_path "${file}")"
-            claudine compose @prompts/clarify.md --${clarify_agent} -y -i doc="${abs_spec}" ${clarify_model}
+            just clarify --"${clarify_agent}" -y -i spec="${abs_spec}" ${clarify_model}
         fi
         if [[ "$(just _confirm "Do you want to create a {{ bold }}{{ italic }}technical design{{ reset }} now from the specification file?")" == "y" ]]; then
             just design "${dasherized}"
@@ -101,7 +102,8 @@ feature feat:
         echo -e "No content was added to the spec file for {{ bold }}${descriptive}{{ reset }}!"
     fi
 
-# adds a complimentary tech design to the specification file
+# Add a technical design to a specification
+[group("specifications")]
 [arg("dir")]
 [arg("spec")]
 design filter="" spec="" dir="":
@@ -142,41 +144,6 @@ design filter="" spec="" dir="":
     echo
     link="$(just _link "${use_dir}/tech-design.md")"
     echo -e "We now have a {{ bold }}technical design{{ reset }} document for {{ blue }}${link}{{ reset }}"
-
-clarify filter="" agent="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    if [[ -z "{{ filter }}" ]]; then
-        file="$(fd -g '*{spec,design}*.md' --exclude '_completed' | fzf --height=15 --border --border-label 'Choose a spec or design file' )"
-    else
-        file="$(fd -g '*{spec,design}*.md' --exclude '_completed' | rg "{{ filter }}" | fzf --height=15 --border --border-label 'Choose a spec or design file' )"
-    fi
-
-    use_agent="{{ agent }}"
-    if [[ -z "${use_agent}" ]]; then
-        use_agent="$(just _choose_agent)"
-    fi
-    model=""
-    if [[ "${use_agent}" == "opencode" ]];then
-        model="--model $(just _choose_model)"
-    fi
-    doc_path="${file}"
-    link="$(just _link "${file}")"
-    claudine compose "@prompts/clarify.md" --${use_agent} -y -i doc="${doc_path}" ${model} || (
-        echo
-        echo -e "Failed to complete the {{ yellow }}Clarify{{ reset }} prompt for ${link}"
-        echo
-        just _speak "While trying to clarify requirements in $(sniff repo package-area), a problem was encountered and the clarify prompt has failed"
-        exit 1
-    )
-    echo -e "The {{ blue }}${link}{{ reset }} file has been {{ italic }}clarified{{ reset }}"
-    if [[ "${file}" == *spec* ]]; then
-        spec_dir="$(dirname "${file}")"
-        if [[ "$(just _confirm "Do you want to create a {{ bold }}{{ italic }}technical design{{ reset }} for this spec?")" == "y" ]]; then
-            just design --spec="${file}" --dir="${spec_dir}"
-        fi
-    fi
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 

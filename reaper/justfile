@@ -26,11 +26,12 @@ BLUE := '\033[34m'
 MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -38,15 +39,17 @@ default:
     echo -e "{{ BOLD }}Reaper ({{ RESET }}Library & CLI{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes reaper ../justfile
     echo
 
-# Build the library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build reaper "Reaper Library" {{ args }}
     @just _build reaper-cli "reaper CLI" {{ args }}
 
-# Install the CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just _build biscuit-terminal "biscuit-terminal Library" --release {{ args }}
     @just _build darkmatter "Darkmatter Library" --release {{ args }}
@@ -56,76 +59,83 @@ install *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "reaper reaper-cli"
 
-# test just the CLI in reaper
+# Run L1 tests for the CLI
+[group("testing")]
 test-cli *args="":
     @just _test reaper-cli {{ args }}
 
-# test just the reaper Library
+# Run L1 tests for the library
+[group("testing")]
 test-library *args="":
     @just _test reaper {{ args }}
 
-# Test both library and CLI.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "reaper reaper-cli" {{ args }}
 
 # not applicable: reaper emits terminal/CLI output, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for reaper"
 
-# not applicable: reaper has no real-resource integration tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for reaper"
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint reaper
     @just _lint reaper-cli
 
-# Criterion benches for the runtime hot paths.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench reaper {{ args }}
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage reaper {{ args }}
     @just _coverage reaper-cli {{ args }}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest reaper {{ args }}
     @just _doctest reaper-cli {{ args }}
 
-# not applicable: reaper has no cargo-fuzz targets (Phase 5 scope)
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for reaper (planned Phase 5)"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint reaper || just _fix_lint reaper
     @just _lint reaper-cli || just _fix_lint reaper-cli
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p reaper -p reaper-cli
 
-# Run the latest debug build of the reaper CLI
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p reaper-cli {{ args }}
 
+# Compare this branch with main for potential conflicts
+[group("git")]
 git-conflict:
     #!/usr/bin/env bash
     base=$(git merge-base HEAD main)
@@ -142,10 +152,8 @@ git-conflict:
     echo "=== dry-run merge preview ==="
     git merge-tree $base HEAD main
 
-readme:
-    _readme_files reaper
-
-# the directory structure of both CLI and Library
+# Show the module trees for the library and CLI
+[group("development")]
 structure:
     @echo
     @echo "{{ BOLD }}{{ GREEN }}reaper CLI{{ RESET }}"

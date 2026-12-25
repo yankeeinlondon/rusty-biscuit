@@ -28,11 +28,12 @@ LIBRARY := replace(lowercase(PACKAGE), " ", "-")
 CLI := replace(lowercase(PACKAGE) + "-cli", " ", "-")
 
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
       echo
@@ -41,10 +42,11 @@ default:
       echo ""
     fi
 
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-speaks ../justfile
     echo
 
-# Build the library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-speaks "Biscuit Speaks Library" {{args}}
     @just _build biscuit-speaks-cli "Biscuit Speaks CLI" {{args}}
@@ -59,97 +61,100 @@ build *args="":
 # Playa's native-first rodio/CoreAudio/WASAPI/ALSA backend for shipped speech.
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "biscuit-speaks --features playa; biscuit-speaks-cli"
 
-# Test both library and CLI.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "biscuit-speaks --features playa; biscuit-speaks-cli" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: biscuit-speaks has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for biscuit-speaks"
 
-# not applicable: biscuit-speaks has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-speaks"
 
 # not applicable: biscuit-speaks emits audio, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-speaks"
 
-# Real-resource TTS provider tests. Skip-clean when provider credentials absent.
+# Test speech synthesis with live providers
+[group("testing")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real biscuit-speaks --features playa {{args}}; \
         just _test_real biscuit-speaks-cli {{args}}
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint biscuit-speaks
     @just _lint biscuit-speaks-cli
 
 # not applicable: no criterion benches (audio synthesis is provider-bound)
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for biscuit-speaks"
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage biscuit-speaks --features playa {{args}}
     @just _coverage biscuit-speaks-cli {{args}}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest biscuit-speaks --features playa {{args}}
     @just _doctest biscuit-speaks-cli {{args}}
 
 # not applicable: no cargo-fuzz targets
+[group("testing"), doc("No fuzz targets in this area")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-speaks"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint biscuit-speaks || just _fix_lint biscuit-speaks
     @just _lint biscuit-speaks-cli || just _fix_lint biscuit-speaks-cli
 
 
-# Install the CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Biscuit Speaks" "" {{args}}
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{LIBRARY}} -p {{CLI}}
 
-# Run the latest debug build of the Claudine CLI
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p {{CLI}} {{args}}
 
-# Show the dependencies for this package
+# Show package dependencies for this area
+[group("development")]
 deps:
     @echo "Dependencies:"
     @echo "$(just -f ../justfile repo-deps 2>/dev/null)" | rg "{{LIBRARY}}*:"
-
-readme:
-    _readme_files claudine
-
-
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 # Run `just _colors` if you want to exercise this (it does nothing).

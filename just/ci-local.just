@@ -121,6 +121,7 @@
 #   just ci-local --plan-in <path>      run the gates a resolved plan leaves executing
 #   just ci-local --constraints <dir>   read execution constraints from another store
 #   just ci-local claudine-cli darkmatter   named packages or areas, no scope calc
+[group("ci"), doc("Plan or run local CI checks for affected packages or named targets")]
 ci-local *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -813,5 +814,6 @@ ci-local *args="":
 #   just ci-evidence                 every run
 #   just ci-evidence --limit 10      the ten most recent runs
 #   just ci-evidence --json          machine-readable, with full paths
+[group("ci"), doc("Show available CI evidence and its reuse status")]
 ci-evidence *args="":
     @python3 scripts/ci/evidence_index.py {{ args }}

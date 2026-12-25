@@ -25,3 +25,11 @@ Reset the trap first (`trap - INT`) so a second Ctrl-C hard-kills.
 To reproduce/verify faithfully without a TTY: run the script under `set -m` so the
 backgrounded job becomes its own process-group leader, then `kill -INT -"$pgid"`
 to mimic a terminal Ctrl-C to the foreground group.
+
+## Check descriptions with the parsed inventory
+
+For long signatures such as Darkmatter's `zed-package`, Just prints the
+description on a line above the recipe. Looking for `#` on each row of
+`just --list` flags valid entries. Use `just --dump --dump-format json`
+to inspect `recipes` and each public entry's `doc` and `attributes`.
+Use `--list --group testing` to verify the user-facing selection.

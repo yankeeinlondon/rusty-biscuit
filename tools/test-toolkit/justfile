@@ -20,10 +20,12 @@
 # The scan skips `target`, `.git`, `node_modules`, `.gitnexus`, `examples`,
 # `fuzz`, and `scripts` — a documented limitation with a reason per entry in
 # `src/archive_guard.rs`, not a claim that those trees are never executed.
+[group("ci"), doc("Check source paths for compatibility with archived test runs")]
 archive-path-guard:
     cargo nextest run -p test-toolkit --test archive_path_guard --no-capture
 
-# Verify that nextest slow-timeout configuration is honored
+# Verify that Nextest enforces configured slow test timeouts
+[group("testing")]
 verify-nextest-config:
     #!/usr/bin/env bash
     set -euo pipefail

@@ -29,12 +29,13 @@ DOCS := ""
 
 PACKAGE := "Homelab"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
     echo
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "Homelab Library & CLI"
@@ -42,10 +43,11 @@ default:
     fi
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes homelab ../justfile
     echo
 
-# build Homelab packages (lib, cli, server)
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @echo ""
     @echo -e "Build {{ BOLD }}Homelab{{ RESET }} Packages (Library, Homey CLI, Server)"
@@ -57,6 +59,7 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "homelab homelab-cli homelab-server unfolded-integration-helper arcam-amp-integration eversolo-integration sony-receiver-integration"
 
@@ -64,6 +67,7 @@ sanity:
 #
 # The frontend suite runs even when a Rust package failed, so one red crate
 # cannot hide a red frontend; the recipe returns the combined status.
+[group("testing"), doc("Run source tests for the Rust packages and the frontend")]
 test *args="":
     #!/usr/bin/env bash
     set -uo pipefail
@@ -77,34 +81,41 @@ test *args="":
     exit "${exit_code}"
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: homelab has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for homelab"
 
-# not applicable: homelab has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for homelab"
 
 # not applicable today; planned with the homelab-server SPA
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for homelab yet"
 
 # Real-device integration tests (read-only). See test-integrations-real-base
 # for the legacy single-shot form retained for backwards compatibility.
+[group("testing"), doc("Run integration tests on real devices")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real arcam-amp-integration {{ args }}; \
         just _test_real sony-receiver-integration {{ args }}; \
         just _test_real eversolo-integration {{ args }}
 
-# not applicable: homelab has no criterion benches (work is device-bound I/O)
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for homelab"
 
-# Per-package LCOV coverage across the homelab crates.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage homelab {{ args }}
     @just _coverage homelab-cli {{ args }}
@@ -114,7 +125,8 @@ coverage *args="":
     @just _coverage eversolo-integration {{ args }}
     @just _coverage sony-receiver-integration {{ args }}
 
-# Doctests across the homelab crates.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest homelab {{ args }}
     @just _doctest homelab-cli {{ args }}
@@ -124,22 +136,15 @@ doctest *args="":
     @just _doctest eversolo-integration {{ args }}
     @just _doctest sony-receiver-integration {{ args }}
 
-# not applicable: homelab has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for homelab"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# run opt-in ignored tests against real devices
+# Run integration tests against real devices
+[group("testing")]
 test-integrations-real-base *args="":
     @echo ""
     @echo -e "Testing {{ BOLD }}Homelab{{ RESET }} Real Devices ({{ ITALIC }}ignored tests only{{ RESET }})"
@@ -154,7 +159,8 @@ test-integrations-real-base *args="":
         cargo test -p sony-receiver-integration real_device -- --ignored --nocapture {{ args }}; \
         cargo test -p eversolo-integration real_device -- --ignored --nocapture {{ args }}
 
-# run opt-in ignored write tests against real devices; tests restore prior state
+# Write to real devices and attempt to restore their previous state
+[group("testing")]
 test-integrations-real-destructive *args="":
     @echo ""
     @echo -e "Testing {{ BOLD }}Homelab{{ RESET }} Real Devices ({{ ITALIC }}destructive ignored tests{{ RESET }})"
@@ -169,7 +175,8 @@ test-integrations-real-destructive *args="":
         cargo test -p sony-receiver-integration destructive_real_device -- --ignored --nocapture {{ args }}; \
         cargo test -p eversolo-integration destructive_real_device -- --ignored --nocapture {{ args }}
 
-# run clippy on Homelab packages
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @echo ""
     @echo "Linting Homelab Packages"
@@ -184,7 +191,8 @@ lint:
     @cargo clippy -p sony-receiver-integration -- -D warnings
     @just lint-frontend
 
-# Builds library and CLI and installs the CLI's binary
+# Build the library and CLI and install the CLI
+[group("operations")]
 install *args="":
     @echo ""
     @echo -e "{{ BOLD }}Building Homelab Library{{ RESET }}"
@@ -199,7 +207,8 @@ install *args="":
     @just install-integrations {{ args }}
     @just _play drop-4
 
-# install server binary
+# Install the server binary
+[group("integrations")]
 install-server *args="":
     @just build-frontend
     @echo ""
@@ -209,11 +218,13 @@ install-server *args="":
     @echo -e "{{ BOLD }}{{ BLUE }}Homelab Server installed{{ RESET }}"
     @echo ""
 
-# install frontend dependencies
+# Install frontend dependencies
+[group("frontend")]
 install-frontend:
     @cd server/frontend && pnpm install
 
-# publish local research on Unifi as an Agent Skill
+# Publish local UniFi research as an agent skill
+[group("documentation")]
 publish-unifi-skill:
     @echo
     @echo "Publishing the 'unifi' agent skill"
@@ -242,6 +253,8 @@ _integrations:
     fi
     sniff repo packages integration --plain | tr -d ',' | tr ' ' '\n' | grep -- '-integration$' | tr '\n' ' '
 
+# Cross-compile integrations for the Unfolded Circle Remote with cargo-zigbuild
+[group("integrations")]
 build-local-integrations *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -261,7 +274,8 @@ build-local-integrations *args="":
         echo
     done
 
-# install all Unfolded Circle integrations
+# Install all Unfolded Circle integrations
+[group("integrations")]
 install-integrations args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -280,6 +294,8 @@ install-integrations args="":
     done
     just _speak "All Unfolded Circle integrations were installed on the host computer"
 
+# Build a Docker image for the Arcam integration
+[group("integrations")]
 docker-build-arcam:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -294,31 +310,37 @@ docker-build-arcam:
     echo
     echo -e "The {{ BOLD }}Arcam{{ RESET }}"
 
+# Check the Rust source without building executables
+[group("development")]
 check:
     @echo ""
     @echo "Checking Homelab Library, CLI and Server"
     @echo ""
     @cargo check -p homelab -p homelab-cli -p homelab-server -p arcam-amp-integration -p sony-receiver-integration
 
-# run server in dev mode
+# Run the server in development mode
+[group("development")]
 server *args="":
     @echo ""
     @echo "{{ BOLD }}Running Homelab Server{{ RESET }} ({{ ITALIC }}development mode{{ RESET }})"
     @echo ""
     cargo run -p homelab-server {{ args }}
 
-# run tests for server only
+# Run the server test suite
+[group("testing")]
 test-server *args="":
     @just _test homelab-server {{ args }}
 
-# build frontend SPA (installs deps if needed)
+# Install missing dependencies and build the frontend
+[group("frontend")]
 build-frontend:
     @echo ""
     @echo -e "{{ BOLD }}Building Frontend SPA{{ RESET }}"
     @cd ./server/frontend && (pnpm install --frozen-lockfile 2>/dev/null || pnpm install) && pnpm build
     @echo ""
 
-# run frontend dev server (Vite on :5173 with proxy to :3000)
+# Start the Vite development server on port 5173
+[group("frontend")]
 dev-frontend:
     @echo ""
     @echo -e "{{ BOLD }}Running Frontend Dev Server{{ RESET }} ({{ ITALIC }}Vite on :5173{{ RESET }})"
@@ -332,6 +354,7 @@ dev-frontend:
 # a missing optional capability must not read as a lint failure of the Rust
 # packages that already passed above it. See `test-frontend` for why the two
 # absent-pnpm paths are asymmetric.
+[group("frontend"), doc("Lint frontend sources")]
 lint-frontend:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -385,6 +408,7 @@ lint-frontend:
 # `args` reach Vitest verbatim, which is how CI asks the suite for machine-
 # readable counts (`--reporter=json --outputFile=...`) without a second recipe
 # that could drift from this one.
+[group("testing"), doc("Run the frontend test suite")]
 test-frontend *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -415,27 +439,13 @@ test-frontend *args="":
     pnpm install --frozen-lockfile 2>/dev/null || pnpm install
     pnpm test {{ args }}
 
-# typecheck frontend
+# Check frontend TypeScript types
+[group("frontend")]
 typecheck-frontend:
     @cd server/frontend && pnpm typecheck
 
-# stages all files in package area and then commits and pushes
-cp:
-    @echo ""
-    @echo -e "Staging all {{ BOLD }}modified{{ RESET }} or {{ BOLD }}untracked{{ RESET }} files for the {{ PACKAGE }} package area."
-    @echo ""
-    @git add *
-    @echo ""
-    @echo "Files have been added"
-    @echo ""
-    @just commit
-    @echo ""
-    @git push
-    @echo ""
-    @just -play select-4
-    @echo -e "All committed files from {{ BOLD }}{{ PACKAGE }}{{ RESET }} have now been pushed to remote."
-    @echo
-
+# Create a new integration with the selected name
+[group("integrations")]
 create-integration name="" prompt="":
     #!/usr/bin/env bash
     if [ -z "{{ name }}" ]; then
@@ -457,13 +467,15 @@ create-integration name="" prompt="":
     mkdir -p "./docs/integrations/"
     touch "./docs/integration/{{ name }}.md"
 
-# build the 'homelab' skill
+# Build the Homelab skill
+[group("documentation")]
 skill-homelab:
     @echo
     @echo -e "Refreshing {{ BOLD }}Homelab{{ RESET }} skill"
     @claudine --yolo -p \'"$(cat docs/skills-homelab.md)"\'
 
-# build the 'unfolded-circle' skill and deploy in this repo as well as User scope
+# Build and install the Unfolded Circle skill in repository and user directories
+[group("documentation")]
 skill-unfolded-circle:
     @echo
     @echo "Publishing skill for {{ BOLD }}unfolded-circle{{ RESET }} locally to {{ BLUE }}repo{{ RESET }}"
@@ -474,7 +486,8 @@ skill-unfolded-circle:
     @echo -e "Skill published to {{ BOLD }}rusty-biscuit{{ RESET }} monorepo"
     @echo
 
-# fix documentation drift, refresh the skill, and review CLAUDE.md
+# Refresh documentation and the repository skill, then review CLAUDE.md
+[group("documentation")]
 drift *args="":
     @echo
     @printf "%b\n" "Running drift workflow for {{ BOLD }}homelab{{ RESET }} via Rust drift script"

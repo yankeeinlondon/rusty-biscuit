@@ -26,12 +26,13 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 WHITE := '\033[37m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
     echo
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "Model Citizen"
@@ -39,10 +40,11 @@ default:
     fi
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes model-citizen ../justfile
     echo
 
-# build model-citizen packages (lib, cli)
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @echo ""
     @echo "Build Model Citizen"
@@ -53,92 +55,97 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "model-citizen model-citizen-cli"
 
-# Test both library and CLI.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "model-citizen model-citizen-cli" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: model-citizen has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for model-citizen"
 
-# not applicable: model-citizen has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for model-citizen"
 
 # not applicable: model-citizen does not emit HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for model-citizen"
 
-# Real-resource tests (local Ollama / LM Studio / HF). Skip-clean when absent.
+# Test local Ollama, LM Studio and Hugging Face integrations
+[group("testing")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real model-citizen {{args}}; \
         just _test_real model-citizen-cli {{args}}
 
-# Lint both the library and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint model-citizen
     @just _lint model-citizen-cli
 
 # not applicable: no criterion benches (work is I/O-bound)
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for model-citizen"
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage model-citizen {{args}}
     @just _coverage model-citizen-cli {{args}}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest model-citizen {{args}}
     @just _doctest model-citizen-cli {{args}}
 
 # not applicable: no cargo-fuzz targets
+[group("testing"), doc("No fuzz targets in this area")]
 fuzz:
     @echo "fuzz: not applicable for model-citizen"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint model-citizen || just _fix_lint model-citizen
     @just _lint model-citizen-cli || just _fix_lint model-citizen-cli
 
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Model Citizen" "" {{args}}
 
 
+# Check the Rust source without building executables
+[group("development")]
 check:
     @echo ""
     @echo "Checking Model Citizen"
     @echo ""
     @cargo check -p model-citizen -p model-citizen-cli
 
-# Outdated packages
+# Check for outdated dependencies
+[group("development")]
 outdated:
     @cargo outdated --root-deps-only
-
-readme:
-    _readme_files claudine
-
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 # Run `just _colors` if you want to exercise this (it does nothing).

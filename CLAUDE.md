@@ -61,8 +61,12 @@
   `rust-testing` skill lists. See `docs/cicd/test-inputs.md`.
 - **The internal `prompts/` folders are never tested in CI.** A change under
   `prompts/`, `darkmatter/prompts/`, or `claudine/prompts/` schedules nothing.
-  Tests of a prompt are opt-in (`prompt-tests`, `just test-prompts`), and a
-  behavior test that needs a prompt reads a frozen copy under
+  Neither `just test` nor `just test-l2` enables `prompt-tests`. Use
+  `just test-prompts` for the core implementation and review workflows,
+  or `just test-prompts all` for the broader checks, including Claudine's
+  live research workflows. Provider data and research schemas remain
+  source-test inputs (see `docs/cicd/test-inputs.md`). A source behavior
+  test that needs a prompt reads a frozen copy under
   `tests/fixtures/frozen_prompts/`.
 - **Producers prove their cells; each area audits its planned coverage.** Each
   executing cell is one dispatch row, and its producer compares its own
@@ -152,6 +156,9 @@ completed` when the schedule or runners change.
 - we use the `just` runner extensively throughout this monorepo.
 - you will find a justfile at the root of this monorepo and a justfile in each of the _package areas_
 - shared recipes for just can be found in the @just/ directory
+- use `just --groups` and `just --list --group testing` to discover commands in the current scope. From `schematic/`, use `just --justfile ../justfile --list` for repository commands
+- keep the `default` recipe private with `[private]` so running `just` shows help without listing itself. Group `build`, `commit`, `install` and `lint` under `operations`, agent shortcuts under `agentic`, and `test-prompts` under `testing`
+- give each public recipe a group and a one-line summary. Use `[group("testing"), doc("Run L1 source tests")]` after explanatory comments. Run `just check-canonical` at the root to check recipe metadata and area conventions
 - run `just sweep [host|all]` to prune Cargo build artifacts and `just sweep-status [host|all]` to see projected free space, cleanup savings, and the schedule
     - omit the host to operate locally, pass an SSH destination, or use `all` for the local machine and configured `BUILD_*` destinations
     - use `just install-sweep` and `just uninstall-sweep` to manage the local schedule
@@ -382,8 +389,9 @@ without the surrounding discussion. Give:
         - the files in a feature/fix can vary but almost always will be the `spec.md` file
     - the **author** moves a feature/fix into `_completed`, and only after the
       review cycle closes
-        - an agent never makes that move and never runs `just complete`; an
+        - an agent never makes that move and never runs `just archive`; an
           agent's terminal state is "implementation complete, ready for review"
+- `just clarify`, `just complete`, `just implement` and `just fix` pass arguments to the matching Claudine prompts. Use `spec=path/to/spec.md` or, for clarification of a design, `design=path/to/design.md`. The completion sequence leaves the spec in place.
 - a plan's ordered units of work are called phases, numbered from Phase 1; tasks within a phase may run in parallel
 - **a spec is a snapshot in time, not a current record.** It says what was
   decided and why as of its date, is not maintained after it closes, and is
@@ -405,6 +413,10 @@ without the surrounding discussion. Give:
       location goes stale in the same commit
     - this applies to `related:`/`depends-on:`/`next-spec:` frontmatter and
       to prose cross-references alike
+- `depends-on:` lists the direct prerequisites. Before launching an agent,
+  `prompts/_implement/implement-plan.md` checks each resolved spec for
+  `implemented: true`. It looks in the same package area's features and fixes,
+  trying the current category first and active before completed in each.
 - `next-spec:` names the one spec expected to follow this one (for example,
   the feature a fix unblocks); it is absent at the end of a chain
 

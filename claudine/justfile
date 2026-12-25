@@ -27,11 +27,12 @@ BLUE := '\033[34m'
 MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -39,10 +40,11 @@ default:
     echo -e "{{ BOLD }}Claudine ({{ RESET }}Library & CLI{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes claudine ../justfile
     echo
 
-# Build the catalog types, library, contract adapter, CLI, and generator
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build claudine-catalog-types "Claudine Catalog Types" {{ args }}
     @just _build claudine "Claudine Library" {{ args }}
@@ -50,7 +52,8 @@ build *args="":
     @just _build claudine-cli "Claudine CLI" {{ args }}
     @just _build claudine-gen "Claudine Catalog Generator" {{ args }}
 
-# Install the CLI, then publish its Darkmatter host registration
+# Install the CLI and publish Darkmatter host registrations
+[group("operations")]
 install *args="":
     @just _build biscuit-terminal "biscuit-terminal Library" --release {{ args }}
     @just _build darkmatter "Darkmatter Library" --release {{ args }}
@@ -60,6 +63,7 @@ install *args="":
 
 # Publish the registration compiled into this worktree's release build to
 # ~/.claudine/registrations/darkmatter/ (`claudine registrations publish`)
+[group("documentation"), doc("Publish Darkmatter host registrations for Claudine")]
 publish-registrations:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -81,22 +85,22 @@ publish-registrations:
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "claudine-catalog-types claudine claudine-contract claudine-cli claudine-gen"
 
-# test just the CLI in Claudine
+# Run L1 tests for the CLI
+[group("testing")]
 test-cli *args="": _ensure-md
     @just _test claudine-cli --features test-fixtures {{ args }}
 
-# Opt-in checks of live internal prompts; excluded from ordinary L1 and CI.
-test-prompts *args="": _ensure-md
-    @just _test claudine-cli --features prompt-tests,test-fixtures --test prompts {{ args }}
-
-# test just the Claudine Library
+# Run L1 tests for the library
+[group("testing")]
 test-library *args="":
     @just _test claudine {{ args }}
 
-# test the rendezvous core, daemon, and test-client crates
+# Test the Rendezvous core, daemon and test client
+[group("testing")]
 test-rendezvous *args:
     @eval "$(just _test_run_scope)"; \
         just _test rendezvous-core {{ args }}; \
@@ -139,6 +143,7 @@ _ensure-md:
 # Both paths enable `claudine-cli/test-fixtures` (the package's declared
 # `local-features`): its fixture binaries and process-level test seams exist
 # only in that build, and the L1 tests that use them are gated on it.
+[group("testing"), doc("Run L1 source tests for this area")]
 test *args="": _ensure-md
     #!/usr/bin/env bash
     set -euo pipefail
@@ -151,24 +156,29 @@ test *args="": _ensure-md
     fi
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # Run the CLI L1 suite with its daemon-backed tests enabled. This is
 # intentionally opt-in: the feature adds rendezvous-daemon and bundled DuckDB
 # to the graph.
+[group("testing"), doc("Run CLI tests with the Rendezvous daemon and DuckDB enabled")]
 test-daemon *args="": _ensure-md
     @just _test claudine-cli --features daemon-tests,test-fixtures {{ args }}
 
-# test just the contract adapter library
+# Run the contract adapter tests
+[group("testing")]
 test-contract *args="":
     @just _test claudine-contract {{ args }}
 
-# Replay signal evidence fixtures through the production detection engine (requires this checkout)
+# Replay signal evidence through the production detection engine
+[group("testing")]
 signals-check:
     @cargo run -q -p claudine-cli --bin claudine -- signals check
 
-# Generator suite + signal fixture replay (the corpus ↔ generated-tables CI gate)
+# Run generator tests and replay signal evidence
+[group("testing")]
 test-gen *args="":
     @just _test claudine-gen {{ args }}
     @just signals-check
@@ -176,6 +186,7 @@ test-gen *args="":
 # Level-2 PTY tests. Gated by `require_level!(Level::L2, pty_available(), ...)`;
 # skip cleanly when /dev/ptmx is unavailable, hard-fail when
 # BISCUIT_TEST_LEVEL_REQUIRED=2 is set.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -190,10 +201,12 @@ test-l2 *args="":
 # xdotool on Linux/X11, PowerShell SendKeys on Windows). Covers genuine OS
 # Ctrl+C keystroke delivery into a real WezTerm window (signal-handling.md).
 # The tmux multiplexer Ctrl+C coverage lives at L2 (`just test-l2`).
+[group("testing"), doc("Run L3 keyboard and mouse tests with RUN_LEVEL3=1")]
 test-l3 *args="":
     @just _test_l3 claudine-cli --features terminal-tests,test-fixtures {{ args }}
 
 # not applicable: claudine emits terminal/CLI output, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for claudine"
 
@@ -213,6 +226,7 @@ test-browser:
 # unavailable provider must not mask the other's result; `_test_real` already
 # runs per package and this recipe already aggregated the exit code, so keeping
 # two invocations preserves that without leaving the runner.
+[group("testing"), doc("Run opt-in tests using live providers and external resources")]
 test-real *args="":
     #!/usr/bin/env bash
     set -uo pipefail
@@ -234,15 +248,18 @@ test-real *args="":
 #
 # `just test` runs these too; the recipe exists so `just lint` fails on a
 # transport regression without waiting for the full suite.
+[group("development"), doc("Check transport error handling for regressions")]
 lint-transport:
     @just _test claudine-cli error_guards::
 
 # Keep active lifecycle examples on classified fields and exact selectors.
 # Explicit migration sections may describe removed aliases.
+[group("development"), doc("Check documented lifecycle syntax against supported forms")]
 lint-lifecycle-doc-facets:
     @../scripts/check-lifecycle-doc-facets.sh
 
-# Lint the library, contract adapter, and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just lint-transport
     @just lint-lifecycle-doc-facets
@@ -252,7 +269,8 @@ lint:
     @just _lint claudine-cli
     @just _lint claudine-gen
 
-# Criterion benches for the runtime hot paths.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench claudine {{ args }}
 
@@ -260,6 +278,7 @@ bench *args="":
 # Both runs disable kache and incremental compilation, use isolated temporary
 # target directories, and compile the same local graph. Nightly adds parallel
 # frontend compilation; the exact nightly date makes repeat measurements fair.
+[group("performance"), doc("Measure frontend compilation time with a pinned nightly compiler")]
 benchmark-compile:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -302,13 +321,15 @@ benchmark-compile:
     echo "stable:  ${stable_seconds}s"
     echo "nightly: ${nightly_seconds}s"
 
-# Per-package LCOV coverage for the library, contract adapter, and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage claudine {{ args }}
     @just _coverage claudine-contract {{ args }}
     @just _coverage claudine-cli {{ args }}
 
-# Doctests for the catalog types, library, contract adapter, CLI, and generator.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest claudine-catalog-types {{ args }}
     @just _doctest claudine {{ args }}
@@ -316,28 +337,21 @@ doctest *args="":
     @just _doctest claudine-cli {{ args }}
     @just _doctest claudine-gen {{ args }}
 
-# not applicable: claudine has no cargo-fuzz targets (Phase 5 scope)
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for claudine (planned Phase 5)"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → signals-check → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just signals-check
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint claudine || just _fix_lint claudine
     @just _lint claudine-cli || just _fix_lint claudine-cli
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p claudine-catalog-types -p claudine -p claudine-contract -p claudine-cli -p claudine-gen
 
@@ -354,6 +368,7 @@ check:
 #   - `-Wa,-mbig-obj` — duckdb's unity build (reached via the `rendezvous-daemon`
 #     dev-dependency) emits objects past COFF's 32767-section limit, which
 #     mingw's assembler rejects until told to use the big-object format.
+[group("ci"), doc("Cross-check compilation for native Windows")]
 check-windows:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -363,11 +378,13 @@ check-windows:
     export CXXFLAGS_x86_64_pc_windows_gnu="-Wa,-mbig-obj"
     cargo check -p claudine -p claudine-cli --tests --target x86_64-pc-windows-gnu
 
-# Run the latest debug build of the Claudine CLI
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p claudine-cli --bin claudine {{ args }}
 
-# Incrementally source topic research with the given provider, 3 topics in parallel
+# Update topic research with the selected agent, three topics at a time
+[group("research")]
 run-fleet-research agent="codex":
     #!/usr/bin/env bash
     set -uo pipefail
@@ -404,6 +421,7 @@ run-fleet-research agent="codex":
 # arguments reach every run: `only=<slug>` researches one provider.
 #
 # Research one topic across its roster, one run per researcher in the rotation
+[group("research"), doc("Run topic research across the roster with rotating researchers")]
 research topic *args="":
     #!/usr/bin/env bash
     set -uo pipefail
@@ -476,7 +494,8 @@ research topic *args="":
     fi
     echo "✓ {{topic}}: every provider is researched and confirmed"
 
-# generate model enumeration using the unchained-ai codebase
+# Generate provider model enums with Unchained AI
+[group("generation")]
 generate-models:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -492,14 +511,18 @@ generate-models:
 # first require Simplified Schema's and Darkmatter's artifacts to be current
 # and otherwise name the root `just shipped-schemas`, which regenerates every
 # artifact in order.
+[group("generation"), doc("Regenerate shipped schemas or pass --check to detect drift")]
 shipped-schemas *args="--write":
     cargo run --quiet -p claudine --example shipped_schemas -- {{ args }}
 
 # rewrite lib/generated/globals.lifecycle.json, the host lifecycle artifact DMLS
 # reads; it is generated with every shipped artifact by the root recipe
+[group("generation"), doc("Rebuild the lifecycle artifact through the workspace schema generator")]
 regen-lifecycle-artifact:
     @just --justfile ../justfile shipped-schemas
 
+# Compare this branch with main for potential conflicts
+[group("git")]
 git-conflict:
     #!/usr/bin/env bash
     base=$(git merge-base HEAD main)
@@ -516,12 +539,10 @@ git-conflict:
     echo "=== dry-run merge preview ==="
     git merge-tree $base HEAD main
 
-readme:
-    _readme_files claudine
-
 # Publish Claudine's skills: the composed research summaries into the repo's
 # `claudine` skill, and the caller skill (`docs/use-skills/use-claudine`) into
 # this host's user skill directory (`dest` overrides `~/.claude/skills`).
+[group("documentation"), doc("Compose and install caller skills in the user skill directory or a chosen destination")]
 publish-skills dest="": _publish-summary-research
     @just _publish_use_skills "{{ dest }}"
 

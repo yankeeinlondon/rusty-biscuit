@@ -46,7 +46,6 @@ just lint            # clippy
 just doctest         # cargo doc --no-deps
 just install         # build --release + install `icon` to ~/.cargo/bin
 just cli -- mdi:home # run the CLI from source (`cargo run -p biscuit-icon-cli --`)
-just docs            # cargo doc -p biscuit-icon --open
 just populate-assets # dev-only: refresh curated domain bodies from Iconify
 ```
 

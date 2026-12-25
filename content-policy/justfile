@@ -18,6 +18,7 @@ ITALIC := '\033[3m'
 RESET := '\033[0m'
 RED := '\033[31m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -25,9 +26,10 @@ default:
     echo "Content Policy Library & CLI"
     echo "============================"
     echo
-    just --list | grep -v 'default'
+    just _list_recipes content-policy ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build content-policy "Content Policy Library" {{args}}
     @just _build content-policy-cli "Content Policy CLI" {{args}}
@@ -39,30 +41,37 @@ build *args="":
 # ships with it enabled.
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "content-policy --all-features; content-policy-cli"
 
-# test library and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "content-policy --all-features; content-policy-cli" {{args}}
 
 # Level-2 real-terminal tests: the styled `policy check` and `policy renew` tables in tmux.
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @just _test_l2 content-policy-cli {{args}}
 
-# not applicable: content-policy has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for content-policy"
 
 # not applicable: content-policy emits reports, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for content-policy"
 
-# not applicable: content-policy has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for content-policy"
 
-# Lint both the library and CLI, then check the library's dependency graph
+# Run Clippy and check the dependency graph
+[group("operations")]
 lint:
     @just _lint content-policy
     @just _lint content-policy-cli
@@ -71,6 +80,7 @@ lint:
 # Fail when the library's dependency graph reaches a PDF crate or Darkmatter.
 # Checked for the default build and for `--all-features`; dev-dependencies are
 # excluded because they never ship with the library.
+[group("development"), doc("Check library dependencies with and without optional features")]
 deps-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -91,51 +101,43 @@ deps-check:
     exit $status
 
 # Criterion benches: not applicable, content-policy declares no benches
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for content-policy"
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage content-policy --all-features {{args}}
     @just _coverage content-policy-cli {{args}}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest content-policy --all-features {{args}}
     @just _doctest content-policy-cli {{args}}
 
-# not applicable: content-policy has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for content-policy"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint content-policy || just _fix_lint content-policy
     @just _lint content-policy-cli || just _fix_lint content-policy-cli
 
-# install CLI binary
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Content Policy" "" {{args}}
 
-# build and show the docs for the library code
-docs:
-    @echo "Build and then show latest docs for the content-policy library code"
-    @echo ""
-    @cargo doc -p content-policy --open
-
-# run CLI in development mode
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p content-policy-cli -- {{args}}
 

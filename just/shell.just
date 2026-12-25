@@ -61,3 +61,30 @@ _test_run_scope:
     }
     trap _test_run_finish EXIT
     SCOPE
+
+_list_recipes area="" root_justfile="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bold='' cyan='' reset=''
+    if [[ -t 1 && -z "${NO_COLOR:-}" && "${JUST_COLOR:-}" != never && "${TERM:-}" != dumb ]]; then
+        bold=$'\033[1m' cyan=$'\033[36m' reset=$'\033[0m'
+    fi
+
+    hint() {
+        printf '    %-25s %s%s%s\n' "$1" "$cyan" "$2" "$reset"
+    }
+
+    title="Repository recipes"
+    if [[ -n "$1" ]]; then
+        title="Recipes for $1"
+    fi
+    printf '    %s%s%s\n\n' "$bold" "$title" "$reset"
+    hint 'List groups' 'just --groups'
+    hint 'List testing recipes' 'just --list --group testing'
+    if [[ -n "$1" ]]; then
+        hint 'List repository recipes' "just --justfile $2 --list"
+    else
+        hint 'List one area (example)' 'just --justfile schematic/justfile --list'
+    fi
+    echo
+    just --list --list-heading ''

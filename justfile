@@ -59,25 +59,29 @@ YELLOW := '\033[33m'
 # write-only). Read here and by the maintenance audit, so the two cannot drift.
 KACHE_MIN_VERSION := trim(`cat .github/kache-min-version`)
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "Rusty Biscuit Monorepo"
         echo "======================"
     fi
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes
     echo
 
+# Show the Rust module tree
+[group("development")]
 modules:
     @cargo modules structure
 
 # Run Level-1 tests for all Cargo workspace packages. Optional selectors may
 # name packages or package-area paths: `just test claudine darkmatter`.
+[group("testing"), doc("Run L1 source tests for the workspace or named packages and areas")]
 test *args="":
     @just _test_workspace {{ args }}
 
@@ -88,48 +92,12 @@ test *args="":
 # artifact. Every output is generated and checked before any file is
 # replaced, so a generation or validation failure leaves all of them as
 # they were; publication then replaces each changed file in turn.
+[group("generation"), doc("Regenerate and verify all shipped schemas in dependency order")]
 shipped-schemas:
     @python3 scripts/shipped_schemas.py
 
-# The internal `prompts/` folders (root, `darkmatter/`, `claudine/`) are never
-# tested by CI or `just test`. This schema-validates every prompt with
-# darkmatter's `md`, then runs each package's `prompt-tests` targets. A prompt
-# may be a draft, so failures are informational: the recipe reports them and
-# exits 0.
-# Opt-in tests of the internal prompt folders (informational, never CI)
-test-prompts:
-    #!/usr/bin/env bash
-    set -uo pipefail
-    eval "$(just _test_run_scope)"
-    failed=()
-    step() {
-        local name="$1"
-        shift
-        echo
-        echo "── ${name}"
-        "$@" || failed+=("${name}")
-    }
-    validate() {
-        cargo build --quiet -p darkmatter-cli --bin md || return
-        local md
-        md="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/md"
-        mapfile -t prompts < <(git ls-files prompts darkmatter/prompts claudine/prompts | grep '\.md$')
-        "${md}" schema validate --quiet "${prompts[@]}"
-    }
-    step "schema validation" validate
-    step "claudine" cargo nextest run -p claudine -F prompt-tests -E 'test(/shipped_implement_plan_/)'
-    step "claudine-cli" cargo nextest run -p claudine-cli -F prompt-tests,test-fixtures --test prompts
-    step "claudine-cli L2" just _test_l2 claudine-cli \
-        --features terminal-tests,test-fixtures,prompt-tests --test level2 shipped_implement
-    step "darkmatter" cargo nextest run -p darkmatter -F prompt-tests --test prompts
-    echo
-    if (( ${#failed[@]} )); then
-        echo "Prompt tests failed (informational; prompts may be drafts): ${failed[*]}"
-    else
-        echo "Prompt tests passed."
-    fi
-
-# Verify that every package-area test recipe preserves Ctrl+C as exit 130.
+# Check that test recipes preserve exit code 130 on Ctrl+C
+[group("ci")]
 check-test-interrupts:
     @just _check_test_interrupts
 
@@ -138,6 +106,7 @@ check-test-interrupts:
 # Not part of any lifecycle recipe or hook: it has to build each stubbing area's
 # test binaries to answer the question. Run it when tier markers or tier recipes
 # change. Optional args restrict it to named area directories.
+[group("ci"), doc("Detect tests stranded behind inactive tier recipes")]
 check-tier-coverage *args="":
     @just _check_tier_coverage {{ args }}
 
@@ -147,10 +116,12 @@ check-tier-coverage *args="":
 # nextest's per-test LEAK status only catches children still holding a test's
 # stdout/stderr; this also catches detached orphans (exit code 99 if any survive,
 # rooted at the repo). Pass `--warn-only` semantics by running leak-sweep directly.
+[group("testing"), doc("Run tests and report child processes left running")]
 test-leaks *args="":
     @eval "$(just _test_run_scope)"; cargo run -q -p test-toolkit --features leak-sweep --bin leak-sweep -- just test {{ args }}
 
 # Show the workspace's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show workspace slow test history or import a CI run by ID")]
 slow-tests *args:
     @just _slow_tests {{ args }}
 
@@ -160,6 +131,7 @@ slow-tests *args:
 # dependencies are not compiled here; CI compiles them inside the changed
 # package's own Linux check cell. A successful hook can let CI omit this host's
 # environment for the exact outgoing tree.
+[group("ci"), doc("Validate the outgoing changes before pushing")]
 pre-push *selectors="":
     @just ci-local --l2 {{ selectors }}
 
@@ -172,6 +144,7 @@ pre-push *selectors="":
 # lock. The expected pre-push step for changes touching path semantics,
 # process spawning, or terminal behavior, which the local L1 cannot exercise.
 # Usage: just cross-check <package> [--os linux|windows|wsl|macos|all] [nextest args]
+[group("ci"), doc("Test a package on other operating systems")]
 cross-check *args:
     @./scripts/cross-check.sh {{ args }}
 
@@ -183,14 +156,17 @@ cross-check *args:
 # machine's own CODING_DIR, and report each host's free space and clone sizes
 # before and the space reclaimed after.
 # Usage: just cross-check-refresh [--os linux|windows|wsl|macos|all] [--dry-run]
+[group("ci"), doc("Refresh the remote test checkouts")]
 cross-check-refresh *args:
     @./scripts/cross-check-refresh.sh {{ args }}
 
 # run Level 1 tests for the rule `just init` uses to keep or reinstall monorepo CLIs
+[group("testing"), doc("Test the CLI installation and reuse rules used by just init")]
 init-test:
     @./scripts/ensure-repo-cli-tests.sh
 
-# run Level 1 tests for the clone-pruning rules cross-check and cross-check-refresh share
+# Test how cross-check prunes remote clones
+[group("testing")]
 cross-check-test:
     @./scripts/cross-check-hosts-tests.sh
 
@@ -200,6 +176,7 @@ cross-check-test:
 # Level 1 cells only: a pending cell of another gate is reported `unsupported`
 # and left for the nightly, and the exit stays nonzero while it remains.
 # Usage: just ci-seed [--plan] [--os windows|wsl|all] [--package <name>]...
+[group("ci"), doc("Prepare Windows and WSL2 test evidence for nightly CI")]
 ci-seed *args:
     @python3 scripts/ci/seed.py {{ args }}
 
@@ -207,23 +184,28 @@ ci-seed *args:
 # `[no-cd]` keeps the caller's directory for the recipes that resolve relative
 # paths there (`evidence-ingest`, `evidence-resume`, `evidence-finalize`).
 # run a recipe of the evidence-store service (local only; no CI cell runs it)
+[group("ci"), doc("Run a command in the evidence-store package")]
 [no-cd]
 evidence-store *args:
     @just --justfile "{{ justfile_directory() }}/tools/evidence-store/justfile" "$@"
 
-# run Level 1 tests for the pre-push hook (ci-push's library and integration tests)
+# Test pre-push validation and dispatch
+[group("testing")]
 test-pre-push-hook:
     @just _test repo-deps --lib ci_push::
     @just _test repo-deps --test ci-push
 
-# prove the shared hook directory dispatches to each linked worktree's hook
+# Verify hook dispatch across linked worktrees
+[group("testing")]
 test-pre-push-dispatcher:
     @just _test repo-deps --test ci-push dispatcher::
 
-# run Level 1 tests for every versioned git hook
+# Run the versioned Git hook tests
+[group("testing")]
 test-githooks: test-pre-push-dispatcher test-pre-push-hook
 
-# run doctests (all workspace crates, or specific areas: just doctest claudine playa)
+# Run Rust documentation examples across the workspace or named areas
+[group("testing")]
 doctest *args="": _storage_preflight
     #!/usr/bin/env bash
     set -euo pipefail
@@ -258,15 +240,18 @@ doctest *args="": _storage_preflight
         cargo test --doc $pkg_args
     fi
 
-# install the Claudine CLI
+# Install Claudine through its package area
+[group("development")]
 install_claudine:
     @(cd claudine && just install)
 
-# install the Claudine CLI
+# Install Darkmatter through its package area
+[group("development")]
 install_darkmatter:
     @(cd darkmatter && just install)
 
-# install binaries from all areas that have an install target
+# Install across curated areas and build release targets where no installer exists
+[group("operations")]
 install *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -296,7 +281,8 @@ install *args="":
     done
     just _speak "all apps in the Rusty Biscuit monorepo have been rebuilt and installed"
 
-# executes the latest Darkmatter CLI code in debug mode
+# Run the local development build of the Markdown CLI
+[group("development")]
 md *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -305,7 +291,8 @@ md *args="":
     echo -e "----------------------------------------------------"
     cargo run -p darkmatter-cli --bin md -- {{ args }}
 
-# executes the latest Research CLI code in debug mode
+# Run the local development build of the Research CLI
+[group("development")]
 research *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -314,7 +301,8 @@ research *args="":
     echo "----------------------------------------------"
     cargo run -p research-cli -- {{ args }}
 
-# generate provider model enums from APIs
+# Generate provider model enums from APIs
+[group("generation")]
 gen-models *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -323,23 +311,28 @@ gen-models *args="":
     echo "---------------------------------"
     cargo run -p unchained-ai-gen -- {{ args }}
 
-# generate models for a specific provider
+# Generate model enums for one provider
+[group("generation")]
 gen-models-for provider:
     @cargo run -p unchained-ai-gen -- --providers {{ provider }}
 
-# show the Documentation for crates.io for the Darkmatter package
+# Rebuild and open the Darkmatter library documentation
+[group("documentation")]
 darkmatter-docs:
     @cargo clean --doc && cargo doc --no-deps -p darkmatter --lib --open
 
-# check what release-plz would do (dry run)
+# Preview the changes release-plz would make
+[group("release")]
 release-check:
     @release-plz update --dry-run
 
-# generate/update changelogs locally (without releasing)
+# Update local changelogs without publishing
+[group("release")]
 release-update:
     @release-plz update
 
-# install release-plz CLI locally
+# Install the release-plz CLI
+[group("release")]
 install-release-plz:
     @cargo install release-plz --locked
 
@@ -349,7 +342,8 @@ install-release-plz:
 # show` against the same file, and the cross-check build hosts check the repo
 # out, so advancing that one line moves everything.
 
-# Show the pinned Rust toolchain next to the current latest stable
+# Compare the pinned Rust toolchain with the latest stable version
+[group("maintenance")]
 toolchain:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -363,7 +357,8 @@ toolchain:
         echo -e "{{ YELLOW }}a newer stable exists{{ RESET }}; advance the pin with {{ BOLD }}just toolchain-upgrade{{ RESET }}"
     fi
 
-# Advance the pin to the latest stable (or the given version) and install it
+# Update the pinned Rust toolchain and install it
+[group("maintenance")]
 toolchain-upgrade version="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -403,60 +398,96 @@ _toolchain-latest-stable:
     @curl -fsSL https://static.rust-lang.org/dist/channel-rust-stable.toml | awk '/^\[pkg.rust\]$/ { block = 1; next } block && !found && /^version = / { match($0, /[0-9]+\.[0-9]+\.[0-9]+/); print substr($0, RSTART, RLENGTH); found = 1 }'
 
 # run the latest debug build of the `sniff` CLI
+[group("development"), doc("Run the local development build of Sniff")]
 sniff *args="":
     @cargo run -p sniff-detection-cli -- {{ args }}
 
-# show workspace package dependencies
+# Show dependencies across workspace packages
+[group("development")]
 repo-deps:
     @cargo run -p repo-deps --bin repo-deps
 
+# Run lint checks across the curated package areas
+[group("operations")]
 lint:
     @just _orchestrate lint
 
-# run sanity checks (all areas, or specific areas: just sanity claudine darkmatter)
+# Run quick L1 checks across all curated areas or named areas
+[group("testing")]
 sanity *args="":
     @just _orchestrate sanity {{ args }}
 
-# build all areas, or specific areas: just build claudine darkmatter
+# Build all curated areas or the named areas
+[group("operations")]
 build *args="":
     @just _orchestrate build {{ args }}
 
-# run benchmarks (all areas, or specific areas: just bench claudine darkmatter)
+# Run benchmarks across all curated areas or named areas
+[group("testing")]
 bench *args="":
     @just _orchestrate bench {{ args }}
 
-# run coverage (all areas, or specific areas: just coverage claudine darkmatter)
+# Collect coverage across all curated areas or named areas
+[group("testing")]
 coverage *args="":
     @just _orchestrate coverage {{ args }}
 
-# run fuzz targets (all areas, or specific areas: just fuzz claudine darkmatter)
+# Run fuzz targets across all curated areas or named areas
+[group("testing")]
 fuzz *args="":
     @just _orchestrate fuzz {{ args }}
 
-# run all canonical tiers (all areas, or specific areas: just all claudine darkmatter)
-all *args="":
-    @just _orchestrate all {{ args }}
-
-# validate that every curated package area defines the canonical 13-recipe set
+# validate that every curated package area defines the canonical 12-recipe set
 #
-# Parses each area's `justfile` directly with grep rather than spawning a
+# Reads the recipe metadata directly rather than spawning a
 # nested `just --summary` per area. The nested form is prone to hangs on
 # large workspaces (observed timing out at `homelab` under cold caches),
 # and even when it does not hang it spawns 17+ `just` parser processes
-# that each re-walk shared imports. Direct parsing keeps this gate fast
-# (~50 ms) and deterministic in CI.
+# that each re-walk shared imports.
+[group("maintenance"), doc("Check recipe names, descriptions, groups and portability across areas or named targets")]
 check-canonical *args="":
     #!/usr/bin/env bash
     set -euo pipefail
     failed_areas=()
     passed_areas=()
-    required=(sanity test slow-tests test-l2 test-l3 test-browser test-real lint bench coverage doctest fuzz all)
+    required=(sanity test slow-tests test-l2 test-l3 test-browser test-real lint bench coverage doctest fuzz)
 
+    # The help convention also applies to shared recipes and smaller tools
+    # that do not own the full set of package-area test tiers.
+    help_files=(justfile just/*.just)
     if [[ -z "{{ args }}" ]]; then
         target_areas=({{ areas }})
+        while IFS= read -r -d '' file; do
+            help_files+=("$file")
+        done < <(git ls-files -z '*/justfile')
     else
         IFS=', ' read -ra target_areas <<< "{{ args }}"
+        for area in "${target_areas[@]}"; do
+            if [[ -f "$area/justfile" ]]; then help_files+=("$area/justfile"); fi
+        done
     fi
+
+    awk '
+        function reset() { group = doc = private_recipe = 0 }
+        FNR == 1 { reset() }
+        /^#/ { doc = /^#[[:space:]]+[^[:space:]]/; next }
+        /^\[/ {
+            if (/group\("[a-z][a-z0-9-]*"\)/) group = 1
+            if (/doc\("[^"[:space:]]/) doc = 1
+            if (/^\[private\]/) private_recipe = 1
+            next
+        }
+        /^@?[a-zA-Z][a-zA-Z0-9_-]*([[:space:]]+[^:]*)?:/ && !/:=/ && !private_recipe {
+            if (!group || !doc) {
+                printf "%s:%d: %s needs %s%s%s\n", FILENAME, FNR, $1,
+                    (group ? "" : "a group"), (!group && !doc ? " and " : ""),
+                    (doc ? "" : "a description")
+                failed = 1
+            }
+        }
+        { reset() }
+        END { exit failed }
+    ' "${help_files[@]}"
 
     echo ""
     echo "Validating canonical recipe set for: ${target_areas[*]}"
@@ -532,6 +563,7 @@ check-canonical *args="":
 
 # Compose the commit prompt with any supplied parameters
 # (under CI: a plain `git commit` with the message passed as the argument)
+[group("operations"), doc("Commit staged changes through Claudine or use the supplied message in CI")]
 commit *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -552,25 +584,9 @@ commit *args="":
 
 # Propose this branch as a pull request: push it with the local test gates
 # on, then open the pull request (see prompts/pr.md)
+[group("git"), doc("Push with local checks and open a pull request")]
 pr *args="":
     RUSTY_BISCUIT_PRE_PUSH=strict claudine compose prompts/pr.md {{ args }}
-
-# stages all files in package area and then commits and pushes
-cp:
-    @echo ""
-    @echo "Staging all {{ BOLD }}modified{{ RESET }} or {{ BOLD }}untracked{{ RESET }} files across the {{ RED }}rusty-biscuit{{ RESET }} monorepo."
-    @echo ""
-    @git add . ||
-    @echo ""
-    @echo "Files have been added"
-    @echo ""
-    @just commit
-    @echo ""
-    @git push
-    @echo ""
-    @just _play select-4
-    @echo "All committed files from {{ BOLD }}rusty-biscuit{{ RESET }} monorepo have now been pushed to remote."
-    @echo
 
 init_pnpm_version := "12.21.0"
 
@@ -582,6 +598,7 @@ init_pnpm_version := "12.21.0"
 #
 # Monorepo CLIs already on PATH and built within the last 30 days are kept
 # (scripts/ensure-repo-cli.sh); `just init --rebuild` reinstalls them all.
+[group("maintenance"), doc("Install or refresh repository prerequisites and tools")]
 init *args="": _ensure-native-bash
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1453,6 +1470,7 @@ _ensure-kache:
 # for — with a source install (ad hoc-signed by construction) as the fallback.
 # binary_only=true ("just install-kache true", passed positionally) performs
 # no config writes at all.
+[group("maintenance"), doc("Install the compiler cache and optionally configure it")]
 install-kache binary_only="false":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1540,7 +1558,8 @@ install-kache binary_only="false":
 # Exits non-zero on drift while kache is active; with kache not in use every
 # fact is still printed, but nothing is judged.
 
-# report whether kache is active here, and whether this filesystem earns it
+# Check compiler cache use and filesystem suitability
+[group("maintenance")]
 kache-status:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -1811,30 +1830,37 @@ kache-status:
 _ensure-cargo-sweep:
     @bash scripts/ensure-cargo-sweep.sh
 
-# Prune Cargo build artifacts locally, on an SSH host, or on all build hosts.
+# Prune Cargo build artifacts locally, on one SSH host or on all hosts
+[group("maintenance")]
 sweep host="":
     @bash scripts/sweep-host.sh run {{ quote(host) }}
 
-# Show projected free space and cleanup savings locally, remotely, or on all build hosts.
+# Estimate free space and cleanup savings locally or on build hosts
+[group("maintenance")]
 sweep-status host="":
     @bash scripts/sweep-host.sh status {{ quote(host) }}
 
-# restore the native Cargo target cap if needed, then verify Windows headroom
+# Check Windows storage headroom and restore the Cargo target limit if needed
+[group("maintenance")]
 storage-check: _storage_preflight
 
-# Install the Cargo sweep schedule for this machine.
+# Schedule automatic cleanup of Cargo artifacts on this machine
+[group("maintenance")]
 install-sweep:
     @bash scripts/sweep-host.sh install
 
-# Remove the Cargo sweep schedule from this machine.
+# Remove the scheduled cleanup of Cargo artifacts
+[group("maintenance")]
 uninstall-sweep:
     @bash scripts/sweep-host.sh uninstall
 
-# install the weekly WSL2 vhdx compaction task in Task Scheduler
+# Schedule weekly WSL2 virtual disk compaction
+[group("maintenance")]
 install-wsl-compact:
     @powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/wsl-vhdx-compact.ps1 -Operation install
 
-# remove the weekly WSL2 vhdx compaction task
+# Remove the WSL2 disk compaction task
+[group("maintenance")]
 uninstall-wsl-compact:
     @powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/wsl-vhdx-compact.ps1 -Operation uninstall
 
@@ -1951,27 +1977,32 @@ _ensure-gitnexus:
     gitnexus --version
     echo "GitNexus is ready."
 
-# report the active compiler-cache configuration and health
+# Show the active compiler cache configuration and health
+[group("maintenance")]
 cache-status:
     @sniff runtime
     @kache doctor
     @kache stats
     @kache daemon
 
-# install kache's optional login service for remote caching
+# Install the compiler cache login service
+[group("maintenance")]
 cache-daemon-install:
     @kache daemon install
     @kache daemon
 
-# sync a just recipe from one justfile to all others that have it
+# Copy a recipe to other justfiles that already define it
+[group("maintenance")]
 sync-recipe recipe source:
     @./scripts/sync-recipe.sh "{{ recipe }}" "{{ source }}"
 
-# heuristic check for comment quality anti-patterns (warn-only)
+# Report potential comment quality problems
+[group("maintenance")]
 check-comments *args="":
     @./scripts/check-comments.sh {{ args }}
 
-# run fixture tests for the comment-quality heuristic checker
+# Test the comment quality checker against fixtures
+[group("testing")]
 check-comments-test:
     @./scripts/check-comments-tests.sh
 
@@ -2052,6 +2083,8 @@ _orchestrate recipe *args="":
         exit 1
     fi
 
+# Restart the macOS audio daemon with sudo
+[group("maintenance")]
 audio-reset:
     sudo killall coreaudiod
 

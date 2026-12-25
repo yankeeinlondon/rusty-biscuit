@@ -26,11 +26,12 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 LIBRARY := "unchained-ai-contract"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo
@@ -39,71 +40,75 @@ default:
         echo
     fi
 
-    just --list | grep -v 'default'
+    just _list_recipes unchained-ai/contract ../../justfile
 
-# build the library
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{LIBRARY}} "Unchained AI Contract Library" {{args}}
 
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }}
 
-# run L1 tests for the library
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test {{ LIBRARY }} {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: unchained-ai-contract has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for unchained-ai-contract"
 
-# not applicable: unchained-ai-contract has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for unchained-ai-contract"
 
 # not applicable: unchained-ai-contract emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for unchained-ai-contract"
 
 # opt-in real_ tier: end-to-end against an installed+authenticated provider.
 # Gated by UNCHAINED_AI_CONTRACT_REAL=1 and the provider binary being on PATH.
+[group("testing"), doc("Run opt-in tests against real resources")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; UNCHAINED_AI_CONTRACT_REAL=1 cargo test -p {{ LIBRARY }} --features real-tests --test real_provider {{args}}
 
-# run clippy on the library
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @just _lint {{ LIBRARY }} {{args}}
 
-# not applicable: unchained-ai-contract has no benchmarks
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for unchained-ai-contract"
 
-# Per-package LCOV coverage for the library.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{args}}
 
-# run doctests for the library
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{args}}
 
-# not applicable: unchained-ai-contract has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for unchained-ai-contract"
-
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
 
 # ----------------------------------------------------------------------------
 

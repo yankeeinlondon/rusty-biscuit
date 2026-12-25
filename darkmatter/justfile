@@ -36,11 +36,12 @@ CLI_PATH := "./cli"
 DOCS := ""
 TODAY := `date +%F`
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
 
@@ -48,10 +49,11 @@ default:
     echo -e "{{ BOLD }}{{ PACKAGE }} ({{ RESET }}Library & CLI{{ BOLD }}){{ RESET }}"
     echo "======================================================================================"
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes darkmatter ../justfile
     echo
 
-# Build the library, CLI, and language server
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build darkmatter "{{ LIB_NAME }}" {{ args }}
     @just _build darkmatter-cli "CLI_NAME" {{ args }}
@@ -61,6 +63,7 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "{{ LIBRARY }} {{ CLI }} {{ DMLS }} {{ DMLS_ZED_CLI }}"
 
@@ -70,6 +73,7 @@ sanity:
 # `terminal-tests`/`browser-tests`, which this recipe does not enable, and their
 # module names (`level2_render_tree_terminal::`, `browser_render::`) also match
 # the `level2_`/`browser_` filter terms.
+[group("testing"), doc("Run L1 source tests for this area")]
 test *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -95,10 +99,12 @@ test *args="":
 # fails when it is stale. Both first require Simplified Schema's artifact to
 # be current and otherwise name the root `just shipped-schemas`, which
 # regenerates every artifact in order.
+[group("generation"), doc("Regenerate shipped schemas or pass --check to detect drift")]
 shipped-schemas *args="--write":
     cargo run --quiet -p {{ LIBRARY }} --example shipped_schemas -- {{ args }}
 
 # Verify embedded user-event declarations and examples; --write first repairs the inventory.
+[group("generation"), doc("Verify the user event catalog and examples, or repair it with --write")]
 user-event-catalog mode="--check":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -122,6 +128,7 @@ user-event-catalog mode="--check":
     fi
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
@@ -130,6 +137,7 @@ slow-tests *args="":
 # By default, missing harnesses (WezTerm / tmux) cause the suite to skip
 # cleanly. Set `BISCUIT_TEST_LEVEL_REQUIRED=2` in the environment to convert
 # missing harnesses into hard failures (CI use).
+[group("testing"), doc("Run L2 tests in real terminals")]
 test-l2 *args="":
     @echo
     @echo -e "Running {{ BOLD }}Level-2{{ RESET }} render-tree terminal tests"
@@ -137,7 +145,8 @@ test-l2 *args="":
     @echo
     @just _test_l2_all "{{ LIBRARY }} --features terminal-tests; {{ CLI }} --features terminal-tests,test-fixtures; {{ DMLS }} --features terminal-tests" {{ args }}
 
-# darkmatter Level-3 tests
+# Run L3 keyboard and mouse tests with RUN_LEVEL3=1
+[group("testing")]
 test-l3 *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_l3 {{ LIBRARY }} --features terminal-tests,browser-tests {{ args }}; \
@@ -146,19 +155,23 @@ test-l3 *args="":
 # Headless-browser tests (chromiumoxide). Selects every `browser_*` test in
 # the library crate. Skips cleanly when Chrome is absent unless
 # `BISCUIT_BROWSER_REQUIRED=1` is set.
+[group("testing"), doc("Run headless browser tests")]
 test-browser *args="":
     @just _test_browser {{ LIBRARY }} --features browser-tests {{ args }}
 
 # Opt-in L1 loaders for `md`'s fish and Elvish completion scripts, which no CI
 # runner can run. Needs both shells: a missing one fails, never skips.
+[group("testing"), doc("Test Markdown CLI completions with Fish and Elvish installed")]
 test-optional-shells *args="":
     @just _test {{ CLI }} --features test-fixtures,optional-shell-tests path_completion::optional_shells:: {{ args }}
 
-# not applicable: darkmatter has no real-resource (device / network) tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for darkmatter"
 
-# Lint the library, CLI, and language server
+# Run Clippy and check the Zed extension
+[group("operations")]
 lint:
     @just _lint {{ LIBRARY }}
     @just _lint {{ CLI }}
@@ -166,7 +179,8 @@ lint:
     @just _lint {{ DMLS_ZED_CLI }}
     @just check-zed
 
-# Install the DMLS binary; when Zed is installed, also stage and register its dev extension
+# Install DMLS and register the development extension if Zed is installed
+[group("editors")]
 install-dmls *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -184,7 +198,8 @@ install-dmls *args="":
         echo "warning: dmls was installed, but the Zed integration is unhealthy; run 'just zed-doctor'" >&2
     fi
 
-# Diagnose the installed DMLS binary and Zed dev-extension registration.
+# Diagnose the installed language server and Zed extension registration
+[group("editors")]
 zed-doctor *args="":
     @cargo run --quiet -p {{ DMLS_ZED_CLI }} -- doctor {{ args }}
 
@@ -197,6 +212,7 @@ zed-doctor *args="":
 # vsix name is resolved dynamically so a version bump does not install a
 # stale file. A CLI install cannot refresh an already-open VSCode window,
 # so the recipe prints the reload step.
+[group("editors"), doc("Install the VS Code extension package")]
 install-vscode-package:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -223,6 +239,7 @@ install-vscode-package:
 # further would create artificial fragmentation rather than reduce
 # coupling. The recipe still flags any *new* over-cap file so the
 # exception list stays explicit and reviewed.
+[group("development"), doc("Check source file sizes against the allowed limits")]
 lint-files:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -290,32 +307,27 @@ lint-files:
         fi
     fi
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} {{ args }}
     @just _coverage {{ CLI }} {{ args }}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} {{ args }}
     @just _doctest {{ CLI }} {{ args }}
 
-# Fuzz target for darkmatter markdown parser.
+# Run the available fuzz targets
+[group("testing")]
 fuzz *args="":
     @just _fuzz lib markdown_parser {{ args }}
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Install the CLI
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @echo -e "Building {{ BOLD }}biscuit-terminal{{ RESET }} library"
     @cargo build -p biscuit-terminal --release || ( playa effect error-2 2>/dev/null && exit 1 )
@@ -330,7 +342,8 @@ install *args="":
     @echo -e "{{ BOLD }}{{ BLUE }}{{ CLI_NAME }} installed{{ RESET }}"
     @just _play drop4
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ LIBRARY }} -p {{ CLI }} -p {{ DMLS }} -p {{ DMLS_ZED_CLI }}
     @just check-zed
@@ -340,6 +353,7 @@ check:
 # The extension is workspace-excluded (it targets wasm32 and carries its own
 # empty `[workspace]`), so it is checked standalone. Verification never mutates
 # the caller's Rust toolchain: provision the target explicitly before running.
+[group("editors"), doc("Check the Zed extension against its WebAssembly target")]
 check-zed:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -359,6 +373,7 @@ check-zed:
 # is a tracked build output: commit it alongside any `src/lib.rs` change.
 # `install-dmls` runs this, so it is only needed on its own to refresh the
 # committed module without touching the local install.
+[group("editors"), doc("Rebuild the committed WebAssembly module for Zed")]
 zed-wasm:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -372,7 +387,8 @@ zed-wasm:
     cp "./dmls/zed-dmls/target/$target/release/zed_dmls.wasm" ./dmls/zed-dmls/extension.wasm
     echo -e "✅ {{ GREEN }}rebuilt dmls/zed-dmls/extension.wasm{{ RESET }}"
 
-# Package the Zed extension with an already-provisioned official packager.
+# Package the Zed extension with the official packager
+[group("editors")]
 zed-package output_dir="./dmls/zed-dmls/dist" scratch_dir="./dmls/zed-dmls/target/packager-scratch":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -386,7 +402,8 @@ zed-package output_dir="./dmls/zed-dmls/dist" scratch_dir="./dmls/zed-dmls/targe
         --output-dir "{{ output_dir }}" \
         --scratch-dir "{{ scratch_dir }}"
 
-# Compile, package, and validate Zed's emitted manifest and WASM archive.
+# Build and verify the Zed extension manifest and WebAssembly archive
+[group("editors")]
 zed-verify:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -437,6 +454,7 @@ zed-verify:
 # CI wires the full per-target build; this recipe packages the host target.
 
 # Build a release `dmls` archive for the host, named per the distribution matrix
+[group("release"), doc("Build a release archive of the language server for this host")]
 dist:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -483,29 +501,35 @@ dist:
 
 # ---------- benchmarking + profiling ----------
 
-# run the full Criterion bench suite for darkmatter
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @echo -e "Running Criterion benches for {{ BOLD }}{{ LIB_NAME }}{{ RESET }}"
     @cargo bench -p {{ LIBRARY }} --benches -- {{ args }}
 
 # run only the schema validation benches (1000-doc corpus; frozen Claudine bundle cold + warm; frozen recursive/unrolled resolve)
+[group("performance"), doc("Benchmark schema validation")]
 bench-schema *args="":
     @cargo bench -p {{ LIBRARY }} --bench schema_validation -- {{ args }}
 
-# run only the compose pipeline benches (per-stage isolation)
+# Benchmark the composition pipeline
+[group("performance")]
 bench-compose *args="":
     @cargo bench -p {{ LIBRARY }} --bench compose_pipeline -- {{ args }}
 
-# run only the render pipeline benches (parse, terminal, html, highlight)
+# Benchmark parsing, highlighting and rendering
+[group("performance")]
 bench-render *args="":
     @cargo bench -p {{ LIBRARY }} --bench render_pipeline -- {{ args }}
 
 # capture a saved baseline for trend tracking (usage: `just bench-baseline main`)
+[group("performance"), doc("Save a benchmark baseline for later comparison")]
 bench-baseline name:
     @echo -e "Saving Criterion baseline {{ BOLD }}{{ name }}{{ RESET }}"
     @cargo bench -p {{ LIBRARY }} --benches -- --save-baseline {{ name }}
 
-# compare current bench timings against a saved baseline
+# Compare benchmarks with a saved baseline
+[group("performance")]
 bench-compare name:
     @echo -e "Comparing against Criterion baseline {{ BOLD }}{{ name }}{{ RESET }}"
     @cargo bench -p {{ LIBRARY }} --benches -- --baseline {{ name }}
@@ -518,6 +542,7 @@ bench-compare name:
 # bench vault-5k for a same-size plain-Markdown/wiki control to isolate DSL cost.
 # Usage: `just bench-dmls [tier] [--json] [--bench-target <file>]`
 # tiers: tiny-100 | small-1k | vault-5k | dense-5k | darkmatter-5k (default) | pathological-1k | large-20k
+[group("performance"), doc("Benchmark the language server with a selected corpus")]
 bench-dmls tier="darkmatter-5k" *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -535,11 +560,13 @@ bench-dmls tier="darkmatter-5k" *args="":
     echo -e "Bench-indexing {{ BOLD }}{{ tier }}{{ RESET }}"
     "$bin" --bench-index "$corpus" {{ args }}
 
-# Run the latest debug build of the Claudine CLI
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p {{ CLI }} {{ args }}
 
-# update the CLI documents
+# Update the Markdown CLI documentation
+[group("documentation")]
 docs_cli:
     @echo
     @echo -e "Updating the CLI documents for {{ BOLD }}Darkmatter{{ RESET }}"
@@ -549,6 +576,8 @@ docs_cli:
     @echo
     @echo -e "{{ BOLD }}Darkmatter {{ GREEN }}CLI Docs{{ RESET }} were updated!"
 
+# Update library documentation
+[group("documentation")]
 docs_library:
     @echo
     @echo -e "Updating the documentation for the {{ BOLD }}Darkmatter Library{{ RESET }}"
@@ -557,6 +586,7 @@ docs_library:
     @just _play confirmation
 
 # Regenerate the expression function table in docs/topics/darkmatter-expressions.md and the function pages in docs/functions/
+[group("documentation"), doc("Regenerate the expression function reference")]
 regen-expr-doc:
     @echo
     @echo -e "Regenerating {{ BOLD }}Darkmatter Expressions{{ RESET }} function table and function pages"
@@ -566,7 +596,8 @@ regen-expr-doc:
     @echo -e "{{ BOLD }}{{ GREEN }}Function table regenerated{{ RESET }} in docs/topics/darkmatter-expressions.md"
     @echo -e "{{ BOLD }}{{ GREEN }}Function pages regenerated{{ RESET }} in docs/functions/"
 
-# Regenerate the generated lifecycle verb types in registration/partials/lifecycle.yaml
+# Regenerate lifecycle verb types for the registration schema
+[group("generation")]
 regen-lifecycle-schema:
     @echo
     @echo -e "Regenerating the {{ BOLD }}generated lifecycle verb types{{ RESET }}"
@@ -575,12 +606,10 @@ regen-lifecycle-schema:
     @echo
     @echo -e "{{ BOLD }}{{ GREEN }}Lifecycle verb types regenerated{{ RESET }} in registration/partials/lifecycle.yaml"
 
-readme:
-    _readme_files darkmatter
-
 # Publish Darkmatter's caller skills (`docs/use-skills/use-darkmatter`,
 # `use-dmls`) into this host's user skill directory (`dest` overrides
 # `~/.claude/skills`).
+[group("documentation"), doc("Compose and install caller skills in the user skill directory or a chosen destination")]
 publish-skills dest="":
     @just _publish_use_skills "{{ dest }}"
 

@@ -26,6 +26,7 @@ CYAN := '\033[36m'
 PACKAGE := "Biscuit Visualized"
 LIBRARY := "biscuit-visualized"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,10 +40,11 @@ default:
         echo
     fi
 
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-visualized ../justfile
     echo
 
-# build library
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build {{ LIBRARY }} "Biscuit Visualized" --all-features {{ args }}
 
@@ -55,80 +57,81 @@ build *args="":
 # consumer, biscuit-terminal, enables both, so the default feature set is a
 # configuration nobody ships — gating it would run 15 tests and call it 71.
 # Same reasoning as messenger's `--features desktop`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity {{ LIBRARY }} --all-features
 
-# Level-1 tests for the library.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test {{ LIBRARY }} --all-features {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
 # not applicable: biscuit-visualized has no real-terminal (Level-2) tests —
 # biscuit-terminal owns the terminal rendering of the artifacts produced here.
+[group("testing"), doc("No real-terminal tests in this area")]
 test-l2:
     @echo "test-l2: not applicable for biscuit-visualized"
 
-# not applicable: biscuit-visualized has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-visualized"
 
 # not applicable: biscuit-visualized renders SVG/PNG artifacts directly and owns
 # no `browser_*` tests; the browser tier lives with its consumers.
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-visualized"
 
-# not applicable: biscuit-visualized has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-visualized"
 
 # Clippy for the library. `_lint` takes no feature flags, so the `--all-features`
 # form is spelled out here (same shape as messenger's desktop-feature lint).
+[group("operations"), doc("Run Clippy with warnings treated as errors")]
 lint:
     @echo -e "Linting {{ BOLD }}{{ LIBRARY }}{{ RESET }} (--all-features)"
     @cargo clippy -p {{ LIBRARY }} --all-features --all-targets -- -D warnings
 
-# Lint, and hand any failure to an agent to fix.
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just lint || just _fix_lint {{ LIBRARY }}
 
 # The Mermaid render benchmark: the non-member crate in `bench/`, run directly
 # in release rather than through the shared `_bench` (see bench/README.md).
+[group("testing"), doc("Run the benchmark suite")]
 bench *args:
     @cd bench && cargo run --release --quiet -- "$@"
 
-# Per-package LCOV coverage for the library.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage {{ LIBRARY }} --all-features {{ args }}
 
-# Doctests for the library.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest {{ LIBRARY }} --all-features {{ args }}
 
-# not applicable: biscuit-visualized has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-visualized"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Validate the source code without doing a full build
+# Check the Rust source without building executables
+[group("development")]
 check:
     @cargo check -p {{ LIBRARY }} --all-features
-
-# build and show the docs for the library code
-docs:
-    @cargo doc -p {{ LIBRARY }} --all-features --open
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 # Run `just _colors` if you want to exercise this (it does nothing).

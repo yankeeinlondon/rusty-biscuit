@@ -31,12 +31,13 @@ SCHEMATIC := lowercase(PACKAGE)
 DEFINE_NAME := PACKAGE + " Define Library"
 DEFINE := SCHEMATIC + "-define"
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
     echo
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "Schematic Package"
@@ -44,10 +45,11 @@ default:
     fi
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes schematic ../justfile
     echo
 
-# build schematic packages (define, definitions, gen, oauth, runtime)
+# Build the definition, generator, OAuth and runtime crates
+[group("operations")]
 build *args="":
     @just _build schematic-define "Schematic Define" {{ args }}
     @just _build schematic-gen "Schematic Generation" {{ args }}
@@ -64,10 +66,12 @@ build *args="":
 # Same reasoning as biscuit-visualized's `--all-features`.
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "schematic-define --all-features; schematic-definitions; schematic-gen; schematic-oauth; schematic-runtime"
 
-# run tests for schematic packages (L1, then the fresh-output and compile-fail guards)
+# Run L1 source tests, compile fresh clients and check expected compiler errors
+[group("testing")]
 test *args="":
     @just _test_all "schematic-define --all-features; schematic-gen; schematic-definitions; schematic-oauth; schematic-runtime" {{ args }}
     @just test-fresh-output {{ args }}
@@ -78,6 +82,7 @@ test *args="":
 # build job runs this recipe before producing the test archive.
 #
 # compile freshly generated client crates offline, outside the checkout
+[group("testing"), doc("Compile fresh client crates offline outside the checkout")]
 test-fresh-output *args="":
     @eval "$(just _test_run_scope)"; cargo nextest run -p schematic-gen --test l1 --no-tests=fail -E 'test(/(^|::)slow_/)' {{ args }}
 
@@ -87,14 +92,17 @@ test-fresh-output *args="":
 # them here.
 #
 # check that misusing the runtime API fails to compile with the intended diagnostic
+[group("testing"), doc("Verify compiler diagnostics for incorrect runtime API usage")]
 test-compile-fail *args="":
     @eval "$(just _test_run_scope)"; cargo nextest run -p schematic-runtime --test l1 --no-tests=fail -E 'test(/(^|::)slow_/)' {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# test the generated schematic-schema crate (excluded from the workspace; uses its generated manifest)
+# Test the generated schematic-schema crate
+[group("testing")]
 test-schema *args="":
     @echo ""
     @echo "Testing schematic-schema (generated)"
@@ -102,7 +110,8 @@ test-schema *args="":
     @echo ""
     @eval "$(just _test_run_scope)"; cargo nextest run --manifest-path schema/Cargo.toml {{ args }}
 
-# clippy the generated schematic-schema crate (excluded from the workspace)
+# Run Clippy on the generated schema crate
+[group("generation")]
 lint-schema:
     @echo ""
     @echo "Linting schematic-schema (generated)"
@@ -110,19 +119,23 @@ lint-schema:
     @echo ""
     @cargo clippy --manifest-path schema/Cargo.toml --all-targets -- -D warnings
 
-# Real-terminal styling tests for the generator's status output.
+# Run L2 tests in real terminals
+[group("testing")]
 test-l2 *args="":
     @just _test_l2 schematic-gen --features terminal-tests {{ args }}
 
-# not applicable: schematic has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for schematic"
 
 # not applicable: schematic emits API client code, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for schematic"
 
-# E2E generation tests live behind `--ignored`; expose via test-real.
+# Run real_ tests across Schematic crates. Use test-e2e for ignored compilation checks.
+[group("testing")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real schematic-define {{ args }}; \
@@ -131,11 +144,13 @@ test-real *args="":
         just _test_real schematic-oauth {{ args }}; \
         just _test_real schematic-runtime {{ args }}
 
-# Criterion benches: schematic crates are code-generation focused with no algorithmic hot paths.
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for schematic"
 
-# Per-package LCOV coverage for schematic crates.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage schematic-define --all-features {{ args }}
     @just _coverage schematic-definitions {{ args }}
@@ -143,7 +158,8 @@ coverage *args="":
     @just _coverage schematic-oauth {{ args }}
     @just _coverage schematic-runtime {{ args }}
 
-# Doctests for schematic crates.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest schematic-define --all-features {{ args }}
     @just _doctest schematic-definitions {{ args }}
@@ -155,6 +171,7 @@ doctest *args="":
 # Doctests of the generated schematic-schema crate (excluded from the workspace):
 # the default features, then the shared `emqx` module alone, which leaves out
 # the crate-level and prelude examples gated on another module's feature.
+[group("testing"), doc("Test Rust examples in the generated schema crate")]
 doctest-schema *args="": _storage_preflight
     @echo ""
     @echo "Doctests for schematic-schema (generated)"
@@ -163,24 +180,15 @@ doctest-schema *args="": _storage_preflight
     @cargo test --doc --manifest-path schema/Cargo.toml {{ args }}
     @cargo test --doc --manifest-path schema/Cargo.toml --no-default-features --features emqx {{ args }}
 
-# not applicable: schematic has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for schematic"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just lint-schema
-    @just doctest
-    @just test
-    @just test-schema
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# check for artifact drift (run after making definition changes)
+# Check generated artifacts for drift and compile fresh clients offline
+[group("generation")]
 check-drift:
     @echo ""
     @echo "Checking Artifact Drift"
@@ -190,10 +198,12 @@ check-drift:
 
 # Compare historical definitions and regenerate all artifacts in temporary directories.
 # This recipe never captures or updates a baseline or committed output.
+[group("generation"), doc("Compare historical definitions and regenerate artifacts in temporary directories")]
 migration-check:
     @cargo nextest run -p schematic-gen --test l1 --no-tests=fail -E 'test(/^definition_baseline::/) | test(/^artifact_drift::/)'
 
-# run clippy on schematic packages
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint schematic-define
     @just _lint schematic-gen
@@ -201,7 +211,8 @@ lint:
     @just _lint schematic-oauth
     @just _lint schematic-runtime
 
-# generate OpenAI API client code (dry-run preview)
+# Preview OpenAI client generation without writing files
+[group("generation")]
 generate-dry-run:
     @echo ""
     @echo "Generating Code (Dry Run)"
@@ -218,6 +229,7 @@ generate-dry-run:
 # read `x-request-id` from responses. OpenAPI cannot express pagination either:
 # it lives in the hand-written overlay definitions/src/openai_pagination.rs,
 # which the import never writes and the emitted `define_openai_api()` applies.
+[group("generation"), doc("Rebuild OpenAI definitions from the vendored OpenAPI document")]
 import-openai:
     @echo ""
     @echo "Importing OpenAI Definition"
@@ -233,7 +245,8 @@ import-openai:
         --request-id-header x-request-id \
         --overlay crate::openai_pagination::apply
 
-# generate all API clients to schematic/schema
+# Regenerate clients and exported API artifacts
+[group("generation")]
 generate:
     @echo ""
     @echo "Generating All API Clients"
@@ -244,7 +257,8 @@ generate:
     @cargo run -p schematic-gen -- export-asyncapi --output asyncapi -v
     @just _notify "The Schematic definitions in schematic-definitions were generated to schematic-schema" "Schematic"
 
-# regenerate one API's module group in schema/, openapi/, and postman/, keeping every other module
+# Regenerate one API and its exports while preserving other modules
+[group("generation")]
 generate-one api:
     @echo ""
     @echo "Generating {{ api }} API Client"
@@ -253,7 +267,8 @@ generate-one api:
     @cargo run -p schematic-gen -- generate --api {{ api }} --output schema/src \
         --openapi-out openapi --postman-out postman --postman-environment -v
 
-# generate only OpenAPI specs (no Postman)
+# Export OpenAPI documents only
+[group("generation")]
 generate-openapi:
     @echo ""
     @echo "Generating OpenAPI Specs"
@@ -262,7 +277,8 @@ generate-openapi:
     @cargo run -p schematic-gen -- generate --api all --output schema/src \
         --openapi-out openapi --no-postman -v
 
-# generate only Postman collections and environments (no OpenAPI)
+# Export Postman collections and environments only
+[group("generation")]
 generate-postman:
     @echo ""
     @echo "Generating Postman Collections"
@@ -271,7 +287,8 @@ generate-postman:
     @cargo run -p schematic-gen -- generate --api all --output schema/src \
         --postman-out postman --postman-environment --no-openapi -v
 
-# generate only the AsyncAPI 3.0 documents of the WebSocket APIs (schematic/asyncapi)
+# Export AsyncAPI documents for WebSocket APIs
+[group("generation")]
 generate-asyncapi:
     @echo ""
     @echo "Generating AsyncAPI Documents"
@@ -279,7 +296,8 @@ generate-asyncapi:
     @echo ""
     @cargo run -p schematic-gen -- export-asyncapi --output asyncapi -v
 
-# build, install CLI, generate schemas, and verify
+# Install the generator, regenerate clients and verify the output
+[group("operations")]
 install *args="":
     @echo ""
     @echo -e "Installing {{ BOLD }}{{ YELLOW }}Schematic{{ RESET }}"
@@ -301,7 +319,8 @@ install *args="":
     @echo ""
     @playa effect drop-4 2>/dev/null || exit 0
 
-# clean generated schema code
+# Delete generated schema sources and their manifest
+[group("generation")]
 clean-generated:
     @echo ""
     @echo "Cleaning Generated Code"
@@ -311,7 +330,8 @@ clean-generated:
     @rm -f schema/Cargo.toml
     @echo "Cleaned schema/"
 
-# full workflow: generate and verify compilation
+# Regenerate clients, then check, lint and test the generated crate
+[group("generation")]
 full: generate
     @echo ""
     @echo "Verifying Generated Code"
@@ -323,7 +343,8 @@ full: generate
     @echo ""
     @echo "Generation complete and verified!"
 
-# run slow E2E tests (compiles generated code)
+# Compile generated clients in end-to-end tests
+[group("testing")]
 test-e2e:
     @echo ""
     @echo "Running E2E Tests"
@@ -331,21 +352,8 @@ test-e2e:
     @echo ""
     @eval "$(just _test_run_scope)"; cargo test -p schematic-gen --test l1 -- --ignored e2e_generation::
 
-# build and show the docs for the library code
-docs:
-    @echo "Documentation for Schematic packages"
-    @echo ""
-    @cargo doc --workspace --no-deps --open
-    @just _speak "Documentation for {{ PACKAGE }} was built";
-
-release:
-    @just lint
-    @just test-e2e
-    @just build --release
-    @just full
-    @just docs
-
-# Provides a two-step review of an API defined in Schematic
+# Review an API against its design and write a dated report
+[group("generation")]
 review-api api design:
     @echo ""
     @echo "Review the {{ BOLD }}{{ api }}{{ RESET }} API in schematic"
@@ -357,32 +365,11 @@ review-api api design:
     @echo
     @claudine gem --ni "A review on the {{ api }} API in schematic was performed and produced the suggestions found in @schematic/docs/{{ TODAY }}-review-of-{{ api }}.md ; your task is to apply the completion checklist found in @schematic/skill/completion-checklist.md to the {{ api }} API implementation and then add any additional suggestions you have to the same @schematic/docs/{{ TODAY }}-review-of-{{ api }}.md document. Remember that this is a non-interactive process so avoid asking questions and just complete the task."
 
-# stages all files in package area and then commits and pushes
-cp:
-    @echo ""
-    @echo -e "Staging all {{ BOLD }}modified{{ RESET }} or {{ BOLD }}untracked{{ RESET }} files for the {{ PACKAGE }} package area."
-    @echo ""
-    @git add .
-    @echo ""
-    @echo "Files have been added"
-    @echo
-    @sniff git --package "{{ PACKAGE }}"
-    @echo ""
-    @just commit
-    @echo ""
-    @git push
-    @echo ""
-    @just _play select-4
-    @echo -e "All committed files from {{ BOLD }}{{ PACKAGE }}{{ RESET }} have now been pushed to remote."
-    @echo
-
-# Show the dependencies for this package
+# Show package dependencies for this area
+[group("development")]
 deps:
     @echo "Dependencies:"
     @echo "$(just -f ../justfile repo-deps 2>/dev/null)" | rg "{{ DEFINE }}*:"
-
-readme:
-    _readme_files schematic
 
 # No-op recipe: reference color vars so linters won't report them as unused.
 # Run `just _colors` if you want to exercise this (it does nothing).

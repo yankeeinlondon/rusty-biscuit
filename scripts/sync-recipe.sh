@@ -3,7 +3,7 @@
 #
 # Usage: sync-recipe.sh <recipe-name> <source-justfile>
 #
-# Extracts the named recipe (including preceding comment lines) from the
+# Extracts the named recipe (including preceding comments and attributes) from the
 # source justfile and replaces that same recipe in every other justfile
 # that already contains it. Justfiles that don't have the recipe are skipped.
 set -euo pipefail
@@ -33,7 +33,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # extract_recipe FILE NAME
-#   Prints the recipe block: preceding comment lines + definition + body.
+#   Prints the recipe block with its documentation, attributes and body.
 #   Body = all indented lines after the definition, up to the next
 #   non-indented non-blank line (or EOF). Trailing blank lines are trimmed.
 # ---------------------------------------------------------------------------
@@ -43,7 +43,7 @@ extract_recipe() {
         BEGIN { found=0; comments=""; blanks="" }
 
         # --- before the recipe ---
-        !found && /^#/ { comments = comments $0 "\n"; next }
+        !found && /^(#|\[)/ { comments = comments $0 "\n"; next }
         !found && /^[[:space:]]*$/ { comments = ""; next }
         !found && $0 ~ "^" name "([[:space:]:(]|$)" {
             found = 1
@@ -77,8 +77,8 @@ replace_recipe() {
         # Already past the replaced recipe — pass through
         done_replacing { print; next }
 
-        # Accumulate comment lines (might belong to our target recipe)
-        !skip && /^#/ { comments = comments $0 "\n"; next }
+        # Replace metadata along with the recipe so groups and docs stay in sync.
+        !skip && /^(#|\[)/ { comments = comments $0 "\n"; next }
 
         # Blank line while scanning — flush any accumulated comments
         !skip && /^[[:space:]]*$/ {

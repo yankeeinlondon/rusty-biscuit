@@ -142,7 +142,6 @@ Every curated package area defines these recipes, delegating to the shared
 | `coverage`     | Per-package LCOV (local only; CI produces none).                        |
 | `doctest`      | `cargo test --doc`.                                                     |
 | `fuzz`         | `cargo +nightly fuzz run` over `<crate>/fuzz/` targets (no-op if none); nightly CI only, never a PR gate. |
-| `all`          | `sanity → lint → doctest → test → test-l2 → test-browser`.              |
 
 A recipe that runs tests other than through one `_test*` call starts with `eval "$(just _test_run_scope)"`, so the run ends with one duration line ([testing-strategy](../../../docs/testing-strategy.md#how-long-a-run-took)).
 

@@ -18,19 +18,13 @@ In the rusty-monorepo (where you are currently working), you will find:
 - the justfile's leverage a set of shared recipes that live in the `just/*` directory:
     - `ai.just` provides some useful recipes for interacting with AI
     - `devops.just` provides useful devops commands like `commit`, `_build`, `_lint`, `_install`, and many more
-    - `lifecycle.just`  provides some opinionated lifecycle commands like:
-        - `schedule` moves a previously _unscheduled_ feature or fix (in the `_unschedule` subdirectory of features or fixes) into the "features" or "fixes" directory and changes the name to be prefixed with the DATE that this specification has been moved to being scheduled
-        - `complete` moves a scheduled feature to the `_completed` directory
-        - etc.
+    - `lifecycle.just` provides `schedule` to activate unscheduled work and `archive` for the author to move reviewed work to `_completed`. Agents never run `just archive`.
     - `notify.just` provides ways to inform the user of status including:
         - `_speak` provides TTS services to allow the host to speak a message
         - `_play` and `_play_background` provides a set of sound effects which the user can choose from to indicate some sort of event
         - etc.
-    - `review.just` provides `just fix <spec>`, which alternates implementing a review's findings and re-reviewing an implemented spec until a review marks it production ready (at most 5 cycles; leverages the "claudine" service defined in this monorepo)
-    - `spec.just` provides a way for a users to:
-        - create a new feature specification file (`just feature`)
-        - clarify the requirements in a specification (`just clarify`)
-        - etc.
+    - `review.just` passes arguments directly to Claudine. Use `just clarify spec=path/to/spec.md --codex` or `design=path/to/design.md` for interactive clarification. Use `just complete spec=…` to start with a reviewed spec, `just implement spec=…` to run a plan, or `just fix spec=…` for review and repairs. See the [workflow guide](claudine/docs/moving-away-from-just-fix-recipe.md).
+    - `spec.just` provides `just feature` and `just design`.
     - `util.just` provides a number of utility recipes that the other `.just` files leverage
 
 ## About Just

@@ -30,6 +30,7 @@ NAME := "sony-receiver-integration"
 PKG_DIR := justfile_directory()
 
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -39,10 +40,11 @@ default:
     echo "====================="
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes homelab/sony-receiver-integration ../../justfile
     echo
 
-# builds the integration for the host platform
+# Build the integration for the host platform
+[group("operations")]
 install *args="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -60,7 +62,8 @@ install *args="":
     echo
     echo -e "✅ {{BOLD}}{{NAME}}{{RESET}} was built successfully"
 
-# build a Docker image for the integration
+# Build a Docker image for this integration
+[group("integrations")]
 build-image:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -75,7 +78,8 @@ build-image:
     echo
     echo -e "✅ {{BOLD}}{{NAME}}{{RESET}} Docker image was built successfully"
 
-# run tests against a REAL device
+# Run smoke tests against a real device
+[group("testing")]
 sanity-test:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -90,7 +94,8 @@ sanity-test:
     cd "$repo_root"
     cargo test -p "{{NAME}}" real_device -- --ignored --nocapture
 
-# run tests against a REAL device and mutate state (intended outcome is to exit in same state as entered)
+# Change real device state and attempt to restore it after testing
+[group("testing")]
 sanity-test-mutate:
     #!/usr/bin/env bash
     set -euo pipefail

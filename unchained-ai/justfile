@@ -28,12 +28,13 @@ MAGENTA := '\033[35m'
 CYAN := '\033[36m'
 WHITE := '\033[37m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
     echo
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     else
         echo "unchained-ai Library & CLI"
@@ -41,10 +42,11 @@ default:
     fi
 
     echo ""
-    just --list | grep -v 'default'
+    just _list_recipes unchained-ai ../justfile
     echo
 
-# build unchained-ai packages (lib, cli, gen, contract)
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build unchained-ai "unchained-ai Library" {{ args }}
     @just _build unchained-ai-contract "unchained-ai Contract Library" {{ args }}
@@ -54,30 +56,37 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "unchained-ai unchained-ai-contract unchained-ai-cli unchained-ai-gen model_id"
 
-# Test both library and CLI.
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "unchained-ai unchained-ai-contract unchained-ai-cli unchained-ai-gen model_id" {{ args }}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: unchained-ai has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for unchained-ai"
 
-# not applicable: unchained-ai has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for unchained-ai"
 
 # not applicable: unchained-ai does not emit HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for unchained-ai"
 
-# Live provider-API tests. Skip-clean without credentials.
+# Exercise live provider APIs with configured credentials
+[group("testing")]
 test-real *args="":
     @eval "$(just _test_run_scope)"; \
         just _test_real unchained-ai {{ args }}; \
@@ -86,10 +95,12 @@ test-real *args="":
         just _test_real unchained-ai-gen {{ args }}
 
 # not applicable: no criterion benches (work is provider-bound I/O)
+[group("testing"), doc("No benchmarks in this area")]
 bench:
     @echo "bench: not applicable for unchained-ai"
 
-# Per-package LCOV coverage.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage unchained-ai {{ args }}
     @just _coverage unchained-ai-contract {{ args }}
@@ -97,7 +108,8 @@ coverage *args="":
     @just _coverage unchained-ai-gen {{ args }}
     @just _coverage model_id {{ args }}
 
-# Doctests.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest unchained-ai {{ args }}
     @just _doctest unchained-ai-contract {{ args }}
@@ -106,21 +118,14 @@ doctest *args="":
     @just _doctest model_id {{ args }}
 
 # not applicable: no cargo-fuzz targets
+[group("testing"), doc("No fuzz targets in this area")]
 fuzz:
     @echo "fuzz: not applicable for unchained-ai"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# run clippy on unchained-ai packages
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint *args="":
     @just _lint unchained-ai {{ args }}
     @just _lint unchained-ai-contract {{ args }}
@@ -128,17 +133,22 @@ lint *args="":
     @just _lint unchained-ai-gen {{ args }}
     @just _lint model_id {{ args }}
 
-# lint and fix with AI if problems found
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix *args="":
     @just _lint unchained-ai {{ args }} || just _lint_fix unchained-ai
     @just _lint unchained-ai-cli {{ args }} || just _lint_fix unchained-ai-cli
     @just _lint unchained-ai-gen {{ args }} || just _lint_fix unchained-ai-gen
     @just _lint model_id {{ args }} || just _lint_fix model_id
 
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Unchained AI" "" {{ args }}
 
+# Check the Rust source without building executables
+[group("development")]
 check:
     @echo ""
     @echo "Checking unchained-ai Library, Contract, CLI and Gen"
@@ -148,6 +158,7 @@ check:
 # Regenerate provider model enums and metadata lookup tables.
 
 # Pass extra args to gen-models, e.g.: just generate-models --providers openai,anthropic
+[group("generation"), doc("Generate provider model enums with Unchained AI")]
 generate-models *args="":
     @echo ""
     @echo -e "{{ BOLD }}Regenerating unchained-ai provider models & metadata{{ RESET }}"
@@ -155,11 +166,13 @@ generate-models *args="":
     @echo ""
     @cargo run -p unchained-ai-gen -- -v {{ args }}
 
-# Re-emit the committed model-catalog artifact (offline; see artifacts/README.md)
+# Regenerate the committed model catalog offline
+[group("generation")]
 artifact:
     @cargo run -p unchained-ai-gen --bin emit-catalog
 
-# Outdated packages
+# Check for outdated dependencies
+[group("development")]
 outdated:
     @cargo outdated --root-deps-only
 

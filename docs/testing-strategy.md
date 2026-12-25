@@ -3,7 +3,7 @@ title: Testing Strategy
 status: living
 audience: technical person but with no knowledge of this monorepo
 created: 2026-05-24
-updated: 2026-09-15
+updated: 2026-12-25
 ---
 
 # Rusty Biscuit Testing Strategy
@@ -30,7 +30,6 @@ From inside an area such as `darkmatter/`:
 just sanity        # fast confidence check, seconds not minutes
 just test          # the full ordinary test suite for the area
 just lint          # clippy with warnings treated as errors
-just all           # everything that gates a pull request, cheapest first
 ```
 
 The intended loop while working on a change is:
@@ -39,11 +38,10 @@ The intended loop while working on a change is:
 2. Run `just test` and `just lint` before you consider the change done.
 3. Run `just test-l2`, `just test-browser`, or the other opt-in suites only
    when your change touches behavior those suites cover.
-4. Run `just all` before handing off anything non-trivial.
-5. Run `just cross-check <package>` when the change touches path handling,
+4. Run `just cross-check <package>` when the change touches path handling,
    process spawning, or terminal behavior, to exercise the operating systems
    your own machine is not.
-6. Push. A pre-push hook validates the packages your change affects and hands
+5. Push. A pre-push hook validates the packages your change affects and hands
    the result to CI so CI does not repeat it.
 
 Two principles shape everything below.
@@ -111,7 +109,7 @@ We use several distinct activities, each answering a different question.
 | --- | --- | --- |
 | Lint | Does the code meet compiler and clippy hygiene expectations? | Every change, locally and in CI |
 | Unit and integration tests | Does the code do the right thing? | Every change, split into levels |
-| Doctests | Do the examples in rustdoc still compile and pass? | `just doctest`, and inside `just all` |
+| Doctests | Do the examples in rustdoc still compile and pass? | `just doctest` |
 | Coverage | Which code did the tests actually exercise? | Locally, on demand, report only |
 | Benchmarks | Did this change make a hot path faster or slower? | Locally, on demand, comparative |
 | Fuzzing | Does a parser survive hostile input? | Nightly and on demand, never blocking |
@@ -432,9 +430,41 @@ the page source.
 
 ## Running tests with `just`
 
+### Find commands for the current area
+
+Just uses the nearest justfile. Run `just --list` to see the commands it
+defines and imports, grouped by purpose. A group filters the listing only.
+You still run a recipe by name, for example `just test-l2`.
+
+```bash
+# From schematic/
+just --groups
+just --list --group testing
+just --list --group generation
+just --list --group operations
+just --list --group agentic
+just --justfile ../justfile --list --group ci
+```
+
+The repository root has workspace commands such as `just test schematic`.
+Inside Schematic, `just test` runs that area's source checks. Shared
+commands such as `just test-prompts` keep the same scope wherever imported.
+The `testing` group includes `test-prompts`. Prompt tests still run only
+when requested. The `operations` group lists the available
+`build`, `commit`, `install` and `lint` recipes. The `agentic` group lists
+agent shortcuts.
+Use the [prompt test guide](./cicd/test-inputs.md#the-internal-prompt-folders-are-never-test-inputs)
+to choose the core workflows, broader suite, or a test filter.
+
+The default help screens show the area name and how to list repository
+commands. From a nested area such as `claudine/gen/`, use
+`just --justfile ../../justfile --list`. For a tool directory, prefer
+`just --list` for discovery. For example, running `just` without arguments
+in `tools/test-toolkit/` runs the archive path guard.
+
 ### The canonical recipe set
 
-Every area in the curated list exposes the same thirteen recipes. When a recipe
+Every area in the curated list exposes the same twelve recipes. When a recipe
 does not apply to an area it is still present, as a one-line no-op that
 explains why, so root-level orchestration can iterate every area without
 special cases.
@@ -443,7 +473,7 @@ special cases.
 | --- | --- |
 | `sanity` | Fast Level 1 subset, library and binary crates only. About fifteen seconds. |
 | `test` | Full Level 1 suite for the area. Slow-tagged tests excluded locally. |
-| `slow-tests` | Shows the area's [slow-test log](#slow-test-log), which every test recipe fills; runs no tests. `import <run>` adds a CI run. Not part of `all`. |
+| `slow-tests` | Shows the area's [slow-test log](#slow-test-log), which every test recipe fills; runs no tests. `import <run>` adds a CI run. |
 | `test-l2` | Real-terminal tests. |
 | `test-l3` | OS keyboard and mouse tests. Needs `RUN_LEVEL3=1`. |
 | `test-browser` | Headless browser tests. |
@@ -453,17 +483,19 @@ special cases.
 | `coverage` | Per-package LCOV report via `cargo llvm-cov`. |
 | `doctest` | `cargo test --doc`. |
 | `fuzz` | `cargo +nightly fuzz run` targets. |
-| `all` | `sanity`, then `lint`, `doctest`, `test`, `test-l2`, `test-browser`, in that order. |
 
-`all` is ordered so the cheapest signal fails first. Tiers that skip cleanly
-when their resource is absent do not fail `all`. Benchmarks, fuzzing, Level 3,
-and real-resource tests are deliberately left out of `all` because each needs
-an explicit opt-in: a quiet CPU, a nightly toolchain, window focus, or a
-device.
+Run `just check-canonical` at the repository root to verify all twelve
+recipe names, portable commands at load time, and the shared Bash setup.
+CI runs the same check. Pass an area name to check only that area, for
+example `just check-canonical schematic`. From `schematic/`, the equivalent
+command is `just --justfile ../justfile check-canonical schematic`.
+The private `just _check_canonical` helper checks only the local recipe names.
 
-`just check-canonical` from the root verifies that every curated area exposes
-all thirteen recipes and names any that are missing. CI runs the same check. A
-new area must pass it before it joins the curated list.
+The root check also requires a group and a summary on public recipes. It
+checks the root and shared recipes plus the selected areas, or every
+tracked justfile when called without arguments. Keep the group name
+lowercase and use double quotes. A single comment above the group
+supplies the summary. Use an explicit `doc` attribute after longer notes.
 
 ### Running a slice while you work
 
@@ -546,7 +578,6 @@ just test biscuit-file          # one package, or every package under an area pa
 just lint
 just coverage biscuit-terminal
 just bench sniff
-just all
 ```
 
 Root `just test` is the one exception to area iteration. It discovers every
@@ -619,18 +650,19 @@ nextest invocation, the filter expressions, timing output, and skip behavior.
 An area's public recipe only decides scope: which packages it owns.
 
 ```just
+# Run quick L1 checks for the library and CLI
+[group("testing")]
 sanity:
-    @just _sanity darkmatter
-    @just _sanity darkmatter-cli
+    @just _sanity_all "my-library my-cli"
 
+[group("testing"), doc("Run L1 source tests for the library and CLI")]
 test *args="":
-    @just _test darkmatter {{ args }}
-    @just _test darkmatter-cli {{ args }}
+    @just _test_all "my-library my-cli" {{ args }}
 ```
 
 The high-traffic templates are `_sanity`, `_test`, `_test_l2`, `_test_l3`,
 `_test_browser`, `_test_real`, `_lint`, `_doctest`, `_bench`, `_coverage`,
-`_fuzz`, and `_all`. Areas that own more than the usual pair simply call the
+and `_fuzz`. Areas that own more than the usual pair simply call the
 template once per package. Schematic owns four, Unchained AI owns five, and
 Homelab owns seven: a library, a CLI, a server, and four device-integration
 crates, plus a Vue front end driven by its own `test-frontend` recipe.
@@ -692,8 +724,7 @@ package. Apple Terminal tests, which each open a visible window, share the
 
 `just lint` runs `cargo clippy -p <package> -- -D warnings` for each package
 the area owns. No work is complete while lint warnings remain. Lint and sanity
-answer different questions and are kept separate, which is why `all` runs
-sanity first: a cheap behavioral failure should surface before clippy output.
+answer different questions. Run `just sanity` first for quick feedback on behavior.
 
 Formatting is a different matter. There is a preferred style, enforced by the
 root `rustfmt.toml`, but developers should never run `cargo fmt` as part of
@@ -1149,8 +1180,6 @@ visible without blocking anyone.
 | --- | --- |
 | Runtime `require_level!` macro rather than a proc-macro attribute | Avoids a proc-macro crate and compile-time cost. Skip-versus-fail behavior is visible in the test body. |
 | `sanity` excludes doctests | Doctest compile cost would blow the fifteen-second budget. |
-| `all` runs sanity, lint, doctest, test, test-l2, test-browser in that order | Cheapest signal fails first. |
-| Level 3, real-resource, fuzz, and bench are outside `all` | Each needs an explicit opt-in: focus, devices, nightly Rust, or a quiet CPU. |
 | Coverage is report-only, and local-only since 2026-08-12 | Percentage gates create perverse incentives; the CI job produced nothing. |
 | Fuzz corpus committed as seed plus minimized crashes only | Avoids Git LFS. |
 | tmux is the default Level 2 backend | Headless and available on every CI runner. |

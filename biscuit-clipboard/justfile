@@ -17,19 +17,21 @@ ITALIC := '\033[3m'
 RESET := '\033[0m'
 RED := '\033[31m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
     echo "Biscuit Clipboard Library, Service & CLI"
     echo "========================================="
     echo
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-clipboard ../justfile
 
-# build library, service, and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-clipboard "Biscuit Clipboard Library" {{args}}
     @just _build biscuit-clipboard-service "Biscuit Clipboard Service" {{args}}
@@ -38,93 +40,94 @@ build *args="":
 # --- Canonical lifecycle recipe set (testing-best-practices Phase 2) -------
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "biscuit-clipboard biscuit-clipboard-service biscuit-clipboard-cli"
 
-# test library, service, and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "biscuit-clipboard biscuit-clipboard-service biscuit-clipboard-cli" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: biscuit-clipboard has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for biscuit-clipboard"
 
-# not applicable: biscuit-clipboard has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-clipboard"
 
 # not applicable: biscuit-clipboard emits no HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-clipboard"
 
 # not applicable: biscuit-clipboard has no `real_`-prefixed tier today. The
 # system-clipboard-backed tests are ordinary L1 tests that skip when no
 # clipboard backend is reachable.
+[group("testing"), doc("No live resource tests in this area")]
 test-real:
     @echo "test-real: not applicable for biscuit-clipboard"
 
-# Lint library, service, and CLI
+# Run Clippy with warnings treated as errors
+[group("operations")]
 lint:
     @just _lint biscuit-clipboard
     @just _lint biscuit-clipboard-service
     @just _lint biscuit-clipboard-cli
 
-# not applicable: biscuit-clipboard has no criterion benches
+# No benchmarks in this area
+[group("testing")]
 bench:
     @echo "bench: not applicable for biscuit-clipboard"
 
-# Per-package LCOV coverage for the library, service, and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage biscuit-clipboard {{args}}
     @just _coverage biscuit-clipboard-service {{args}}
     @just _coverage biscuit-clipboard-cli {{args}}
 
-# Doctests for the library, service, and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest biscuit-clipboard {{args}}
     @just _doctest biscuit-clipboard-service {{args}}
     @just _doctest biscuit-clipboard-cli {{args}}
 
-# not applicable: biscuit-clipboard has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-clipboard"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) library, service, and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint biscuit-clipboard || just _fix_lint biscuit-clipboard
     @just _lint biscuit-clipboard-service || just _fix_lint biscuit-clipboard-service
     @just _lint biscuit-clipboard-cli || just _fix_lint biscuit-clipboard-cli
 
-# install CLI binary
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Biscuit Clipboard CLI" "clip" {{args}}
 
-# build and show the docs for the library code
-docs:
-    @echo "Build and then show latest docs for the biscuit-clipboard library code"
-    @echo ""
-    @cargo doc -p biscuit-clipboard --open
-
-# run CLI in development mode
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p biscuit-clipboard-cli -- {{args}}
 
-# run service in development mode
+# Run the service in development mode
+[group("development")]
 service *args="":
     @cargo run -p biscuit-clipboard-service -- {{args}}

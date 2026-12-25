@@ -18,19 +18,21 @@ ITALIC := '\033[3m'
 RESET := '\033[0m'
 RED := '\033[31m'
 
+[private]
 default:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v md &> /dev/null; then
+    if command -v md &> /dev/null && [ -f just.md ]; then
         md just.md
     fi
     echo "biscuit-hash Library & CLI"
     echo "=========================="
     echo
-    just --list | grep -v 'default'
+    just _list_recipes biscuit-hash ../justfile
 
-# build library and CLI
+# Build the packages in this area
+[group("operations")]
 build *args="":
     @just _build biscuit-hash "Biscuit Hash Library" {{args}}
     @just _build biscuit-hash-cli "Biscuit Hash CLI" {{args}}
@@ -45,88 +47,88 @@ build *args="":
 # The CLI has no features of its own, so it takes no flag.
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+[group("testing"), doc("Run the fast subset of L1 library and binary tests")]
 sanity:
     @just _sanity_all "biscuit-hash --all-features; biscuit-hash-cli"
 
-# test library and CLI
+# Run L1 source tests for this area
+[group("testing")]
 test *args="":
     @just _test_all "biscuit-hash --all-features; biscuit-hash-cli" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+[group("testing"), doc("Show slow test history or import a CI run by ID")]
 slow-tests *args="":
     @just _slow_tests {{ args }}
 
-# not applicable: biscuit-hash has no real-terminal (Level-2) tests
+# No real-terminal tests in this area
+[group("testing")]
 test-l2:
     @echo "test-l2: not applicable for biscuit-hash"
 
-# not applicable: biscuit-hash has no OS-keyboard-injection (Level-3) tests
+# No keyboard or mouse tests in this area
+[group("testing")]
 test-l3:
     @echo "test-l3: not applicable for biscuit-hash"
 
 # not applicable: biscuit-hash emits hashes, not HTML
+[group("testing"), doc("No browser tests in this area")]
 test-browser:
     @echo "test-browser: not applicable for biscuit-hash"
 
-# not applicable: biscuit-hash has no real-resource tier
+# No live resource tests in this area
+[group("testing")]
 test-real:
     @echo "test-real: not applicable for biscuit-hash"
 
 # Lint both the library and CLI. `--all-features` for the same reason as
 # `test`: the shared `_lint` checks only the default set, which leaves the
 # `blake3`, `argon2id`, and `json` modules unlinted.
+[group("operations"), doc("Run Clippy with warnings treated as errors")]
 lint:
     @echo -e "Linting {{ BOLD }}biscuit-hash{{ RESET }} (--all-features)"
     @cargo clippy -p biscuit-hash --all-features --all-targets -- -D warnings
     @just _lint biscuit-hash-cli
 
-# Criterion benches for biscuit-hash hashing algorithms.
+# Run the benchmark suite
+[group("testing")]
 bench *args="":
     @just _bench biscuit-hash {{ args }}
 
-# Per-package LCOV coverage for the library and CLI.
+# Generate LCOV coverage reports
+[group("testing")]
 coverage *args="":
     @just _coverage biscuit-hash --all-features {{args}}
     @just _coverage biscuit-hash-cli {{args}}
 
-# Doctests for the library and CLI.
+# Run Rust documentation examples
+[group("testing")]
 doctest *args="":
     @just _doctest biscuit-hash --all-features {{args}}
     @just _doctest biscuit-hash-cli {{args}}
 
-# not applicable: biscuit-hash has no cargo-fuzz targets
+# No fuzz targets in this area
+[group("testing")]
 fuzz:
     @echo "fuzz: not applicable for biscuit-hash"
 
-# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
-all:
-    @just sanity
-    @just lint
-    @just doctest
-    @just test
-    @just test-l2
-    @just test-browser
-
 # ----------------------------------------------------------------------------
 
-# Lint (and fix) both the library and CLI
+# Run Clippy and request agent edits on failure
+[group("development")]
 lint-fix:
     @just _lint biscuit-hash || just _fix_lint biscuit-hash
     @just _lint biscuit-hash-cli || just _fix_lint biscuit-hash-cli
 
 
-# install CLI binary
+# Build and install the CLI
+[group("operations")]
 install *args="":
     @just build --release
     @just _install "./cli" "Biscuit Hash" "" {{args}}
 
-# build and show the docs for the library code
-docs:
-    @echo "Build and then show latest docs for the biscuit-hash library code"
-    @echo ""
-    @cargo doc -p biscuit-hash --open
-
-# run CLI in development mode
+# Run the development build of the CLI
+[group("development")]
 cli *args="":
     @cargo run -p biscuit-hash-cli -- {{args}}
 
