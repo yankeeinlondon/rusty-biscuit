@@ -6,7 +6,7 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 
 | Package | Links |
 | --- | --- |
-| `mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror. The client of a running `mqttd`: tokio, `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the default runtime directory), and on Windows `windows` (access lists) |
+| `mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, subtle (compares control tokens in constant time). The client of a running `mqttd`: tokio, `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the default runtime directory), and on Windows `windows` (access lists) |
 | `mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
 | `mqtt-daemon` | `mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, uuid |
 | `mqtt-cli` | `mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json. Exports: tempfile (a private file that gets its name only when it is complete), base64 |

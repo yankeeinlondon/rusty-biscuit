@@ -147,5 +147,7 @@ keeps working when `mqttd` restarts. Drop the future of a call to cancel it.
 that `mqttd health` is answered even when it is busy. A query has 10 seconds, and
 a `watch` has the time it asked for plus 5.
 
-Requests that would change a broker, such as publishing, are always refused with
-`mqtt.control.denied`.
+A request that would change a broker, such as publishing, needs a control token and
+is refused with `mqtt.control.denied` otherwise. See
+[Changing a broker](./control.md). Once begun, it is finished and recorded even if
+the client goes away.

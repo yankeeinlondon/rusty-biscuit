@@ -15,9 +15,11 @@ flowchart LR
     B[MQTT brokers] --> D
 ```
 
-`mqtt-mcp` only reads. It does not contact a broker, open the archive, read or
-write other files, or listen on a network port. The host starts it for a session
-and ends it afterward, while [`mqttd`](./daemon.md) goes on collecting.
+`mqtt-mcp` only reads, unless you
+[allow an agent to change something](#let-an-agent-change-something). It does not
+contact a broker, open the archive, write files, or listen on a network port. The
+host starts it for a session and ends it afterward, while
+[`mqttd`](./daemon.md) goes on collecting.
 
 ## Connect a host
 
@@ -42,8 +44,8 @@ and its list of arguments.
   environment variable, and then `rusty-biscuit/mqtt/run` in your local data
   directory.
 - If the host cannot find `mqtt-mcp`, give the whole path of the program, too.
-- There is no password or token to configure. The daemon accepts only programs
-  that its own user runs.
+- Reading needs no password or token. The daemon accepts only programs that its
+  own user runs.
 
 If `mqttd` runs in a container, start `mqtt-mcp` inside the same one:
 
@@ -144,6 +146,42 @@ command, with a stable `code`:
 [The history archive](./history.md#errors) explain the other codes. Only a tool
 that does not exist, or a broken message, is an error of the protocol itself.
 
+## Let an agent change something
+
+Without this section, an agent can only read. To let it publish, create a token
+and a grant [as for a person](./control.md#allow-it), with a `principal` of its
+own. Then add both options to the arguments that the host starts `mqtt-mcp` with:
+
+```text
+--allow-control --control-token-file /home/alex/mqtt/secrets/agent-control
+```
+
+Neither works without the other, and the file is named by its whole path. In the
+container, it is a path inside it, such as `/run/secrets/agent-control`.
+
+`mqtt-mcp` asks the daemon once, when it starts, what the token allows, and adds
+only those tools:
+
+| Tool | Does | Required arguments |
+| --- | --- | --- |
+| `mqtt_publish` | Sends one message | `profile`, `topic`, and one of `payload` and `payload_b64` |
+| `mqtt_clear_retained` | Deletes the message that the broker keeps for one topic | `profile`, `topic`, `confirm_topic` |
+| `mqtt_connect`, `mqtt_disconnect` | Connects or disconnects a profile | `profile` |
+
+They are marked as tools that change something, and all but `mqtt_connect` as
+destructive, so that a host can ask you before each call. Keep that question on.
+The model is told to name the exact profile, topic, QoS, retain setting, and
+payload before it acts, and to look at the device or the receipt instead of
+repeating a call whose outcome is unclear. Like every instruction to a model, that
+is not a guarantee. The grant is: the daemon checks every call against it.
+
+- To look up a request, an agent calls `mqtt_status` with its `request_id`.
+- If the tools are missing, `mqttd` was not running when the session began, or it
+  does not accept the token. The log of `mqtt-mcp` says which. Restart the host's
+  session after you correct it.
+
+[Changing a broker](./control.md#what-became-of-it) explains the outcomes and errors.
+
 ## What an agent can do
 
 Anyone who can publish to your broker chooses topics and payloads, and could put
@@ -154,9 +192,9 @@ with others that can change something.
 
 | An agent can | An agent cannot |
 | --- | --- |
-| Read every message of every profile the daemon collects | Publish, delete a retained message, connect, or disconnect. There are no such tools, and the daemon refuses such requests |
+| Read every message of every profile the daemon collects | Publish, delete a retained message, connect, or disconnect, unless you [allowed it](#let-an-agent-change-something). Otherwise there are no such tools, and the daemon refuses such requests |
 | Wait for new messages | Subscribe to a topic the daemon does not collect |
-| Learn profile names, filters, and connection errors | See broker addresses, passwords, or the configuration |
+| Learn profile names, filters, and connection errors | See broker addresses, passwords, control tokens, or the configuration |
 
 To keep some brokers away from an agent, run a second `mqttd` for them, as a
 different user or in a different container.

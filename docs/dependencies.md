@@ -292,7 +292,8 @@
   `csv`, `insta`, and `simplified-schema`. `mqtt-mcp` also takes `tokio`,
   `tokio-util`, `tracing`, and `tracing-subscriber` without `tracing-log`, and its
   tests `jsonschema`, `insta`, and rmcp's client. The container tests of
-  `mqtt-daemon` read YAML and TOML with `serde_yaml_ng` and `toml`. All were
+  `mqtt-daemon` read YAML and TOML with `serde_yaml_ng` and `toml`. `mqtt` takes
+  `subtle` 2.6 to compare control tokens in constant time. All were
   already in the graph. `just deps-check` in
   `mqtt/` fails the lint when a
   front end links the engine or the daemon links a user interface. See
@@ -732,7 +733,7 @@ This is a Rust workspace with the following modules:
 - `model-citizen/lib/Cargo.toml` - Local LLM model management library
 - `model-citizen/cli/Cargo.toml` - Model management CLI (`model`)
 - `unchained-ai/model_id/Cargo.toml` - Proc-macro for model ID derivation
-- `mqtt/lib/Cargo.toml` - MQTT history contract and `mqttd` client (tokio, sniff), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, toml, uuid)
+- `mqtt/lib/Cargo.toml` - MQTT history contract and `mqttd` client (tokio, sniff), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, subtle, toml, uuid)
 - `mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap, clap_complete, biscuit-terminal, renderable, tempfile, tokio)
 - `mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap, tokio, tracing-subscriber)
 - `mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp, tokio, tracing-subscriber)

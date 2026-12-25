@@ -75,6 +75,10 @@ docker exec mqtt-history mqtt export --profile venice zigbee2mqtt/kitchen --to /
 There is no need for `--runtime-dir`, because the image sets `MQTT_RUNTIME_DIR`.
 Without a terminal the output has no color; add `-t` to `docker exec` to get it.
 
+Reading needs no password. To let someone publish, put a control token in `secrets`
+like a password, name it `/run/secrets/…` in the configuration, and read
+[Changing a broker](./control.md).
+
 To connect an AI agent, see [MCP history for AI agents](./mcp.md#connect-a-host).
 
 ### From another machine
@@ -163,7 +167,7 @@ second one refuses the volume, and a broker disconnects the older client.
 
 ## What was measured
 
-On 2026-12-24, in a container with 512 MiB of memory and no extra processors
+On 2026-12-24 and 2026-12-25, in a container with 512 MiB of memory and no extra processors
 reserved, on a shared machine (AMD, amd64). The broker was Mosquitto 2.1.4 in
 its own container. Each message had 256 bytes and was sent with QoS 1 to one of
 100 topics.
@@ -174,8 +178,8 @@ its own container. Each message had 256 bytes and was sent with QoS 1 to one of
 | Stored | 60,000 | 34,864 |
 | Stored twice | 0 | 0 |
 | Missing and not covered by a gap | 0 | 0 |
-| Peak memory of the container | 20 MiB | 14 MiB |
-| Size of the history files at the end | 28 MB | 15 MB |
+| Peak memory of the container | 18 MiB | 14 MiB |
+| Size of the history files at the end | 27 MB | 15 MB |
 
 In the second run nothing was connected to the service while it collected. The
 1,136 missing messages were sent while the broker was down or not yet
@@ -188,18 +192,18 @@ a reader that asked every 100 ms:
 
 | Half of the messages | 95% | 99% | Slowest |
 | --- | --- | --- | --- |
-| 79 ms | 137 ms | 155 ms | 212 ms |
+| 76 ms | 135 ms | 156 ms | 209 ms |
 
 The container answered `mqttd health --live` about 0.2 s after `run`, and stopped
 within 0.1 s. A stop with much unsaved data takes longer.
 
-These numbers belong to the image
-`sha256:83e33d3edc41897ceb38c08f2a77299c47ad413d9bf86a553d0c796a44a54815`. Your own
+The numbers of the first run belong to the image
+`sha256:0c7805dbefc5255257e1c1942f06a5ed302ebc2ca1aaefcbff5c91ed63ce9c28`. Your own
 build has another digest, because an image records when it was made. Measure your
 own with [`just release-check` and `just soak`](./testing.md).
 
-The one-hour run used a build from the same day that differs in one detail of how
-coverage is read.
+The one-hour run and the times for starting and stopping are from an earlier
+build, without [broker control](./control.md). Control was off in both runs.
 
 **Not tried yet:** Docker itself (the container ran in Podman 6.2, and Docker
 Compose has only checked `compose.yaml`), arm64, a second user inside the

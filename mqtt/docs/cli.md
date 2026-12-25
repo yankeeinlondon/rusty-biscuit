@@ -6,8 +6,10 @@ devices went quiet, and whether anything was listening at the time. This page
 shows how to find the daemon, what each command answers, how to read a result,
 and how to use one in a script.
 
-`mqtt` only reads. It never starts a daemon, contacts a broker, changes a
-configuration, or opens the archive itself.
+`mqtt` never starts a daemon, contacts a broker, changes a configuration, or opens
+the archive itself. These commands only read. Four others, `publish`,
+`clear-retained`, `connect`, and `disconnect`, ask the daemon to change something
+and need a permission. They have [a page of their own](./control.md).
 
 ## Find the daemon
 
@@ -158,7 +160,7 @@ jq -r '.data.items[]? | select(.status == "silent") | .topic' <<< "$result"
 | 0 | Success, even when nothing was found |
 | 1 | The command failed. `error.code` says why |
 | 2 | The command line is wrong. Nothing was asked. The explanation is on standard error, whatever the format |
-| 130 | Interrupted, for example with Ctrl-C. Nothing is printed on standard output |
+| 130 | Interrupted, for example with Ctrl-C. Nothing is printed on standard output. A change may have been made all the same, and standard error says how to look it up |
 
 ## Export a topic
 
@@ -205,7 +207,9 @@ head -n 1 kitchen.jsonl | jq -r .payload_b64 | base64 -d
 | `mqtt.output.failed` | Look at `problem` in the detail: `no_directory`, `denied`, `full`, or `unusable` |
 
 [Running mqttd](./daemon.md#who-can-reach-it) and
-[The history archive](./history.md#errors) explain the other codes.
+[The history archive](./history.md#errors) explain the other codes, and
+[Changing a broker](./control.md#when-it-fails) those of the four commands that
+change something.
 
 ## Tab completion
 

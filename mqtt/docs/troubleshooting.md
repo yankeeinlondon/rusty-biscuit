@@ -50,6 +50,7 @@ filter.
 | `backoff` | There is no connection | Look up the `problem` in [When a broker cannot be reached](./collection.md#when-a-broker-cannot-be-reached) |
 | `degraded` | Connected, but the broker refused a filter or granted a lower QoS | Allow the filter on the broker, or remove it from the configuration. The other filters work meanwhile |
 | `connecting`, `subscribing` | A normal start | Wait a few seconds |
+| `stopped` | Someone disconnected it on request | [`mqtt connect`](./control.md#use-it), or restart `mqttd` |
 
 Two cases over WebSockets look alike and are not:
 
@@ -68,6 +69,19 @@ If the profiles are fine, the archive is not. See the next section.
 | `mqtt.storage.failed` | Look up its `problem` in [Errors](./history.md#errors) |
 
 Storing resumes by itself when the cause is gone. Queries work the whole time.
+
+## A message I published had no effect
+
+`acknowledged` means only that the broker has it. Ask in this order:
+
+1. `mqtt history --profile venice TOPIC --since 5m`: did it come back? This works
+   if the profile subscribes to the topic.
+2. If not, the broker may have dropped it. An MQTT 3.1.1 broker cannot say so.
+   Check that the login may write to this topic.
+3. If it did, the device ignored it. Compare the topic and the payload with the
+   device's manual; capital letters count.
+
+[When it fails](./control.md#when-it-fails) lists the errors of `mqtt publish`.
 
 ## A gap I did not expect
 

@@ -5,8 +5,8 @@ keeps a local history, so you can find out what a device reported overnight
 and whether anything was listening at the time.
 
 You run the service, `mqttd`, directly or in a container, and query it with the
-`mqtt` command, from an AI agent, or from Rust. It only reads from brokers;
-publishing is **planned**.
+`mqtt` command, from an AI agent, or from Rust. It only listens, unless you
+[allow it to publish](./docs/control.md).
 
 | Package | Provides | Purpose |
 | --- | --- | --- |
@@ -79,6 +79,8 @@ assert!(filter.matches(&TopicName::new("zigbee2mqtt/kitchen")?));
   scripts, and exports
 - [MCP tools](./docs/mcp.md): connecting an AI agent, the tools it gets, and why
   what they return must not be trusted
+- [Changing a broker](./docs/control.md): letting someone publish, delete a retained
+  message, or disconnect, and finding out what became of it
 - [Collecting from brokers](./docs/collection.md): embedding the collector,
   telling whether it works, what is lost when something fails, and waiting for messages
 - [The history archive](./docs/history.md): storing and reading messages, telling

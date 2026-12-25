@@ -33,8 +33,8 @@ Each `[[profiles]]` entry is one broker. Repeat it to collect from several.
 mqttd check --config ./config.toml
 ```
 
-The command reads the file and every password, certificate, and key file it
-names. It creates nothing and contacts no broker.
+The command reads the file and every password, certificate, key, and control token
+file it names. It creates nothing and contacts no broker.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -148,16 +148,17 @@ message_bytes = 1048576
 
 ## Broker control
 
-Publishing and other changes to a broker are **planned**. Until then the only
-accepted form is off, which is also the default:
+Without this section, or with `enabled = false`, nobody can publish or change a
+connection:
 
 ```toml
 [control]
 enabled = false
 ```
 
-`enabled = true` or any `[[control.grants]]` entry is refused, so a policy that
-nothing enforces cannot look active.
+With `enabled = true` you need 1 to 64 `[[control.grants]]`, each of which allows
+one token holder some actions for one profile.
+[Changing a broker](./control.md#allow-it) has an example and every key.
 
 ## Handle errors in Rust
 

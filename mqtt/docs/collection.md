@@ -75,8 +75,9 @@ stateDiagram-v2
     ready --> backoff: connection lost
     degraded --> backoff: connection lost
     backoff --> connecting: after a delay
-    ready --> stopping: shutdown
+    ready --> stopping: shutdown, or disconnect on request
     stopping --> stopped
+    stopped --> connecting: connect on request
 ```
 
 A `degraded` profile still collects what was accepted. Here the broker refused
@@ -102,6 +103,9 @@ A `degraded` profile still collects what was accepted. Here the broker refused
     }
 }
 ```
+
+A profile that someone [disconnected on request](./control.md#use-it) is `stopped`
+until someone connects it again or the collector restarts.
 
 `generation` counts the profile's connections. Every stored message carries the
 generation it arrived on.

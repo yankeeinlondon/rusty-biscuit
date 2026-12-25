@@ -176,7 +176,8 @@ the answer is `uncertain`, not `silent`.
 `Store::prune` removes data in steps of at most 500 messages, so that storing new
 messages never waits long. It first removes messages older than
 `retention_days`, then the oldest messages of any profile until payloads fit
-`max_payload_bytes`. Finished gaps and coverage records expire by age too.
+`max_payload_bytes`. Finished gaps, coverage records, and the records of
+[changes to a broker](./control.md#look-it-up-later) expire by age too.
 
 The payload budget does not count indexes, properties, or the journal, so the
 files are larger. Removing messages makes room inside the database file;

@@ -19,12 +19,13 @@ checks which user the other one is.
 
 ## What it can do to a broker
 
-Nothing but subscribe. It has no command to publish or to delete a retained
-message, and refuses such a request with `mqtt.control.denied`. Changing a broker
-is **planned** and will need an explicit permission in the configuration.
+Nothing but subscribe, unless you [allow more](./control.md). Being able to
+connect to the service is not enough: a change also needs a control token whose
+grants allow exactly this action, profile, and topic. Everything else is refused
+with `mqtt.control.denied` and recorded.
 
-Do not rely on that alone. Give the service its own login that may only read. On
-Mosquitto, for example:
+Do not rely on that alone. Give the service its own login that may only read, or
+write only where a grant allows it. On Mosquitto, for example:
 
 ```text
 user historian
@@ -37,9 +38,13 @@ topic read ratgdo/#
 - The configuration names a file for each password and never holds one, so you can
   share or commit it. Keep the `secrets` directory out of version control.
 - To change a password, replace the file and restart the service.
+- A control token is as powerful as its grants. Keep its file private, give each
+  person or agent its own, and never put a token in a command line, an
+  environment variable, or the configuration of an AI host. Programs of the
+  same user can read each other's files, so tokens do not separate them.
 - A login over an unencrypted connection needs `allow_plaintext = true`. Certificates
   are always checked, and no option turns that off.
-- Logs and errors never contain a password, a topic, or a payload.
+- Logs and errors never contain a password, a token, a topic, or a payload.
 
 ## Text from strangers
 
