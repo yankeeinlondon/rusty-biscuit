@@ -20,6 +20,7 @@ use ci_planner::selection::anchors::{coverage_components, coverage_contract, ord
 use evidence_client::plan_contract::coverage::component_contract;
 
 use crate::selection::scope::{
+    every_environment_after_merge,
     DISTRIBUTION_RECIPE, Fixture, HEAD, Member, cell, list, member, name_status, output, read, record, registered_companions,
     request, suite_list,
 };
@@ -32,7 +33,7 @@ const OWNER: &str = "repo-deps";
 type Digests = BTreeMap<String, String>;
 
 fn table() -> String {
-    read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"))
+    every_environment_after_merge()
 }
 
 fn repo_deps() -> Member {

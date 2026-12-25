@@ -1,7 +1,7 @@
 name: Continuous integration
 
 # The environment table selects Linux and macOS for pull requests and
-# all four environments for post-merge work. Main pushes and re-checks
+# Linux, Windows, and WSL2 for post-merge work. Main pushes and re-checks
 # reuse evidence against the admitted head. Explicit full dispatches
 # execute the selected revision's full gated scope. Stored cells, artifacts,
 # and receipts use package identity; area is the fan-out group.
@@ -749,8 +749,8 @@ jobs:
             context_args+=(--request-mode full)
           elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then
             # THE SCOPED POST-MERGE PLAN, for a push and a main re-check
-            # alike, both planned as the `push` event (all four
-            # environments). Each environment is planned from its own
+            # alike, both planned as the `push` event (every
+            # environment but macOS). Each environment is planned from its own
             # coverage anchor to the admitted head, never from the push's
             # own diff: a replaced pending request's changes lie between the
             # anchor and this head, so they are planned here. No single base

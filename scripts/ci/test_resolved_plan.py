@@ -2560,7 +2560,8 @@ class CellContractTests(PlannerFixture):
         self.assertEqual('["sweep"]', published["companion_suites"])
 
     def test_a_companion_only_test_row_names_no_cargo_work(self) -> None:
-        plan = self.plan("scripts/sweep.sh", event="push")
+        # A pull request: the one event that plans macOS.
+        plan = self.plan("scripts/sweep.sh", event="pull_request")
         self.assertEqual([], plan["builds"])
         for environment in ("ubuntu-latest", "macos-latest"):
             with self.subTest(environment=environment):
@@ -2926,10 +2927,10 @@ class ReportingFreshOutputGuardTests(PlannerFixture):
             [{"producer": name, "native": self.native(name)} for name in ("macos-latest", "ubuntu-latest")],
             self.guards(SCHEMATIC, event="pull_request"),
         )
-        # A push schedules Windows, whose producer compiles for itself; the
-        # WSL2 guest's archive comes from the Linux producer already listed.
+        # A push schedules Windows, whose producer compiles for itself, and no
+        # macOS; the WSL2 guest's archive comes from the Linux producer.
         self.assertEqual(
-            ["macos-latest", "ubuntu-latest", "windows-latest"],
+            ["ubuntu-latest", "windows-latest"],
             [entry["producer"] for entry in self.guards(SCHEMATIC, event="push")],
         )
 

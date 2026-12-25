@@ -2,7 +2,8 @@
 
 Use **Continuous integration → Run workflow** on `main` to recover a lost
 run. The default `recheck` mode recovers retained evidence and executes what
-remains unproved on Linux, macOS, Windows, and WSL2. Choose `full` to execute
+remains unproved on Linux, Windows, and WSL2. macOS is not planned after a
+merge: a developer's Mac proves it for the pull request. Choose `full` to execute
 the full gated workspace at the selected revision.
 
 ## Follow a merge through CI

@@ -3316,7 +3316,7 @@ fn release_path_case_groups_cover_every_driver_case() {
 
 #[test]
 fn scheduled_workflows_are_operationally_distinct() {
-    const SCHEDULED: [&str; 3] = ["fuzz-nightly.yml", "sniff-performance.yml", "maintenance-audit.yml"];
+    const SCHEDULED: [&str; 2] = ["fuzz-nightly.yml", "maintenance-audit.yml"];
 
     let mut names: Vec<String> = Vec::new();
     let mut crons: Vec<String> = Vec::new();
@@ -11576,9 +11576,11 @@ fn no_ci_job_certifies_coverage_from_git_notes() {
     );
 }
 
-/// A pull request proves Linux and macOS; the post-merge push proves all four
-/// environments, so Windows and WSL2 failures surface on the merge that caused
-/// them; a main re-check is the recovery path, and no event waits for another.
+/// A pull request proves Linux and macOS; the post-merge push proves Linux,
+/// Windows and WSL2, so their failures surface on the merge that caused them; a
+/// main re-check is the recovery path, and no event waits for another. macOS is
+/// proved only for a pull request, from a developer's Mac: hosted macOS runners
+/// cannot be relied on, and post-merge work would request them.
 #[test]
 fn each_event_proves_its_environments() {
     let table: serde_json::Value =
@@ -11601,14 +11603,14 @@ fn each_event_proves_its_environments() {
         "a pull request proves Linux and macOS only"
     );
     assert_eq!(
-        vec!["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"],
+        vec!["ubuntu-latest", "windows-latest", "wsl2-ubuntu"],
         scheduled_on("push"),
-        "the post-merge push proves every environment"
+        "the post-merge push proves every environment but macOS"
     );
     assert_eq!(
-        vec!["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"],
+        vec!["ubuntu-latest", "windows-latest", "wsl2-ubuntu"],
         scheduled_on("workflow_dispatch"),
-        "a main re-check can recover missing evidence on every environment"
+        "a main re-check can recover missing evidence on every environment but macOS"
     );
     assert!(scheduled_on("schedule").is_empty());
     let validation = executable_lines(&named_job("ci.yml", "validation"));

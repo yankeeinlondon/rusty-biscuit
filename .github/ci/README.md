@@ -482,8 +482,10 @@ run it. One exception: an unscheduled environment that **produces** for a
 scheduled archive-only guest stays in the plan's table for its build records
 and its preflight runner, still cell-less, and is listed in
 `producing_environments` as `{name, for}` instead of in `deferred_environments`
-(fixes/2026-09-19-nightly-scope). The current table schedules Linux and macOS on pull requests, and all
-four environments on pushes to `main` and dispatch. A main re-check plans
+(fixes/2026-09-19-nightly-scope). The current table schedules Linux and macOS on pull requests, and Linux,
+Windows, and WSL2 on pushes to `main` and dispatch. macOS is absent after a
+merge because GitHub cannot reliably supply macOS runners: a pull request's
+macOS cells are proved by the pre-push hook on a developer's Mac. A main re-check plans
 from the environment's coverage anchor, with full gated scope as the
 fallback. WSL2 still uses the one Linux archive producer. The
 `ci:all-os` label takes effect on the next push to a pull request.

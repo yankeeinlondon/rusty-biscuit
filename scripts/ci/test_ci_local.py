@@ -2380,14 +2380,15 @@ class MaintenanceRoutingTests(unittest.TestCase):
         ).stdout.strip()
         cls.plans: dict[str, dict] = {}
         for name, event, paths in (
-            ("sweep", "push", ["scripts/sweep.sh"]),
+            # No event plans every environment, macOS and WSL2 together.
+            ("sweep", None, ["scripts/sweep.sh"]),
             ("shared", "pull_request", ["scripts/sweep.sh", "justfile"]),
             ("source", "pull_request", ["scripts/sweep.sh", "scripts/lib.rs"]),
         ):
             with tempfile.TemporaryDirectory(prefix="ci-local-maintenance-plan-") as temporary:
                 out = Path(temporary) / "plan.json"
                 subprocess.run(
-                    [str(cls.planner), "select", "--repo", str(ROOT), "--event", event, "--resolved-plan",
+                    [str(cls.planner), "select", "--repo", str(ROOT), *(["--event", event] if event else []), "--resolved-plan",
                      "--base", head, "--head", head, "--plan-out", str(out), "--", *paths],
                     check=True, capture_output=True, text=True,
                 )
@@ -2877,6 +2878,8 @@ WORKFLOW = Path(os.environ.get("CI_WORKFLOW_UNDER_TEST") or ROOT / ".github" / "
 SCOPE_STEP = "Calculate package and area scope"
 #: A step `env:` value that is exactly one earlier step's output.
 STEP_OUTPUT_REFERENCE = re.compile(r"\$\{\{ steps\.(?P<id>[A-Za-z0-9_-]+)\.outputs\.(?P<key>[A-Za-z0-9_-]+) \}\}")
+# How the scope job gets a planner while main has no planner pin.
+PLANNER_SETUP_STEPS = frozenset({"Look for main's planner pin", "Build the CI planner while main has no pin"})
 #: The scope job's Release PR steps, which run only for a configured Release App.
 RELEASE_PROBE_STEPS = frozenset({
     "Identify a possible Release PR",
@@ -3276,15 +3279,17 @@ class WorkflowScopeStepTests(unittest.TestCase):
         names = [step.name for step in steps]
         if SCOPE_STEP not in names:
             raise AssertionError(f"the scope job has no {SCOPE_STEP!r} run step")
-        missing = sorted(RELEASE_PROBE_STEPS - set(names))
+        missing = sorted((RELEASE_PROBE_STEPS | PLANNER_SETUP_STEPS) - set(names))
         if missing:
             raise AssertionError(f"the scope job has no {missing!r} run step")
         # The reader keeps no `if:`. With no Release App configured the probe
         # reports no Release PR and the two steps behind it are skipped, so a
         # fixture run omits all three as such a run does.
+        # The planner setup is omitted too: `run_step` exports the planner it
+        # would leave, and the source build needs a full checkout.
         cls.steps = [
             step for step in steps[: names.index(SCOPE_STEP) + 1]
-            if step.name not in RELEASE_PROBE_STEPS
+            if step.name not in RELEASE_PROBE_STEPS | PLANNER_SETUP_STEPS
         ]
         cls.scoped_runs = {}
         cls.receipt_plans = {}
@@ -5171,7 +5176,7 @@ class ProducerJoinTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="producer-join-plan-") as temporary:
             out = Path(temporary) / "plan.json"
             subprocess.run(
-                [str(cls.planner), "select", "--repo", str(ROOT), "--event", "push", "--resolved-plan",
+                [str(cls.planner), "select", "--repo", str(ROOT), "--resolved-plan",
                  "--base", head, "--head", head, "--plan-out", str(out), "--", "scripts/sweep.sh"],
                 check=True, capture_output=True, text=True,
             )

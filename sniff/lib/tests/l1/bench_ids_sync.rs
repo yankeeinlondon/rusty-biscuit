@@ -1,7 +1,7 @@
 //! Keep `benches/ci-bench-ids.txt` and `benches/support/bench_ids.rs`
 //! in lockstep.
 //!
-//! The text file drives `sniff-performance.yml` via shell tooling; the
+//! The text file drives `just bench-ci`; the
 //! Rust constant drives future bench validators and developer-facing
 //! helpers. Drift between the two is how the original CI regression
 //! described in the 2026-04-11 performance-testing review slipped in,

@@ -2195,7 +2195,8 @@ mod schedule {
         assert_eq!(labeled.scheduled.len(), 4, "the ci:all-os label plans every environment");
         for event in ["push", "workflow_dispatch"] {
             let schedule = split(&table, Some(event));
-            assert_eq!(names(&schedule.scheduled), names(&table), "{event}");
+            assert_eq!(names(&schedule.scheduled), kinds(&["ubuntu-latest", "windows-latest", "wsl2-ubuntu"]), "{event}");
+            assert_eq!(names(&schedule.deferred), kinds(&["macos-latest"]), "{event}: no hosted macOS after a merge");
             assert!(producing_environments(&table, &schedule.scheduled).expect("producers").is_empty());
         }
         let proven = schedule_environments(&table, Some("push"), false, Some("pull_request"), None).expect("a schedule");
@@ -2242,6 +2243,16 @@ pub(crate) mod scope {
 
     pub(crate) fn today() -> PolicyDate {
         PolicyDate::parse("2026-11-25").expect("a policy date")
+    }
+
+    /// The shipped table with macOS also scheduled after a merge, for tests of
+    /// planning rules that need every environment. The shipped schedule itself
+    /// is asserted by `the_shipped_table_plans_windows_and_wsl2_after_merge_with_one_archive_owner`.
+    pub(crate) fn every_environment_after_merge() -> String {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let shipped = r#""events": ["pull_request"]"#;
+        assert_eq!(table.matches(shipped).count(), 1, "only macOS is scheduled by pull requests alone");
+        table.replace(shipped, r#""events": ["pull_request", "push", "workflow_dispatch"]"#)
     }
 
     pub(crate) fn read(path: PathBuf) -> String {
@@ -2720,7 +2731,7 @@ pub(crate) mod scope {
         assert!(texts(&documentation, "preflight_os").is_empty());
         assert_eq!(documentation.str_of("change_class"), Some("documentation"));
         let package = fixture.plan(&inputs(&[LIBRARY], Some("push")));
-        assert_eq!(set(&["macos-latest", "ubuntu-latest", "windows-latest"]), texts(&package, "preflight_os").into_iter().collect());
+        assert_eq!(set(&["ubuntu-latest", "windows-latest"]), texts(&package, "preflight_os").into_iter().collect());
     }
 
     #[test]
@@ -3193,6 +3204,7 @@ mod anchors {
     use evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSION;
 
     use super::scope::{
+        every_environment_after_merge,
         BASE, Fixture, HEAD, cell, list, name_status, output, owned, pair, read, record, request, texts,
     };
 
@@ -3282,7 +3294,7 @@ mod anchors {
 
     #[test]
     fn an_invalid_anchor_document_stops_planning_with_its_located_reasons() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[], "[]");
         for (anchors, expected) in [
             (
@@ -3301,7 +3313,7 @@ mod anchors {
 
     #[test]
     fn a_certified_anchor_without_coverage_is_refused() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let mut entry = certified("windows-latest", Vec::new());
         if let Json::Object(entry) = &mut entry {
             entry.insert("covered_cells", Json::Null);
@@ -3313,7 +3325,7 @@ mod anchors {
 
     #[test]
     fn every_scheduled_environment_needs_exactly_one_anchor() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let error = fixture(&table, &[], "[]").select(&anchored(document(vec![full("windows-latest")]))).expect_err("refused");
         assert_eq!(
             error.to_string(),
@@ -3324,7 +3336,7 @@ mod anchors {
 
     #[test]
     fn full_anchors_select_the_whole_workspace_and_record_what_each_environment_requires() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let (plan, _) = plan_of(&fixture(&table, &[], "[]"), document(ENVIRONMENTS.iter().map(|name| full(name)).collect()));
         let rows = list(&plan, "coverage_anchors");
         assert_eq!(rows.iter().filter_map(|row| row.str_of("environment")).collect::<Vec<_>>(), ENVIRONMENTS);
@@ -3342,7 +3354,7 @@ mod anchors {
 
     #[test]
     fn an_anchor_covering_nothing_selects_every_required_cell_as_policy_delta() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let (plan, _) = plan_of(&fixture(&table, &[], "[]"), windows_anchored(Vec::new()));
         let windows = row(&plan, "windows-latest");
         let delta = pairs(windows, "policy_delta");
@@ -3357,7 +3369,7 @@ mod anchors {
 
     #[test]
     fn a_certified_anchor_matching_every_contract_inherits_the_unchanged_cells() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[], "[]");
         let (plan, _) = plan_of(&fixture, windows_anchored(required(&table)));
         let windows = row(&plan, "windows-latest");
@@ -3370,7 +3382,7 @@ mod anchors {
 
     #[test]
     fn the_client_is_asked_to_verify_the_inherited_candidates_at_the_planned_head() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[], "[]");
         plan_of(&fixture, windows_anchored(required(&table)));
         let calls = fixture.calls_of(CLIENT);
@@ -3383,7 +3395,7 @@ mod anchors {
 
     #[test]
     fn a_changed_contract_is_selected_as_a_policy_change() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let mut covered = required(&table);
         let Json::Object(first) = &mut covered[0] else { panic!("a contract cell") };
         first.insert("contract", "0".repeat(64));
@@ -3399,7 +3411,7 @@ mod anchors {
 
     #[test]
     fn the_diff_since_the_anchor_selects_what_changed_and_inherits_the_rest() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[LIBRARY], "[]");
         let (plan, _) = plan_of(&fixture, windows_anchored(required(&table)));
         assert!(fixture.calls_of("git").iter().any(|call| call[1..] == owned(&["diff", ANCHOR, HEAD])));
@@ -3410,7 +3422,7 @@ mod anchors {
     }
 
     fn reopened_reason(authority: &str) -> (Object, Vec<String>) {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let anchors = windows_anchored(required(&table));
         plan_of(&fixture(&table, &[], "[]").authority(authority), anchors)
     }
@@ -3436,7 +3448,7 @@ mod anchors {
 
     #[test]
     fn the_client_reopens_only_the_plans_own_blocked_cells() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let covered = required(&table);
         let first = covered[0].as_object().expect("a cell");
         let (package, gate) = (first.str_of("package").unwrap_or_default(), first.str_of("gate").unwrap_or_default());
@@ -3453,7 +3465,7 @@ mod anchors {
 
     #[test]
     fn a_failing_client_reopens_everything_and_says_why() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let anchors = windows_anchored(required(&table));
         let mut fixture = fixture(&table, &[], "[]");
         fixture.runs.clear();
@@ -3469,7 +3481,7 @@ mod anchors {
 
     #[test]
     fn a_client_answer_that_is_no_decision_reopens_everything() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let anchors = windows_anchored(required(&table));
         let mut fixture = fixture(&table, &[], "[]");
         fixture.runs.clear();
@@ -3480,7 +3492,7 @@ mod anchors {
 
     #[test]
     fn no_candidate_asks_nothing() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = Fixture::new(&table, &pair());
         let mut diagnostics = Vec::new();
         let plan = obj! { "cells" => Json::Array(Vec::new()) };
@@ -3526,7 +3538,7 @@ mod anchors {
 
     #[test]
     fn full_recovery_names_one_full_anchor_per_scheduled_environment() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
             .expect("a table");
         let input = full_recovery_anchor_input(&environments, Some("pull_request"), "bootstrap-no-run").expect("an input");
@@ -3540,7 +3552,7 @@ mod anchors {
 
     #[test]
     fn a_full_recovery_request_equals_its_explicit_full_anchors() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[], "[]");
         let recovery = SelectRequest {
             full_recovery_anchors: Some("bootstrap-no-run".to_owned()),
@@ -3554,7 +3566,7 @@ mod anchors {
 
     #[test]
     fn a_package_the_anchor_selects_is_compiled_by_its_own_lint_cell_not_as_a_dependent() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[LIBRARY], "[]");
         let ubuntu_required = {
             let anchors = document(ENVIRONMENTS.iter().map(|name| if *name == "ubuntu-latest" { certified(name, Vec::new()) } else { full(name) }).collect());
@@ -3583,7 +3595,7 @@ mod anchors {
 
     #[test]
     fn a_reporting_plan_lists_a_reopened_cell_among_its_requirements() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let anchors = windows_anchored(required(&table));
         let reporting = SelectRequest { plan_generation: Some(REPORTING_PLAN_SCHEMA_VERSION), ..anchored(anchors) };
         let outcome = fixture(&table, &[], "[]").authority("paused").select(&reporting).expect("a plan");
@@ -3600,7 +3612,7 @@ mod anchors {
 
     #[test]
     fn an_anchored_request_reads_no_direct_range() {
-        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let table = every_environment_after_merge();
         let fixture = fixture(&table, &[], "[]");
         plan_of(&fixture, windows_anchored(Vec::new()));
         assert!(!fixture.calls_of("git").iter().any(|call| call.contains(&BASE.to_owned())));

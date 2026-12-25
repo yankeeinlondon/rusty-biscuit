@@ -427,7 +427,7 @@ checks-only cell rather than adding a second cell.
 
 The event schedule still decides environments. A pull request plans
 `ubuntu-latest` and `macos-latest`, so the sweep's WSL2 cases wait for the push
-to `main`, which plans all four environments; native Windows never gets a sweep
+to `main`, which plans Linux, Windows, and WSL2; native Windows never gets a sweep
 cell. When the owner's Cargo tests stand under a governed capability gap on an
 environment, as `repo-deps`' do on WSL2, its L1 cell there becomes checks-only
 and carries `cargo_gap`: the Cargo half is an accepted gap and the Bash cases

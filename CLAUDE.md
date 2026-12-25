@@ -37,7 +37,9 @@
   `ci:all-os` opting into all four. Pushes to `main` and a main
   `workflow_dispatch` in the default `recheck` mode share
   `ci-post-merge` without cancellation and admit main's tip when they start.
-  That queue plans all four environments from the evidence available when
+  That queue plans Linux, Windows, and WSL2 (never macOS, which hosted
+  runners cannot supply: its proof is the pull request's local evidence)
+  from the evidence available when
   scope resolves (it never waits for the pull request's run), carries
   unproved coverage forward from each environment's anchor, and certifies
   each environment on its own results on R2. Explicit `mode: full`
@@ -147,7 +149,7 @@ estimate and allow up to about 1.5 h before treating a run as stuck.
 
 By event across all outcomes (same period): pull request median 34 min (p90
 83) and push to `main` median 40 min (p90 78); those pushes predate the
-scoped post-merge lane, which plans all four environments and has no
+scoped post-merge lane, which plans every environment but macOS and has no
 measured figures yet. The retired WSL2 nightly (history, not a post-merge
 estimate) ran the full workspace in 114–140 min. Pull requests before
 2026-09-18, which ran every environment, had a median of 2.5 h (p90 4.6 h);

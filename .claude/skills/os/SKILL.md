@@ -130,7 +130,7 @@ environment's cell and how to record an execution ban.
 
 - **CI cadence:** pull requests cover Linux/macOS (`ci:all-os` opts into
   all four); the post-merge queue (pushes to `main`, the main `recheck`
-  dispatch) plans all four, native Windows and WSL2 included; there is no
+  dispatch) plans Linux, native Windows, and WSL2, never macOS; there is no
   nightly. A Windows or WSL2 failure surfaces in the push run on `main` and
   is fixed forward; before that, a pull request's run report lists
   the deferred Windows/WSL2 cells in its advisory evidence-coverage section,

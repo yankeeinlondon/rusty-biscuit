@@ -25,7 +25,7 @@ name: area-drift
 
 on:
   schedule:
-    # Its own slot: clear of sniff-performance's 04:00 nightly.
+    # Its own slot, clear of the other scheduled workflows.
     - cron: "40 5 * * *"
   workflow_dispatch: {}
 

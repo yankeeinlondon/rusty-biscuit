@@ -44,7 +44,7 @@ and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
 **Cadence and recovery.** `ci.yml` has no schedule trigger; the former nightly
 is retired, and its durations say nothing about a scoped post-merge run. A
 scoped request (a push, or a main dispatch in the default `mode: recheck`)
-plans all four environments from current evidence without waiting on the
+plans every environment but macOS from current evidence without waiting on the
 pull request's run, carries coverage forward from each environment's R2
 anchor, keeps a same-input qualifying failure as a `known-failure` cell
 instead of executing it again, and ends with the advisory `post-merge-record`
@@ -165,7 +165,8 @@ deliberately narrow:
   for an environment the event does not schedule, and records it in the
   plan's `deferred_environments`. A pull request proves `ubuntu-latest` and
   `macos-latest` (the latter normally from the hook's local evidence); a push
-  to `main` proves all four. A main `workflow_dispatch` defaults to
+  to `main` proves every environment but macOS (hosted macOS runners are not
+  available, so macOS is proved only by the pull request's local evidence). A main `workflow_dispatch` defaults to
   `recheck` and shares the non-cancelling `ci-post-merge` queue with pushes.
   Admission reads main's tip when the job starts. An explicit `full`
   dispatch plans the selected revision in full. Under R2, protected

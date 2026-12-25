@@ -22,6 +22,7 @@ use evidence_client::plan_contract::{
 };
 
 use crate::selection::scope::{
+    every_environment_after_merge,
     DISTRIBUTION_RECIPE, Fixture, Member, cell, cell_keys, inputs, list, member, owned, read, record, registered_companions,
     suite_list, texts,
 };
@@ -352,7 +353,6 @@ fn the_event_schedule_decides_where_the_bash_cases_run_and_windows_never_gets_on
         [
             key("repo-deps", "ubuntu-latest", "lint"),
             key("repo-deps", "ubuntu-latest", "L1"),
-            key("repo-deps", "macos-latest", "L1"),
             key("repo-deps", "wsl2-ubuntu", "L1"),
         ]
     );
@@ -490,7 +490,7 @@ fn a_changed_document_read_by_the_owner_shares_the_ubuntu_cell_with_the_checks()
 
 #[test]
 fn a_full_run_attaches_the_checks_and_wsl2_runs_them_beside_its_governed_cargo_gap() {
-    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let table = every_environment_after_merge();
     let fixture = checkout(&table, &[repo_deps()]);
     let mut full = inputs(&[], Some("push"));
     full.force_all = true;
@@ -680,7 +680,7 @@ fn a_snapshot_without_the_registration_record_plans_its_scripts_broadly() {
 
 #[test]
 fn a_bash_only_push_projects_no_owner_and_preflights_only_the_scope_host() {
-    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let table = every_environment_after_merge();
     let plan = checkout(&table, &[repo_deps()]).plan(&inputs(&[SWEEP_SCRIPT], Some("push")));
     assert_eq!(
         plan.strings_of("preflight_os"),
@@ -729,7 +729,7 @@ fn a_mixed_push_counts_the_wsl2_bash_cell_once_and_builds_nothing_for_it() {
 
 #[test]
 fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_lint_never_is() {
-    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let table = every_environment_after_merge();
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
         .file("scripts/tests/repo_deps.rs", "#[test]\nfn reads_the_guide() {\n    let _ = include_str!(\"../../docs/guide.md\");\n}\n");
@@ -766,7 +766,7 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
     use evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION;
     use evidence_client::qualification::{CoverageMode, Plan, PlanGeneration, ReportingFacts, Requirement};
 
-    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let table = every_environment_after_merge();
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
         .file("scripts/tests/repo_deps.rs", "#[test]\nfn reads_the_guide() {\n    let _ = include_str!(\"../../docs/guide.md\");\n}\n");

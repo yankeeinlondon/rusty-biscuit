@@ -2185,19 +2185,16 @@ runner is gone. The same path carries them to the toolchain-free WSL2 guest, and
 on native Windows they arrive under their `.exe` names. JUnit and producer-status
 artifacts retain the package/environment/tier identity consumed by their area's
 coverage audit.
-`sniff-performance.yml`
-stays independent because its PR leg is artifact-only and its scheduled leg measures work counts,
-not correctness. `build-integrations.yml` stays release-triggered.
+`build-integrations.yml` stays release-triggered.
 
 ### Layer 4 — Nightly and advisory
 
 Each scheduled workflow owns its own name, schedule slot, artifacts, and summary so none can be
-mistaken for required validation: fuzz 02:00, sniff-performance 04:00 UTC, maintenance audit
+mistaken for required validation: fuzz 02:00 UTC, maintenance audit
 Mondays 07:00.
 
-Coverage and workspace-wide nightly benchmarking are absent from CI. Sniff's independent
-performance workflow retains a PR Criterion report and nightly work counts; it does not upload
-to Bencher.dev or enforce a wall-clock regression threshold. The daily area-drift backstop runs
+Coverage and benchmarking are absent from CI: `sniff`'s benches (`just bench-ci`) and work counts
+are run by hand. The daily area-drift backstop runs
 at 05:40 UTC and latest-stable checks run Mondays at 06:00 UTC. `ci.yml` has no schedule: native
 Windows and WSL2 correctness after merge is the [post-merge queue](#the-post-merge-queue)'s job,
 and a failure there fails that run without gating the already merged pull request.
@@ -2301,7 +2298,7 @@ where something still compiles: `package-ci-<package>-check-<os>`,
 environment as `build-owner-<producer>`. **No test tier has a cache key at all.** L1, L2, browser,
 and the WSL2 guest consume the owner's archive and restore no cache; suites declaring
 `requires-toolchain` still provision their intentional Cargo calls. Other cache keys include
-`area-drift`, `fuzz-biscuit-file`, `fuzz-darkmatter`, `sniff-work-counts-<os>`, and `sniff-bench`.
+`area-drift`, `fuzz-biscuit-file`, and `fuzz-darkmatter`.
 Cache keys are intentionally scoped
 rather than global — this trades hit rate for protection against a poisoned target directory
 taking down the entire pipeline.
@@ -2319,7 +2316,7 @@ Concurrency is configured per-workflow:
     and a newer request replaces only the pending one.
 
 - `release-plz` and `fuzz-nightly`: `cancel-in-progress: false`.
-- `sniff-performance` and `area-drift`: `cancel-in-progress: true` in their own workflow groups.
+- `area-drift`: `cancel-in-progress: true` in its own workflow group.
 
 ## Required Toolchain on Runners
 
@@ -2333,7 +2330,7 @@ Floating toolchains also exist outside required CI:
 - **`rust-latest-stable.yml`** sets `RUSTUP_TOOLCHAIN=stable` to test the newest compiler in
   advance. Advisory; it cannot change required-CI behavior.
 - **`fuzz-nightly.yml`** uses nightly because `cargo-fuzz` requires it.
-- **`sniff-performance.yml`, `build-integrations.yml`, and `release-plz.yml`** install stable.
+- **`build-integrations.yml` and `release-plz.yml`** install stable.
 
 Coverage adds `llvm-tools-preview` on top of the pinned toolchain.
 
@@ -2423,7 +2420,7 @@ Before adding a new workflow, check:
    scope-gated job to `ci.yml` that calls it. A self-triggering workflow reintroduces the wall of
    parallel runs per commit that the orchestrator exists to prevent.
 
-3. **Should this gate merges or just report?** Fuzz, Sniff performance, and maintenance audit
+3. **Should this gate merges or just report?** Fuzz and maintenance audit
    workflows do not gate merges. Correctness belongs in the owning package's planned cells;
    source coverage stays local.
    A non-gating workflow needs its own name, schedule slot, artifact names, and summary.
