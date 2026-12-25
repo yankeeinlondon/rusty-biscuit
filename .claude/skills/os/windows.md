@@ -1068,6 +1068,11 @@ yourself and ask the kernel who holds it.
   on `all(windows, feature = "network")`). Its live WAN-IP HTTPS lookup
   aborted 2 times in 240 runs when 12 copies ran in parallel, with the same
   captured stack.
+- For a crate that chooses its own rustls provider, prefer `ring` over
+  ignoring the tests: `aws-lc` then never runs, in the tests or in the shipped
+  program. Turn off the dependency's default TLS feature, pass `ring`
+  explicitly to `builder_with_provider`, and use `ring` for `rcgen` and the
+  test server too. `mqtt/lib` does this. `ring` lacks P-521.
 - Ordinary parallel test runs on a 12-thread host are enough load to
   reproduce this. Burner threads are not needed. Match only `Security check
   failure` in cdb logs: `c0000409` also appears in the echoed `sxe` line.

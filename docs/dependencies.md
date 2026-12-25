@@ -275,12 +275,17 @@
   parser to prove every value round-trips as one code span.
 - `mqtt`, `mqtt-cli`, `mqtt-daemon`, and `mqtt-mcp` join the workspace
   (2026-12-24). Behind `mqtt`'s off-by-default `engine` feature are two MQTT
-  clients, `rumqttc-next` and `rumqttc-v4-next` (both `=0.35.0`), and `sqlx`
+  clients, `rumqttc-next` and `rumqttc-v4-next` (both `=0.35.0`, with rustls on
+  `ring`), and `sqlx`
   `=0.8.0`, the version `research` already locks and the one whose
   `libsqlite3-sys` 0.28 matches `rusqlite` 0.31, so the workspace still links one
   SQLite. `mqtt-mcp` adds `rmcp` `=3.17.0` beside the 0.13 that `rig-core` pins.
   The lockfile gains 18 third-party packages, all under permissive licenses, and
-  moves no existing version. `just deps-check` in `mqtt/` fails the lint when a
+  moves no existing version. The `engine` feature also takes `biscuit-hash`,
+  `fs4` 0.13, `futures-util`, `async-tungstenite` 0.35, `rustls-native-certs`
+  0.8, `tokio`, and `tracing`, and its tests take `rcgen` and `tokio-rustls`,
+  all already in the graph. `just deps-check` in
+  `mqtt/` fails the lint when a
   front end links the engine or the daemon links a user interface. See
   `mqtt/docs/dependencies.md`.
 - `content-policy` (library) and `content-policy-cli` join the workspace
