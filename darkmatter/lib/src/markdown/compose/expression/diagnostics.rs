@@ -48,6 +48,13 @@ pub const UNCERTAIN_CALL_CODE: &str = "dm.expression.uncertain_call";
 /// read does not handle its absence. Always a warning.
 pub const UNDECLARED_MEMBER_CODE: &str = "dm.expression.undeclared_member";
 
+/// A dotted `current` read whose first member the selected catalog does not
+/// have (`current.claudine_pidd`, or a read through the removed `ctx`
+/// nesting), so
+/// evaluating it fails. Always an error; the editor's static twin of the
+/// lazy root's `ReservedRootPathUnknown`.
+pub const UNKNOWN_CURRENT_MEMBER_CODE: &str = "dm.expression.unknown_current_member";
+
 /// How serious a diagnostic is, independent of any blocking policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,6 +101,9 @@ pub struct ExpressionDiagnostic {
     pub expected_type: Option<String>,
     /// The argument's design-time type, for an argument finding.
     pub actual_type: Option<String>,
+    /// The zero-based argument a call finding is ranged at; `None` for a
+    /// finding of the whole call or of no call.
+    pub argument: Option<usize>,
 }
 
 impl ExpressionDiagnostic {
@@ -111,25 +121,72 @@ impl ExpressionDiagnostic {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint: None,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
+            display: Default::default(),
+            event: Default::default(),
         }
     }
 
     /// This finding located where its span starts when the analyzed text
-    /// begins at byte `offset` of `text`, the authored file's content.
-    pub fn locate(&self, file: Option<PathBuf>, text: &str, offset: usize) -> Diagnostic {
-        self.at(file, one_based_position(text, offset + self.span.start))
+    /// begins at byte `offset` of `text`, the authored file's content, with
+    /// that line of `text` as its excerpt and `text` retained around it.
+    pub fn locate(&self, file: Option<PathBuf>, text: &std::sync::Arc<str>, offset: usize) -> Diagnostic {
+        let start = offset + self.span.start;
+        let end = (offset + self.span.end).max(start);
+        let position = one_based_position(text, start);
+        let excerpt =
+            position.and_then(|(line, column)| DiagnosticExcerpt::anchored(file.clone(), text, start..end, line, column));
+        self.at(file, position).with_excerpt(excerpt)
     }
 }
 
 /// A finding located in its authored source.
 ///
-/// Serializes with `iteration_path` and `included_via` projected from
-/// [`Self::trail`], which is the only stored copy of that context.
+/// With an attached occurrence, serialization is the finished user event.
+/// Adapter fields retain typed checker identity and source evidence; routine
+/// records keep their existing `iteration_path` and `included_via` projection.
+/// Which rule of a data contract one value broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractViolation {
+    /// The rule's class, as the snake_case token an event sends as
+    /// `detail.violation`.
+    pub kind: &'static str,
+    /// The broken constraint as a contract writes it, such as `min(0)`.
+    pub constraint: Option<String>,
+}
+
+impl ContractViolation {
+    pub(crate) fn of(reason: &simplified_schema::coercion::FailureReason) -> Self {
+        use simplified_schema::coercion::FailureReason as Reason;
+        let kind = match reason {
+            Reason::NoConversion | Reason::ConversionNotAllowed => "wrong_type",
+            Reason::MalformedText { .. } => "malformed_text",
+            Reason::NumberNotAdmitted(_) => "number_not_admitted",
+            Reason::ConstraintNotMet(_) => "constraint",
+            Reason::MissingRequired => "missing_required",
+            Reason::UnexpectedElement => "unexpected_element",
+            Reason::UnexpectedProperty => "unexpected_property",
+            Reason::AmbiguousUnion { .. } => "ambiguous_union",
+            Reason::ConflictingDeclarations { .. } => "conflicting_declarations",
+            Reason::NoOptionAccepts { .. } => "no_option_accepts",
+            Reason::AssertionFailed { .. } => "assertion_failed",
+            Reason::ResourceLimit { .. } => "resource_limit",
+        };
+        let constraint = match reason {
+            Reason::ConstraintNotMet(constraint) => Some(constraint.to_string()),
+            _ => None,
+        };
+        Self { kind, constraint }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: String,
@@ -154,11 +211,17 @@ pub struct Diagnostic {
     /// approval prompt offers them; `None` (and not serialized) for every
     /// other record.
     pub grants_needed: Option<Vec<GrantNeeded>>,
+    /// The contract rule a `load_data` value broke, for a
+    /// `dm.data.contract_mismatch` record about one violation; `None` (and
+    /// never serialized: the classified event carries it) otherwise.
+    pub contract_violation: Option<ContractViolation>,
     /// The schema default that supplied the value a schema problem is
     /// about: no authored text holds that value, so `source` names the
     /// document without a line or column. `None` (and not serialized) for
     /// every other record.
     pub schema_default: Option<SchemaDefaultOrigin>,
+    /// Structured detail supplied by the registered diagnostic's producer.
+    pub detail: Option<serde_json::Value>,
     /// Other locations involved in the finding: the other declarations of a
     /// conflict, or the finding that blocked a check (`dm.check.not_checked`).
     pub related: Vec<DiagnosticRelated>,
@@ -173,15 +236,32 @@ pub struct Diagnostic {
     /// How the problem was reached, outermost first: host constructs (a
     /// Claudine task), transclusions, and `::map` / `::filter` items.
     ///
-    /// Serialized as `trail` (every frame) whenever it has one; its
-    /// iteration and included frames are also always serialized as
-    /// `iteration_path` and `included_via`. [`LegacyTrailProjection`] writes
-    /// `trail` only when it holds a host frame, for the outputs that
-    /// published the record before trails existed.
+    /// Classified events publish their structured event trail. Routine notices
+    /// retain their `iteration_path` and `included_via` compatibility views.
     pub trail: crate::findings::Trail,
+    /// Which occurrence and cause the record reports, when its producer
+    /// identified it ([`crate::findings::FindingKey`]): what a
+    /// [`FindingSink`](crate::findings::FindingSink) deduplicates on. Never
+    /// serialized and not part of the record's equality.
+    pub identity: crate::findings::FindingIdentity,
+    /// What only a terminal entry shows: the authored source line and
+    /// evidence a terminal-only path used to print. Never serialized and not
+    /// part of the record's equality.
+    pub display: DiagnosticDisplay,
+    /// Shared prepared occurrence; serialized as the public event when present and excluded from equality.
+    pub event: crate::user_events::catalog::EventAttachment,
 }
 
 impl Diagnostic {
+    /// The classified view, prepared once across warning, machine, and lifecycle readers.
+    pub fn user_event(&self) -> Option<std::sync::Arc<crate::user_events::UserEvent>> { self.event.finished() }
+
+    #[allow(missing_docs)]
+    pub fn with_event_occurrence(mut self, occurrence: crate::user_events::catalog::EventOccurrence) -> Self {
+        self.event = occurrence.into();
+        self
+    }
+
     /// A new actionable finding: what failed and why in `message`, the next
     /// step in `hint`. Locate it with [`Self::with_source`] and give its
     /// context with [`Self::with_trail`].
@@ -212,11 +292,16 @@ impl Diagnostic {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             schema_default: None,
+            detail: None,
             related: Vec::new(),
             hint,
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
+            identity: Default::default(),
+            display: Default::default(),
+            event: Default::default(),
         }
     }
 
@@ -224,6 +309,7 @@ impl Diagnostic {
     #[must_use]
     pub fn with_source(mut self, source: DiagnosticSource) -> Self {
         self.source = Some(source);
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -240,6 +326,7 @@ impl Diagnostic {
     #[must_use]
     pub fn with_trail(mut self, trail: crate::findings::Trail) -> Self {
         self.trail = std::mem::take(&mut self.trail).within(trail);
+        crate::user_events::document::refresh(&mut self);
         self
     }
 
@@ -281,10 +368,40 @@ impl Diagnostic {
         self
     }
 
-    /// This finding with one more supporting line.
+    /// Add published supporting context without changing the captured observation.
     #[must_use]
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
-        self.notes.push(note.into());
+        let note = note.into();
+        self.notes.push(note.clone());
+        // A template that does not declare `notes` writes its own text; the
+        // note stays report evidence and never closes the detail against it.
+        if let Some(occurrence) = self.event.occurrence()
+            && crate::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "notes")
+        {
+            let mut notes = occurrence.facts().detail().get("notes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            notes.push(note.into());
+            self.event = occurrence.with_detail_fields(serde_json::json!({"notes":notes}).as_object().expect("typed supporting notes").clone()).into();
+        }
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// This finding identified as `key`.
+    #[must_use]
+    pub fn with_identity(mut self, key: crate::findings::FindingKey) -> Self {
+        self.identity = key.into();
+        self
+    }
+
+    /// This finding, once located, identified by its located reference
+    /// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference))
+    /// unless its producer already identified it: for a reference record a
+    /// host builds and locates itself (a missing document it names).
+    #[must_use]
+    pub fn identified_by_reference(mut self) -> Self {
+        if !self.identity.is_some() {
+            self.identity = crate::findings::FindingKey::of_reference(&self).into();
+        }
         self
     }
 
@@ -292,7 +409,232 @@ impl Diagnostic {
     #[must_use]
     pub fn with_reference_details(mut self, details: ReferenceDetails) -> Self {
         self.reference_details = Some(details);
+        crate::user_events::document::refresh(&mut self);
         self
+    }
+
+    /// Moves this finding to `source`, dropping an excerpt of the old
+    /// location. Prefer it to assigning [`Self::source`] directly; a direct
+    /// assignment still never shows a stale excerpt ([`Self::excerpt`]).
+    pub fn set_location(&mut self, source: Option<DiagnosticSource>) {
+        self.source = source;
+        self.display.excerpt = None;
+        self.display.captured = self.captured().cloned();
+        crate::user_events::document::refresh(self);
+    }
+
+    /// This finding with `site`, the authored site at its location cut from
+    /// source its producer already held, for a template's placed excerpt.
+    #[must_use]
+    pub fn with_captured(mut self, site: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>) -> Self {
+        self.display.captured = site;
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// This finding with captured sites paired positionally with
+    /// [`Self::related`]; `None` for a related row with no authored capture.
+    #[must_use]
+    pub fn with_captured_related(mut self, sites: Vec<Option<std::sync::Arc<crate::user_events::source::CapturedSite>>>) -> Self {
+        self.display.captured_related = sites;
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// The captured primary site, only while [`Self::source`] still names its
+    /// file and line (and not inserted text): a moved finding drops it.
+    pub fn captured(&self) -> Option<&std::sync::Arc<crate::user_events::source::CapturedSite>> {
+        let site = self.display.captured.as_ref()?;
+        self.source.as_ref().filter(|source| !source.inserted && site.proves(source.file.as_deref(), source.line)).map(|_| site)
+    }
+
+    /// This finding showing `excerpt`, the authored line at its location.
+    #[must_use]
+    pub fn with_excerpt(mut self, excerpt: Option<DiagnosticExcerpt>) -> Self {
+        self.display.excerpt = excerpt;
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+
+    /// The authored line a terminal entry shows under the location: `None`
+    /// when none was captured or when [`Self::source`] no longer names the
+    /// file, line, and column it was captured for, or names inserted text.
+    pub fn excerpt(&self) -> Option<&DiagnosticExcerpt> {
+        let excerpt = self.display.excerpt.as_ref()?;
+        self.source.as_ref().filter(|source| excerpt.proves(source)).map(|_| excerpt)
+    }
+
+    /// This finding with one more terminal-only line of evidence (a failure
+    /// class or supplier a terminal report used to print), shown after
+    /// [`Self::notes`].
+    #[must_use]
+    pub fn with_display_note(mut self, note: impl Into<String>) -> Self {
+        let note = note.into();
+        if !self.display.notes.contains(&note) && !self.notes.contains(&note) {
+            self.display.notes.push(note);
+        }
+        crate::user_events::document::refresh(&mut self);
+        self
+    }
+}
+
+/// Terminal-only metadata of a [`Diagnostic`]: never serialized, never part
+/// of a record's equality or identity, and filled, never replaced, when a
+/// [`FindingSink`](crate::findings::FindingSink) merges two reports of one
+/// problem.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnosticDisplay {
+    /// The authored line at the record's location.
+    pub excerpt: Option<DiagnosticExcerpt>,
+    /// A captured anonymous input can prove a position without a file identity.
+    pub source: Option<DiagnosticSource>,
+    /// Evidence a terminal shows after the record's own notes.
+    pub notes: Vec<String>,
+    /// Authored descriptions shown beside the problem they explain.
+    pub descriptions: Vec<String>,
+    /// Structured evidence retained when a classified record replaces its adapter.
+    pub reference_details: Option<ReferenceDetails>,
+    /// The data source is separate from the authored call location.
+    pub data_location: Option<DataLocation>,
+    /// Run context used by a standalone entry's evidence builder.
+    pub trail: crate::findings::Trail,
+    /// Inserted text cannot prove an authored source excerpt.
+    pub inserted: bool,
+    /// The primary site cut from authored source, for a template's placed
+    /// excerpt. Display evidence only; never serialized.
+    pub captured: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>,
+    /// Captured sites paired positionally with the record's related rows.
+    pub captured_related: Vec<Option<std::sync::Arc<crate::user_events::source::CapturedSite>>>,
+}
+
+impl PartialEq for DiagnosticDisplay {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DiagnosticDisplay {}
+
+/// One authored source line, copied from text the producer already held when
+/// it proved the record's location; never read again from disk.
+///
+/// A producer that holds the whole authored source builds it with
+/// [`Self::anchored`] or [`Self::anchored_line`], which also retain that
+/// source as a [`CapturedSite`](crate::user_events::source::CapturedSite), so
+/// a placed excerpt can show the lines around this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticExcerpt {
+    file: Option<PathBuf>,
+    line: usize,
+    column: Option<usize>,
+    text: String,
+    caret: Option<usize>,
+    site: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>,
+}
+
+impl DiagnosticExcerpt {
+    /// The line of `content` holding byte `offset`, the start of an authored
+    /// construct at one-based `line` and `column` of `file`, with the caret at
+    /// that byte. `None` when `offset` is not a character boundary of
+    /// `content`.
+    pub fn at_offset(file: Option<PathBuf>, content: &str, offset: usize, line: usize, column: usize) -> Option<Self> {
+        let before = content.get(..offset)?;
+        let start = before.rfind('\n').map_or(0, |index| index + 1);
+        let end = content[offset..].find('\n').map_or(content.len(), |index| offset + index);
+        let text = &content[start..end];
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        let caret = offset - start;
+        Some(Self { file, line, column: Some(column), text: text.to_string(), caret: (caret <= text.len()).then_some(caret), site: None })
+    }
+
+    /// The authored `text` of one-based `line` in `file`, without its line
+    /// ending. `column` is the location's column when it has one; `caret` is
+    /// the byte in `text` it names, when the producer proved that byte in the
+    /// same text (a caret is shown only then).
+    pub fn of_line(file: Option<PathBuf>, text: &str, line: usize, column: Option<usize>, caret: Option<usize>) -> Self {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        let caret = caret.filter(|byte| *byte <= text.len() && text.is_char_boundary(*byte));
+        Self { file, line, column, text: text.to_string(), caret, site: None }
+    }
+
+    /// [`Self::at_offset`] for the construct at `span` of `source`, the whole
+    /// authored document, which is shared with the retained site rather than
+    /// copied. The site is kept only when `line` is the line of `span` in
+    /// `source`.
+    pub fn anchored(file: Option<PathBuf>, source: &std::sync::Arc<str>, span: std::ops::Range<usize>, line: usize, column: usize) -> Option<Self> {
+        Some(Self::at_offset(file, source, span.start, line, column)?.retaining(source, span))
+    }
+
+    /// This line retaining `source`, the whole authored document it was
+    /// copied from, with the construct at `span` as the site's anchor. The
+    /// site is kept only when this line is the line of `span` in `source`.
+    #[must_use]
+    pub fn retaining(self, source: &std::sync::Arc<str>, span: std::ops::Range<usize>) -> Self {
+        use crate::user_events::source::CapturedSite;
+        let site = CapturedSite::authored_text(self.file.clone(), std::sync::Arc::clone(source), span);
+        self.with_site(site)
+    }
+
+    /// This line with `site`, the authored site around it that its producer
+    /// cut from the whole source it held (for a source that is not a
+    /// Markdown document, [`CapturedSite::data_text`](crate::user_events::source::CapturedSite::data_text)).
+    /// A site whose marked text starts on another line is dropped.
+    #[must_use]
+    pub fn with_site(mut self, site: Option<crate::user_events::source::CapturedSite>) -> Self {
+        self.site = site.filter(|site| site.line() == self.line).map(std::sync::Arc::new);
+        self
+    }
+
+    /// [`Self::of_line`] for one-based `line` of `source`, the whole authored
+    /// document, retained as a site that marks the line. `None` when the
+    /// document has no such line.
+    pub fn anchored_line(file: Option<PathBuf>, source: &std::sync::Arc<str>, line: usize, column: Option<usize>, caret: Option<usize>) -> Option<Self> {
+        use crate::user_events::source::CapturedSite;
+        let text = biscuit_file::SourcePositions::new(&**source).line(line)?.to_string();
+        let mut excerpt = Self::of_line(file.clone(), &text, line, column, caret);
+        excerpt.site = CapturedSite::authored_line(file, std::sync::Arc::clone(source), line, excerpt.caret).map(std::sync::Arc::new);
+        Some(excerpt)
+    }
+
+    /// This line naming `file` as its authoring file, for a holder that
+    /// learned the file after the line was captured. A named file is kept.
+    #[must_use]
+    pub fn in_file(mut self, file: PathBuf) -> Self {
+        self.site = self.site.map(|site| std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(site).in_file(file.clone())));
+        self.file.get_or_insert(file);
+        self
+    }
+
+    /// The retained authored site around this line, when the producer held
+    /// the whole source.
+    pub fn site(&self) -> Option<&std::sync::Arc<crate::user_events::source::CapturedSite>> {
+        self.site.as_ref()
+    }
+
+    /// The line as authored.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The file the line was authored in, when it has one.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// The one-based line number.
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    /// The byte in [`Self::text`] the caret marks, when the column is proven.
+    pub fn caret(&self) -> Option<usize> {
+        self.caret
+    }
+
+    /// Whether this excerpt is the authored line at `source`.
+    fn proves(&self, source: &DiagnosticSource) -> bool {
+        !source.inserted && source.file == self.file && source.line == Some(self.line) && source.column == self.column
     }
 }
 
@@ -484,6 +826,8 @@ struct DiagnosticWire<'a> {
     grants_needed: Option<&'a [GrantNeeded]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema_default: Option<&'a SchemaDefaultOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     related: &'a [DiagnosticRelated],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -519,21 +863,26 @@ struct ReferenceWire<'a> {
 
 impl Serialize for Diagnostic {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.wire(!self.trail.is_empty()).serialize(serializer)
+        match self.user_event() {
+            Some(event) => event.serialize(serializer),
+            None => self.wire(!self.trail.is_empty()).serialize(serializer),
+        }
     }
 }
 
-/// A [`Diagnostic`] serialized as the outputs that predate [`Trail`]
-/// publish it: `trail` is written only when it holds a host frame, so a
-/// record whose trail is only transclusions and `::map` / `::filter` items
-/// keeps exactly its `iteration_path` and `included_via` bytes.
+/// A public diagnostic slot: classified records serialize their finished event.
+/// Routine notices retain the older trail projection, writing `trail` only
+/// when it holds a host frame.
 ///
 /// [`Trail`]: crate::findings::Trail
 pub struct LegacyTrailProjection<'a>(pub &'a Diagnostic);
 
 impl Serialize for LegacyTrailProjection<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.wire(self.0.trail.has_host_frame()).serialize(serializer)
+        match self.0.user_event() {
+            Some(event) => event.serialize(serializer),
+            None => self.0.wire(self.0.trail.has_host_frame()).serialize(serializer),
+        }
     }
 }
 
@@ -562,6 +911,7 @@ impl Diagnostic {
             data_location: self.data_location.as_ref(),
             grants_needed: self.grants_needed.as_deref(),
             schema_default: self.schema_default.as_ref(),
+            detail: self.detail.as_ref(),
             related: &self.related,
             hint: self.hint.as_deref(),
             notes: &self.notes,
@@ -610,6 +960,7 @@ impl CallCheck {
                     span: finding.span,
                     expected_type: argument.map(|argument| argument.parameter_type.clone()),
                     actual_type: argument.map(|argument| argument.argument_type.to_string()),
+                    argument: finding.argument,
                 })
             })
             .collect();
@@ -620,6 +971,7 @@ impl CallCheck {
             span: finding.span,
             expected_type: None,
             actual_type: None,
+            argument: Some(finding.argument),
         }));
         found
     }
@@ -642,6 +994,7 @@ impl IncompleteHostCall {
             span: self.span.clone(),
             expected_type: None,
             actual_type: None,
+            argument: None,
         }
     }
 }

@@ -112,10 +112,10 @@ fn stage_documents(fixture: &CliProcessFixture, entrypoint: Entrypoint) -> PathB
             doc
         }
         Entrypoint::Sequence => {
-            let seq = fixture.cwd().join("seq.md");
+            let seq = fixture.cwd().join("seq.yaml");
             write(
                 &seq,
-                "---\nagent: [claude, codex]\nsequence:\n  - name: plan\n    prompt: plan.md\n---\nBody\n",
+                "kind: sequence\nagent: [claude, codex]\nsequence:\n  - name: plan\n    prompt: plan.md\n",
             );
             seq
         }
@@ -262,7 +262,11 @@ fn assert_chooser_decides_ownership(entrypoint: Entrypoint, choice: Answer) {
             assert_ne!(run.status, "0", "{case}: the refused launch exited 0:\n{}", run.frame);
             assert!(launches.is_empty(), "{case}: Codex must not be spawned: {launches:?}");
             let frame = flattened(&run.frame);
-            assert!(frame.contains("takes a value for Codex"), "{case}:\n{}", run.frame);
+            assert!(frame.contains("(agent/unsupported)"), "{case}:\n{}", run.frame);
+            assert!(
+                frame.contains("The forwarded argument -c") && frame.contains("does not fit codex: the switch takes a value"),
+                "{case}:\n{}", run.frame
+            );
         }
     }
     assert!(

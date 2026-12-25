@@ -1,0 +1,15 @@
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+┃ `/count` has the wrong type for its declaration. Change the value to the
+┃ declared type.
+┃
+┃ The validator reported: `"abc" is not of type "number"`
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:5:8
+┃   $schema:
+┃     count: number
+┃ ▶ count: abc
+┃   ---
+┃
+┃ property: count

@@ -61,6 +61,8 @@ pub(super) struct PreparationKey {
     /// The registered host that identifies the document and its matched
     /// triggers.
     registered: Option<(ProfileKey, Vec<usize>)>,
+    /// The matching additive registered triggers, in layer order.
+    additive: Vec<(ProfileKey, usize)>,
     /// The schema-root and embedded triggers that match the document's
     /// values, in registry order.
     triggers: Vec<(TriggerSource, Option<SchemaDigest>)>,
@@ -172,9 +174,9 @@ impl DarkmatterSchemas {
         let schema = schema_override
             .map(|value| (value.clone(), true))
             .or_else(|| source.frontmatter().as_map().get("$schema").map(|value| (value.clone(), false)));
-        let registered = self
-            .registered_identification(source)
-            .map(|(profile, matched)| (ProfileKey(profile), matched));
+        let (registered, additive) = self.registered_parts(source);
+        let registered = registered.map(|(profile, matched)| (ProfileKey(profile), matched));
+        let additive = additive.into_iter().map(|member| (ProfileKey(member.profile), member.index)).collect();
         let triggers = match self.triggers.as_ref().filter(|registry| !registry.is_empty()) {
             Some(registry) => {
                 let pre_resolved = registry.payloads().len() == registry.triggers.len();
@@ -199,6 +201,7 @@ impl DarkmatterSchemas {
             caller_origins: self.cache.caller_origins().clone(),
             baseline: self.baseline.as_ref().map(|baseline| BaselineKey(Arc::clone(&baseline.json_schema), baseline.digest)),
             registered,
+            additive,
             triggers,
         }
     }

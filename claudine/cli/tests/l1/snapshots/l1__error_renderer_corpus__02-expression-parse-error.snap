@@ -1,0 +1,88 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error: Malformed Expression (expression/malformed)             [TIME]
+┃ The expression `upper(name` is not valid expression syntax, so it cannot be
+┃ evaluated.
+┃
+┃ The expression ends early, where the parser expected ')'. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing
+┃ one.
+┃
+┃ doc.md:5:7
+┃ ▶ Hello {{ upper(name }}.
+┃         ^
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Malformed Expression (expression/malformed)           [TIME]
+  ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
+  ┃ evaluated.
+  ┃
+  ┃ The expression ends early, where the parser expected ')'. Complete it: an
+  ┃ operator needs a value after it, and every opening bracket needs its
+  ┃ closing one.
+  ┃
+  ┃ doc.md:5:7
+  ┃ ▶ Hello {{ upper(name }}.
+  ┃         ^
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "expression/malformed",
+      "type": "expression",
+      "subtype": "malformed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 7
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "parse",
+        "syntax": "unexpected_end",
+        "expected": "')'",
+        "expression": "upper(name",
+        "via": "body",
+        "certain": true
+      },
+      "title": "Malformed Expression",
+      "message": "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected ')'. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

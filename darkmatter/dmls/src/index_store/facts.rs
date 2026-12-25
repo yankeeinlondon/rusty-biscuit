@@ -68,3 +68,38 @@ impl FileFacts {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::graph::index_document;
+
+    #[test]
+    fn a_sample_after_a_contained_raw_block_is_neither_stored_nor_a_candidate() {
+        let path = Path::new("/w/doc.md");
+        for tag in [
+            "<a href=\"./sample.md\">s</a>",
+            "<img src=\"./sample.png\">",
+            "<video src=\"./sample.mp4\"></video>",
+            "<audio src=\"./sample.mp3\"></audio>",
+            "<source src=\"./sample.ogg\">",
+            "<iframe src=\"./sample.html\"></iframe>",
+            "<script src=\"./sample.js\"></script>",
+            "<link rel=\"stylesheet\" href=\"./sample.css\">",
+            "<meta name=\"author\" content=\"sample\">",
+            "<style>b {}</style>",
+        ] {
+            let active = "> <a href=\"./active.md\">a</a>\n";
+            let block = "> <STYLE>\n> b {}\n> </STYLE>\n>\n";
+            let facts = FileFacts::from_index(&index_document(path, &format!("{block}> ```html\n> {tag}\n> ```\n>\n{active}")));
+            let without = FileFacts::from_index(&index_document(path, &format!("{block}{active}")));
+
+            let links: Vec<_> = facts.links.iter().map(|link| link.raw_target.as_str()).collect();
+            assert_eq!(links, ["./active.md"], "{tag}");
+            assert!(!facts.candidate_keys.is_empty(), "{tag}");
+            assert_eq!(facts.candidate_keys, without.candidate_keys, "{tag}");
+        }
+    }
+}

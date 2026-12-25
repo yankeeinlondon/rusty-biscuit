@@ -107,14 +107,16 @@ platform = { host = "cfg(target_os = \"macos\")" }
 filter = 'package(darkmatter) & test(/mer(maid|man)/) & !test(/(^|::)(level2_|level3_|browser_|real_)/)'
 setup = 'coretext-small-bundle'
 
-# Every Cargo command re-creates `target/debug/claudine`, and macOS checks a new
-# file's code signature on its first exec, before `main`: about 4 s for the
-# 397 MB debug binary (2026-11-20). Whichever claudine-cli test spawned it first
-# paid that inside its own time (a 0.9 s compose took 5.2 s), and later spawns
-# of the same file take 0.01 s. Running it once here pays the check before any
-# test starts. A missing binary is not an error: this only moves a cost.
+# macOS checks a new executable's code signature at its first exec, and every
+# Cargo run (and every archive extraction) makes `claudine` a new file. For the
+# 430 MB debug binary that check took 4.4 s, before `main`, so whichever
+# `claudine-cli` tests spawned it first took 5.2-5.9 s, even run alone, against
+# about 1 s once it had run (2026-11-30, bolt). Running it once here pays the
+# check before any test starts. The binary sits in the build's output
+# directory, the first entry of the library path nextest publishes (remapped to
+# the extracted archive in CI); a build without it warms nothing.
 [scripts.setup.claudine-first-exec]
-command = '''sh -c 'bin="${CARGO_TARGET_DIR:-$NEXTEST_WORKSPACE_ROOT/target}/debug/claudine"; if [ -x "$bin" ]; then "$bin" --version >/dev/null 2>&1; fi; exit 0' '''
+command = '''sh -c 'IFS=:; for dir in $NEXTEST_DYLD_FALLBACK_LIBRARY_PATH; do if [ -f "$dir/claudine" ] && [ -x "$dir/claudine" ]; then exec "$dir/claudine" --version; fi; done' '''
 
 [[profile.default.scripts]]
 platform = { host = "cfg(target_os = \"macos\")" }
@@ -178,6 +180,16 @@ repo-deps-fixture-compiles = { max-threads = 4 }
 # On Windows this group replaces `repo-deps-fixture-compiles`. The member list
 # is the `repo-deps-processes-windows` override's.
 repo-deps-processes-windows = { max-threads = 4 }
+# Darkmatter's `base_schema_end_to_end` tests on native Windows. Their bodies
+# take 0.7 s or less, but on `build-win` each of their processes waits
+# 0.2-0.5 s (now and then 2 s) between its creation and its first line, and
+# Nextest's launches of them come out one after another. Twenty started
+# together therefore each counted the launches queued ahead of it: 5-8.5 s
+# in a package run, a test with an empty body included (2026-12-08). Three
+# at a time keeps each near its own launch (2.2 s at most in a package run)
+# and the module takes no longer. The group bounds the queue; what delays
+# the launch is not identified.
+darkmatter-windows-base-schema = { max-threads = 3 }
 
 [profile.default]
 # Direct local nextest invocations also leave capacity for other host work.
@@ -310,6 +322,11 @@ test-group = 'repo-deps-fixture-compiles'
 [[profile.default.overrides]]
 filter = 'test(/(^|::)level2_apple_terminal_/)'
 test-group = 'apple-terminal-l2'
+
+[[profile.default.overrides]]
+platform = { host = "cfg(windows)" }
+filter = 'binary_id(darkmatter::l1) & test(/^base_schema_end_to_end::/)'
+test-group = 'darkmatter-windows-base-schema'
 
 # The full list of live audio callers is kept in `.claude/skills/sniff/testing.md`.
 [[profile.default.overrides]]

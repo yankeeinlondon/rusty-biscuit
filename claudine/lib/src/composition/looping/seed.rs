@@ -5,6 +5,7 @@
 use darkmatter::markdown::compose::OverrideOrigin;
 use serde_json::{Map, Value};
 
+use super::super::child_inputs::CallSender;
 use super::super::error::CompositionError;
 use super::super::lifecycle::LifecycleConfig;
 use super::super::runtime_state::LayeredOverrides;
@@ -67,6 +68,8 @@ pub struct LoopSeed {
     /// Lifecycle config parsed from the **full** composed effective
     /// frontmatter — carries every event block, unlike [`Self::seed`].
     pub lifecycle: LifecycleConfig,
+    /// The document as the sender of whatever its `initialize` calls.
+    pub sender: CallSender,
 }
 
 /// Build the loop seed and parse the lifecycle config from the full composed
@@ -95,6 +98,7 @@ pub fn build_loop_seed_with_lifecycle(
     mode: CompositionMode,
 ) -> Result<LoopSeed, CompositionError> {
     let prepared = prepare_loop_seed(source, prepare_options.clone(), mode)?;
+    let sender = CallSender::from_prepared(&prepared);
     Ok(LoopSeed {
         seed: lift_seed(
             config,
@@ -103,6 +107,7 @@ pub fn build_loop_seed_with_lifecycle(
         ),
         lifecycle: prepared.lifecycle,
         initialize_frontmatter: prepared.effective_frontmatter.as_object().cloned().unwrap_or_default(),
+        sender,
     })
 }
 
@@ -126,6 +131,7 @@ pub fn build_loop_seed_from_bootstrap(
         ),
         lifecycle: bootstrap.lifecycle.clone(),
         initialize_frontmatter: bootstrap.effective_frontmatter.as_object().cloned().unwrap_or_default(),
+        sender: CallSender::from_bootstrap(bootstrap),
     }
 }
 

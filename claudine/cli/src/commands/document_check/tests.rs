@@ -7,11 +7,9 @@ fn check_codes_are_cataloged_unique_and_disjoint_from_darkmatter_findings() {
         SELECTION_KEY_AS_DATA,
         NO_EXECUTABLE,
         MULTIPLE_EXECUTABLES,
-        SEQUENCE_SHAPE,
         PROVIDER_UNRESOLVED,
         PROVIDER_UNKNOWN,
         PROVIDER_NOT_INSTALLED,
-        MODEL_REQUIRED,
         INVALID_ARGUMENTS,
         FILE_CHOICE_PENDING,
         OPTIONAL_DROPPED,
@@ -35,7 +33,7 @@ fn the_summary_line_counts_findings_checks_and_previews() {
     let subject = sink.register_subject(Subject::document("doc.md", None));
     sink.push(subject, Diagnostic::actionable("x.error", Severity::Error, "bad", "fix it"));
     sink.not_checked(subject, "provider", "no executable", None);
-    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2 };
+    let outcome = Outcome { file: None, report: sink.finish(), previews: vec!["text".into()], tasks: 2, models: Vec::new() };
     assert_eq!(
         outcome.summary_line(),
         "Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 2 tasks."
@@ -127,7 +125,7 @@ fn a_display_wrapper_keeps_the_class_and_site_of_the_error_it_presents() {
         };
         let reference = CompositionError::InvalidReference { reference: "../outside.md".into(), source };
         check.push_error(subject, &wrap(reference), Trail::default());
-        let parse = CompositionError::SequenceReferenceInvalid {
+        let parse = CompositionError::SequenceReferenceInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::RootType),
             context: "`prompt:` in step 1".into(),
             path: PathBuf::from("seq.yaml"),
             problem: "must be a non-empty file reference, got number".into(),
@@ -162,7 +160,7 @@ fn a_markdown_frontmatter_failure_is_located_in_the_files_frame() {
         };
         let shared = Probe::try_parse_from(["probe", "--dry-run"]).unwrap().shared;
         let check = Check::new(Mode::Sequence, shared, false);
-        let source = check.error_source(&error)?;
+        let source = check.task_error_source(&error, None)?;
         Some((source.file?, source.line?, source.column?))
     };
     for n in [0, 3] {
@@ -237,4 +235,56 @@ fn a_missing_input_warns_only_where_the_real_run_would_ask_for_it() {
         assert_eq!(diagnostic.code, tasks::MISSING_INPUT, "{label}");
         assert_eq!(diagnostic.severity, expected, "{label}");
     }
+}
+
+/// A refused read relates to the configuration finding by its typed
+/// `remote_failure` token and its cause's location, whatever either message
+/// says: the configuration error's words alone relate nothing.
+#[test]
+fn a_refusal_relates_to_the_configuration_by_its_typed_cause_never_by_wording() {
+    use clap::Parser as _;
+    use darkmatter::findings::DiagnosticSource;
+    use darkmatter::user_events::document::attach;
+
+    const CONFIG_WORDS: &str = "invalid configuration in .darkmatter.yaml: `network` is not one of allow, ask, deny";
+    let classified = |code: &str, message: &str, detail: Value| {
+        let mut row = Diagnostic::projected(code, Severity::Error, message, None);
+        attach(&mut row, code, detail, true);
+        row
+    };
+    let shared = Probe::try_parse_from(["probe", "--dry-run"]).unwrap().shared;
+    let mut check = Check::new(Mode::Compose, shared, false);
+    let subject = check.sink.register_subject(Subject::document("doc.md", None));
+    let mut held = Vec::new();
+    for (code, message, line, column) in
+        [("shell/allowlist/malformed", "the first problem", 2, 19), ("config/invalid-value", CONFIG_WORDS, 3, 12)]
+    {
+        let source = DiagnosticSource::at(Some(PathBuf::from(".darkmatter.yaml")), line, column);
+        let row = classified(code, message, serde_json::json!({})).with_source(source.clone());
+        let id = check.sink.push(subject, row.clone());
+        check.config_rows.push(((source.file.clone(), source.line, source.column), id));
+        held.push((row, source));
+    }
+    check.permission_error = Some(check.config_rows[0].1);
+    let refused = serde_json::json!({"remote_failure": "invalid_configuration"});
+    let caused_by = |mut row: Diagnostic, cause: &Diagnostic| {
+        let event = row.event.occurrence().expect("classified row").clone();
+        row.event = event.with_cause(cause.event.occurrence().expect("classified cause").clone()).into();
+        row
+    };
+    let sources = |row: &Diagnostic| row.related.iter().map(|related| related.source.clone()).collect::<Vec<_>>();
+
+    let reworded = caused_by(classified("transclude/not-readable", "the read was refused", refused.clone()), &held[1].0);
+    assert_eq!(sources(&check.relate_to_permissions(reworded)), [held[1].1.clone()], "the cause's own finding, without its words");
+
+    let uncaused = classified("transclude/not-readable", "the read was refused", refused);
+    assert_eq!(sources(&check.relate_to_permissions(uncaused)), [held[0].1.clone()], "no located cause: the verdict's first finding");
+
+    let wording_only =
+        classified("transclude/not-readable", &format!("cannot read child.md: {CONFIG_WORDS}"), serde_json::json!({}));
+    assert!(check.relate_to_permissions(wording_only).related.is_empty(), "the words alone are no cause");
+
+    let other_failure = serde_json::json!({"remote_failure": "denied"});
+    let other = caused_by(classified("transclude/not-readable", CONFIG_WORDS, other_failure), &held[1].0);
+    assert!(check.relate_to_permissions(other).related.is_empty(), "another remote failure is not the configuration's refusal");
 }

@@ -70,6 +70,7 @@ page maps its rules to the code.
 | Need | API |
 |---|---|
 | Resolve a template's `{{ … }}` slots | `schema.resolve_slots(&host)`, or `UnresolvedSlots::pending` → `PendingSchema::resolve(&host, &SlotRunRequest { context })` |
+| Keep the values to present the same resolution another way (an editor projection) without evaluating again | `pending.resolve_recording(&host, &request)` → `(ResolvedSchema, SlotValues)`, later `pending.replay(&values)` (recorded texts; a returned definition makes only the reads `host` admitted, served from the texts recorded in the values (`slots/reads.rs::{Recording, Replaying, RecordedReads}`), and any other read is refused; the mode in force, e.g. `with_legacy_sharing`, decides the shape; tests `tests/l1/template_replay.rs`) |
 | Resolve only the top-level properties a higher layer leaves | `pending.without_properties(&names)` (drops them and the definitions only they reach; `omitted_properties()` belongs in a cache key), then `resolve` or, with no slot left, `resolve_without_slots()` |
 | The top-level names a template declares in every alternative (a root-union arm's: every arm's), unevaluated | `pending.declared_properties()` |
 | Read a slot's data file honoring editor buffers | `resolve::buffers::read(path)` |

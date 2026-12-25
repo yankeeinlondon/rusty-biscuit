@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 use tree_sitter::{Node, Parser};
 
 use crate::file::extract::text_span_for_node;
-use crate::shared::TextSpan;
+use crate::shared::{ProgrammingLanguage, TextSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ScopeKind {
@@ -144,9 +144,10 @@ pub(super) struct Facts {
 impl Facts {
     pub fn parse(source: &str) -> Self {
         let mut parser = Parser::new();
-        let tree = parser
-            .set_language(&tree_sitter_python::LANGUAGE.into())
+        let tree = ProgrammingLanguage::Python
+            .tree_sitter_language()
             .ok()
+            .and_then(|grammar| parser.set_language(&grammar).ok())
             .and_then(|()| parser.parse(source, None));
         let mut walker = Walker {
             source,

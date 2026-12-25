@@ -66,7 +66,7 @@ use std::{ops::Range, path::{Path, PathBuf}};
 use indexmap::IndexMap;
 use serde_yaml_ng::Value as YamlValue;
 
-use crate::errors::{CatalogRelated, SchemaError};
+use crate::errors::{CatalogFault, CatalogRelated, CatalogRule, CategorySite, NamespaceCategoryError, NamespaceCategoryReason, SchemaError};
 
 use super::{
     Constraint, PropertyAtom, PropertyDef, SchemaDeclaration, SchemaShape, SchemaSourceMap, SchemaSourcePath,
@@ -106,23 +106,21 @@ pub enum StandaloneSchemaEnvelope {
 impl StandaloneSchemaEnvelope {
     /// Whether this envelope admits `key` at the top level of its mapping.
     ///
-    /// Every envelope admits `types` and `description`, and every envelope
-    /// but the two callable catalogs ([`Self::is_callable_catalog`]) admits
-    /// `$schema`; every envelope but [`NamespaceSchema`](Self::NamespaceSchema)
-    /// admits `categories`, and every tagged one admits `kind`.
+    /// Every envelope admits `types`, `description`, and `categories`, every
+    /// envelope but the two callable catalogs ([`Self::is_callable_catalog`])
+    /// admits `$schema`, and every tagged one admits `kind`.
     /// [`Tagged`](Self::Tagged) also admits `name` and
-    /// [`NamespaceSchema`](Self::NamespaceSchema) `namespace`. Recognition and
+    /// [`NamespaceSchema`](Self::NamespaceSchema) `namespace` and `extend`. Recognition and
     /// editor lexical claims read it to decide whether an untagged mapping is
     /// the informal envelope; a recognized envelope's keys are then judged by
     /// its definition ([`crate::envelope`]).
     pub fn admits_top_level_key(self, key: &str) -> bool {
         match key {
-            "types" | "description" => true,
+            "types" | "description" | "categories" => true,
             "$schema" => !self.is_callable_catalog(),
-            "categories" => self != Self::NamespaceSchema,
             "kind" => self != Self::Pure,
             "name" => self == Self::Tagged,
-            "namespace" => self == Self::NamespaceSchema,
+            "namespace" | "extend" => self == Self::NamespaceSchema,
             _ => false,
         }
     }
@@ -167,7 +165,7 @@ impl StandaloneSchemaEnvelope {
             Self::Pure => &["$schema", "types", "description", "categories"],
             Self::Tagged => &["kind", "name", "description", "categories", "$schema", "types"],
             Self::YamlSchema => &["kind", "description", "categories", "$schema", "types"],
-            Self::NamespaceSchema => &["kind", "namespace", "description", "$schema", "types"],
+            Self::NamespaceSchema => &["kind", "namespace", "extend", "description", "categories", "$schema", "types"],
             Self::ExpressionSchema | Self::MutationSchema => &["kind", "description", "categories", "types"],
         }
     }
@@ -181,6 +179,27 @@ pub struct SchemaCategory {
     pub name: String,
     /// The trimmed text after `->`, which may span lines.
     pub description: Option<String>,
+}
+
+/// One entry of a `kind: namespace-schema` document's `categories:` list,
+/// as authored: the [`SchemaCategory`] reading of the entry and where it is
+/// written in [`NamespaceSchemaDocument::path`]'s text.
+///
+/// Serialized as a closed record with every key written (`description` is
+/// `null` when absent): a prepared global catalog stores the list this way.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamespaceCategory {
+    /// The trimmed text before `->`; case-sensitive.
+    pub name: String,
+    /// The trimmed text after `->`.
+    #[serde(deserialize_with = "crate::shipped::present")]
+    pub description: Option<String>,
+    /// One-based line of the entry.
+    pub line: usize,
+    /// One-based byte column of the entry, as
+    /// [`line_col_of_offset`](crate::line_col_of_offset) counts it.
+    pub column: usize,
 }
 
 /// A parsed standalone SimplifiedSchema authoring document.
@@ -333,6 +352,24 @@ pub fn parse_standalone_schema_document_with_mode(
     parse_standalone(source, path.as_ref(), Admission::Required(mode))
 }
 
+/// [`parse_standalone_schema_document`] admitted without its top-level keys
+/// `aside`, which the caller admitted itself and the compiled envelope
+/// definition does not declare: a format 4 registration member's
+/// `list-rendering`, whose shape `member_envelope` judges. The keys set
+/// aside take no part in the document's meaning; every other key is
+/// admitted as written.
+///
+/// ## Errors
+///
+/// As [`parse_standalone_schema_document`].
+pub fn parse_standalone_schema_document_setting_aside(
+    source: &str,
+    path: impl AsRef<Path>,
+    aside: &[&str],
+) -> Result<Option<StandaloneSchemaDocument>, SchemaError> {
+    parse_standalone(source, path.as_ref(), Admission::SettingAside(crate::shipped::PreparationMode::Runtime, aside))
+}
+
 /// [`parse_standalone_schema_document`] for a document whose shape a selected
 /// definition already accepted, so it is not admitted again: `accepted` is
 /// that document as the definition accepted it (softly converted), and the
@@ -375,6 +412,8 @@ pub(crate) fn parse_standalone_unadmitted(source: &str, path: &Path) -> Result<O
 enum Admission<'a> {
     /// Admitted against the compiled definition, as `mode` prepares it.
     Required(crate::shipped::PreparationMode<'a>),
+    /// [`Self::Required`] without the listed top-level keys.
+    SettingAside(crate::shipped::PreparationMode<'a>, &'a [&'a str]),
     /// Already accepted by a selected definition, as this value.
     Selected(&'a serde_json::Value),
     /// Read as written: the bootstrap of the compiled definitions.
@@ -391,6 +430,7 @@ fn parse_standalone(
         message: undecoded.message,
         source: None,
         span: undecoded.span,
+        parser_message: undecoded.parser_message,
     })?
     else {
         return Ok(None);
@@ -399,8 +439,12 @@ fn parse_standalone(
     // carriers (`$schema`, `types`) are never converted, so reading them from
     // the original is reading the admitted value.
     let metadata = match admission {
-        Admission::Required(mode) => {
-            let admitted = crate::envelope::admit_recognized_with_mode(&recognized, source, path, mode)?;
+        Admission::Required(mode) | Admission::SettingAside(mode, _) => {
+            let aside = match admission {
+                Admission::SettingAside(_, aside) => aside,
+                _ => &[],
+            };
+            let admitted = crate::envelope::admit_recognized_setting_aside(&recognized, source, path, mode, aside)?;
             if !admitted.problems.is_empty() {
                 return Err(rejected_envelope(&recognized, source, path, &admitted));
             }
@@ -420,7 +464,11 @@ fn parse_standalone(
         return Err(schema_document_error(path, "the envelope has neither a `$schema` nor a `types` value"));
     };
     let description = metadata.get("description").and_then(serde_json::Value::as_str).map(str::to_string);
-    let checks = DocumentChecks { path, callable: envelope.is_callable_catalog() };
+    let checks = DocumentChecks {
+        path,
+        callable: envelope.is_callable_catalog(),
+        namespace: envelope == StandaloneSchemaEnvelope::NamespaceSchema,
+    };
     let mut parsed = parse_standalone_schema_payload_with_source(payload, source, payload_key)
         .map_err(|failure| checks.payload_failure(failure, "invalid SimplifiedSchema payload"))?;
     let local = if payload_key == "$schema" {
@@ -447,13 +495,16 @@ fn parse_standalone(
         .transpose()?;
     // Only a `types` table is checked as one; `$schema` entries are document
     // properties, never overloads or categorized types.
+    // A namespace's annotations are checked against its list by its full
+    // preparation, over the effective schema and its unused local types.
+    let named_categories = if checks.namespace { None } else { categories.as_deref() };
     if let SchemaDeclaration::Schema(SchemaRoot::Single(shape)) = &parsed.value
         && payload_key == "types"
     {
-        checks.named_types(shape, &parsed.source_map, categories.as_deref())?;
+        checks.named_types(shape, &parsed.source_map, named_categories)?;
     }
     if let (Some(shape), Some(map)) = (&local_types, &local_type_source_map) {
-        checks.named_types(shape, map, categories.as_deref())?;
+        checks.named_types(shape, map, named_categories)?;
     }
     let mut suggestion_lints = match &mut parsed.value {
         SchemaDeclaration::Schema(schema) => {
@@ -462,6 +513,7 @@ fn parse_standalone(
                 message: format!("could not lint SimplifiedSchema payload: {error}"),
                 source: Some(Box::new(error)),
                 span: None,
+                parser_message: None,
             })?
         }
         // A whole-file reference carries no suggestion metadata to lint.
@@ -538,16 +590,28 @@ pub(crate) fn recognize_standalone(source: &str) -> Result<Option<RecognizedStan
     // Preserve caller offsets in the source map, but skip the byte-order mark
     // when decoding YAML, as the whole-document loader does.
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let offset = source.len() - body.len();
     let document: YamlValue = crate::numeric::load_admitted_yaml(body).map_err(|error| {
+        // The loader's mark (a duplicate key, the parser's location, or a
+        // second document's start), as the whole-document loader reports it.
+        let at = crate::yaml_documents::load::load_error_start(
+            body,
+            &error,
+            crate::yaml_documents::load::duplicate_marks(body, &error),
+        )
+        .map(|start| {
+            let start = (start + offset).min(source.len());
+            start..start
+        });
         if crate::numeric::is_yaml_admission_error(&error) {
-            return UndecodedSource { message: error.to_string(), span: None };
+            return UndecodedSource { message: error.to_string(), span: at, parser_message: None };
         }
         let slot = error
             .location()
             .and_then(|location| crate::slots::decode_error_slot(source, location.line()));
         match slot {
-            Some(slot) => UndecodedSource { message: crate::slots::quote_the_slot_message(source, &slot), span: Some(slot) },
-            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: None },
+            Some(slot) => UndecodedSource { message: crate::slots::quote_the_slot_message(source, &slot), span: Some(slot), parser_message: None },
+            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: at, parser_message: Some(error.to_string()) },
         }
     })?;
     let Some(map) = document.as_mapping() else {
@@ -578,6 +642,8 @@ pub(crate) struct UndecodedSource {
     pub(crate) message: String,
     /// The authored value the message points at, when it names one.
     pub(crate) span: Option<crate::span::SourceSpan>,
+    /// The YAML parser's own words, when the text is not YAML.
+    pub(crate) parser_message: Option<String>,
 }
 
 impl From<UndecodedSource> for String {
@@ -624,7 +690,11 @@ fn rejected_envelope(
             // As when admitted: `types` beside an export is the named-type
             // table; without one it is the payload.
             let context = if key == recognized.payload_key() { "invalid SimplifiedSchema payload" } else { "invalid named types" };
-            let checks = DocumentChecks { path, callable: recognized.envelope.is_callable_catalog() };
+            let checks = DocumentChecks {
+                path,
+                callable: recognized.envelope.is_callable_catalog(),
+                namespace: recognized.envelope == StandaloneSchemaEnvelope::NamespaceSchema,
+            };
             return checks.payload_failure(failure, context);
         }
     }
@@ -635,15 +705,26 @@ fn rejected_envelope(
 struct DocumentChecks<'a> {
     path: &'a Path,
     callable: bool,
+    /// The document is a namespace, whose list faults are typed
+    /// [`SchemaError::NamespaceCategory`] failures.
+    namespace: bool,
 }
 
 impl DocumentChecks<'_> {
-    fn error(&self, message: String, span: Option<Range<usize>>, related: Vec<CatalogRelated>) -> SchemaError {
+    /// `fault` is the verdict a callable catalog reports; an ordinary schema
+    /// document keeps the message alone.
+    fn error(
+        &self,
+        fault: Box<CatalogFault>,
+        message: String,
+        span: Option<Range<usize>>,
+        related: Vec<CatalogRelated>,
+    ) -> SchemaError {
         let path = self.path.to_path_buf();
         if self.callable {
-            SchemaError::CallableCatalog { path, message, span, related }
+            SchemaError::CallableCatalog { path, message, span, related, fault }
         } else {
-            SchemaError::SchemaDocument { path, message, source: None, span }
+            SchemaError::SchemaDocument { path, message, source: None, span, parser_message: None }
         }
     }
 
@@ -651,7 +732,9 @@ impl DocumentChecks<'_> {
         if self.callable && !failure.related.is_empty() {
             let span = failure.authored_span.or(failure.value_span);
             let related = failure.related.into_iter().map(|entry| self.related(entry.message, Some(entry.span))).collect();
-            self.error(failure.error.to_string(), span, related)
+            let mut fault = CatalogRule::Grammar.fault();
+            fault.grammar = failure.error.grammar_fault().cloned().map(Box::new);
+            self.error(fault, failure.error.to_string(), span, related)
         } else {
             failure.into_document_error(self.path, context)
         }
@@ -664,7 +747,7 @@ impl DocumentChecks<'_> {
     /// A selected definition may admit forms the category reader still refuses.
     fn categories(&self, source: &str, value: &serde_json::Value) -> Result<Vec<SchemaCategory>, SchemaError> {
         let Some(entries) = value.as_array() else {
-            return Err(self.error("`categories` is not a list of category entries".into(), top_level_value_span(source, "categories"), Vec::new()));
+            return Err(self.error(CatalogRule::CategoriesShape.fault(), "`categories` is not a list of category entries".into(), top_level_value_span(source, "categories"), Vec::new()));
         };
         let span = |positions: &crate::PositionMap, index: usize, offset| {
             let key = crate::yaml_documents::locating_problem(&["categories".to_string(), index.to_string()]);
@@ -672,34 +755,43 @@ impl DocumentChecks<'_> {
         };
         let mut categories: Vec<SchemaCategory> = Vec::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
-            let at = |message: String, first: Option<usize>| {
+            let at = |fault: Box<CatalogFault>, message: String, first: Option<usize>| {
                 let body = source.strip_prefix('\u{feff}').unwrap_or(source);
                 let offset = source.len() - body.len();
                 let positions = crate::PositionMap::deferred(std::sync::Arc::from(body));
+                if self.namespace
+                    && let Some(reason) = namespace_reason(&fault)
+                {
+                    let site = |index: usize| {
+                        CategorySite::at(self.path, format!("categories[{index}]"), Some(source), span(&positions, index, offset))
+                    };
+                    let related = first.map(site).into_iter().collect();
+                    return SchemaError::NamespaceCategory(Box::new(NamespaceCategoryError { reason, site: site(index), related }));
+                }
                 let related = first
                     .map(|first| self.related("the earlier category is declared here".into(), span(&positions, first, offset)))
                     .into_iter()
                     .collect();
-                self.error(format!("`categories[{index}]`: {message}"), span(&positions, index, offset), related)
+                self.error(fault, format!("`categories[{index}]`: {message}"), span(&positions, index, offset), related)
             };
             let Some(text) = entry.as_str() else {
-                return Err(at("a category entry is not a string".into(), None));
+                return Err(at(CatalogRule::CategoryEntryShape.fault(), "a category entry is not a string".into(), None));
             };
             let (name, description) = match text.split_once("->") {
                 Some((name, description)) => {
                     let description = description.trim();
                     if description.is_empty() {
-                        return Err(at("`->` must be followed by a description".into(), None));
+                        return Err(at(CatalogRule::CategoryDescription.fault(), "`->` must be followed by a description".into(), None));
                     }
                     (name.trim(), Some(description.to_string()))
                 }
                 None => (text.trim(), None),
             };
             if name.is_empty() {
-                return Err(at("a category name cannot be blank".into(), None));
+                return Err(at(CatalogRule::CategoryBlank.fault(), "a category name cannot be blank".into(), None));
             }
             if let Some(first) = categories.iter().position(|category| category.name == name) {
-                return Err(at(format!(
+                return Err(at(CatalogRule::DuplicateCategory.named(name), format!(
                     "duplicate category `{name}` (first declared at `categories[{first}]`)"
                 ), Some(first)));
             }
@@ -732,6 +824,7 @@ impl DocumentChecks<'_> {
                 && let Some((first, later, message)) = duplicate_overload(arms, Some(named))
             {
                 return Err(self.error(
+                    CatalogRule::DuplicateOverload.named(name.as_str()),
                     format!("`types.{name}`: {message}"),
                     definition_span(Some(later)),
                     vec![self.related(FIRST_OVERLOAD.into(), definition_span(Some(first)))],
@@ -748,7 +841,7 @@ impl DocumentChecks<'_> {
                     for constraint in atom.constraints.iter().chain(&atom.array_constraints) {
                         if let Constraint::Category(category) = constraint
                             && undeclared.is_none()
-                            && !categories.iter().any(|declared| &declared.name == category)
+                            && !categories.iter().any(|declared| declared.name == category.as_str())
                         {
                             undeclared = Some(category.clone());
                         }
@@ -756,6 +849,7 @@ impl DocumentChecks<'_> {
                 });
                 if let Some(category) = undeclared {
                     return Err(self.error(
+                        CatalogRule::UndeclaredCategory.named(name.as_str()).other(category.as_str()),
                         format!("`types.{name}`: category `{category}` is not declared in `categories:`"),
                         definition_span(matches!(def, PropertyDef::Union(_)).then_some(index)),
                         Vec::new(),
@@ -765,6 +859,26 @@ impl DocumentChecks<'_> {
         }
         Ok(())
     }
+}
+
+/// The namespace reading of a list entry's catalog fault; `None` for a
+/// shape fault, which envelope admission reports first.
+fn namespace_reason(fault: &CatalogFault) -> Option<NamespaceCategoryReason> {
+    Some(match fault.rule {
+        CatalogRule::CategoryBlank => NamespaceCategoryReason::BlankName,
+        CatalogRule::CategoryDescription => NamespaceCategoryReason::BlankDescription,
+        CatalogRule::DuplicateCategory => NamespaceCategoryReason::DuplicateName { name: fault.name.clone()? },
+        _ => return None,
+    })
+}
+
+/// The byte range, in `source`, of the `index`th `categories:` entry.
+pub(crate) fn category_entry_span(source: &str, index: usize) -> Option<Range<usize>> {
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let offset = source.len() - body.len();
+    let positions = crate::PositionMap::deferred(std::sync::Arc::from(body));
+    let key = crate::yaml_documents::locating_problem(&["categories".to_string(), index.to_string()]);
+    positions.byte_range(&key).map(|range| range.start + offset..range.end + offset)
 }
 
 /// Calls `visit` with every atom of `def`, including those nested in inline
@@ -818,6 +932,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
         message: format!("`{key}`: {message}"),
         source: None,
         span: top_level_value_span(source, key),
+        parser_message: None,
     };
     match recognized.envelope {
         StandaloneSchemaEnvelope::Tagged => match map.get("name") {
@@ -854,6 +969,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
                     message: format!("`categories[{index}]`: a category entry must be a string, got {}", yaml_kind(entry)),
                     source: None,
                     span: positions.byte_range(&problem),
+                    parser_message: None,
                 });
             }
             // A bare null entry declares nothing; the null type is the
@@ -871,6 +987,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
                             ),
                             source: None,
                             span: positions.byte_range(&problem),
+                            parser_message: None,
                         });
                     }
                 }
@@ -920,6 +1037,10 @@ pub struct NamespaceSchemaDocument {
     pub path: PathBuf,
     /// The declared global, exactly as written.
     pub namespace: String,
+    /// Whether the file extends an existing root (`extend: true`) instead of
+    /// declaring a new global. Omitted and `false` are both an ordinary
+    /// declaration; which roots a host may extend is the host's rule.
+    pub extend: bool,
     /// The top-level `description`.
     pub description: Option<String>,
     /// The `$schema` object, unresolved; empty for `$schema: {}`.
@@ -930,6 +1051,12 @@ pub struct NamespaceSchemaDocument {
     pub local_types: Option<SchemaShape>,
     /// Authored spans of `local_types`, relative to the `types` mapping.
     pub local_type_source_map: Option<SchemaSourceMap>,
+    /// The `categories:` list in authored order, `None` when it is omitted
+    /// or `null`, which leaves category names unrestricted. Every entry is
+    /// a written string with a nonblank, unique trimmed name; whether the
+    /// schema's annotations name them is checked by the namespace's full
+    /// preparation ([`crate::resolve::prepare_namespace_document`]).
+    pub categories: Option<Vec<NamespaceCategory>>,
 }
 
 /// Admits and parses a `kind: namespace-schema` document against
@@ -942,7 +1069,8 @@ pub struct NamespaceSchemaDocument {
 /// As [`parse_standalone_schema_document`]: text that is not YAML, an
 /// envelope its definition rejects (a missing `namespace` or `$schema`, a
 /// `$schema` that is not a mapping, an unknown key), a `description` or
-/// `types` written as `null`, and a payload or `types` definition the
+/// `types` written as `null`, an `extend` written as anything but a YAML
+/// boolean (located at its value), and a payload or `types` definition the
 /// grammar rejects.
 ///
 /// ## Side-effect freedom
@@ -952,19 +1080,45 @@ pub fn parse_namespace_schema_document(
     source: &str,
     path: impl AsRef<Path>,
 ) -> Result<Option<NamespaceSchemaDocument>, SchemaError> {
+    parse_namespace_schema_document_with_mode(source, path, crate::shipped::PreparationMode::Runtime)
+}
+
+/// [`parse_namespace_schema_document`] admitted against the envelope
+/// definitions `mode` prepares with: the process's loaded definitions, or a
+/// generation's freshly prepared ones.
+///
+/// ## Errors
+///
+/// As [`parse_namespace_schema_document`].
+pub fn parse_namespace_schema_document_with_mode(
+    source: &str,
+    path: impl AsRef<Path>,
+    mode: crate::shipped::PreparationMode<'_>,
+) -> Result<Option<NamespaceSchemaDocument>, SchemaError> {
     let path = path.as_ref();
     if claimed_envelope(source) != Some(StandaloneSchemaEnvelope::NamespaceSchema) {
         // Text that is not YAML is reported as the standalone parser does.
-        return parse_standalone_schema_document(source, path).map(|_| None);
+        return parse_standalone_schema_document_with_mode(source, path, mode).map(|_| None);
     }
     let Some(recognized) = recognize_standalone(source).ok().flatten() else {
         return Ok(None);
     };
-    let Some(document) = parse_standalone_schema_document(source, path)? else {
+    let Some(document) = parse_standalone_schema_document_with_mode(source, path, mode)? else {
         return Ok(None);
     };
-    let StandaloneSchemaDocument { declaration, source_map, local_types, local_type_source_map, description, .. } =
+    let StandaloneSchemaDocument { declaration, source_map, local_types, local_type_source_map, description, categories, .. } =
         document;
+    let categories = categories.map(|categories| {
+        categories
+            .into_iter()
+            .enumerate()
+            .map(|(index, SchemaCategory { name, description })| {
+                let (line, column) =
+                    category_entry_span(source, index).map_or((0, 0), |span| crate::line_col_of_offset(source, span.start));
+                NamespaceCategory { name, description, line, column }
+            })
+            .collect()
+    });
     // The definition's `schema(required)` admits a reference or a root union
     // too; `schema(mapping)` would read the value as a table of named types.
     let SchemaDeclaration::Schema(SchemaRoot::Single(schema)) = declaration else {
@@ -973,6 +1127,7 @@ pub fn parse_namespace_schema_document(
             message: "`$schema`: a namespace's value must be written as one mapping, not a reference or a list".into(),
             source: None,
             span: top_level_value_span(source, "$schema"),
+            parser_message: None,
         });
     };
     // Admission converts a number to text; a namespace is compared exactly,
@@ -983,16 +1138,35 @@ pub fn parse_namespace_schema_document(
             message: "`namespace`: must be a string".into(),
             source: None,
             span: top_level_value_span(source, "namespace"),
+            parser_message: None,
         });
+    };
+    // Soft admission converts `"true"` to a boolean and an optional property
+    // admits `null`; the mode is read exactly, so only a written YAML
+    // boolean is one.
+    let extend = match recognized.mapping().get("extend") {
+        None => false,
+        Some(YamlValue::Bool(extend)) => *extend,
+        Some(other) => {
+            return Err(SchemaError::SchemaDocument {
+                path: path.to_path_buf(),
+                message: format!("`extend`: must be `true` or `false`, got {}; omit it for an ordinary declaration", yaml_kind(other)),
+                source: None,
+                span: top_level_value_span(source, "extend"),
+                parser_message: None,
+            });
+        }
     };
     Ok(Some(NamespaceSchemaDocument {
         path: path.to_path_buf(),
         namespace: namespace.clone(),
+        extend,
         description,
         schema,
         source_map,
         local_types,
         local_type_source_map,
+        categories,
     }))
 }
 
@@ -1002,5 +1176,6 @@ fn schema_document_error(path: &Path, message: impl Into<String>) -> SchemaError
         message: message.into(),
         source: None,
         span: None,
+        parser_message: None,
     }
 }

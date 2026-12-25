@@ -1,5 +1,5 @@
 //! Argument-type diagnostics for function calls: Darkmatter's shared call
-//! diagnostics ([`expression_call_diagnostics`]) shown in the editor.
+//! diagnostics ([`expression_call_diagnostics`](darkmatter::markdown::compose::expression::expression_call_diagnostics)) shown in the editor.
 //!
 //! Darkmatter decides every code, severity, message, and expected/actual
 //! type ([`ExpressionDiagnostic`]); this module only ranges a record and maps
@@ -15,12 +15,18 @@
 //! under its own code, ranged at the operand.
 //!
 //! The same entry point ([`call_diagnostics`]) carries Darkmatter's
-//! undeclared-member warnings ([`expression_member_diagnostics`]) for every
+//! undeclared-member warnings ([`expression_member_findings`]) for every
 //! branch and callback body of the expression, whatever
-//! `expressions.strict` says; their `data` types are `null`. Lifecycle
+//! `expressions.strict` says; their `data` types are `null`, with passive
+//! user-event facts alongside them. Lifecycle
 //! stacks ([`stack_call_diagnostics`], [`check_diagnostics`]) get call
 //! findings only, and frontmatter `$( … )` ternary pieces
 //! ([`member_diagnostics`]) member findings only, as in composition.
+//!
+//! Every site, lifecycle stacks and ternary pieces included, also gets the
+//! unknown-`current`-member errors of [`current_member_diagnostics`]: a
+//! dotted `current` read the selected catalog has no member for fails
+//! wherever composition evaluates it.
 //!
 //! Every site's [`TypeScope`] is built over the declaration-only layer
 //! ([`DeclaredTypes::for_schema`]) of the document's effective schema, or of
@@ -28,20 +34,58 @@
 //! snapshot is served ([`DeclaredTypes::for_template`]): a
 //! frontmatter value is a runtime value (setters, caller inputs, and
 //! interpolation can replace it), so it never narrows a design-time type.
+//! The one fact the slot worker's current observation adds is a list's
+//! declaration ([`PropertyView::list_facts`](crate::slot_jobs::PropertyView::list_facts)):
+//! it types an uncontracted literal read of a list by what its declaration
+//! guarantees, never by observed data, so a closed row proves a misspelled
+//! member. A missing, refused, pending, or stale observation adds nothing.
 //! Guards narrow it through the library alone: body `::block when`
 //! conditions through `BodyGuards`, and lifecycle `when` items through
 //! [`darkmatter::lifecycle::lifecycle_call_checks`].
 
 use darkmatter::markdown::compose::expression::{
-    CallCheck, DeclaredTypes, ExpressionDiagnostic, Severity, SpannedExpr, TypeScope, expression_call_diagnostics,
-    expression_member_diagnostics, incomplete_host_calls,
+    CallCheck, DeclaredTypes, ExpressionDiagnostic, Severity, SpannedExpr, TypeScope,
+    expression_member_findings, incomplete_host_calls, unknown_current_member_diagnostics, check_expression_calls,
 };
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range};
 
 use crate::providers::DocumentContext;
 
 /// One shared call finding, ranged in the checked expression's text.
-pub(crate) type CallDiagnostic = ExpressionDiagnostic;
+pub(crate) struct CallDiagnostic {
+    diagnostic: ExpressionDiagnostic,
+    undefined: Option<darkmatter::user_events::interpolation::UndefinedValue>,
+    check: Option<CallCheck>,
+    current_member: Option<String>,
+    /// The `(property, event)` of the lifecycle action whose outer verb this
+    /// check binds ([`Self::of_action`]).
+    action: Option<(String, String)>,
+}
+
+impl CallDiagnostic {
+    /// This finding as the check of a lifecycle action's outer verb, written
+    /// as a call at `property` in `event`'s stack: a rejection is classified
+    /// as the hosts classify it, with the action's facts
+    /// ([`darkmatter::lifecycle::classify_outer_verb_rejection`]).
+    pub(crate) fn of_action(mut self, property: String, event: String) -> Self {
+        self.action = Some((property, event));
+        self
+    }
+
+    /// The check this finding reports, when it reports one.
+    pub(crate) fn check(&self) -> Option<&CallCheck> {
+        self.check.as_ref()
+    }
+}
+
+impl std::ops::Deref for CallDiagnostic {
+    type Target = ExpressionDiagnostic;
+    fn deref(&self) -> &Self::Target { &self.diagnostic }
+}
+
+impl From<ExpressionDiagnostic> for CallDiagnostic {
+    fn from(diagnostic: ExpressionDiagnostic) -> Self { Self { diagnostic, undefined: None, check: None, current_member: None, action: None } }
+}
 
 /// The protocol severity of a library severity.
 pub(crate) fn lsp_severity(severity: Severity) -> DiagnosticSeverity {
@@ -53,8 +97,17 @@ pub(crate) fn lsp_severity(severity: Severity) -> DiagnosticSeverity {
 }
 
 /// `found` as a protocol diagnostic at `range`, under `source`.
-pub(crate) fn lsp_diagnostic(range: Range, source: &str, found: CallDiagnostic) -> Diagnostic {
-    Diagnostic {
+pub(crate) fn lsp_diagnostic(
+    ctx: &DocumentContext,
+    range: Range,
+    source: &str,
+    found: CallDiagnostic,
+    site: darkmatter::user_events::interpolation::ValueSite,
+) -> Diagnostic {
+    let CallDiagnostic { diagnostic: found, undefined, check, current_member, action } = found;
+    let rejected = found.severity == Severity::Error;
+    let argument = found.argument;
+    let record = Diagnostic {
         range,
         severity: Some(lsp_severity(found.severity)),
         code: Some(NumberOrString::String(found.code.to_string())),
@@ -65,6 +118,29 @@ pub(crate) fn lsp_diagnostic(range: Range, source: &str, found: CallDiagnostic) 
             "actual_type": found.actual_type,
         })),
         ..Default::default()
+    };
+    match undefined {
+        Some(mut detail) => {
+            detail.site = site;
+            super::user_events::attach(ctx, range, record, detail)
+        }
+        None => match (check, current_member) {
+            (Some(check), _) => super::document_events::project(ctx, record, |finding| match &action {
+                Some((property, event)) if rejected => {
+                    darkmatter::lifecycle::classify_outer_verb_rejection(finding, &check, argument, property, event);
+                }
+                _ => darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, argument, false),
+            }),
+            (_, Some(name)) => {
+                let error = darkmatter::markdown::compose::expression::ExpressionError::ReservedRootPathUnknown {
+                    root: darkmatter::markdown::schemas::catalog::CURRENT_ROOT, path: name,
+                };
+                super::document_events::project(ctx, record, |finding| {
+                    darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, &error, false);
+                })
+            }
+            _ => record,
+        },
     }
 }
 
@@ -72,15 +148,37 @@ pub(crate) fn lsp_diagnostic(range: Range, source: &str, found: CallDiagnostic) 
 /// the bundle's effective schema (fresh or last-good,
 /// [`DeclaredTypes::for_schema`]), else the document template of a schema
 /// whose slots are unresolved ([`DeclaredTypes::for_template`]); without
-/// either every variable is `unknown`.
+/// either every variable is `unknown`. A current observation's list
+/// declaration facts type the list reads it saw.
 pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
     let Some(overlay) = ctx.overlay else {
         return DeclaredTypes::for_schema(None);
     };
-    match overlay.bundle() {
+    let declared = match overlay.bundle() {
         Some(bundle) => DeclaredTypes::for_schema(Some(&bundle.effective)),
         None => DeclaredTypes::for_template(overlay.slots.as_ref().and_then(|slots| slots.template.as_deref())),
+    };
+    let declared = match overlay.properties.as_deref() {
+        Some(view) => declared.with_list_facts(&view.list_facts),
+        None => declared,
+    };
+    with_host_catalog(declared, ctx)
+}
+
+/// `declared` typing the globals and the `current` members of the host the
+/// document's overlay selected; unchanged for `md` and an ambiguous
+/// selection, whose `current` has only Darkmatter's built-in members.
+pub(crate) fn with_host_catalog<'a>(declared: DeclaredTypes<'a>, ctx: &DocumentContext<'a>) -> DeclaredTypes<'a> {
+    match host_catalog(ctx) {
+        Some(catalog) => declared.with_global_catalog(catalog),
+        None => declared,
     }
+}
+
+/// The selected registered host's catalog, borrowed from the overlay's host
+/// view for as long as the document context lives.
+pub(crate) fn host_catalog<'a>(ctx: &DocumentContext<'a>) -> Option<&'a darkmatter::markdown::schemas::catalog::GlobalCatalog> {
+    ctx.overlay.and_then(|overlay| overlay.host.as_deref()).and_then(|view| view.catalogs().first())
 }
 
 /// Every shown finding of every call in `expr`, in every branch, with each
@@ -89,21 +187,62 @@ pub(crate) fn declared_types<'a>(ctx: &DocumentContext<'a>) -> DeclaredTypes<'a>
 /// undeclared-member warning, which `strict` does not change. `text` is the
 /// text `expr` was parsed from; every span is in it.
 pub(crate) fn call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
-    let mut found = expression_call_diagnostics(expr, site, strict);
-    found.extend(expression_member_diagnostics(expr, text, site));
+    let mut found = check_diagnostics(&check_expression_calls(expr, site), strict);
+    found.extend(incomplete_diagnostics(expr));
+    found.extend(undefined_members(expr, text, site));
+    found.extend(current_member_diagnostics(expr, text, site));
     found
 }
 
-/// The undeclared-member warnings alone, for a frontmatter `$( … )`
-/// ternary piece, which composition member-checks but does not call-check.
+/// The undeclared-member warnings, for a frontmatter `$( … )` ternary piece,
+/// which composition member-checks but does not call-check, then the
+/// unknown-`current`-member errors.
 pub(crate) fn member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
-    expression_member_diagnostics(expr, text, site)
+    let mut found = undefined_members(expr, text, site);
+    found.extend(current_member_diagnostics(expr, text, site));
+    found
 }
 
-/// The call findings alone, for a lifecycle stack's expression, whose
-/// member reads are not checked.
-pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
-    expression_call_diagnostics(expr, site, strict)
+fn undefined_members(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
+    use darkmatter::user_events::interpolation::{UndefinedValue, ValueSite};
+    expression_member_findings(expr, text, site).into_iter().map(|finding| {
+        CallDiagnostic {
+            diagnostic: finding.diagnostic(),
+            undefined: Some(UndefinedValue {
+                name: finding.subject,
+                member: Some(finding.member),
+                declared_type: Some(finding.declared_type),
+                suggestion: None,
+                site: ValueSite::Interpolation,
+                consequence: None,
+                certain: false,
+            }),
+            check: None,
+            current_member: None,
+            action: None,
+        }
+    }).collect()
+}
+
+/// The call findings, for a lifecycle stack's expression, whose undeclared
+/// member reads are not checked, then the unknown-`current`-member errors.
+pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>, strict: bool) -> Vec<CallDiagnostic> {
+    let mut found = check_diagnostics(&check_expression_calls(expr, site), strict);
+    found.extend(incomplete_diagnostics(expr));
+    found.extend(current_member_diagnostics(expr, text, site));
+    found
+}
+
+/// The one editor check of dotted `current` reads, shared by every
+/// expression site: Darkmatter's [`unknown_current_member_diagnostics`],
+/// judged under the catalog `site`'s declared types carry (the selected
+/// host's, [`with_host_catalog`]), so a read the lazy root would refuse
+/// is an error wherever its expression is checked.
+pub(crate) fn current_member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
+    unknown_current_member_diagnostics(expr, text, site).into_iter().map(|diagnostic| {
+        let name = text.get(diagnostic.span.clone()).unwrap_or_default().to_string();
+        CallDiagnostic { diagnostic, undefined: None, check: None, current_member: Some(name), action: None }
+    }).collect()
 }
 
 /// One warning, under both strictness settings, per call in `expr` to a host
@@ -111,13 +250,15 @@ pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, site: &TypeScope<'_>, s
 /// ([`crate::providers::dsl::enter_host_functions`]), ranged on the whole
 /// call. Such a call gets no category finding.
 pub(crate) fn incomplete_diagnostics(expr: &SpannedExpr) -> Vec<CallDiagnostic> {
-    incomplete_host_calls(expr).iter().map(|call| call.diagnostic()).collect()
+    incomplete_host_calls(expr).iter().map(|call| call.diagnostic().into()).collect()
 }
 
 /// The shown findings of checks Darkmatter already made, such as the
 /// lifecycle surfaces' ([`darkmatter::lifecycle::lifecycle_call_checks`]).
 pub(crate) fn check_diagnostics(checks: &[CallCheck], strict: bool) -> Vec<CallDiagnostic> {
-    checks.iter().flat_map(|check| check.diagnostics(strict)).collect()
+    checks.iter().flat_map(|check| check.diagnostics(strict).into_iter().map(|diagnostic| {
+        CallDiagnostic { diagnostic, undefined: None, check: Some(check.clone()), current_member: None, action: None }
+    })).collect()
 }
 
 #[cfg(all(test, feature = "effects-instrumentation"))]
@@ -151,6 +292,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,

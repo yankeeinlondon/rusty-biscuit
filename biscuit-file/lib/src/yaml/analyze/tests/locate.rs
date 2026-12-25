@@ -311,3 +311,25 @@ fn test_locate_zero_indent_sequence_of_mappings_under_key() {
     let key_span = locate_yaml_key(source, &[key("p"), index(0), key("action")]).expect("key");
     assert_eq!(&source[key_span], "action");
 }
+
+#[test]
+fn reused_lexical_positions_keep_exact_block_paths() {
+    use super::super::YamlLocations;
+
+    let text = "rows:\r\n- name: first\r\n  text: two\r\n    lines\r\n- flow: {x: 1}\r\n";
+    let locations = YamlLocations::new(text);
+    let name = [key("rows"), index(0), key("name")];
+    let multiline = [key("rows"), index(0), key("text")];
+    let flow_child = [key("rows"), index(1), key("flow"), key("x")];
+    for (path, expected_key, expected_value) in [
+        (name.as_slice(), text.find("name"), text.find("first")),
+        (multiline.as_slice(), text.find("text"), None),
+        (flow_child.as_slice(), None, None),
+    ] {
+        assert_eq!(locations.key_offset(path), expected_key);
+        assert_eq!(locations.value_offset(path), expected_value);
+        assert_eq!(locate_yaml_key(text, path).map(|span| span.start), expected_key);
+        assert_eq!(locate_yaml_value(text, path).map(|location| location.span.start), expected_value);
+    }
+    assert_eq!(locations.value_offset(&name), text.find("first"));
+}

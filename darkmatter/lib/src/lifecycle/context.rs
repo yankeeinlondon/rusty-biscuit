@@ -6,15 +6,9 @@
 //!
 //! ## `err`
 //!
-//! Carries the active failure (if any) into the error-carrying events. A
-//! classifiable failure exposes the facets of its [`DiagnosticSnapshot`] —
-//! `err.code` / `err.category` / `err.disposition` / `err.origin` /
-//! `err.severity` / `err.detail.*` and the one-level `err.cause.*` — plus the
-//! deprecated aliases `err.kind` / `err.variant` / `err.msg`, where
-//! `err.kind` / `err.variant` are deprecated spellings of `err.category` /
-//! `err.code`. Which error in a chain answers all of this is the host's
-//! [`DiagnosticCatalog`], so `err.*`, terminal rendering, and machine output
-//! read one value.
+//! Carries the selected finished user event into error-carrying lifecycle
+//! events. Its code, text, classification, evidence, and occurrence time are
+//! shared with machine reports and human display.
 //!
 //! ## `timing`
 //!
@@ -44,65 +38,25 @@ pub enum LifecycleEvaluationReason {
     BreakWithoutLoop,
 }
 
-/// Snapshot of the lifecycle-stack-only `err` global.
-///
-/// When the failure is classifiable it carries the shared
-/// [`DiagnosticSnapshot`], the single owned projection of the selected
-/// diagnostic; `kind`/`variant` retain the internal source-type / enum-arm
-/// labels used only for the facet-less fallback.
-///
-/// Visible in lifecycle stack expressions as the deprecated legacy aliases
-/// `err.kind` / `err.variant` / `err.msg` plus the diagnostic facets
-/// `err.code`, `err.category`, `err.disposition`, `err.origin`,
-/// `err.severity`, and `err.detail.*` when the source error is classifiable.
-/// `err.msg` is always present. `err.kind` / `err.variant` are the deprecated
-/// *spellings* of `err.category` / `err.code`: for a classifiable error they
-/// mirror those facet values, and for a facet-less action failure they fall
-/// back to the internal source-type / enum-arm labels. When the snapshot is
-/// present the promoted handleability conveniences project too — the predicate
-/// sugar `err.is_transient` / `err.is_throttled` / `err.is_correctable` and
-/// `err.reset_at` / `err.retry_after_ms` lifted from `detail` — as terse
-/// aliases over the canonical `disposition`/`detail.*`. A bare `err` resolves
-/// to the whole object.
+/// The selected lifecycle failure and its retained internal diagnostic snapshot.
+/// Public lifecycle expressions read the finished user event through `to_value`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LifecycleErrorInfo {
-    /// The source error type name (e.g. `"LifecycleAction"`, or a host error
-    /// type). Projected under the deprecated `err.kind` alias **only** for a
-    /// facet-less failure; a classifiable error projects its `category` there
-    /// instead (see [`Self::to_value`]).
+    /// Internal source type retained for host and persistence adapters.
     pub kind: &'static str,
 
-    /// The enum variant name or action verb (e.g. `"Io"`, `"shell"`).
-    /// Projected under the deprecated `err.variant` alias **only** for a
-    /// facet-less failure; a classifiable error projects its `code` there
-    /// instead (see [`Self::to_value`]).
+    /// Internal variant or action name retained for host adapters.
     pub variant: String,
 
-    /// The complete, single-line, escape-free message of the *selected*
-    /// diagnostic; no length limit. Delivery adapters (TTS, outbound
-    /// messaging, desktop notifications) fit it to their destination.
-    ///
-    /// It is the effective diagnostic's `Display`, not the wrapper's and not
-    /// its multi-line rendered block. Equal to `snapshot.message` when the
-    /// snapshot is present, so `err.msg` reads one value regardless.
+    /// Normalized source message, retained independently of prepared event text.
     pub msg: String,
 
-    /// The shared owned projection of the selected diagnostic, when the source
-    /// is classifiable.
-    ///
-    /// It carries the facets, the catalog-shaped `detail`, and the one-level
-    /// `err.cause.*` projection in a single value, so `err.*`, terminal
-    /// rendering, and machine output cannot disagree. `None` only for a
-    /// failure the catalog does not classify (a generic action verb such as
-    /// `shell` or `set_frontmatter`), in which case only the legacy
-    /// `kind`/`variant`/`msg` aliases project. Boxed to keep
-    /// `LifecycleErrorInfo` small — it is the `Err` type of several hot
-    /// `Result`-returning lifecycle helpers.
+    /// Historical diagnostic snapshot retained for existing persistence and wire users.
     pub snapshot: Option<Box<DiagnosticSnapshot>>,
 
     /// Dotted lifecycle property that raised (`success.say`,
-    /// `start.stack[0].when`), attached with [`Self::at_property`]. Not
-    /// projected into `err.*`.
+    /// `start.stack[0].when`), attached with [`Self::at_property`]. It fills
+    /// `detail.property` when the selected template admits that field.
     pub property: Option<String>,
 
     /// Why an event-time evaluation failed, recovered by downcasting the
@@ -115,6 +69,8 @@ pub struct LifecycleErrorInfo {
     /// kept so a library caller can inspect the original Darkmatter failure.
     /// Not projected into `err.*`; `None` for every other failure.
     pub cause: Option<LifecycleCause>,
+    /// Classified stopping occurrence, shared by lifecycle, machine, and display readers.
+    pub event: crate::user_events::catalog::EventAttachment,
 }
 
 /// The typed error behind a lifecycle evaluation failure, shared by every copy
@@ -146,7 +102,7 @@ impl LifecycleCause {
                 MarkdownError::Interpolation { cause, .. } => Some(cause),
                 _ => None,
             },
-            LifecycleExprError::Prose(_) | LifecycleExprError::Context(_) => None,
+            LifecycleExprError::Prose(_) | LifecycleExprError::Rule { .. } | LifecycleExprError::Context(_) => None,
         }
     }
 }
@@ -171,12 +127,15 @@ impl StdError for LifecycleCause {
             LifecycleExprError::Evaluate(error) => Some(error.as_ref()),
             LifecycleExprError::Compose(error) => Some(error.as_ref()),
             LifecycleExprError::Context(error) => Some(error.as_ref()),
-            LifecycleExprError::Prose(_) => None,
+            LifecycleExprError::Prose(_) | LifecycleExprError::Rule { .. } => None,
         }
     }
 }
 
 impl LifecycleErrorInfo {
+    /// Classified view shared with the selected failure.
+    pub fn user_event(&self) -> Option<Arc<crate::user_events::UserEvent>> { self.event.finished() }
+
     /// Build from the diagnostic `catalog` selects for `error`'s chain,
     /// labeled `kind`/`variant`, falling back to `error`'s own normalized prose
     /// when the chain has none.
@@ -186,7 +145,7 @@ impl LifecycleErrorInfo {
         variant: String,
         error: &(dyn StdError + 'static),
     ) -> Self {
-        match catalog.select(error) {
+        let mut info = match catalog.select(error) {
             Some(snapshot) => Self::from_snapshot(kind, variant, snapshot),
             None => {
                 Self {
@@ -197,29 +156,66 @@ impl LifecycleErrorInfo {
                     property: None,
                     reason: LifecycleEvaluationReason::Expression,
                     cause: None,
+                    event: Default::default(),
                 }
             }
-        }
+        };
+        info.event = crate::user_events::execution::error_attachment(error);
+        info
     }
 
-    /// Build from an arbitrary error, preferring the diagnostic `catalog`
-    /// selects and falling back to a facet-less action failure labeled `verb`
-    /// when nothing in the chain is registered.
-    ///
-    /// Passing the error keeps its facets, where
-    /// `from_action_failure_with(catalog, verb, err.to_string())` would flatten
-    /// them to prose and force `err.*` to disagree with what the same failure
-    /// renders.
+    /// Retain the typed occurrence selected from an arbitrary error's chain,
+    /// with the catalog's snapshot kept for its existing persistence consumers.
+    /// An unclassified chain falls back to a failed lifecycle action labeled
+    /// `verb`. Passing only prose would lose the typed verdict and evidence.
     pub fn from_error_or_action_with(
         catalog: &dyn DiagnosticCatalog,
         verb: impl Into<String>,
         error: &(dyn StdError + 'static),
     ) -> Self {
+        Self::from_reported_error_with(catalog, verb, error, crate::user_events::execution::error_attachment(error))
+    }
+
+    /// Carry the occurrence the host already selected from its report,
+    /// keeping the catalog's snapshot from the original error chain.
+    pub fn from_reported_error_with(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        error: &(dyn StdError + 'static),
+        event: crate::user_events::catalog::EventAttachment,
+    ) -> Self {
         let variant = verb.into();
-        match catalog.select(error) {
+        let mut info = match catalog.select(error) {
             Some(snapshot) => Self::from_snapshot("LifecycleAction", variant, snapshot),
             None => Self::from_action_failure_with(catalog, variant, error.to_string()),
+        };
+        if event.occurrence().is_some() {
+            info.event = event;
+            return info;
         }
+        if let Some(fault) = super::error::ActionFaultError::fault_in(error) {
+            info.event = Self::action_event(&info.variant, &info.msg, Some(&fault));
+            return info;
+        }
+        let mut current = Some(error);
+        while let Some(cause) = current {
+            if let Some(markdown) = cause.downcast_ref::<MarkdownError>()
+                && let Some(warning) = markdown.blocked_diagnostics().and_then(|warnings| warnings.first())
+            {
+                info.event = warning.event.clone();
+                return info;
+            }
+            current = cause.source();
+        }
+        // Nothing classified the failure. An operating-system error in the
+        // chain is still a fact the event can carry, in the system's words.
+        if let Some(os_error) = std::iter::successors(Some(error), |cause| (*cause).source())
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        {
+            let fault = super::error::ActionFault::OperatingSystem { os_error: os_error.to_string() };
+            info.event = Self::action_event(&info.variant, &info.msg, Some(&fault));
+        }
+        info
     }
 
     /// [`Self::from_error_or_action_with`] for an event-time evaluation
@@ -234,32 +230,38 @@ impl LifecycleErrorInfo {
         info
     }
 
-    /// Build the snapshot for a failed lifecycle stack action (a side-effect,
-    /// shell, or expression-function action that errored at runtime).
-    ///
-    /// `kind` is the fixed string `"LifecycleAction"`, `variant` is the action
-    /// verb (e.g. `"shell"`, `"set_frontmatter"`), and `msg` is the underlying
-    /// error's message. This lets a subsequent `failure` event observe
-    /// `err.kind`, `err.variant`, and `err.msg` after a setup-phase action
-    /// error routes the run to `failure`.
-    ///
-    /// When `catalog` recognizes `verb` as a failure label
-    /// ([`DiagnosticCatalog::snapshot_for_error_kind`]), the matching facets are
-    /// attached so `err.code` / `err.category` / `err.disposition` /
-    /// `err.origin` project alongside the legacy aliases. A generic action verb
-    /// stays facet-less.
-    ///
-    /// `msg` passes through [`concise_message`]: normalized to one
-    /// escape-free line, not shortened. The pass is idempotent, so text that
-    /// already went through it is unchanged.
+    /// Capture a failed lifecycle action when no typed underlying diagnostic
+    /// is available. `msg` is the native message; the event names the action
+    /// and no cause. Use [`Self::from_action_fault_with`] when the cause is
+    /// known.
     pub fn from_action_failure_with(
         catalog: &dyn DiagnosticCatalog,
         verb: impl Into<String>,
         msg: impl Into<String>,
     ) -> Self {
+        Self::action_failure(catalog, verb, msg, None)
+    }
+
+    /// [`Self::from_action_failure_with`] whose event also sends `fault`.
+    pub fn from_action_fault_with(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        msg: impl Into<String>,
+        fault: super::error::ActionFault,
+    ) -> Self {
+        Self::action_failure(catalog, verb, msg, Some(fault))
+    }
+
+    fn action_failure(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        msg: impl Into<String>,
+        fault: Option<super::error::ActionFault>,
+    ) -> Self {
         let variant = verb.into();
         let msg = concise_message(&msg.into());
         let snapshot = catalog.snapshot_for_error_kind(&variant, msg.clone()).map(Box::new);
+        let event = Self::action_event(&variant, &msg, fault.as_ref());
         Self {
             kind: "LifecycleAction",
             variant,
@@ -268,11 +270,46 @@ impl LifecycleErrorInfo {
             property: None,
             reason: LifecycleEvaluationReason::Expression,
             cause: None,
+            event,
         }
     }
 
-    /// Wrap an already-projected [`DiagnosticSnapshot`], mirroring `err.msg`
-    /// from the snapshot's own message so the two never diverge.
+    /// The `lifecycle/failed` occurrence of the failed action `verb`, with
+    /// `fault` when its cause is known. `msg` is the native message the
+    /// legacy record keeps and the event never sends.
+    fn action_event(verb: &str, msg: &str, fault: Option<&super::error::ActionFault>) -> crate::user_events::catalog::EventAttachment {
+        let mut record = crate::markdown::compose::expression::Diagnostic::projected(
+            "dm.lifecycle.failure", crate::findings::Severity::Error, msg.to_string(), None,
+        );
+        let mut detail = serde_json::Map::new();
+        detail.insert("reason".to_string(), "action_failed".into());
+        detail.insert("action".to_string(), verb.into());
+        if let Some(fault) = fault {
+            fault.write_facts(&mut detail);
+        }
+        crate::user_events::document::attach(&mut record, "lifecycle/failed", serde_json::Value::Object(detail), true);
+        record.event
+    }
+
+    /// Capture an authored `error` directive raised from `event`'s stack, as
+    /// the host names it (`None` where no single event owns the stack).
+    /// `reason` is the directive's own text, published (folded onto one line,
+    /// like [`Self::msg`]) as `authored_message`; a reasonless `error`
+    /// publishes none, and [`Self::msg`] takes `fallback`'s host wording.
+    pub fn from_explicit_error_with(
+        catalog: &dyn DiagnosticCatalog,
+        event: Option<&str>,
+        reason: Option<&str>,
+        fallback: impl FnOnce() -> String,
+    ) -> Self {
+        let mut info = Self::from_action_failure_with(catalog, "error", reason.map_or_else(fallback, str::to_string));
+        let authored = reason.map(|_| info.msg.clone());
+        crate::user_events::execution::authored_error(&mut info, event, authored.as_deref());
+        info
+    }
+
+    /// Retain an already-projected internal snapshot. Hosts attach their typed
+    /// user-event occurrence separately before publishing lifecycle state.
     pub fn from_snapshot(kind: &'static str, variant: String, snapshot: DiagnosticSnapshot) -> Self {
         Self {
             kind,
@@ -282,6 +319,7 @@ impl LifecycleErrorInfo {
             property: None,
             reason: LifecycleEvaluationReason::Expression,
             cause: None,
+            event: Default::default(),
         }
     }
 
@@ -291,92 +329,33 @@ impl LifecycleErrorInfo {
         if self.property.is_none() {
             self.property = Some(property.into());
         }
+        if let (Some(property), Some(occurrence)) = (self.property.as_deref(), self.event.occurrence()) {
+            self.event = occurrence.at_property(property).into();
+        }
         self
     }
 
-    /// Render the snapshot as a JSON object for evaluation lookups.
-    ///
-    /// The legacy `kind`/`variant`/`msg` aliases are always present; the
-    /// diagnostic facets (`code`/`category`/`disposition`/`origin`/`severity`/
-    /// `detail`) are added only when the source error was classifiable.
-    ///
-    /// `kind`/`variant` are the deprecated spellings of `category`/`code`: for
-    /// a classifiable error they project the `category`/`code` facet values,
-    /// and only a facet-less action failure falls back to the internal
-    /// source-type/verb labels stored on the snapshot.
-    ///
-    /// When the snapshot is present, the promoted handleability conveniences
-    /// project alongside its facets: the predicate sugar
-    /// `is_transient`/`is_throttled`/`is_correctable` (derived from
-    /// `disposition`) and `reset_at`/`retry_after_ms` (lifted from `detail`,
-    /// `null` when the active code carries no such field). These are sugar
-    /// only — `disposition` and `detail.*` stay canonical — so they project
-    /// **only** when the snapshot is present.
+    /// The finished selected occurrence, shared with machine reports and display.
+    /// Internal snapshots remain available to persistence readers, but their
+    /// historical aliases are not part of the lifecycle object.
     pub fn to_value(&self) -> Value {
-        let mut obj = serde_json::Map::new();
-        // A facet-less action failure has no faceted equivalent, so its
-        // aliases fall back to the internal labels.
-        match &self.snapshot {
-            Some(snapshot) => {
-                obj.insert("kind".to_string(), Value::from(snapshot.category.clone()));
-                obj.insert("variant".to_string(), Value::from(snapshot.code.clone()));
-            }
-            None => {
-                obj.insert("kind".to_string(), Value::from(self.kind));
-                obj.insert("variant".to_string(), Value::from(self.variant.clone()));
-            }
-        }
-        obj.insert("msg".to_string(), Value::from(self.msg.clone()));
-        if let Some(snapshot) = &self.snapshot {
-            obj.insert("code".to_string(), Value::from(snapshot.code.clone()));
-            obj.insert("category".to_string(), Value::from(snapshot.category.clone()));
-            obj.insert("disposition".to_string(), Value::from(snapshot.disposition.clone()));
-            obj.insert("origin".to_string(), Value::from(snapshot.origin.clone()));
-            obj.insert("severity".to_string(), Value::from(snapshot.severity.clone()));
-            obj.insert("detail".to_string(), snapshot.detail.clone());
-
-            obj.insert(
-                "is_transient".to_string(),
-                Value::from(snapshot.disposition == "transient"),
-            );
-            obj.insert(
-                "is_throttled".to_string(),
-                Value::from(snapshot.disposition == "throttled"),
-            );
-            obj.insert(
-                "is_correctable".to_string(),
-                Value::from(snapshot.disposition == "correctable"),
-            );
-            obj.insert("reset_at".to_string(), promoted_detail_field(&snapshot.detail, "reset_at"));
-            obj.insert(
-                "retry_after_ms".to_string(),
-                promoted_detail_field(&snapshot.detail, "retry_after_ms"),
-            );
-
-            // Present-but-null when the selected diagnostic has no registered
-            // cause, so `err.cause.code` reads as unknown rather than as a
-            // lookup on a missing key.
-            obj.insert(
-                "cause".to_string(),
-                match &snapshot.cause {
-                    Some(cause) => serde_json::to_value(cause).unwrap_or(Value::Null),
-                    None => Value::Null,
-                },
-            );
-        }
-        Value::Object(obj)
-    }
-}
-
-/// Lift a promoted convenience field out of a `detail` payload.
-///
-/// Returns the field's value when `detail` is an object carrying a present,
-/// non-null entry under `field`; otherwise [`Value::Null`], keeping the
-/// promoted field absent-but-readable for a code that has no such field.
-fn promoted_detail_field(detail: &Value, field: &str) -> Value {
-    match detail.get(field) {
-        Some(v) if !v.is_null() => v.clone(),
-        _ => Value::Null,
+        self.user_event().map_or_else(
+            || {
+                let mut value = self.snapshot.as_ref().map_or_else(
+                    || serde_json::json!({"detail": {}}),
+                    |snapshot| serde_json::to_value(snapshot).expect("an internal snapshot is JSON"),
+                );
+                let object = value.as_object_mut().expect("a snapshot is an object");
+                object.remove("schema_version");
+                object.remove("category");
+                if let Some(cause) = object.get_mut("cause").and_then(Value::as_object_mut) { cause.remove("category"); }
+                object.insert("message".into(), self.msg.clone().into());
+                object.insert("trail".into(), serde_json::json!([]));
+                object.insert("related".into(), serde_json::json!([]));
+                value
+            },
+            |event| serde_json::to_value(event).expect("a user event is JSON"),
+        )
     }
 }
 

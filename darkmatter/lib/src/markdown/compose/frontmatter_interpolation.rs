@@ -258,6 +258,35 @@ impl EvaluationLookup for FrontmatterSeedState {
         NAMES.as_slice()
     }
 
+    /// A key this pass rewrote answers with the files its new value bound
+    /// (none for new text); any other with the document's.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        use super::expression::{FmPath, document_file_bindings, fm_namespace_path};
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(member)) => member,
+            Some(FmPath::Whole) => "",
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        let rewritten = self.data.owned().any(|(key, _)| key == root);
+        if rewritten {
+            return document_file_bindings(self.data.bindings(), path);
+        }
+        let mut files = self
+            .resolution_context
+            .as_ref()
+            .map(|context| context.file_values.clone())
+            .unwrap_or_default();
+        if member.is_empty() {
+            // A whole `fm` read: the rewritten keys' files replace the document's.
+            for (key, _) in self.data.owned() {
+                let at = [ValuePathSegment::Key(key.clone())];
+                files.replace(&at, self.data.bindings().select(&at));
+            }
+        }
+        document_file_bindings(&files, path)
+    }
+
     fn begin_expression_scope(&self) {
         self.current.begin_expression_scope();
     }
@@ -292,6 +321,10 @@ struct LeafScope<'a, 'g> {
     /// Checked before each expression, given its warnings as the pass
     /// reports them (scoped to their leaf and key).
     before_eval: BeforeEval<'g>,
+    /// The files bound to the rewritten leaves, keyed from the frontmatter
+    /// root: a whole-value expression keeps what it copied; mixed text
+    /// builds new text, bound to nothing.
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 /// The top-level key a leaf's `segments` start with.
@@ -359,6 +392,11 @@ fn rewrite_value<L: EvaluationLookup>(
             })?;
             let warnings =
                 warnings.into_iter().map(|warning| warning.in_scope(&scope.display)).collect();
+            if let Some(trace) = &trace
+                && !trace.files.is_empty()
+            {
+                scope.files.replace(&scope.segments, trace.files.clone());
+            }
             if scope.segments.len() == 1 {
                 scope.origin =
                     trace.map(|trace| ExpressionOrigin { scanned: s.clone(), span: trace.span, load: trace.load });
@@ -671,15 +709,27 @@ impl FrontmatterExpressionLocation {
     /// loading (a schema coercion, a shell expansion) or is authored in a form
     /// the shared decoder does not model (a plain flow-collection member).
     pub(crate) fn project(&self, loaded: &str) -> Option<Range<usize>> {
+        let block = crate::markdown::extract_frontmatter_block(loaded).ok()??;
+        // The frontmatter parser reads the YAML lines joined without the last
+        // line's terminator, so a clipped or kept block scalar ending the
+        // frontmatter has no final newline there; decode the same extent.
+        let end = block.yaml_span.end;
+        let end = end
+            - [&b"\r\n"[..], b"\n", b"\r"]
+                .into_iter()
+                .find(|terminator| loaded.as_bytes()[..end].ends_with(terminator))
+                .map_or(0, <[u8]>::len);
+        self.project_in(loaded, block.yaml, block.yaml_span.start, end)
+    }
+
+    /// [`Self::project`] for a YAML mapping `yaml` at byte `start` of
+    /// `loaded`, whose scalars are read up to byte `end`.
+    fn project_in(&self, loaded: &str, yaml: &str, start: usize, end: usize) -> Option<Range<usize>> {
         use simplified_schema::SchemaValueKind;
         use simplified_schema::decode_scalar_node;
         use simplified_schema::simplified::yaml_scalar::alias_token;
 
-        let block = crate::markdown::extract_frontmatter_block(loaded).ok()??;
-        let root = simplified_schema::simplified::locate_frontmatter_value(
-            block.yaml,
-            block.yaml_span.start,
-        )?;
+        let root = simplified_schema::simplified::locate_frontmatter_value(yaml, start)?;
         let mut node = &root;
         // The column of the key or `-` holding the node, which fixes a block
         // scalar's explicit indentation and a plain scalar's continuations.
@@ -701,16 +751,7 @@ impl FrontmatterExpressionLocation {
         if !matches!(node.kind, SchemaValueKind::Scalar) {
             return None;
         }
-        // The frontmatter parser reads the YAML lines joined without the last
-        // line's terminator, so a clipped or kept block scalar ending the
-        // frontmatter has no final newline there; decode the same extent.
-        let yaml_end = block.yaml_span.end;
-        let yaml_end = yaml_end
-            - [&b"\r\n"[..], b"\n", b"\r"]
-                .into_iter()
-                .find(|terminator| loaded.as_bytes()[..yaml_end].ends_with(terminator))
-                .map_or(0, <[u8]>::len);
-        let yaml = &loaded[..yaml_end];
+        let yaml = &loaded[..end];
         match decode_scalar_node(yaml, node.span.start, parent_indent)
             .filter(|(scalar, _)| scalar.decoded() == self.scanned)
         {
@@ -730,6 +771,18 @@ pub(crate) fn locate_frontmatter_span(
     span: Range<usize>,
 ) -> Option<Range<usize>> {
     FrontmatterExpressionLocation { path, scanned: scanned.to_string(), span }.project(loaded)
+}
+
+/// [`locate_frontmatter_span`] in a whole YAML document.
+pub(crate) fn locate_yaml_span(
+    loaded: &str,
+    path: Vec<ValuePathSegment>,
+    scanned: &str,
+    span: Range<usize>,
+) -> Option<Range<usize>> {
+    let start = ["---\n", "---\r\n"].into_iter().find(|marker| loaded.starts_with(marker)).map_or(0, str::len);
+    FrontmatterExpressionLocation { path, scanned: scanned.to_string(), span }
+        .project_in(loaded, &loaded[start..], start, loaded.len())
 }
 
 /// The character column of byte `offset` on its line of `text`.
@@ -800,6 +853,10 @@ pub(crate) struct FrontmatterInterpolationReport {
     /// another templated key. Their value is provisional: a pass that runs
     /// shell expansion resolves them again from the command's output.
     pub provisional_keys: HashSet<String>,
+    /// The keys this pass rewrote, and the files bound to their new values,
+    /// keyed from the frontmatter root. A rewritten key's earlier bindings
+    /// are replaced by these, even where none is listed.
+    pub rewritten_files: Vec<(String, crate::markdown::compose::FileValueBindings)>,
 }
 
 /// Which frontmatter keys one interpolation pass scans.
@@ -857,6 +914,7 @@ pub(crate) fn interpolate_frontmatter_located(
     name_coercion_keys: &[String],
     before_eval: BeforeEval<'_>,
     members: Option<std::sync::Arc<MemberCandidates>>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, LocatedFrontmatterError> {
     interpolate_frontmatter_impl(
         frontmatter,
@@ -870,6 +928,7 @@ pub(crate) fn interpolate_frontmatter_located(
         name_coercion_keys,
         before_eval,
         members,
+        document_files,
     )
 }
 
@@ -898,6 +957,7 @@ pub(crate) fn interpolate_frontmatter(
         name_coercion_keys,
         None,
         None,
+        None,
     )
     .map_err(|failure| *failure.error)
 }
@@ -924,6 +984,7 @@ pub(crate) fn interpolate_frontmatter(
 /// Mixed text is rewritten leniently too: a bad span stays in place and the
 /// key's other spans still resolve, so discovery sees the most concrete
 /// command text available.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn interpolate_frontmatter_best_effort(
     frontmatter: &mut Frontmatter,
     provenance: &mut FrontmatterProvenance,
@@ -932,6 +993,7 @@ pub(crate) fn interpolate_frontmatter_best_effort(
     resolution_context: Option<ResolutionContext>,
     exclude_keys: &HashSet<String>,
     name_coercion_keys: &[String],
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, MarkdownError> {
     interpolate_frontmatter_impl(
         frontmatter,
@@ -945,6 +1007,7 @@ pub(crate) fn interpolate_frontmatter_best_effort(
         name_coercion_keys,
         None,
         None,
+        document_files,
     )
     .map_err(|failure| *failure.error)
 }
@@ -985,6 +1048,7 @@ fn interpolate_frontmatter_impl(
     name_coercion_keys: &[String],
     mut before_eval: BeforeEval<'_>,
     members: Option<std::sync::Arc<MemberCandidates>>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, LocatedFrontmatterError> {
     // A `$schema` subtree is schema syntax, and its `{{ … }}` are slots that
     // only the slot resolver evaluates, after their reads are approved;
@@ -1098,6 +1162,7 @@ fn interpolate_frontmatter_impl(
             missing_roots: Vec::new(),
             deferred_keys: Vec::new(),
             provisional_keys: HashSet::new(),
+            rewritten_files: Vec::new(),
         });
     }
 
@@ -1122,11 +1187,9 @@ fn interpolate_frontmatter_impl(
             if let Some(deferred_key) =
                 collect_deferred_key_references(original, exclude_keys, globals).into_iter().next()
             {
-                return Err(LocatedFrontmatterError::from(MarkdownError::Transform(format!(
-                    "frontmatter key '{composed_key}' references deferred key \
-                     '{deferred_key}': a compose-time value must not read a \
-                     deferred (event-time) key"
-                ))));
+                return Err(LocatedFrontmatterError::from(MarkdownError::DeferredKeyRead {
+                    property: composed_key.clone(), dependency: deferred_key,
+                }));
             }
         }
     }
@@ -1197,11 +1260,13 @@ fn interpolate_frontmatter_impl(
     // Rewrites one templated key's authored leaves; its data leaves pass
     // through untouched.
     let mut origins: Vec<(String, Option<ExpressionOrigin>)> = Vec::new();
+    let mut rewritten_files: Vec<(String, crate::markdown::compose::FileValueBindings)> = Vec::new();
     let rewrite_key = |key: &str,
                        original: &Value,
                        evaluator: &Evaluator<'_, FrontmatterSeedState>,
                        scanned_leaves: &mut Vec<Vec<ValuePathSegment>>,
                        origins: &mut Vec<(String, Option<ExpressionOrigin>)>,
+                       rewritten_files: &mut Vec<(String, crate::markdown::compose::FileValueBindings)>,
                        before_eval: BeforeEval<'_>| {
         let mut scope = LeafScope {
             segments: vec![ValuePathSegment::Key(key.to_string())],
@@ -1210,21 +1275,25 @@ fn interpolate_frontmatter_impl(
             scanned: Vec::new(),
             origin: None,
             before_eval,
+            files: Default::default(),
         };
         let session = evaluator.passive_session();
-        let mark = session.map(crate::markdown::compose::passive::PassiveSession::mark);
+        // The key's own record: another key holding the same text records an
+        // equal deferral, which the session's list keeps only once.
+        let recording = session.map(crate::markdown::compose::passive::PassiveSession::recording_scope);
         let outcome = rewrite_value(original, evaluator, policy, &mut scope)
             .map_err(|e| key_scoped_failure(key, e));
         // A value that read a deferred value is deferred in turn, so every
         // read of it is unavailable too.
-        if let (Some(session), Some(mark), Ok((Value::String(text), _, _))) = (session, mark, &outcome)
-            && let Some(first) = session.deferrals_since(mark).into_iter().next()
+        if let (Some(session), Some(recording), Ok((Value::String(text), _, _))) = (session, &recording, &outcome)
+            && let Some(first) = recording.first()
         {
             session.defer_value(key, text, first.reason, None);
         }
         if outcome.is_ok() {
             scanned_leaves.extend(scope.scanned);
             origins.push((key.to_string(), scope.origin));
+            rewritten_files.push((key.to_string(), scope.files));
         }
         outcome
     };
@@ -1296,9 +1365,11 @@ fn interpolate_frontmatter_impl(
 
             // Scope the evaluator so its `&state` borrow ends before we mutate
             // `state.data` below.
+            let prior = bound_files(&state);
+            let scanned_from = scanned_leaves.len();
             let outcome = {
                 let evaluator = evaluator_for(&state, best_effort, members.as_ref());
-                let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, reborrow(&mut before_eval));
+                let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
                 missing_roots.extend(
                     evaluator.take_missing_roots().into_iter().map(|root| (key.clone(), root)),
                 );
@@ -1324,10 +1395,18 @@ fn interpolate_frontmatter_impl(
                 w.message = format!("key '{}': {}", key, w.message);
             }
 
-            frontmatter
-                .as_map_mut()
-                .insert(key.clone(), new_value.clone());
-            state.data.insert(key.clone(), new_value);
+            let pending = still_pending(&templated_keys, &resolved, key, &unexpanded_shell_keys);
+            store_resolved(
+                key,
+                new_value,
+                &prior,
+                &scanned_leaves[scanned_from..],
+                frontmatter,
+                &mut state,
+                &mut rewritten_files,
+                document_files,
+                &pending,
+            );
             total_replacements += count;
             all_warnings.extend(warnings);
             mark_resolved(key, &mut resolved, &mut dep_count, &dependents);
@@ -1379,9 +1458,11 @@ fn interpolate_frontmatter_impl(
             continue;
         }
 
+        let prior = bound_files(&state);
+        let scanned_from = scanned_leaves.len();
         let outcome = {
             let evaluator = evaluator_for(&state, best_effort, members.as_ref());
-            let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, reborrow(&mut before_eval));
+            let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
             missing_roots.extend(
                 evaluator.take_missing_roots().into_iter().map(|root| (key.clone(), root)),
             );
@@ -1402,10 +1483,19 @@ fn interpolate_frontmatter_impl(
             w.message = format!("key '{}': {}", key, w.message);
         }
 
-        frontmatter
-            .as_map_mut()
-            .insert(key.clone(), new_value.clone());
-        state.data.insert(key.clone(), new_value);
+        let pending = still_pending(&templated_keys, &resolved, key, &unexpanded_shell_keys);
+        store_resolved(
+            key,
+            new_value,
+            &prior,
+            &scanned_leaves[scanned_from..],
+            frontmatter,
+            &mut state,
+            &mut rewritten_files,
+            document_files,
+            &pending,
+        );
+        resolved.insert(key.clone());
         total_replacements += count;
         all_warnings.extend(warnings);
     }
@@ -1435,7 +1525,94 @@ fn interpolate_frontmatter_impl(
         missing_roots,
         deferred_keys,
         provisional_keys,
+        rewritten_files,
     })
+}
+
+/// Every file bound in `state`: the document's (its resolution context's),
+/// each key this pass rewrote holding its rewrite's instead.
+fn bound_files(state: &FrontmatterSeedState) -> crate::markdown::compose::FileValueBindings {
+    let mut files =
+        state.resolution_context.as_ref().map(|context| context.file_values.clone()).unwrap_or_default();
+    for (key, _) in state.data.owned() {
+        let at = [ValuePathSegment::Key(key.clone())];
+        files.replace(&at, state.data.bindings().select(&at));
+    }
+    files
+}
+
+/// The top-level keys still awaiting this pass or a command, besides `key`.
+fn still_pending(
+    templated: &[String],
+    resolved: &HashSet<String>,
+    key: &str,
+    shell: &HashSet<String>,
+) -> HashSet<String> {
+    templated
+        .iter()
+        .filter(|templated| templated.as_str() != key && !resolved.contains(*templated))
+        .chain(shell.iter())
+        .cloned()
+        .collect()
+}
+
+/// Stores `key`'s rewritten `value` in `frontmatter` and `state`.
+///
+/// A leaf the rewrite did not scan (one of `scanned`, paths from the root)
+/// keeps the file `prior` (keyed from the root) bound to it: a literal
+/// beside a template is still the value it was. Then `document_files` binds
+/// each eager file the resolved value, or a root-union arm it selected,
+/// newly holds, so a key read next sees the file; each key that binds one is
+/// recorded in `rewritten` too.
+#[allow(clippy::too_many_arguments)]
+fn store_resolved(
+    key: &str,
+    value: Value,
+    prior: &crate::markdown::compose::FileValueBindings,
+    scanned: &[Vec<ValuePathSegment>],
+    frontmatter: &mut Frontmatter,
+    state: &mut FrontmatterSeedState,
+    rewritten: &mut Vec<(String, crate::markdown::compose::FileValueBindings)>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
+    pending: &HashSet<String>,
+) {
+    let at = [ValuePathSegment::Key(key.to_string())];
+    if let Some((_, files)) = rewritten.iter_mut().rev().find(|(rewritten, _)| rewritten == key) {
+        for (path, file) in prior.select(&at).prefixed(&at).iter() {
+            if files.get(path).is_none() && !scanned.iter().any(|leaf| path.starts_with(leaf)) {
+                files.insert(path.to_vec(), file.clone());
+            }
+        }
+    }
+    frontmatter.as_map_mut().insert(key.to_string(), value.clone());
+    state.data.insert_evaluated(key.to_string(), rewritten_value(key, value, rewritten));
+    let Some(document_files) = document_files else {
+        return;
+    };
+    let mut files = bound_files(state);
+    for changed in document_files.materialize(frontmatter.as_map_mut(), &mut files, pending) {
+        let at = [ValuePathSegment::Key(changed.clone())];
+        let bound = files.select(&at);
+        let value = frontmatter.as_map().get(&changed).cloned().unwrap_or(Value::Null);
+        state.data.insert_evaluated(changed.clone(), crate::markdown::compose::EvaluatedValue::new(value, bound.clone()));
+        rewritten.push((changed, bound.prefixed(&at)));
+    }
+}
+
+/// `key`'s rewritten `value` with the files its rewrite bound, the last
+/// rewrite of `key` recorded in `rewritten`.
+fn rewritten_value(
+    key: &str,
+    value: Value,
+    rewritten: &[(String, crate::markdown::compose::FileValueBindings)],
+) -> crate::markdown::compose::EvaluatedValue {
+    let files = rewritten
+        .iter()
+        .rev()
+        .find(|(rewritten, _)| rewritten == key)
+        .map(|(_, files)| files.select(&[ValuePathSegment::Key(key.to_string())]))
+        .unwrap_or_default();
+    crate::markdown::compose::EvaluatedValue::new(value, files)
 }
 
 /// `failure` of top-level `key`, after the `earlier` warnings of the keys
@@ -1445,6 +1622,80 @@ fn keyed_failure(key: &str, mut failure: LocatedFrontmatterError, earlier: Vec<C
         warning.message = format!("key '{key}': {}", warning.message);
     }
     failure.after(earlier)
+}
+
+/// An authored section entry that cannot name a target before a frontmatter
+/// command runs. The authored value is kept for locating an interpolated entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingSectionTarget {
+    pub(crate) key: &'static str,
+    pub(crate) index: usize,
+    pub(crate) listed: bool,
+    pub(crate) authored: String,
+    pub(crate) dependency: String,
+}
+
+pub(crate) fn pending_section_targets(
+    frontmatter: &Frontmatter,
+    provenance: &FrontmatterProvenance,
+    inherited: HashSet<String>,
+    excluded: &HashSet<String>,
+    interpolation_enabled: bool,
+) -> (HashSet<String>, Vec<PendingSectionTarget>) {
+    let mut shell_roots = inherited;
+    let fm = frontmatter.as_map();
+    shell_roots.extend(fm.keys().filter(|key| {
+        !excluded.contains(*key) && provenance.is_authored_shell_candidate(key)
+    }).cloned());
+    if shell_roots.is_empty() {
+        return (shell_roots, Vec::new());
+    }
+
+    let authored: HashMap<String, Value> = fm.iter()
+        .filter(|(key, _)| !excluded.contains(*key))
+        .map(|(key, value)| {
+            let mut path = vec![ValuePathSegment::Key(key.clone())];
+            (key.clone(), provenance.data().authored_view(&mut path, value))
+        })
+        .collect();
+    let templated: Vec<_> = if interpolation_enabled {
+        authored.iter().filter(|(_, value)| contains_interpolation(value)).map(|(key, _)| key.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let seed: SharedFrontmatter = fm.iter()
+        .filter(|(key, _)| !templated.contains(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let blocked = transitively_shell_blocked_keys(&templated, &authored, &shell_roots, &seed);
+
+    let mut sections = Vec::new();
+    for key in ["prologue", "epilogue"] {
+        let Some(value) = fm.get(key) else { continue };
+        let raw = value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value));
+        let authored_values = authored.get(key)
+            .map(|value| value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)));
+        for (index, value) in raw.iter().enumerate() {
+            let Some(text) = value.as_str() else { continue };
+            let dependency = if shell_roots.contains(key) {
+                Some(key.to_string())
+            } else if blocked.contains(key) {
+                authored_values.and_then(|values| values.get(index)).and_then(|value| {
+                    extract_frontmatter_key_refs_for_shell_blocking(value, &shell_roots, &blocked, &seed)
+                        .into_iter().find(|name| shell_roots.contains(name) || blocked.contains(name))
+                })
+            } else {
+                None
+            };
+            if let Some(dependency) = dependency {
+                sections.push(PendingSectionTarget {
+                    key, index, listed: fm.get(key).is_some_and(Value::is_array), authored: text.to_string(), dependency,
+                });
+            }
+        }
+    }
+    shell_roots.extend(blocked);
+    (shell_roots, sections)
 }
 
 /// Computes the templated keys that transitively depend on a shell-pending
@@ -1864,6 +2115,7 @@ mod tests {
             resolution_context,
             exclude_keys,
             name_coercion_keys,
+            None,
         )
     }
 

@@ -5,6 +5,7 @@ use darkmatter::lifecycle::preflight::CheckStage;
 use darkmatter::lifecycle::run::EntryReason;
 use claudine::composition::LifecycleRunGuardExt;
 use claudine::composition::LifecycleErrorInfoExt;
+use biscuit_terminal::components::prose::Prose;
 use color_eyre::eyre::WrapErr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -308,15 +309,14 @@ fn resolve_selection_and_launch(
 
         // -- Inline + interactive check ---------------------------------------
 
-        if request.session_interactive
-            && is_inline
-            && !profile.supports_interactive_inline_closure()
-        {
-            return Err(CompositionError::InlineInteractiveUnsupported {
-                provider: provider.to_string(),
-                source_kind: request.session_interactive_source,
-            }
-            .into());
+        let session = claudine::composition::ResolvedSessionInteractivity {
+            value: request.session_interactive,
+            source: request.session_interactive_source,
+        };
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+        if let Some(refusal) = interactivity::inline_interactive_refusal(provider, session, is_inline, &document) {
+            return Err(refusal.into());
         }
 
         let effective_non_interactive = !request.session_interactive;
@@ -693,9 +693,7 @@ fn construct_argv_and_system_prompt(
             profile,
             effective_non_interactive,
         );
-        switch_context
-            .check(&request.provider_tail)
-            .map_err(color_eyre::eyre::Report::new)?;
+        switch_context.check(&request.provider_tail)?;
         crate::commands::wrap::provider_tail_report::announce(
             &switch_context,
             &request.provider_tail,
@@ -815,28 +813,44 @@ fn construct_argv_and_system_prompt(
         // shared prep stage (see `commands::exec_prep`). Unlike the direct
         // wrapper, composition propagates every failure (including OpenCode
         // no-model) as an error.
-        let has_model_env = env_plan
-            .env
-            .contains_key(&std::ffi::OsString::from("MODEL"));
-        let _model_source: Option<super::super::profile::ModelSource> =
-            crate::commands::exec_prep::resolve_model_and_validate(
-                provider,
+        let forwarded_model = crate::commands::exec_prep::resolve_model_and_validate(
                 profile,
                 &mut child_args,
                 target.model.as_deref(),
+                &target.model_reason,
                 effective_non_interactive,
-                has_model_env,
-                &super::target::request_environment(request),
-                &mut |key, value| {
-                    env_plan.env.insert(key.into(), value.into());
-                },
+                env_plan.overlay.as_ref(),
                 &mut |warn| {
                     if !silent && !quiet {
                         log::warn(&warn);
                     }
                 },
             )
-            .map_err(crate::commands::exec_prep::ModelStageError::into_report)?;
+            .map_err(|error| match error {
+                // The provider a document's `agent` chose is named at its key.
+                crate::commands::exec_prep::ModelStageError::NoModel(_) => {
+                    let chosen_by_document = matches!(
+                        target.provider_reason,
+                        claudine::composition::ProviderResolutionReason::FrontmatterSingle
+                            | claudine::composition::ProviderResolutionReason::FrontmatterList
+                    );
+                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+                    let document =
+                        interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+                    let origin = chosen_by_document.then(|| document.origin("agent")).flatten();
+                    claudine::composition::CompositionError::model_required(provider, origin).into()
+                }
+                other => other.into_report(),
+            })?;
+        env_plan.env.remove(std::ffi::OsStr::new("MODEL"));
+        if let Some(model) = forwarded_model {
+            env_plan.env.insert("MODEL".into(), model.into());
+        }
+        if !silent && !quiet {
+            let model = target.model.as_deref().unwrap_or("default");
+            let label = format!("Model {model} ({})", target.model_reason.provenance());
+            log::message(&Prose::new(Prose::escape_text(&label)).render(term));
+        }
 
         // R8 — from here to the MCP fold, no document surface moves the system
         // prompt or `--sandbox`. What a per-attempt rebuild records is the
@@ -856,9 +870,9 @@ fn construct_argv_and_system_prompt(
                 Ok(context) => context,
                 Err(error) => {
                     if request.repo {
-                        return Err(error).wrap_err(
-                            "--repo requires startup repo detection, but launch-context detection failed",
-                        );
+                        return Err(claudine::diagnostics::RestoredDiagnostic::capture(&error)
+                            .with_context(super::launch::REPO_LAUNCH_DETECTION_CONTEXT)
+                            .into());
                     }
                     if !silent && !quiet {
                         log::warn(&format!(
@@ -963,43 +977,23 @@ fn construct_argv_and_system_prompt(
 
         record_substage(perf_collector, last_checkpoint, "system prompt");
 
-        // Timeout/interactive conflict, evaluated against the RESOLVED session
-        // mode and the RESOLVED timeout plan. Interactive sessions never honor a
-        // wall-clock or step-silence deadline, so an explicitly requested timeout
-        // from any source — CLI flag, composed frontmatter, or env var — conflicts
-        // with a resolved-interactive session. The built-in 30m step_timeout
-        // default is excluded (`built_in: None` below): it is always present and
-        // is simply ignored in interactive mode, so it must not trip the conflict.
-        // The early CLI-only guards in the command entry points stay as fast
-        // syntax feedback; this is the authoritative check now that frontmatter
-        // (`interactive: true`) can also select interactive mode.
-        if request.session_interactive {
-            let fm = &request.prepared.effective_frontmatter;
-            let sp = request.prepared.resolved_path.as_path();
-            let explicit_timeout = resolve_single_timeout(TimeoutResolutionInput {
-                cli: request.timeout.clone(),
-                frontmatter: frontmatter_timeout_duration(fm, "timeout", sp),
-                env_var: "CLAUDINE_TIMEOUT",
-                built_in: None,
-            });
-            let explicit_step_timeout = resolve_single_timeout(TimeoutResolutionInput {
-                cli: request.step_timeout.clone(),
-                frontmatter: frontmatter_timeout_duration(fm, "step_timeout", sp),
-                env_var: "CLAUDINE_STEP_TIMEOUT",
-                built_in: None,
-            });
-            if explicit_timeout.is_some() {
-                return Err(eyre!(format_interactive_timeout_conflict(
-                    request.session_interactive_source,
-                    "--timeout",
-                )));
-            }
-            if explicit_step_timeout.is_some() {
-                return Err(eyre!(format_interactive_timeout_conflict(
-                    request.session_interactive_source,
-                    "--step-timeout",
-                )));
-            }
+        // Evaluated against the resolved session mode and the resolved
+        // timeout plan: `interactive: true` selects interactive mode as well
+        // as `-i`, which clap already refuses beside a timeout flag.
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
+        let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
+        if let Some(conflict) = interactivity::interactive_timeout_conflict(
+            claudine::composition::ResolvedSessionInteractivity {
+                value: request.session_interactive,
+                source: request.session_interactive_source,
+            },
+            request.timeout.as_deref(),
+            request.step_timeout.as_deref(),
+            frontmatter_timeout_duration(&request.prepared.effective_frontmatter, "timeout", &request.prepared.resolved_path),
+            frontmatter_timeout_duration(&request.prepared.effective_frontmatter, "step_timeout", &request.prepared.resolved_path),
+            &document,
+        ) {
+            return Err(conflict.into());
         }
 
         child_args.append(mcp_extra_args);
@@ -1097,10 +1091,6 @@ fn construct_argv_and_system_prompt(
                             .map(|value| (std::ffi::OsString::from(key), value.clone()))
                     })
                     .collect(),
-                has_model_env: env_plan
-                    .env
-                    .contains_key(&std::ffi::OsString::from("MODEL")),
-                environment: super::target::request_environment(request),
                 mcp: mcp_rebuild.clone(),
                 opencode_config_base: opencode_config_base.clone(),
                 kilo_config_base: kilo_config_base.clone(),
@@ -1120,6 +1110,7 @@ fn construct_argv_and_system_prompt(
                         yolo_requested: request.provider_yolo(),
                         is_inline,
                         model: target.model.clone(),
+                        configured_model_source: target.model_reason.configured_source().cloned(),
                         mcp_body_tags,
                         writable_document: is_inline
                             .then(|| request.prepared.resolved_path.clone()),
@@ -1217,22 +1208,17 @@ fn construct_lifecycle_runtime(
         // now carries only timeout configuration; the removed pre/post validation
         // checks and handler recovery DSL are no longer evaluated.
 
-        let shell_options = apply_composition_shell_overrides(
-            super::super::build_harness_shell_options_with_cache(
-                claudine::harness::CapturedPermissions::resolve(
-                    request.invocation_context.as_ref(),
-                    Some(&request.prepared.compose_context),
-                    request.source_context.as_ref().map_or(
-                        &request.prepared.input_layers.file_resolution_context,
-                        claudine::invocation_context::SourceContext::file_resolution_context,
-                    ),
+        let mut shell_options = super::super::build_harness_shell_options_with_cache(
+            claudine::harness::CapturedPermissions::resolve(
+                request.invocation_context.as_ref(),
+                Some(&request.prepared.compose_context),
+                request.source_context.as_ref().map_or(
+                    &request.prepared.input_layers.file_resolution_context,
+                    claudine::invocation_context::SourceContext::file_resolution_context,
                 ),
-                request.shared_approval_cache.clone(),
             ),
-            request.yolo,
+            request.shared_approval_cache.clone(),
         );
-
-        let mut shell_options = shell_options;
         if let Some(approved) = &request.closed_shell_approvals {
             shell_options.closed_approvals = Some(approved.clone());
             shell_options.approval_handler = None;
@@ -1469,12 +1455,7 @@ pub(super) fn route_initialize(
         let init_result =
             execute_initialize_catch(guard, init_ctx, source_path, term, init_outcome.clone())?;
         if let Some(setup_error) = init_result.setup_error.as_ref() {
-            let message = if matches!(init_result.control, Some(StackControl::Error { .. })) {
-                setup_error.msg.clone()
-            } else {
-                format!("lifecycle initialize failed: {}", setup_error.msg)
-            };
-            return Err(eyre!(message));
+            return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Initialize, setup_error).into());
         }
         let mut transition = DocumentTransition::Continue;
         let Some(ref control) = init_result.control else {
@@ -1490,7 +1471,7 @@ pub(super) fn route_initialize(
                 return Err(error.into());
             }
             Some(RecoveryVerdict::Admit) => {
-                let StackControl::Proxy { target, overlay, location } = control else {
+                let StackControl::Proxy { target, target_file, overlay, overlay_files, location } = control else {
                     unreachable!("initialize admits only a hand-off");
                 };
                 // Hand off to the target document. The harness loop's
@@ -1500,14 +1481,12 @@ pub(super) fn route_initialize(
                 // running the target: its body, frontmatter, harness
                 // pre-checks, and its own `initialize` before
                 // start/terminal/finalize.
-                transition = DocumentTransition::Proxy(EvaluatedProxyRequest::new(
-                    target.clone(),
-                    overlay.clone(),
-                    ProxyProvenance::new(
-                        source_path.to_path_buf(),
-                        location.clone(),
-                        vec![source_path.to_path_buf()],
-                    ),
+                transition = DocumentTransition::Proxy(init_ctx.proxy_request(
+                    claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() },
+                    overlay,
+                    overlay_files,
+                    location.clone(),
+                    vec![source_path.to_path_buf()],
                 ));
             }
             Some(RecoveryVerdict::Ignore) => unreachable!("initialize ignores no recovery"),
@@ -1547,10 +1526,8 @@ pub(super) fn route_initialize(
                         .into());
                     }
                     if let Some(StackControl::Error { reason }) = finalize.control.as_ref() {
-                        return Err(eyre!(
-                            "{}",
-                            reason.as_deref().unwrap_or("lifecycle finalize marked the run as failed")
-                        ));
+                        let info = LifecycleErrorInfo::from_explicit_error(Some("finalize"), reason.as_deref(), "lifecycle finalize marked the run as failed");
+                        return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Finalize, &info).into());
                     }
                     return Ok(CompositionPhaseResult::Completed(Box::new(SingleCompositionOutcome {
                         exit_code: 0,
@@ -1706,8 +1683,10 @@ fn provider_run_handoff(
     // a live `initialize`-declaring compose document ran the coordinator's
     // staged boot and enters through the external-guard path above.
     let mut guard = LifecycleRunGuard::new(lifecycle, &lifecycle_ctx, emitter);
-    let frontmatter: darkmatter::markdown::compose::SharedFrontmatter =
-        request.prepared.effective_frontmatter.as_object().cloned().unwrap_or_default().into();
+    let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(
+        request.prepared.effective_frontmatter.as_object().cloned().unwrap_or_default(),
+    )
+    .with_bindings(request.prepared.file_values.clone());
     let base_dir = request
         .prepared
         .resolved_path
@@ -1728,16 +1707,23 @@ fn provider_run_handoff(
         None,
         std::time::Instant::now(),
     );
+    let init_sender = claudine::composition::CallSender::from_prepared(&request.prepared);
+    // Single pre-launch `initialize` event; the harness loop owns the
+    // cross-event live cell and re-materializes frontmatter before its own
+    // events fire. This one holds the event's own writes, so a `proxy` it
+    // ends with hands them on.
+    let init_live = std::sync::Mutex::new(frontmatter.clone());
+    // Records which document made each `set`, so a value rewritten unchanged
+    // is handed on as this document's. It ends with the event.
+    let init_writes = claudine::composition::RuntimeState::new();
     let init_ctx = StackExecutionContext {
+        sender: Some(&init_sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
         frontmatter: &frontmatter,
-        // Single pre-launch `initialize` event; the cross-event live cell is
-        // owned by the harness loop, which re-materializes frontmatter before
-        // its own events fire.
-        live_frontmatter: None,
-        runtime_state: None,
+        live_frontmatter: Some(&init_live),
+        runtime_state: Some(&init_writes),
         err: None,
         timing: Some(&lifecycle_timing),
         current: lifecycle_current
@@ -1840,6 +1826,7 @@ fn provider_run_handoff(
                     current: lifecycle_current.clone(),
                     frontmatter: &frontmatter,
                     document_start,
+                    sender: Some(init_sender.clone()),
                 },
             )?;
             Ok(SingleCompositionOutcome {
@@ -1862,6 +1849,9 @@ fn provider_run_handoff(
 /// Where a pre-launch `initialize` failure is caught: the document's own
 /// `blocked`/`finalize` stacks, with the bindings its `initialize` ran against.
 pub(super) struct InitializeCatchSurface<'a> {
+    /// The document as the sender of a `prep` its `blocked` or `finalize`
+    /// makes.
+    pub sender: Option<claudine::composition::CallSender>,
     pub effect_engine: &'a EffectEngine,
     pub emitter: &'a DefaultLifecycleEmitter,
     pub settings: &'a claudine::events::GlobalSettings,
@@ -1906,6 +1896,7 @@ impl InitializeCatchSurface<'_> {
             self.frontmatter,
             self.document_start,
             info,
+            self.sender.as_ref(),
         )
     }
 }

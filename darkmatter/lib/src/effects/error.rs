@@ -19,23 +19,51 @@ pub enum EffectError {
     HostNotAllowed(String),
 
     #[error("invalid URL: {0}")]
-    InvalidUrl(String),
+    InvalidUrl(#[source] url::ParseError),
 
-    #[error("network request failed: {0}")]
-    Network(String),
+    #[error("network request failed: {source}")]
+    Network {
+        url: String,
+        #[source]
+        source: biscuit_file::FetchError,
+    },
 
     #[error("frontmatter property {prop:?} has the wrong type for {op}")]
     PropertyType { op: &'static str, prop: String },
 
-    #[error("io error for {}: {source}", path.display())]
-    Io {
+    #[error("could not read {}: {source}", path.display())]
+    Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("markdown error: {0}")]
-    Markdown(String),
+    #[error("could not write {}: {source}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("markdown error in {}: {source}", path.display())]
+    Markdown {
+        path: PathBuf,
+        #[source]
+        source: Box<crate::markdown::MarkdownError>,
+    },
+
+    #[error("could not serialize the JSON Lines entry: {0}")]
+    SerializeJson(#[source] serde_json::Error),
+
+    /// No reference stored in `destination` would select the file a value
+    /// bound, so nothing was written. `property` is a JSON Pointer into the
+    /// structured payload; `reference` is the file reference as authored.
+    #[error("no reference written to {} at {property:?} would select the file `{reference}`", destination.display())]
+    UnrepresentableFileReference {
+        destination: PathBuf,
+        property: String,
+        reference: String,
+    },
 }
 
 #[cfg(test)]
@@ -51,5 +79,18 @@ mod tests {
         let msg = e.to_string();
         assert!(msg.contains("/etc/passwd"));
         assert!(msg.contains("/repo"));
+    }
+
+    #[test]
+    fn unrepresentable_file_reference_names_destination_property_and_reference() {
+        let msg = EffectError::UnrepresentableFileReference {
+            destination: "/repo/docs/other.md".into(),
+            property: "/spec".into(),
+            reference: "%deep.md".into(),
+        }
+        .to_string();
+        assert!(msg.contains("/repo/docs/other.md"), "{msg}");
+        assert!(msg.contains("\"/spec\""), "{msg}");
+        assert!(msg.contains("%deep.md"), "{msg}");
     }
 }

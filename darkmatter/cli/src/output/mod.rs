@@ -42,6 +42,8 @@ pub struct OutputEnvironment {
     /// Whether stdin is a terminal: a render with no input then has nothing
     /// to read. Checked without reading stdin.
     pub stdin_is_terminal: bool,
+    /// Whether human log entry headers show the occurrence's local time.
+    pub timestamps: bool,
 }
 
 impl OutputEnvironment {
@@ -57,9 +59,32 @@ impl OutputEnvironment {
             stdout_is_terminal,
             stdout_columns: stdout_is_terminal.then(|| columns.or_else(|| Terminal::default().detected_columns())).flatten(),
             stderr_is_terminal,
-            stderr_columns: stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten(),
+            stderr_columns: test_stderr_columns()
+                .or_else(|| stderr_is_terminal.then(|| columns.or_else(stderr_terminal_columns)).flatten()),
             stdin_is_terminal: std::io::stdin().is_terminal(),
+            timestamps: TIMESTAMPS.load(std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    /// The [`Terminal`] stderr log entries render with: stderr's own columns
+    /// and capabilities, plain (no color, links, or italics) when stderr is
+    /// not a terminal, when its profile degrades to plain, or when `plain`
+    /// says the request asked for plain output.
+    #[must_use]
+    pub fn stderr_entry_terminal(&self, plain: bool) -> Terminal {
+        self.entry_terminal(self.stderr_terminal(), plain)
+    }
+
+    /// [`Self::stderr_entry_terminal`] from a `terminal` this environment's
+    /// [`Self::stderr_terminal`] already detected, detecting nothing again.
+    #[must_use]
+    pub fn entry_terminal(&self, mut terminal: Terminal, plain: bool) -> Terminal {
+        if plain || self.stderr_options(&terminal).terminal_profile.degrades_to_plain() {
+            terminal.color_depth = ColorDepth::None;
+            terminal.osc_link_support = false;
+            terminal.supports_italic = false;
+        }
+        terminal
     }
 
     /// The options a stderr rendering uses for `terminal`'s capabilities.
@@ -87,6 +112,76 @@ impl OutputEnvironment {
     }
 }
 
+/// The stderr width a `test-fixtures` build takes from
+/// `MD_TEST_STDERR_COLUMNS`, so a process test can pin the width of a piped
+/// stderr, which otherwise never wraps. Without the feature it reads no
+/// environment.
+fn test_stderr_columns() -> Option<u32> {
+    #[cfg(feature = "test-fixtures")]
+    {
+        std::env::var("MD_TEST_STDERR_COLUMNS").ok().and_then(|raw| raw.trim().parse::<u32>().ok()).filter(|&n| n > 0)
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    {
+        None
+    }
+}
+
+static TIMESTAMPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Capture the parsed invocation's human timestamp preference before delivery.
+pub fn set_timestamps(enabled: bool) {
+    TIMESTAMPS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn timestamps_enabled() -> bool {
+    TIMESTAMPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Every record in `records` as a log entry for `terminal`, one blank line
+/// apart, with paths under `launch_dir` shown relative to it.
+#[must_use]
+pub fn document_entries_text(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, terminal: &Terminal) -> String {
+    document_entries_text_with_timestamps(records, launch_dir, terminal, false)
+}
+
+/// Entry rendering with the resolved human timestamp preference.
+/// Classified records reuse the same prepared occurrence as data and lifecycle readers.
+#[must_use]
+pub fn document_entries_text_with_timestamps(
+    records: &[Diagnostic],
+    launch_dir: Option<&std::path::Path>,
+    terminal: &Terminal,
+    timestamps: bool,
+) -> String {
+    use biscuit_terminal::components::renderable::TerminalRenderable as _;
+    records
+        .iter()
+        .map(|record| {
+            if let Some(occurrence) = record.event.occurrence() {
+                darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir)
+                    .with_timestamps(timestamps).render(terminal)
+            } else {
+                darkmatter::findings::DiagnosticEntry::new(record, launch_dir).render(terminal)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Writes `records` to stderr as log entries, by stderr's own detection: the
+/// one way `md` shows a document's errors and warnings on a terminal.
+/// `plain` pins plain output for a request that asked for it. Nothing is
+/// written for no records.
+pub fn emit_document_entries(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, plain: bool) {
+    if records.is_empty() {
+        return;
+    }
+    let environment = OutputEnvironment::detect();
+    let terminal = environment.stderr_entry_terminal(plain);
+    eprintln!("{}", stderr_text(document_entries_text_with_timestamps(records, launch_dir, &terminal, environment.timestamps)));
+}
+
 /// The [`Terminal`] for what this process renders to stderr.
 #[must_use]
 pub fn stderr_terminal() -> Terminal {
@@ -105,6 +200,8 @@ pub struct ResolvedOutput {
     pub explicit_width: bool,
     /// The warning width resolution produced (a fractional `--width`).
     pub width_warning: Option<String>,
+    /// Timestamp preference for human log entries only, independent of the deliverable.
+    pub timestamps: bool,
 }
 
 /// Resolves `target` and `--width`, with `default_width` when `--width` is
@@ -140,6 +237,7 @@ pub fn resolve_output(
         options: OutputOptions::new(resolved.width, profile).with_verbosity(verbosity),
         explicit_width: width.is_some(),
         width_warning: resolved.warning,
+        timestamps: environment.timestamps,
     })
 }
 
@@ -163,11 +261,16 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        contract_violation: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
+        identity: Default::default(),
+        display: Default::default(),
+        event: Default::default(),
     }
 }
 
@@ -182,10 +285,9 @@ pub fn stderr_text(text: String) -> String {
 /// user configuration), waiting for the first data output to carry them.
 static RUN_NOTICES: std::sync::Mutex<Vec<Diagnostic>> = std::sync::Mutex::new(Vec::new());
 
-/// Reports run-level `notices` once for the invocation: on stderr as status
-/// rows for a formatted output (an `info` notice as an info row, every other
-/// one as a warning row), each led by its `file:line:column` when the notice
-/// has a position ([`notice_text`]), or held for the data output's
+/// Reports run-level `notices` once for the invocation: classified entries
+/// use the shared event renderer, routine notices retain status rows and
+/// proven positions ([`notice_text`]), or are held for the data output's
 /// `diagnostics` (the first [`command::CommandRun`] or [`report::ReportSink`]
 /// to begin takes them), keeping stderr empty.
 pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
@@ -193,6 +295,10 @@ pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
         RUN_NOTICES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(notices);
     } else {
         for notice in &notices {
+            if notice.event.occurrence().is_some() {
+                emit_document_entries(std::slice::from_ref(notice), None, false);
+                continue;
+            }
             let text = notice_text(notice);
             match notice.severity {
                 Severity::Info => stderr_status(&text, biscuit_terminal::prelude::StatusState::Info),
@@ -373,6 +479,20 @@ mod tests {
         assert_eq!(options.width, Width::Unlimited);
         assert!(options.terminal_profile.is_plain());
         assert_eq!(term.color_depth, ColorDepth::None);
+    }
+
+    #[test]
+    fn timestamps_follow_the_resolved_environment_and_leave_deliverable_options_unchanged() {
+        for target in [OutputTarget::Markdown, OutputTarget::Json, OutputTarget::Plain] {
+            let baseline = resolve_output(target, None, WidthRequest::Auto, 0, &piped()).unwrap();
+            let environment = OutputEnvironment { timestamps: true, ..piped() };
+            let timed = resolve_output(target, None, WidthRequest::Auto, 0, &environment).unwrap();
+            assert!(!baseline.timestamps);
+            assert!(timed.timestamps);
+            assert_eq!(baseline.target, timed.target);
+            assert_eq!(baseline.options, timed.options);
+            assert_eq!(baseline.width_warning, timed.width_warning);
+        }
     }
 
     #[test]

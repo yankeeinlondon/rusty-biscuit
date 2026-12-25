@@ -53,6 +53,7 @@ fn snapshot_category_is_always_the_codes_prefix() {
 fn snapshot_message_is_notification_safe() {
     // A multi-line `Display` must not reach a TTS route or webhook intact.
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: std::path::PathBuf::from("p.md"),
         message: "line one\nline two\ttabbed".to_string(),
     };
@@ -71,6 +72,7 @@ fn snapshot_message_is_notification_safe() {
 fn snapshot_message_keeps_an_overlong_display_whole() {
     let tail = format!("{}THE-END", "x".repeat(500));
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: std::path::PathBuf::from("p.md"),
         message: tail.clone(),
     };
@@ -260,7 +262,7 @@ fn from_code_projects_a_catalog_shaped_snapshot() {
 
 /// The label-only path normalizes the text it is given, like a typed
 /// diagnostic's `Display`, so a caller cannot slip a raw multi-line or
-/// escape-carrying message into `err.msg`.
+/// escape-carrying message into `err.message`.
 #[test]
 fn from_code_normalizes_its_message() {
     let snapshot =
@@ -270,13 +272,10 @@ fn from_code_normalizes_its_message() {
     assert_eq!(snapshot.message, "a b");
 }
 
-/// An unknown code and unknown detail keys from a newer producer survive the
-/// read/write path of a **real** production consumer: deserialized into a
-/// snapshot, embedded in a [`LifecycleErrorInfo`], and projected to `err.*` and
-/// `err.cause.*`. A standalone snapshot round-trip cannot prove that the
-/// projection an older consumer actually runs preserves them (spec §D9).
+/// An older consumer preserves an unknown persisted snapshot without inventing
+/// a public classification or reviving its retired lifecycle aliases.
 #[test]
-fn an_unknown_code_and_detail_survive_the_err_star_projection() {
+fn an_unknown_snapshot_stays_lossless_without_inventing_a_public_classification() {
     use crate::composition::LifecycleErrorInfo;
 
     let wire = json!({
@@ -301,7 +300,7 @@ fn an_unknown_code_and_detail_survive_the_err_star_projection() {
             "message": "no such file",
         },
     });
-    let snapshot: DiagnosticSnapshot = serde_json::from_value(wire).unwrap();
+    let snapshot: DiagnosticSnapshot = serde_json::from_value(wire.clone()).unwrap();
     assert!(
         code_spec(&snapshot.code).is_none(),
         "test premise: the code is unknown to this consumer"
@@ -315,16 +314,22 @@ fn an_unknown_code_and_detail_survive_the_err_star_projection() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let value = info.to_value();
 
-    // The unknown code reaches `err.code` (and its deprecated `variant` alias)
-    // untouched — an older `when:` clause keying on it still matches.
-    assert_eq!(value["code"], json!("composition.not_a_code_we_know"));
-    assert_eq!(value["variant"], json!("composition.not_a_code_we_know"));
-    // The unknown detail keys survive into `err.detail.*` and `err.cause.detail.*`.
-    assert_eq!(value["detail"]["a_field_from_the_future"]["nested"], json!([1, 2, 3]));
-    assert_eq!(value["cause"]["detail"]["another_future_field"], json!(true));
+    assert_eq!(serde_json::to_value(&**info.snapshot.as_ref().unwrap()).unwrap(), wire);
+    let mut public = wire;
+    let public_object = public.as_object_mut().unwrap();
+    public_object.remove("schema_version");
+    public_object.remove("category");
+    public_object.get_mut("cause").unwrap().as_object_mut().unwrap().remove("category");
+    public_object.insert("trail".into(), json!([]));
+    public_object.insert("related".into(), json!([]));
+    assert_eq!(value, public);
+    for alias in ["msg", "category", "variant", "schema_version", "type", "subtype", "kind"] {
+        assert!(value.get(alias).is_none(), "foreign snapshot invented `{alias}`: {value}");
+    }
 }
 
 // -- catalog parity --------------------------------------------------------
@@ -545,7 +550,7 @@ fn assert_round_trips(snapshot: &DiagnosticSnapshot) {
 
 /// Every route that projects a message (typed selection with a registered
 /// cause, a catalog code, a facet-less action failure, and a catalog miss)
-/// carries the complete normalized text, and `err.msg` equals the snapshot's.
+/// carries the complete normalized text, and `err.message` equals the snapshot's.
 #[test]
 fn every_projection_route_keeps_the_complete_normalized_message() {
     use crate::composition::{LifecycleErrorInfo, LifecycleErrorInfoExt};
@@ -556,7 +561,7 @@ fn every_projection_route_keeps_the_complete_normalized_message() {
     let error = IngestError {
         source_file: "/logs/a.jsonl".to_string(),
         line_number: 0,
-        source: ClaudineError::ConfigValidation(raw),
+        source: ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).text(raw)),
     };
     let cause_text = format!("config validation error: {normalized}");
     let snapshot = DiagnosticSnapshot::select(&error).expect("the wrapper is registered");
@@ -574,13 +579,13 @@ fn every_projection_route_keeps_the_complete_normalized_message() {
         .expect("cap.rate_limit is a registered code");
     assert_eq!(snapshot.message, normalized);
     assert_round_trips(&snapshot);
-    // The same text through the error-kind label route reaches `err.msg` whole.
+    // The same text through the error-kind label route reaches `err.message` whole.
     let info = LifecycleErrorInfo::from_action_failure("rate_limit", raw);
     let labeled = info.snapshot.as_deref().expect("rate_limit is a failure label");
     assert_eq!(labeled.message, normalized);
     assert_eq!(info.msg, labeled.message);
 
-    // A facet-less action failure: no snapshot, `err.msg` still complete.
+    // A facet-less action failure: no snapshot, `err.message` still complete.
     let (raw, normalized) = long_raw_and_normalized("ACTION-END");
     let info = LifecycleErrorInfo::from_action_failure("shell", raw);
     assert!(info.snapshot.is_none(), "`shell` is not a failure label");

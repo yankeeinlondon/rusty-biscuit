@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::super::*;
 use super::{HintLayer, HintState, LaunchDecision, TaskProviderClass};
+use crate::composition::sequence::preflight::runtime_fixture::load_sequence_fixture;
 use crate::composition::sequence::resolve_sequence_plan;
 
 fn write(dir: &Path, name: &str, text: &str) {
@@ -22,14 +23,14 @@ fn write(dir: &Path, name: &str, text: &str) {
 
 /// A sequence document whose steps are `sequence`, as YAML flow.
 fn sequence(dir: &Path, sequence: Value, extra: &str) -> String {
-    let text = format!("---\n{extra}sequence: {}\n---\n\nBody.\n", serde_json::to_string(&sequence).unwrap());
-    write(dir, "seq.md", &text);
-    dir.join("seq.md").display().to_string()
+    let text = format!("kind: sequence\n{extra}sequence: {}\n", serde_json::to_string(&sequence).unwrap());
+    write(dir, "seq.yaml", &text);
+    dir.join("seq.yaml").display().to_string()
 }
 
 /// Build the graph with `setters` as the caller's values.
 fn build(path: &str, setters: Value) -> PreflightGraph {
-    let source = crate::composition::resolve_fixture_source(path).unwrap();
+    let source = load_sequence_fixture(path).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution).unwrap().expect("a sequence");
     let context = darkmatter::markdown::compose::ComposeContext::capture_for_content(
@@ -81,8 +82,11 @@ fn a_task_with_agent_outranks_the_document_and_names_its_property() {
     );
 }
 
+/// An invocation setter is the highest input, above the task's `with` and
+/// the document; a `null` setter clears the key, so neither decides and the
+/// task is missing a provider.
 #[test]
-fn a_caller_setter_outranks_the_task_with() {
+fn a_caller_setter_outranks_task_with() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     let path = sequence(
@@ -92,6 +96,10 @@ fn a_caller_setter_outranks_the_task_with() {
     );
     let graph = build(&path, json!({ "agent": "gemini" }));
     assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("gemini"), HintLayer::CallerSetter, "agent"));
+    let graph = build(&path, json!({ "agent": null }));
+    let prediction = prediction(&graph, 0);
+    assert_eq!(static_agent(&prediction.agent), (&Value::Null, HintLayer::CallerSetter, "agent"));
+    assert_eq!(prediction.class(), TaskProviderClass::Missing);
 }
 
 #[test]
@@ -158,10 +166,10 @@ fn a_hint_reading_a_key_the_graph_writes_at_runtime_is_decided_at_launch() {
         "{:?}",
         prediction(&graph, 1)
     );
-    // A runtime write of `agent` itself moves every static `agent` to the launch.
+    // The first task must select its own provider before its success handler can write `agent`.
     write(dir.path(), "first.md", "---\nagent: claude\nsuccess:\n  - set:\n      agent: opencode\n---\n\nFirst.\n");
     let graph = build(&path, json!({}));
-    assert!(matches!(prediction(&graph, 0).agent, HintState::DecidedAtLaunch { reason: LaunchDecision::RuntimeWritten, .. }));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("claude"));
 }
 
 #[test]
@@ -230,15 +238,18 @@ fn prediction_calls_the_evaluator_only_for_an_evaluable_template() {
             with_evaluated: &empty,
             with_deferred: &[],
             with_failed: &Default::default(),
-            with_origin: Path::new("/seq.md"),
+            with_origin: Path::new("/seq.yaml"),
             task_property: "tasks[0]",
             step_frontmatter: &Default::default(),
             step_authored: &empty,
             caller_setters: &empty,
-            sequence_path: Path::new("/seq.md"),
+            caller_tiers: None,
+            inherited: &empty,
+            inherited_sources: None,
+            sequence_path: Path::new("/seq.yaml"),
         };
         let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
-            Result<Value, crate::composition::lifecycle_context::LifecycleCause>,
+            Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
             crate::composition::CompositionError,
         > { panic!("`{key}` must not be evaluated at preflight") };
         super::predict(&layers, &mut evaluate).unwrap();
@@ -324,9 +335,11 @@ fn a_document_hint_reading_a_failed_with_entry_is_that_entrys_failure() {
     let (property, cause) = failed_at(&prediction(&graph, 0).agent);
     assert_eq!(property, "tasks[0].with.pick");
     assert!(cause.contains("no_such_function"), "{cause}");
-    // A caller setter replacing the entry means the document never reads it.
+    // A caller setter cannot replace an explicit input on the call.
     let graph = build(&path, json!({ "pick": "codex" }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent).0, &json!("codex"));
+    let (property, cause) = failed_at(&prediction(&graph, 0).agent);
+    assert_eq!(property, "tasks[0].with.pick");
+    assert!(cause.contains("no_such_function"), "{cause}");
 }
 
 /// A failed `with` entry no selection input reads changes no prediction.
@@ -415,7 +428,7 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
         let empty_list = empty == json!([]);
         // The prompt document's own frontmatter.
         write(dir.path(), "empty.md", &format!("---\nagent: {flow}\nmodel: {flow}\n---\n\nEmpty.\n"));
-        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "agent: claude\n");
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "empty.md" }]), "");
         let graph = build(&path, json!({}));
         let task = prediction(&graph, 0);
         assert_eq!(task.class(), expected, "document {flow}: {task:?}");
@@ -447,10 +460,12 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
             assert_eq!(static_agent(&task.agent).1, HintLayer::With, "with {flow}");
             assert!(task.failure().is_none(), "with {flow}");
         }
-        // A caller setter, over both: `[]` is no hint here.
+        // A caller setter over the document: `[]` is no hint here, and a
+        // `null` clears the document's `agent` as a `with` one does.
+        let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "named.md" }]), "agent: claude\n");
         let graph = build(&path, json!({ "agent": empty.clone() }));
         let task = prediction(&graph, 0);
-        let setter_expected = if empty_list { TaskProviderClass::Missing } else { expected };
+        let setter_expected = if empty_list || empty.is_null() { TaskProviderClass::Missing } else { TaskProviderClass::Predicted };
         assert_eq!(task.class(), setter_expected, "setter {flow}: {task:?}");
         assert!(task.failure().is_none(), "{flow}");
     }
@@ -488,4 +503,108 @@ fn a_hint_reading_a_key_only_a_runtime_write_creates_is_decided_at_launch() {
     assert!(!matches!(prediction(&graph, 0).agent, HintState::DecidedAtLaunch { .. }), "{:?}", prediction(&graph, 0));
 }
 
+/// The `model` prediction for a document authoring `document` (absent when
+/// `None`) beneath an inherited `model: parent-model`.
+fn model_under_inherited(document: Option<Value>) -> HintState {
+    let mut frontmatter = darkmatter::markdown::FrontmatterMap::new();
+    if let Some(value) = document {
+        frontmatter.insert("model".into(), value);
+    }
+    let empty = serde_json::Map::new();
+    let inherited = json!({ "model": "parent-model" });
+    let layers = super::HintLayers {
+        document: &frontmatter,
+        document_path: Path::new("/doc.md"),
+        with: &empty,
+        with_evaluated: &empty,
+        with_deferred: &[],
+        with_failed: &Default::default(),
+        with_origin: Path::new("/seq.yaml"),
+        task_property: "tasks[0]",
+        step_frontmatter: &Default::default(),
+        step_authored: &empty,
+        caller_setters: &empty,
+        caller_tiers: None,
+        inherited: inherited.as_object().unwrap(),
+        inherited_sources: None,
+        sequence_path: Path::new("/seq.yaml"),
+    };
+    let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
+        Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
+        crate::composition::CompositionError,
+    > { panic!("a literal is never evaluated") };
+    super::predict(&layers, &mut evaluate).unwrap().model
+}
+
+/// A document model that names no model still replaces the inherited one:
+/// the prediction keeps the document's own value, which launch reads as no
+/// model, and never reopens `parent-model`.
+macro_rules! empty_model_replaces_inherited {
+    ($($name:ident: $value:expr;)+) => {$(
+        #[test]
+        fn $name() {
+            let state = model_under_inherited(Some($value));
+            assert_eq!(static_agent(&state), (&$value, HintLayer::Document, "model"));
+        }
+    )+};
+}
+
+empty_model_replaces_inherited! {
+    an_empty_model_string_replaces_the_inherited_model: json!("");
+    an_empty_model_list_replaces_the_inherited_model: json!([]);
+    a_list_of_empty_models_replaces_the_inherited_model: json!([""]);
+    a_nonempty_model_replaces_the_inherited_model: json!("own-model");
+}
+
+/// Controls: `null` and absence yield to the inherited model.
+#[test]
+fn a_null_or_absent_model_takes_the_inherited_model() {
+    for document in [Some(Value::Null), None] {
+        let state = model_under_inherited(document);
+        assert_eq!(static_agent(&state), (&json!("parent-model"), HintLayer::Defined, "model"));
+    }
+}
+
+/// An inherited hint names the document that wrote it, not the nested
+/// sequence document the task sits in.
+#[test]
+fn an_inherited_agent_names_the_document_that_wrote_it() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "sub/target.md", "Target.\n");
+    write(dir.path(), "sub/inner.yaml", "kind: sequence\nsequence:\n  - { name: t, prompt: target.md }\n");
+    let path = sequence(dir.path(), json!([{ "name": "inner", "sequence": "sub/inner.yaml" }]), "agent: claude\n");
+    let graph = build(&path, json!({}));
+    let PreflightAction::Sequence(inner) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("a nested sequence") };
+    let prediction = inner.steps[0].task.as_ref().unwrap().provider.as_ref().expect("a prompt task predicts");
+    let HintState::Static { value, source } = &prediction.agent else { panic!("{prediction:?}") };
+    assert_eq!((value, source.layer), (&json!("claude"), HintLayer::Defined));
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(&source.source_path).unwrap(),
+        biscuit_file::canonicalize_simplified(Path::new(&path)).unwrap(),
+    );
+}
+
+/// The deferred-target advisory reads the sender's `agent` only where the
+/// sender does not isolate it: an isolated one leaves the target
+/// unverifiable.
+fn deferred_target_advisory(extra: &str) -> Option<super::AgentAdvisory> {
+    let dir = TempDir::new().unwrap();
+    let path = sequence(dir.path(), json!([{ "name": "run", "prompt": "{{ seq.outputs[0] }}" }]), extra);
+    build(&path, json!({})).steps[0].task.as_ref().unwrap().agent_advisory
+}
+
+#[test]
+fn a_sender_isolated_agent_leaves_a_deferred_target_unverifiable() {
+    assert_eq!(
+        deferred_target_advisory("$schema: { agent: 'string(isolated)' }\nagent: claude\n"),
+        Some(super::AgentAdvisory::UnverifiableTarget),
+    );
+}
+
+#[test]
+fn a_sender_agent_verifies_a_deferred_target() {
+    assert_eq!(deferred_target_advisory("agent: claude\n"), None);
+}
+
+mod lifecycle_call_form;
 mod literal_hints;

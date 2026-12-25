@@ -30,6 +30,8 @@ pub struct TriggerWarning {
     /// Darkmatter's message: names the trigger source and why it was skipped,
     /// never the document that discovered it.
     pub message: String,
+    /// The first typed schema verdict, retained through warning delivery.
+    pub event: darkmatter::user_events::catalog::EventAttachment,
 }
 
 #[derive(Debug, Default)]
@@ -39,13 +41,14 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn admit(&mut self, source: &TriggerSource, message: impl FnOnce() -> String) {
+    fn admit(&mut self, source: &TriggerSource, message: impl FnOnce() -> String, event: impl FnOnce() -> darkmatter::user_events::catalog::EventAttachment) {
         // First observation wins: a later pass that sees a different cause for
         // the same trigger never replaces the one already recorded.
         if !self.warnings.iter().any(|warning| &warning.source == source) {
             self.warnings.push(TriggerWarning {
                 source: source.clone(),
                 message: message(),
+                event: event(),
             });
         }
     }
@@ -67,7 +70,16 @@ impl TriggerFindings {
     pub fn record(&self, findings: &[InvalidTriggerFinding]) {
         let mut ledger = self.ledger();
         for finding in findings {
-            ledger.admit(finding.identity(), || finding.message());
+            ledger.admit(finding.identity(), || finding.message(), || {
+                use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
+                let mut record = Diagnostic::projected(finding.code(), Severity::Warning, finding.message(), Some(crate::composition::report_diagnostics::TRIGGER_WARNING_HINT.to_string()));
+                record.source = finding.identity().path().map(|file| match finding.position() {
+                    Some((line, column)) => DiagnosticSource::at(Some(file.to_path_buf()), line, column),
+                    None => DiagnosticSource::file_only(Some(file.to_path_buf())),
+                });
+                darkmatter::user_events::document_schema::schema_error(&mut record, finding.cause(), true);
+                record.event.occurrence().map(|occurrence| occurrence.clone().pin_location().into()).unwrap_or_default()
+            });
         }
     }
 
@@ -78,7 +90,13 @@ impl TriggerFindings {
         let mut ledger = self.ledger();
         for warning in warnings {
             if let Some(source) = warning.invalid_trigger_source() {
-                ledger.admit(&source, || warning.message.clone());
+                ledger.admit(&source, || warning.message.clone(), || {
+                    let mut records = darkmatter::markdown::compose::report_diagnostics::warning_diagnostics([warning]);
+                    let Some(record) = records.first_mut() else { return warning.event.clone(); };
+                    record.hint = Some(crate::composition::report_diagnostics::TRIGGER_WARNING_HINT.to_string());
+                    darkmatter::user_events::document::refresh(record);
+                    record.event.occurrence().map(|occurrence| occurrence.clone().pin_location().into()).unwrap_or_default()
+                });
             }
         }
     }

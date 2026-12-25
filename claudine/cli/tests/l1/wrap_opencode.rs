@@ -34,7 +34,7 @@ exit 0
         .args(["opencode", "summarize"])
         .assert()
         .failure()
-        .stderr(contains("No model specified!"))
+        .stderr(contains("needs a model in a non-interactive run"))
         .stderr(contains("OPENCODE_MODEL"));
 
     assert!(
@@ -184,7 +184,7 @@ fn assert_repo_isolation_refused_before_spawn(output: &std::process::Output, spa
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "--repo must not launch; stderr:\n{stderr}");
     assert!(
-        stderr.contains("provider.overlay_unsupported"),
+        stderr.contains("agent/unsupported"),
         "the refusal must be the typed diagnostic; stderr:\n{stderr}"
     );
     assert!(stderr.contains("--repo"), "the refusal must name the mode; stderr:\n{stderr}");
@@ -1062,7 +1062,7 @@ exit 1
 title: unknown model
 model: llamacpp/test-model
 failure:
-  - {append_line: ["events.log", "{{err.variant}} | {{err.msg}}"]}
+  - {append_line: ["events.log", "{{err.code}} | {{err.message}}"]}
 ---
 Prompt body
 "#,
@@ -1077,9 +1077,8 @@ Prompt body
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(!output.status.success(), "stderr:\n{stderr}");
     let events = fs::read_to_string(fixture.cwd().join("events.log")).unwrap_or_default();
-    assert_eq!(
-        events.trim(),
-        "ProviderModelNotFoundError | ProviderModelNotFoundError: Model not found: kimi-for-coding/k3.",
-        "stderr:\n{stderr}"
-    );
+    let (code, message) = events.trim().split_once(" | ").expect("the failure records its code and message");
+    assert_eq!(code, "agent/exited", "stderr:\n{stderr}");
+    assert_eq!(message.matches("ProviderModelNotFoundError: Model not found: kimi-for-coding/k3.").count(), 1, "{message}");
+    assert!(!message.contains("Unexpected server error"), "the correlated native cause replaces the opaque wrapper: {message}");
 }

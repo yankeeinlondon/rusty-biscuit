@@ -1305,6 +1305,152 @@ _run_all recipe specs *args="":
         exit 1
     fi
 
+# Run a narrow slice of this package area's L1 tests while work is in progress:
+#
+#   just test-slice 'test(/^dry_run_check::/)'
+#   just test-slice 'package(claudine) & test(=composition::sequence::tests::list_rows)'
+#
+# The slice is built exactly as `just test` builds the area (same packages, same
+# features), because it *is* `just test` narrowed by `BISCUIT_TEST_NARROW`. Ad
+# hoc `cargo nextest run -p <pkg> --features …` runs resolve different features
+# (`claudine-cli/test-fixtures` turns on `claudine/test-fixtures`), so each one
+# is a separate build that every edit invalidates again.
+#
+# One slice runs per host at a time; others wait for the lock. A selection over
+# `BISCUIT_SLICE_MAX_TESTS` (default 200), or of no tests, is refused before
+# anything runs. `--no-fail-fast` and build-changing flags are refused. Slow
+# tests are not recorded: a slice is not the tree's slow-test scope.
+#
+# `--list-json` runs nothing: it prints `cargo nextest list --message-format
+# json` for the filter on stdout and exits 0 whatever the count, so a caller can
+# size and match a selection itself. `--expect-count=<N>` runs the slice only if
+# the listing taken under the same lock still selects exactly N tests, and
+# otherwise exits 3 having run nothing, so a planned selection that a build
+# change invalidated is never started. The cap and N must be positive decimal
+# integers; both are checked before anything is built.
+#
+# Run a filtered slice of this area's L1 tests on the `just test` build, one per host at a time
+[positional-arguments]
+test-slice filter *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    filter="$1"
+    shift
+    lock_dir="${BISCUIT_TEST_LOCK_DIR:-${TMPDIR:-/tmp}}/biscuit-test-slice.lock"
+    max_wait="${BISCUIT_SLICE_LOCK_WAIT:-1800}"
+
+    fail() { echo -e "{{ red }}test-slice:{{ reset }} $*" >&2; exit 2; }
+    # Prints the value without leading zeros; fails unless it is a positive
+    # decimal no larger than u32::MAX (the bound the Claudine planner shares).
+    positive_decimal() {
+        local name="$1" value="$2"
+        [[ -n "${value}" ]] || fail "${name} is empty; give a positive decimal integer"
+        [[ "${value}" =~ ^[0-9]+$ ]] || fail "${name} must be a positive decimal integer, got '${value}'"
+        value="${value#"${value%%[!0]*}"}"
+        [[ -n "${value}" ]] || fail "${name} must be positive, got 0"
+        if (( ${#value} > 10 )) || (( 10#${value} > 4294967295 )); then
+            fail "${name} is larger than 4294967295"
+        fi
+        printf '%s' "${value}"
+    }
+
+    [[ -n "${filter// /}" ]] || fail "give a nextest filter expression, e.g. 'test(/^dry_run_check::/)'"
+    [[ -d just && -f justfile ]] && fail "run it from a package area (e.g. claudine/), not the repository root"
+
+    max_tests=200
+    if [[ -n "${BISCUIT_SLICE_MAX_TESTS+set}" ]]; then
+        max_tests="$(positive_decimal BISCUIT_SLICE_MAX_TESTS "${BISCUIT_SLICE_MAX_TESTS}")"
+    fi
+    list_json=0
+    expect_count=""
+    run_args=()
+    while (( $# > 0 )); do
+        arg="$1"
+        shift
+        case "${arg}" in
+            --list-json) list_json=1 ;;
+            --expect-count=*) expect_count="$(positive_decimal --expect-count "${arg#--expect-count=}")" ;;
+            --expect-count)
+                (( $# > 0 )) || fail "--expect-count needs a value"
+                expect_count="$(positive_decimal --expect-count "$1")"
+                shift
+                ;;
+            --no-fail-fast) fail "--no-fail-fast is refused: stop at the first failure and rerun that test alone" ;;
+            -E|-E*|--filterset*|--filter-expr*) fail "pass the filter as the first argument; another -E would widen the run, not narrow it" ;;
+            -p|-p*|--package*|--workspace|-F|-F*|--features*|--all-features|--no-default-features|--release|--cargo-profile*)
+                fail "'${arg}' changes what is built; a slice always builds what \`just test\` builds" ;;
+            *) run_args+=("${arg}") ;;
+        esac
+    done
+
+    # Read the whole recipe first: `grep -q` stops at its first match, and
+    # under `pipefail` the writer's broken pipe would fail the check.
+    test_recipe="$(just --show test 2>/dev/null || true)"
+    if ! grep -Eq '_test_local_all|_test_all ' <<<"$test_recipe"; then
+        fail "this area's \`just test\` does not run through _test_local_all, so a slice cannot reuse its build"
+    fi
+    if (( list_json )); then
+        (( ${#run_args[@]} == 0 )) || fail "--list-json runs nothing, so it takes no run flags: ${run_args[*]}"
+        [[ -z "${expect_count}" ]] || fail "--list-json and --expect-count are exclusive"
+        # The CI path of `just test` (`_test_all`) never reaches the listing hook.
+        if [[ "${NEXTEST_PROFILE:-}" == "ci" || -n "${BISCUIT_CI_ENVIRONMENT:-}" ]]; then
+            fail "--list-json needs the local nextest build; unset NEXTEST_PROFILE=ci / BISCUIT_CI_ENVIRONMENT"
+        fi
+        read -r -a nextest_bin <<< "${BISCUIT_NEXTEST_BIN:-cargo nextest}"
+        "${nextest_bin[@]}" --version >/dev/null 2>&1 || fail "--list-json needs cargo-nextest, which is not installed"
+    fi
+
+    # Host-wide lock. `mkdir` is atomic on every supported OS; a holder whose
+    # pid is gone (killed outright) leaves a stale lock that the next caller clears.
+    waited=0
+    announced=0
+    while ! mkdir "${lock_dir}" 2>/dev/null; do
+        holder="$(cat "${lock_dir}/owner" 2>/dev/null || true)"
+        holder_pid="${holder%% *}"
+        if [[ -n "${holder_pid}" && "${holder_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then
+            # Clear it only if it is still the dead holder's lock, not one a
+            # concurrent waiter has just taken.
+            [[ "$(cat "${lock_dir}/owner" 2>/dev/null || true)" == "${holder}" ]] && rm -rf "${lock_dir}"
+            continue
+        fi
+        if (( announced == 0 || waited % 60 == 0 )); then
+            echo -e "⏳ {{ yellow }}waiting for another test slice{{ reset }}: ${holder:-unknown holder} (${waited}s)" >&2
+            announced=1
+        fi
+        (( waited >= max_wait )) && fail "gave up after ${waited}s waiting for the slice lock (${lock_dir})"
+        sleep 5
+        waited=$((waited + 5))
+    done
+    trap 'rm -rf "${lock_dir}"' EXIT
+    printf '%s %s %s\n' "$$" "$(pwd)" "${filter}" > "${lock_dir}/owner"
+
+    list_file="$(mktemp)"
+    trap 'rm -rf "${lock_dir}"; rm -f "${list_file}"' EXIT
+    if (( list_json )); then
+        BISCUIT_TEST_NARROW="${filter}" BISCUIT_TEST_LIST_FILE="${list_file}" BISCUIT_TEST_LIST_FORMAT=json \
+            just test > /dev/null
+        cat "${list_file}"
+        exit 0
+    fi
+    # Compile errors stay visible on stderr; the banner and timing are noise here.
+    BISCUIT_TEST_NARROW="${filter}" BISCUIT_TEST_LIST_FILE="${list_file}" just test > /dev/null
+    count="$(grep -c . "${list_file}" || true)"
+    if [[ -n "${expect_count}" ]] && (( count != expect_count )); then
+        echo -e "{{ red }}test-slice:{{ reset }} the filter now selects ${count} tests, not the expected ${expect_count}; nothing ran" >&2
+        exit 3
+    fi
+    if (( count == 0 )); then
+        fail "the filter selects no L1 tests: ${filter}"
+    fi
+    if (( count > max_tests )); then
+        echo -e "{{ red }}test-slice:{{ reset }} the filter selects ${count} tests (limit ${max_tests}); by test binary:" >&2
+        awk '{print "  " $1}' "${list_file}" | sort | uniq -c | sort -rn | head -15 >&2
+        echo "Narrow it to the modules you changed (test(/^module::/)), or name failing tests exactly (test(=path::name))." >&2
+        exit 2
+    fi
+    echo -e "🔬 {{ bold }}test-slice{{ reset }}: ${count} test(s) — ${filter}"
+    BISCUIT_TEST_NARROW="${filter}" BISCUIT_SLOW_TESTS=off just test ${run_args[@]+"${run_args[@]}"}
+
 # Level-1 tests across several packages. Local development uses one Nextest
 # scheduler across the area; CI retains the per-package loop for independent
 # JUnit staging and package-level summaries.
@@ -1413,11 +1559,27 @@ _test_local_all specs *args="": _storage_preflight
         if [[ -z "${BISCUIT_TEST_FILTER:-}" ]] && printf '%s\n' "${package_names[@]}" | grep -Fxq git-wt-cli; then
             filter="(${filter}) & !(package(git-wt-cli) & test(/(^|::)perf_/))"
         fi
+        # `test-slice` sizes its selection here before running it: the same
+        # packages, features, and filter as the run, so the build it pays for
+        # is the one the run reuses.
+        if [[ -n "${BISCUIT_TEST_LIST_FILE:-}" ]]; then
+            list_format="${BISCUIT_TEST_LIST_FORMAT:-oneline}"
+            case "${list_format}" in
+                oneline|json) ;;
+                *) echo "_test_local_all: BISCUIT_TEST_LIST_FORMAT must be oneline or json, got '${list_format}'" >&2; exit 2 ;;
+            esac
+            "${nextest_bin[@]}" list "${selected[@]}" -E "${filter}" \
+                --message-format "${list_format}" > "${BISCUIT_TEST_LIST_FILE}"
+            exit 0
+        fi
         just _stage_junit_reset
         exit_code=0
         "${nextest_bin[@]}" run "${selected[@]}" -E "${filter}" --no-tests=pass \
             ${forwarded[@]+"${forwarded[@]}"} || exit_code=$?
         echo
+        if (( ${#package_names[@]} > 1 )) && [[ -z "${BISCUIT_TEST_NARROW:-}" ]]; then
+            just _summarize_packages || true
+        fi
         just _record_slow_tests L1
         just _report_elapsed L1 "${SECONDS}"
         exit "${exit_code}"
@@ -1425,6 +1587,59 @@ _test_local_all specs *args="": _storage_preflight
         cargo test "${selected[@]}" ${forwarded[@]+"${forwarded[@]}"} -- \
             --skip level2_ --skip level3_ --skip browser_ --skip real_ --skip slow_ --skip perf_
     fi
+
+# Print one line per package from the Nextest JUnit report of the run that just
+# finished. A local area run is one Nextest invocation with one summary, so
+# this is where a package's own count, failures, and slow tests are shown.
+# `Elapsed` is first test start to last test end for that package; packages
+# overlap where Nextest moves from one binary to the next. Never fails a run.
+_summarize_packages report="":
+    #!/usr/bin/env python3
+    import os, subprocess, sys, json
+    import xml.etree.ElementTree as ET
+    from datetime import datetime, timedelta
+
+    report = {{ quote(report) }}
+    if not report:
+        try:
+            meta = json.loads(subprocess.run(
+                ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+                capture_output=True, text=True, check=True).stdout)
+        except Exception:
+            sys.exit(0)
+        report = os.path.join(meta["target_directory"], "nextest",
+                              os.environ.get("NEXTEST_PROFILE", "default"), "test-results.xml")
+    try:
+        root = ET.parse(report).getroot()
+    except Exception:
+        sys.exit(0)
+
+    slow_at = 5.0
+    rows = {}
+    for suite in root.iter("testsuite"):
+        package = suite.get("name", "").split("::")[0]
+        row = rows.setdefault(package, {"tests": 0, "failed": 0, "slow": 0, "start": None, "end": None})
+        for case in suite.iter("testcase"):
+            seconds = float(case.get("time") or 0)
+            row["tests"] += 1
+            row["failed"] += any(child.tag in ("failure", "error") for child in case)
+            row["slow"] += seconds >= slow_at
+            try:
+                start = datetime.fromisoformat(case.get("timestamp"))
+            except (TypeError, ValueError):
+                continue
+            end = start + timedelta(seconds=seconds)
+            row["start"] = min(row["start"] or start, start)
+            row["end"] = max(row["end"] or end, end)
+    if not rows:
+        sys.exit(0)
+
+    width = max(len("Package"), *(len(name) for name in rows))
+    print(f"{'Package':<{width}}  {'Tests':>7}  {'Failed':>6}  {'Slow':>4}  {'Elapsed':>8}")
+    for name, row in rows.items():
+        elapsed = (row["end"] - row["start"]).total_seconds() if row["start"] else 0.0
+        print(f"{name:<{width}}  {row['tests']:>7}  {row['failed']:>6}  {row['slow']:>4}  {elapsed:>7.1f}s")
+    print()
 
 # Show this area's slow-test history, or add a CI run to it. Runs no tests:
 # every canonical test recipe records its own slow tests (`_record_slow_tests`).
@@ -2461,6 +2676,7 @@ _check_tier_coverage *args="":
     trap '[[ "${BASHPID}" == "${main_pid}" ]] && rm -f "${meta_file}" "${listing}"' EXIT
     cargo metadata --no-deps --format-version 1 > "${meta_file}" || exit 2
     workspace_root="$(jq -r '.workspace_root' "${meta_file}")"
+    audit_target="$(jq -er '.target_directory' "${meta_file}")/tier-coverage" || exit 2
 
     failures=()
     checked=()
@@ -2499,7 +2715,9 @@ _check_tier_coverage *args="":
         echo -e "🔎 {{ bold }}${area}{{ reset }} {{ dim }}stubs: ${stubbed[*]} — listing ${packages[*]}{{ reset }}"
         for tier in "${stubbed[@]}"; do
             filter="$(just _tier_filter "${tier}")"
-            if ! cargo nextest list "${selection[@]}" -E "${filter}" \
+            # Listing builds default-feature binaries. Keep their launch
+            # paths separate from any suite running a fixture-enabled build.
+            if ! cargo nextest list "${selection[@]}" -E "${filter}" --target-dir "${audit_target}" \
                 --message-format json > "${listing}" 2>/dev/null; then
                 echo -e "  {{ red }}❌ could not list ${area} for ${tier}{{ reset }}"
                 failures+=("${area} (${tier}: listing failed)")

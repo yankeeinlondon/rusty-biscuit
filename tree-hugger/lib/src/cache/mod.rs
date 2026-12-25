@@ -7,6 +7,7 @@ use biscuit_hash::blake3_hash;
 use serde::{Deserialize, Serialize};
 
 pub mod database;
+mod inventory;
 mod sections;
 mod storage;
 mod store;
@@ -16,8 +17,11 @@ mod symbol_cache;
 #[doc(hidden)]
 pub mod testing;
 
+pub use inventory::{
+    ScopeClaim, ScopeName, ScopePublication, StoredScope, StoredScopeFile, UnusableFile,
+};
 pub use storage::EncodeError;
-pub use store::{SectionKind, StoreError};
+pub use store::{AnalysisKey, SectionKind, StoreError};
 pub use symbol_cache::{
     CacheLookup, CacheMiss, CachedQueryResult, FingerprintInputs, SymbolCache,
 };
@@ -505,6 +509,7 @@ impl From<SymbolSnapshot> for FileSymbolIndex {
             reference_coverage: Vec::new(),
             reexports: None,
             comparison: None,
+            input_reads: None,
             parsed_with_recovery: false,
         }
     }

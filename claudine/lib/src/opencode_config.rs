@@ -109,15 +109,15 @@ pub fn merge_named_overlay(name: &str, current: Option<&OsStr>, overlay: Value) 
             // clobbered. UTF-8 is only invalid on Unix-like targets; Windows env
             // values are Unicode.
             let raw = os.to_str().ok_or_else(|| {
-                ClaudineError::ConfigValidation(format!("existing {name} is not valid UTF-8"))
+                ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExistingNotUtf8).name(name).text(format!("existing {name} is not valid UTF-8")))
             })?;
             let parsed: Value = serde_json::from_str(raw).map_err(|_| {
-                ClaudineError::ConfigValidation(format!("existing {name} is not valid JSON"))
+                ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExistingNotJson).name(name).text(format!("existing {name} is not valid JSON")))
             })?;
             if !parsed.is_object() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExistingNotObject).name(name).text(format!(
                     "existing {name} is not a JSON object"
-                )));
+                ))));
             }
             parsed
         }

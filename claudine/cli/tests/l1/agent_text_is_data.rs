@@ -153,14 +153,14 @@ fn sequence_outputs_with_template_syntax_stay_raw() {
         "---\ntitle: reader\n---\nEntry: [{{ fm.entry }}]\nLast: [{{ last(seq.outputs) }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        "---\nsequence:\n  - name: alpha\n    prompt: producer.md\n  - name: beta\n    prompt: reader.md\n    with:\n      entry: \"{{ last(seq.outputs) }}\"\n---\nBody.\n",
+        &sequence,
+        "kind: sequence\nsequence:\n  - name: alpha\n    prompt: producer.md\n  - name: beta\n    prompt: reader.md\n    with:\n      entry: \"{{ last(seq.outputs) }}\"\n",
     )
     .unwrap();
 
-    let (code, stderr) = run(&fixture, &["sequence", "--goose", md.to_str().unwrap()]);
+    let (code, stderr) = run(&fixture, &["sequence", "--goose", sequence.to_str().unwrap()]);
 
     assert_eq!(code, 0, "stderr:\n{stderr}");
     let prompts = later_prompts(&fixture);
@@ -176,16 +176,17 @@ fn sequence_outputs_with_template_syntax_stay_raw() {
 fn sequence_parallel_group_nested_output_stays_raw() {
     let fixture = CliProcessFixture::named("agent-text-sequence");
     counting_goose(&fixture, "", "unused");
+    common::write_shell_permissions(fixture.home(), "exact /bin/sh emit.sh\nprefix printf\n");
     fs::write(fixture.cwd().join("emit.sh"), "printf '%s\\n' '{{ ctx.repo }}'\n").unwrap();
     fs::write(
         fixture.cwd().join("reader.md"),
         "---\ntitle: reader\n---\nEntry: [{{ fm.entry }}]\nNested: [{{ last(seq.outputs).templated }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        r#"---
+        &sequence,
+        r#"kind: sequence
 sequence:
   - name: alpha
     group:
@@ -199,15 +200,13 @@ sequence:
     prompt: reader.md
     with:
       entry: "{{ last(seq.outputs).templated }}"
----
-Body.
 "#,
     )
     .unwrap();
 
     let (code, stderr) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", md.to_str().unwrap()],
+        &["sequence", "--goose", "--yolo", sequence.to_str().unwrap()],
     );
 
     assert_eq!(code, 0, "stderr:\n{stderr}");
@@ -398,8 +397,9 @@ fn unrepairable_agent_frontmatter_names_the_line_and_rolls_back() {
 
         assert_ne!(code, 0, "{label}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
-        assert!(flat.contains(&format!("(line {line})")), "{label}: names the line:\n{stderr}");
-        assert!(flat.contains("The agent wrote this line"), "{label}: names the agent:\n{stderr}");
+        assert!(flat.contains("(output/invalid-value)"), "{label}: {stderr}");
+        assert!(flat.contains(&format!("doc.md:{line}")), "{label}: names the line:\n{stderr}");
+        assert!(flat.contains("The agent wrote the line at fault during this run."), "{label}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{label}: rolled back");
     }
 }
@@ -453,8 +453,9 @@ mod malformed_structured_agent_values_are_refused_not_saved_as_text {
 
         assert_ne!(code, 0, "{value}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("(line 4, `added`)"), "{value}: names the line:\n{stderr}");
-        assert!(flat.contains("The agent wrote this line"), "{value}: names the agent:\n{stderr}");
+        assert!(flat.contains("(output/invalid-value)"), "{value}: {stderr}");
+        assert!(flat.contains("doc.md:4") && flat.contains("The value of `added` starts"), "{value}: names the line:\n{stderr}");
+        assert!(flat.contains("The agent wrote the line at fault during this run."), "{value}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{value}: rolled back");
     }
 
@@ -740,9 +741,11 @@ fn lifecycle_proxy_with_from_agent_data_stays_inert_on_a_retry() {
 fn lifecycle_shell_from_file_data_runs_approved_bytes() {
     let fixture = CliProcessFixture::named("agent-text-shell");
     counting_goose(&fixture, "", "ok");
+    // The approved bytes carry the data verbatim, braces included.
+    common::write_shell_permissions(fixture.home(), "exact printf '%s' '{{ err.message }}' > out.txt\n");
     fs::write(
         fixture.cwd().join("data.md"),
-        "---\nv: '{{ err.msg }}'\n---\nData.\n",
+        "---\nv: '{{ err.message }}'\n---\nData.\n",
     )
     .unwrap();
     let md = fixture.cwd().join("doc.md");
@@ -760,7 +763,7 @@ fn lifecycle_shell_from_file_data_runs_approved_bytes() {
     assert_eq!(code, 0, "stderr:\n{stderr}");
     let out = fs::read_to_string(fixture.cwd().join("out.txt")).unwrap_or_default();
     assert_eq!(
-        out, "{{ err.msg }}",
+        out, "{{ err.message }}",
         "the command must receive the data verbatim; stderr:\n{stderr}"
     );
 }
@@ -850,16 +853,17 @@ fn sequence_state_from_jsonl_item_stays_raw() {
 fn task_with_and_group_variables_from_outputs_stay_raw() {
     let fixture = CliProcessFixture::named("agent-text-with");
     counting_goose(&fixture, "", "ok");
+    common::write_shell_permissions(fixture.home(), "exact /bin/sh emit.sh\n");
     fs::write(fixture.cwd().join("emit.sh"), "printf '%s\\n' 'see {{ title }}'\n").unwrap();
     fs::write(
         fixture.cwd().join("reader.md"),
         "---\ntitle: reader-title\n---\nGroup: [{{ group.prev }}]\nParam: [{{ fm.entry }}]\n",
     )
     .unwrap();
-    let md = fixture.cwd().join("seq.md");
+    let sequence = fixture.cwd().join("seq.yaml");
     fs::write(
-        &md,
-        r#"---
+        &sequence,
+        r#"kind: sequence
 sequence:
   - name: alpha
     shell: "/bin/sh emit.sh"
@@ -873,15 +877,13 @@ sequence:
           prompt: reader.md
           with:
             entry: "{{ last(seq.outputs) }}"
----
-Body.
 "#,
     )
     .unwrap();
 
     let (code, stderr) = run(
         &fixture,
-        &["sequence", "--goose", "--yolo", md.to_str().unwrap()],
+        &["sequence", "--goose", "--yolo", sequence.to_str().unwrap()],
     );
 
     assert_eq!(code, 0, "stderr:\n{stderr}");

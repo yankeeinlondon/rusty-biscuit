@@ -29,10 +29,10 @@ fn compose_failure(name: &str, content: &str) -> Failure {
     };
     assert_eq!(output.status.code(), Some(1), "stderr: {}", failure.stderr);
     assert!(failure.stdout.is_empty(), "no partial document on stdout: {}", failure.stdout);
-    assert_eq!(failure.stderr.matches("MarkdownError:").count(), 1, "{}", failure.stderr);
-    // The rendered path wraps at the block width, so assert the locus heading
-    // rather than a file name a long temp directory could split.
-    assert!(failure.stderr.contains("Defined in:"), "the error names the file: {}", failure.stderr);
+    assert_eq!(failure.stderr.matches("■ Error: ").count(), 1, "{}", failure.stderr);
+    // Piped stderr never wraps, and the location is relative to the launch
+    // directory.
+    assert!(failure.stderr.contains("┃ doc.md:"), "the error names the file: {}", failure.stderr);
     failure
 }
 
@@ -43,8 +43,8 @@ fn compose_fails_on_a_body_parse_failure() {
         "---\ntitle: Hello\n---\n# {{ title }}\n\nHello {{ 1 + }} world.\n",
     );
 
-    assert!(failure.stderr.contains("Expression at line: 6, column: 7"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("> 6 │ Hello {{ 1 + }} world."), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:6:"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ ▶ Hello {{ 1 + }} world."), "{}", failure.stderr);
     assert!(!failure.stdout.contains("{{ 1 + }}"));
 }
 
@@ -55,8 +55,8 @@ fn compose_fails_on_a_body_evaluation_failure() {
         "---\nflag: true\n---\nResult: {{ flag + 1 }}\n",
     );
 
-    assert!(failure.stderr.contains("Addition requires numeric operands"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("Expression at line: 4"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Addition needs number operands"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:4:"), "{}", failure.stderr);
 }
 
 #[test]
@@ -66,10 +66,11 @@ fn compose_fails_on_a_mixed_frontmatter_failure() {
         "---\ntitle: Hello\nnote: \"x {{ min(1) }} y\"\n---\nbody {{ note }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("Expression at line: 3, column: 10"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("3 │ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
-    assert!(!failure.stderr.contains("title:"), "only the failing key is excerpted: {}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ ▶ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃   title: Hello"), "the neighboring key is context, not the marked line: {}", failure.stderr);
+    assert!(!failure.stderr.contains("body {{ note }}"), "a frontmatter excerpt stops at its fence: {}", failure.stderr);
 }
 
 /// A failure inside a literal block scalar names the expression's own line
@@ -81,8 +82,8 @@ fn compose_fails_on_a_block_scalar_frontmatter_failure_with_its_locus() {
         "---\ntitle: Hello\nnote: |\n  first\n  x {{ min(1) }} y\n---\nbody {{ note }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("Expression at line: 5, column: 5"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:5:"), "{}", failure.stderr);
 }
 
 /// A tag is valid YAML before a string value; the locus is the expression
@@ -94,7 +95,7 @@ fn compose_fails_on_a_tagged_frontmatter_failure_with_its_locus() {
         "---\ntitle: !!str \"prefix {{ upper( }}\"\n---\nbody {{ title }}\n",
     );
 
-    assert!(failure.stderr.contains("Expression at line: 2, column: 22"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:2:"), "{}", failure.stderr);
     assert!(!failure.stdout.contains("{{ upper( }}"));
 }
 
@@ -107,9 +108,9 @@ fn compose_fails_once_on_an_aliased_frontmatter_failure_at_its_anchor() {
         "---\ndefaults:\n  greeting: &shared \"café — {{ min(1) }}\"\ntitle: *shared\n---\nbody {{ title }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("Expression at line: 3, column: 29"), "{}", failure.stderr);
-    assert_eq!(failure.stderr.matches("Expression at line:").count(), 1, "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
+    assert_eq!(failure.stderr.matches("┃ doc.md:").count(), 1, "{}", failure.stderr);
 }
 
 /// When the alias's definition cannot be proven (the anchor's name also
@@ -123,9 +124,9 @@ fn compose_fails_on_an_unprovable_alias_at_the_alias_token() {
         "---\n? &shared \"x {{ min(1) }}\"\n: held # &shared\ncafé: *shared\n---\nbody\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("Expression at line: 4, column: 7"), "{}", failure.stderr);
-    assert_eq!(failure.stderr.matches("Expression at line:").count(), 1, "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:4:"), "{}", failure.stderr);
+    assert_eq!(failure.stderr.matches("┃ doc.md:").count(), 1, "{}", failure.stderr);
 }
 
 /// A successful replacement beside the failure does not leak onto stdout.
@@ -137,5 +138,5 @@ fn compose_emits_no_partially_rewritten_document() {
     );
 
     assert!(!failure.stdout.contains("Hello"));
-    assert!(failure.stderr.contains("Expression at line: 6"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ doc.md:6:"), "{}", failure.stderr);
 }

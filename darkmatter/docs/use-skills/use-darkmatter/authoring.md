@@ -62,6 +62,23 @@ version: "$(git describe --tags)"   # top-level $(…) shell expansion (needs ap
   `suggest(…)`, and descriptions written as `-> text`.
 - Bare `enum(…)` members and `suggest(…)` candidates keep interior spaces.
   Quote a value to keep leading or trailing spaces or include a comma.
+- A namespace file (`kind: namespace-schema`) can list display categories
+  (`categories:`, entries `Name` or `Name -> description`). Every
+  `category(...)` annotation its members use, including one in a library it
+  imports, must name a listed entry, matched exactly (`category(pass)` does
+  not match `Pass`). `md schema validate ns.yaml` reports a miss as
+  `schema/unknown` with `detail.reason: undeclared_category`; fix the list or
+  the annotation. A repeated entry is `schema/conflict`
+  (`duplicate_category`), a blank one `schema/malformed`.
+
+  ```yaml
+  kind: namespace-schema
+  namespace: run
+  categories:
+      - Pass -> checks that passed
+  $schema:
+      count: number(category(Pass))
+  ```
 
 ### Required, `null`, and defaults
 
@@ -102,6 +119,46 @@ flowchart LR
   mapping. The old `non-null` marker is a schema error now; for an optional
   value that must not be blank, write `string(not-empty)`.
 
+### `file` values: what you see and what is read
+
+A property typed `file` that resolves to a local file reads as the file's
+path in the Git checkout you launched in, relative to its root with `/`
+separators, exactly as Git lists it. Run from `sub/` with `spec=mod.md`,
+`{{{ spec }}}` is `sub/mod.md`. A file outside that checkout, in a nested
+checkout, or in a run with no checkout reads as an absolute path. A
+document's own lazy `file` value keeps the text it was written with.
+
+```yaml
+$schema:
+    spec: file(required; eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"   # true when Git lists sub/mod.md as changed
+```
+
+- Prose, comparisons, string functions, and shell placeholders get that text.
+- The file operand of `absolute`, `relative`, `file_exists`, `frontmatter`,
+  `load_data`, `link`, `code_link`, a file action, and `::file {{{ spec }}}` /
+  `::code {{{ spec }}}` use the file that was selected, so a document with its
+  own `sub/mod.md` beside it still reads the caller's file. A plain string
+  with the same text follows ordinary lookup.
+- A copy (`set`, a directive's `set.copy='{{{ spec }}}'`, `with:`, a nested
+  member, a `prologue`/`epilogue` entry, a `::map` item or a mapper that
+  returns it unchanged, a child that inherits the value) keeps the selected
+  file. Text you build is new: write
+  `{{{ dirname(absolute(spec)) + '/log.md' }}}`, not
+  `{{{ dirname(spec) + '/log.md' }}}`, to stay beside the selected file.
+- A shell command that may run below the checkout root takes
+  `"{{{ absolute(spec) }}}"`.
+- A file action storing the value in frontmatter or JSON Lines writes
+  `sub/mod.md`, or `&/sub/mod.md` when a same-named file beside the
+  destination would win, or an absolute path. If nothing can name the file,
+  it fails before writing with `system/file/unrepresentable-reference`
+  (`err.detail.destination`, `property`, `reference`).
+- `md compose --fm` prints `spec: sub/mod.md`. A copy saved elsewhere reads
+  that beside itself first; write `&/sub/mod.md` to keep naming the root file.
+
+Details: `docs/inline/schema-validation.md`, section "Schema-selected `file`
+value materialization", and `docs/topics/side-effects.md`.
+
 ## Expressions: `{{{ … }}}`
 
 ```md
@@ -119,7 +176,7 @@ flowchart LR
 `ctx` keys include `today`, `now`, `year`, `month_name`, `time`,
 `timezone`, `repo_root`, `branch`, `recent_commits`, `packages`,
 `current_package`, `dirty_files`, `os`, `hostname`, `cpu_cores`, and `agent`.
-The full list is in `darkmatter/schemas/partials/context-variables.yaml`. An
+The full list is in `darkmatter/registration/partials/context-variables.yaml`. An
 unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 
 ### Namespaces
@@ -128,14 +185,14 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 |---|---|
 | a bare name, `fm.*` | the current document's frontmatter plus caller state |
 | `ctx.*` | runtime context (date/time, repo/package, OS, hardware, git, documents…), captured once per request |
-| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation |
+| `current.*` | the same keys as `ctx.*`, read live at the moment of evaluation, plus any members the document's registered host adds |
 | `env.*` | the document's captured environment |
 | `local.*` | the nearest `::map`/`::filter` binding |
 
 - Truthiness, `&&`, `||`, `!`, `== != < <= > >=`, arithmetic, and the ternary
   `?:` work as in JavaScript, with null propagation.
 - An undeclared name evaluates to `""`/`null` and adds the
-  `dm.expression.undeclared_property` warning.
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` warning.
 - Function names are case-insensitive. The categories are: strings (`upper`,
   `lower`, `trim`, `replace`, `title_case`, `kebab_case`, …), collections
   (`map`, `filter`, `keys`, `values`, `length`, `contains`, `first`, `last`,
@@ -144,7 +201,9 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `date_delta`, …), list formatting (`as_csv`, `as_unordered_list`,
   `as_json`, …), files (`file_exists`, `find_files(glob)`, `frontmatter(file)`,
   `load_data(file, type?)`, `relative`, `absolute`, `link`, …), git
-  (`recent_commits`, …), repository (`package`, `package_area`), shell probes
+  (`recent_commits`, …), repository (`package`, `package_area`), blast radius
+  (`blast_radius(options?)` for the change report of the document's checkout,
+  `get_symbols(query)`, `find_symbol(query)`, `get_public_symbols()`), shell probes
   (`has_command`, `can_execute`), network (`ping`, which needs an
   `--allow host=IP`), and `as_markdown(text)`. `as_markdown` composes the
   Markdown text it is given, so write `as_markdown("::file ./x.md")` to get
@@ -163,6 +222,58 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   process runs its handlers. Callable catalogs (`expression-schema` and
   `mutation-schema`) disallow `when`, are never `$schema` targets or import
   sources, and hosts cannot register `mutation-schema` actions.
+- A registered host can also add members to `current` (a namespace file
+  with `namespace: current` and `extend: true`), such as Claudine's
+  `current.claudine_pid` and `current.agent_pid`. They exist only in
+  documents matched by that host: elsewhere `{{{ current.claudine_pid }}}`
+  is an unknown `current` member and fails. Only the host process supplies
+  the value, so under `md compose` the read is `null` with a
+  `PartialRuntimeCapture` warning. Bare `{{{ current }}}` lists every
+  admitted member name (built-in, then the host's) with `null` values. See
+  `docs/topics/state-management/context-variables.md#host-members-of-current`.
+
+### Blast radius and symbol queries
+
+Four functions answer for the Git checkout that contains the document
+itself (a note transcluded from another checkout answers for that one):
+
+```markdown
+---
+report: "{{ blast_radius({base: 'main', document_roots: []}) }}"
+---
+
+{{ length(report.changes) }} files changed since `main`.
+`main` is in {{ find_symbol('src/**#main').path }}.
+```
+
+- `blast_radius(options?)` returns the version 1 change report: changed
+  files and declarations, test brackets, documents that may need an edit,
+  and coverage. `options` takes only `base` (`default`, `head`,
+  `upstream`, or a local ref), `depth` (a whole number of at least 1), and
+  `document_roots` (a list; `[]` scans none). It runs only when a document is
+  really composed: a dry run leaves it unevaluated, validation and the
+  editor never run it, and a schema slot may not call it.
+- `get_symbols(query)` returns matching declarations (`name`,
+  `qualified_name`, `kind`, `path`, `span`), `[]` when none;
+  `find_symbol(query)` returns the first or `null`. A query is a
+  case-sensitive glob: `"*Event"` searches the document's package (else its
+  package area), `"src/**#*Event"` the files the path glob selects, and
+  `{name: "*Event"}` is the same as the plain string.
+- `get_public_symbols()` lists the exported names of the document's package,
+  as a `suggest(...)` list in a schema slot uses them:
+  `string(no-coerce; suggest({{{ try(get_public_symbols(), []) }}}))`. A
+  command may answer from an index up to an hour old, so use
+  `get_symbols(query)` when the answer must include the latest saved edit.
+  In the editor all three symbol calls answer from the last index, so they
+  are empty until the package is first indexed.
+- A failure stops composition with a registered code a `failure` handler
+  matches on `err.code`: `blast-radius/invalid-base` (with
+  `err.detail.requested` and `err.detail.reason`), `blast-radius/no-checkout`,
+  `blast-radius/invalid-symbol-query`, or
+  `blast-radius/symbol-index-unavailable` (recoverable, so `try(…, [])`
+  gives `[]`).
+- The report's fields are in `docs/topics/blast-radius-report.md`; the
+  `claudine blast-radius` command prints the same report.
 
 ### Loading data
 
@@ -196,6 +307,77 @@ hosts: "{{ load_data('hosts.csv') }}"   # no contract: the property's schema jud
 
 The full rules are in `docs/topics/loading-data.md`.
 
+### List documents (`kind: list`)
+
+A local YAML file with `kind: list` is a list document: `load_data` returns
+its **rendered rows**, not the mapping as written.
+
+```yaml
+# roster.yaml
+kind: list
+$state:                      # optional: each finished row must satisfy it
+    name: string(required)
+    url: url
+$schema:                     # optional: what the calling document must supply
+    owner: string(required)
+template:                    # optional: defaults, filled in this order
+    slug: "{{ dasherize(name) }}"
+    file: "{{ slug }}.md"    # reads the slug filled just before it
+list:
+    - Ghostty                # shorthand for { name: Ghostty }
+    - name: WezTerm
+      url: https://wezterm.org/
+```
+
+```md
+{{ map(load_data('./roster.yaml'), app => app.file) }}
+```
+
+- The root is closed: `kind`, `list` (required, an array), `template`,
+  `$state`, `$schema`, and the descriptive `title`, `description`, `tags`,
+  `metadata`. Anything else is `list/invalid-type`, `list/missing`, `list/unknown`.
+- Each row gets the generated `id` (the name dasherized, `-2`, `-3`, … on a
+  clash), `index` (1-based), `count`, `is_first`, `is_last`. No row or
+  template may write them.
+- A template key fills only a row that does not write it (a written `null`
+  stays). A whole `{{{ expr }}}` keeps its type; non-string defaults are
+  copied as written.
+- `$state` judges a **copy**: conversions and schema defaults never change
+  the returned row.
+- Templates read the row, then the calling document's values; a key the
+  caller's schema marks `isolated` is never visible. Relative paths resolve
+  from the list file. Templates run no shell (`"$(…)"` is
+  `list/not-allowed`) and no effectful function, and read only what
+  the call may read.
+- Only a local YAML file is rendered; a URL, or another format, is data.
+  A registered host kind (Claudine's `kind: sequence`, rows under
+  `sequence:`) renders the same way when its host's registration is
+  installed in format 4.
+- Failures carry the classification of the problem, such as
+  `list/invalid-type`, `list/not-allowed`, or `list/cycle`. `location` points
+  to the call and `detail.data_location` holds the list file and pointer.
+  `try` can recover a bad row, an invalid row name, a row state failure,
+  or a reserved key in a row. `detail.reason` is a token (`wrong_type`,
+  `unknown_key`, `wrong_rows_key`, `execution_only`, …), never a sentence;
+  `detail.row` is a failing row's number, and an unmet requirement or
+  `$state` quotes the validator in `detail.validator_message`. A `failed`
+  handler can match the code and token and check that the detail it needs
+  is present:
+
+  ```yaml
+  failed:
+      - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value') && err.detail.key != null"
+        then:
+            - warn: "the list needs `{{ err.detail.key }}`"
+      - when: "err.code == 'list/unknown' && err.detail.reason == 'wrong_rows_key'"
+        then:
+            - warn: "rename the rows key to `{{ err.detail.suggestion }}`"
+  ```
+
+- `md schema validate roster.yaml` checks the structure without rendering.
+
+The full rules are in `docs/topics/list-documents.md`.
+
 ## Directives
 
 ### Conditional blocks
@@ -214,14 +396,21 @@ Internal-only text. Blocks nest.
 ::file child.md set='{name: "Bob", age: 42}'
 ::file &docs/shared/intro.md disclosure="Click to expand"
 ::file {{ maybe_path }}                  <!-- null/"" target: skipped, with a warning -->
+::file "{{ focus }}" when="focus && file_exists(focus)"   <!-- optional file: skipped silently -->
 ::code ./snippet.rs                      <!-- fenced code block; language from the extension -->
 ::code ./demo.rs disclosure=true
 ::file https://example.com/x.md          <!-- needs --allow host=example.com -->
 ::file ../../topics/guide.md interpolate=false  <!-- child prose kept as written -->
 ```
 
-- A child sees the parent's frontmatter. Its own keys win, and `set=` or
-  `set.key=` override them for that one inclusion.
+- A child starts with its own frontmatter and receives eligible parent
+  values as defaults. `set=` or `set.key=` supplies an explicit value
+  for that inclusion.
+- To keep a parent value local, declare it in the parent's schema, for
+  example `$schema: {audience: string(isolated)}`. Darkmatter's baseline
+  already isolates controls such as `prologue`, `ctx` and `ignore_invalid`
+  while allowing partials to inherit `title`, `tags` and `replace`.
+  See [frontmatter transclusion](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
 - The child's headings are re-leveled to fit under the heading that holds the
   directive. In the examples, a child's `##` became `###` under a `##`.
 - The other options are `exclude="## Heading"` (repeatable; it drops that
@@ -239,6 +428,26 @@ Internal-only text. Blocks nest.
   setting. A value other than a boolean word or unquoted `null` is an error.
 - A target may use any file-reference form: `./`, bare, `&`, `^`, `@`, `~`,
   `{{{VAR}}}`, an absolute path, or `https://`.
+- Guards are decided before the target: every enclosing `::block`, `::map`,
+  or `::filter` `when=`, a collection's selection (`::filter` predicate,
+  `filter=`, `while=`, `until=`), then the directive's own `when=`. A guard
+  that does not hold removes the inclusion before its target is evaluated,
+  so an unset value or a missing file there gives no error and no warning.
+  A reached target that is one `{{{ … }}}` expression (quoted or not) and
+  yields `null` or `""` is skipped with one `transclude/missing` warning;
+  `"{{{ dir }}}/log.md"` is a path template. Quote a target that holds an
+  expression.
+- To include only the paths that exist, declare `paths: string[](required)`
+  in `$schema` and select them: `::filter paths "path => file_exists(path)"`,
+  then `::file "{{{path}}}"`, then `::end-filter`.
+- Shell approval ignores guards: before anything runs, `md compose` reads
+  every existing child, and every allowed remote Markdown child, even behind
+  `when="false"`, and offers its commands for approval. A guarded target that
+  names no file is skipped there without an error.
+- A constant-false guard on an inclusion (`when="false"`, `when="1 > 2"`)
+  warns `condition/always-false` at the condition;
+  `--deny condition/always-false` makes it fail. See
+  [Conditional Transclusion](darkmatter/docs/transclusion/block-transclusion.md#conditional-transclusion).
 
 The other transclusion directives:
 
@@ -271,8 +480,8 @@ The other transclusion directives:
   `{{{ }}}`.
 - The source **must have a declared iterable type**. Declare it in `$schema`,
   for example `people: "{ name: string, active: boolean }[]"`. Without a
-  declaration, composition fails with `dm.collection.untyped_map_source` or
-  `dm.collection.untyped_filter_source`. This applies even to an array of
+  declaration, composition fails with `collection/untyped-source` or
+  `collection/untyped-source`. This applies even to an array of
   objects written in the frontmatter, and to any value supplied only at
   runtime. `--allow untyped-map-variables` or
   `--allow untyped-filter-variables` turns the failure into a warning.
@@ -318,6 +527,44 @@ finalize:
 - `skip` in `initialize` writes nothing and exits 0. Ctrl-C runs `cancelled`
   and `finalize`, then exits 130.
 - Transcluded documents never fire their own lifecycle events.
+- **An action can be a call** instead of a mapping, in the notation of a
+  signature:
+
+  ```yaml
+  spec: ./review.md
+  initialize:
+    - set_frontmatter(spec, 'open-rulings', [])            # writes a real empty array
+    - "merge_frontmatter(spec, {status: 'ready'})"          # `: ` inside, so quote the YAML value
+  composed:
+    - set('count', count + 1)                              # each set call is its own write
+    - shell('echo ' + ctx.current_package_area)            # bytes fixed at preflight
+  finalize: info('done')                                   # one call can be a whole event
+  ```
+
+  - Arguments are expressions: `spec` reads the property, `'x'` is a string,
+    `[]`/`{…}` are typed. Each is evaluated once when the action runs and
+    never interpolated (`info('$(date)')` prints the text). Quote string
+    arguments (`say('All done')`; `say(All done)` is `expression/malformed`).
+  - A call is a list item (inside `then:`/`else:` lists too) or a whole
+    event; never a whole `then:`/`else:` value, never beside `when:`. At a
+    root a bare name is refused: write `stop()` or `[stop]`. `- stop` in a
+    list is still fine.
+  - Positional arguments only: `no_error`, `shell`'s `on_error`, and `edit`'s
+    `create_new`/`gui` need the mapping. An extra argument is
+    `expression/arguments/too-many`, with `err.detail.mapping_options`.
+  - `set('ready', true)` needs a quoted name (`set(key, 1)` is
+    `lifecycle/invalid-value/set-destination`). Two `set` calls see each
+    other's writes; one `set:` mapping computes every value from the state
+    before it.
+  - A `shell` call needs its exact bytes approved; a `template` rule never
+    covers it. A value with none at approval (`err`, or a value only a `when:`
+    proves present) is `lifecycle/not-allowed/shell-call`; use
+    `shell: "echo {{{ x }}}"`, approved by shape.
+  - Parse-time call errors (including `lifecycle/invalid-value/call-shape`
+    for `info('a') + 1`) stop the document before any event; `failed`
+    never sees them. `md` skips a call to a verb it does not run, with a
+    warning. Full rules: `docs/topics/lifecycle/index.md#writing-an-action-as-a-call`
+    and `docs/topics/lifecycle/error-handling.md#errors-in-actions-written-as-calls`.
 - `edit: "notes/{{{ slug }}}.md"` (or `{file, create_new, gui}`) opens the file
   in your editor, waits for it to close, then runs the next action. A missing
   file is created first; `create_new: true` refuses an existing one; `gui`
@@ -358,6 +605,41 @@ finalize:
 - `initialize` runs before schema validation, so its effects stay done when
   the frontmatter is then refused (the run goes on to `failed`, `finalize`).
   Put effects that must not happen for an invalid document in `composed`.
+- `err` in `failed`/`finalize` is the classified record: `err.code`,
+  `err.type`/`err.subtype`, `err.app` (`md` here), `err.message`, typed
+  `err.detail.*`. `err.message` is the prepared explanation and remedy as
+  prose; it never holds lines of the document. `err.detail` holds typed
+  facts only: where a code has `err.detail.reason` it is a snake_case token
+  to compare (`when: "err.code == 'frontmatter/malformed' &&
+  err.detail.reason == 'yaml_syntax'"`), and no code has `err.detail.hint`
+  or `err.detail.notes`. Text quoted from outside has its own name, such as
+  `err.detail.parser_message` or `err.detail.os_error`; what Darkmatter's
+  own parsers refuse arrives as a token to compare, such as
+  `err.detail.syntax == 'unexpected_end'` on `expression/malformed`,
+  `err.detail.failure == 'missing_target'` on `directive/malformed`,
+  `err.detail.syntax == 'pipe'` on `shell/malformed`,
+  `err.detail.fault == 'division_by_zero'` on
+  `expression/arguments/invalid-value`, or
+  `err.detail.rule == 'stack_type'` on `lifecycle/invalid-type`. Exact equality never
+  matches a child code: a refused action
+  is `lifecycle/not-allowed` (with a `detail.reason` token such as
+  `before_preflight`) or its child `lifecycle/not-allowed/shell` (a shell in
+  `initialize`, refused before any event runs). Match the family with
+  `when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"`.
+- **Guard `err.detail` on its code.** An `err.code == '…'` guard gives that
+  code's detail fields their types; a call that misuses one is refused before
+  the document's first action. A `shell` action's failure is the run error's
+  cause, which needs a guard of its own:
+
+  ```yaml
+  failed:
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
+      then:
+        - warn: "The command exited with {{ err.cause.detail.exit_code }}."
+  ```
+
+  A family guard (`err.type == 'system'`) proves only the fields every
+  matching code has; `!=`, `||`, and `else:` prove nothing.
 
 ## Style (rendering)
 

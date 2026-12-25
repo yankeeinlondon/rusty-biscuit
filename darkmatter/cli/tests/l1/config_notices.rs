@@ -10,7 +10,6 @@ use crate::common;
 
 use common::CliProcessFixture;
 use serde_json::Value;
-use simplified_schema::SimplifiedSchema;
 use std::path::Path;
 use std::process::Output;
 
@@ -37,7 +36,7 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Output {
 fn data_value(output: &Output, schema_text: &str) -> Value {
     assert!(output.stderr.is_empty(), "a data output owns stderr too: {}", stderr_of(output));
     let value: Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
-    let schema = SimplifiedSchema::try_from(schema_text).expect("the schema file parses");
+    let schema = crate::common::output_schema(schema_text).expect("the schema file parses");
     if let Err(failure) = schema.validate_strict(&value) {
         panic!("{failure:?}\n{value:#}");
     }
@@ -157,11 +156,11 @@ fn a_user_file_that_does_not_load_stops_a_command_that_reads_it() {
     assert_eq!(data.status.code(), Some(1));
     let value = data_value(&data, include_str!("../../schemas/output/compose.yaml"));
     let error = &value["diagnostics"][0];
-    assert_eq!(error["code"], "dm.config.invalid", "{value:#}");
+    assert_eq!(error["code"], "config/invalid-value", "{value:#}");
     assert_eq!(error["severity"], "error");
-    assert_eq!(error["source"]["file"].as_str(), Some(biscuit_file::to_forward_slash_string(&config).as_str()));
-    assert_eq!(error["source"]["line"], 2, "{value:#}");
-    assert!(error["source"]["column"].is_u64(), "{value:#}");
+    assert_eq!(error["location"]["file"].as_str(), Some(biscuit_file::to_forward_slash_string(&config).as_str()));
+    assert_eq!(error["location"]["line"], 2, "{value:#}");
+    assert!(error["location"]["column"].is_u64(), "{value:#}");
     assert!(unread.status.success(), "a command that reads no configuration runs: {}", stderr_of(&unread));
 }
 
@@ -193,17 +192,21 @@ fn assert_refused_naming(name: &str, config: &str, also_named: fn(&Path) -> Vec<
     assert_eq!(requests, 0, "an invalid configuration requests nothing");
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stdout));
     let value = data_value(&output, include_str!("../../schemas/output/compose.yaml"));
-    let location = fixture.home().join(".darkmatter.yaml").display().to_string();
-    let errors: Vec<&str> = value["diagnostics"]
-        .as_array()
-        .expect("diagnostics")
-        .iter()
-        .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["message"].as_str())
-        .collect();
+    let location = biscuit_file::to_forward_slash_string(&fixture.home().join(".darkmatter.yaml"));
+    let errors: Vec<&serde_json::Value> =
+        value["diagnostics"].as_array().expect("diagnostics").iter().filter(|record| record["severity"] == "error").collect();
+    // The refused read is reported as the configuration finding itself, at
+    // the setting that broke it, with typed facts.
+    let named = |record: &serde_json::Value| {
+        let text = record.to_string().replace("\\\\", "/");
+        record["location"]["file"].as_str().map(|file| file.replace('\\', "/")) == Some(location.clone())
+            && record["code"].as_str().is_some_and(|code| code.starts_with("config/"))
+            && also_named.iter().all(|named| text.contains(&named.replace('\\', "/")))
+    };
+    assert!(errors.iter().any(|record| named(record)), "no configuration error at {location} names {also_named:?}: {value:#}");
     assert!(
-        errors.iter().any(|message| message.contains(&location) && also_named.iter().all(|named| message.contains(named.as_str()))),
-        "no error names {location} and {also_named:?}: {value:#}"
+        errors.iter().all(|record| record["detail"].get("provider_message").is_none()),
+        "Darkmatter's own refusal is never a provider's message: {value:#}"
     );
 }
 
@@ -231,16 +234,23 @@ fn a_broken_repository_reference_names_a_direct_correction_not_md_init() {
     // `/private/var` for the fixture's `/var`).
     let declared_in =
         biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().join(".darkmatter.yaml").display().to_string();
-    let message = value["diagnostics"]
+    let record = value["diagnostics"]
         .as_array()
         .expect("diagnostics")
         .iter()
         .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["message"].as_str())
-        .find(|message| message.contains("`./policy.yaml`"))
+        .find(|record| record["detail"]["reference"] == "./policy.yaml")
         .unwrap_or_else(|| panic!("a reference error: {value:#}"));
-    assert!(message.contains("which does not exist; create it"), "{message}");
-    assert!(message.contains(&format!("point `permissions` in `{declared_in}` at another file")), "{message}");
+    assert_eq!(record["code"], "config/missing-file", "{record:#}");
+    assert_eq!(record["detail"]["reason"], "target_missing", "{record:#}");
+    assert!(record["detail"].get("provider_message").is_none(), "{record:#}");
+    assert_eq!(
+        record["location"]["file"].as_str().map(|file| file.replace('\\', "/")),
+        Some(declared_in.replace('\\', "/")),
+        "the finding sits at the repository configuration that declares the reference: {record:#}"
+    );
+    let message = record["message"].as_str().expect("a prepared message");
+    assert!(message.contains("does not exist") && message.contains("write the block inline in the repository configuration"), "{message}");
     assert!(!message.contains("md init"), "{message}");
 }
 

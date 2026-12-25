@@ -33,6 +33,7 @@
 //!   by [`ExpressionError::Other`], which always keeps the function name so it is
 //!   never *less* informative than today's string.
 
+use super::fault::FunctionFault;
 use crate::markdown::compose::context::ContextGroup;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -212,6 +213,49 @@ impl ProviderFailureKind {
     }
 }
 
+/// Who decided a remote fetch failed, and on what ground.
+///
+/// [`Provider`](Self::Provider) alone means the failure's message is the
+/// HTTP client's own words, which an event quotes as `provider_message`.
+/// Every other cause is a verdict Darkmatter reached itself: an event sends
+/// its [`token`](Self::token) and never the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCause {
+    /// The HTTP client reported the failure.
+    Provider,
+    /// The response body is not UTF-8 text.
+    InvalidUtf8,
+    /// The fetch policy does not allow the host.
+    Denied,
+    /// `permissions.network` is `ask` and the run gave no approval.
+    ApprovalRequired,
+    /// The configuration is invalid, so `permissions.network` is undecided.
+    InvalidConfiguration,
+    /// The URL does not parse.
+    InvalidUrl,
+    /// The runtime holds no fetch for the URL.
+    NotRegistered,
+    /// The remote runtime or its HTTP client could not start.
+    RuntimeUnavailable,
+}
+
+impl RemoteCause {
+    /// The `failure` token an event sends for a cause Darkmatter decided;
+    /// `None` for [`Provider`](Self::Provider).
+    pub fn token(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Provider => return None,
+            Self::InvalidUtf8 => "invalid_utf8",
+            Self::Denied => "denied",
+            Self::ApprovalRequired => "approval_required",
+            Self::InvalidConfiguration => "invalid_configuration",
+            Self::InvalidUrl => "invalid_url",
+            Self::NotRegistered => "not_registered",
+            Self::RuntimeUnavailable => "runtime_unavailable",
+        })
+    }
+}
+
 /// How a read-side function's fetch of a URL failed.
 ///
 /// Only [`Transport`](Self::Transport) is a failure of the source itself, so
@@ -238,6 +282,110 @@ pub enum RemoteReadKind {
 ///
 /// Document locations are added by `MarkdownError::Interpolation`; callback
 /// wrappers retain original item positions and a typed source chain.
+/// An expression syntax failure. `message` is the native surface (`Display`,
+/// compatibility diagnostics); a user event sends `failure` and never the
+/// message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// The parser's own wording.
+    pub message: String,
+    /// The rule the parser decided was broken; `None` only for a failure
+    /// raised by something other than the expression parser.
+    pub failure: Option<simplified_schema::expression::SyntaxFailure>,
+}
+
+impl SyntaxError {
+    /// A failure carrying the rule the parser decided.
+    pub fn typed(message: impl Into<String>, failure: simplified_schema::expression::SyntaxFailure) -> Self {
+        Self { message: message.into(), failure: Some(failure) }
+    }
+}
+
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for SyntaxError {
+    fn from(message: String) -> Self {
+        Self { message, failure: None }
+    }
+}
+
+impl From<&str> for SyntaxError {
+    fn from(message: &str) -> Self {
+        Self { message: message.to_owned(), failure: None }
+    }
+}
+
+/// Why an inline callback is refused, decided where it is refused. An event
+/// sends [`write_facts`](Self::write_facts) in place of the native message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallbackRule {
+    /// The text is not `pattern => expression`.
+    Syntax(simplified_schema::expression::SyntaxFailure),
+    /// A pattern binds a name a local may not take.
+    ProtectedName(super::binding::ProtectedLocalName),
+    /// The function takes no inline callback at all.
+    NotAccepted,
+    /// The function takes a callback, but not in this argument position.
+    PositionNotAccepted,
+    /// A callback function called with anything but an iterable and one
+    /// callback.
+    Arguments,
+    /// A field pattern the item type cannot satisfy.
+    Pattern(super::scope::PatternMismatch),
+    /// A field pattern naming a field the item reached at runtime lacks.
+    ItemMissingField(String),
+}
+
+impl CallbackRule {
+    /// `detail` with this rule's facts added.
+    pub fn with_facts(&self, mut detail: serde_json::Value) -> serde_json::Value {
+        if let Some(map) = detail.as_object_mut() { self.write_facts(map); }
+        detail
+    }
+
+    /// Writes `failure` and its operands into an event's `detail`.
+    pub fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        use super::binding::ProtectedNameKind;
+        use super::scope::PatternMismatch;
+        let mut put = |key: &str, value: serde_json::Value| { detail.insert(key.into(), value); };
+        match self {
+            Self::Syntax(syntax) => {
+                put("failure", "syntax".into());
+                crate::markdown::compose::directive_failure::write_syntax_facts(syntax, detail);
+            }
+            Self::ProtectedName(protected) => {
+                put("failure", "protected_name".into());
+                put("binding", protected.name.clone().into());
+                put("protected", match protected.kind {
+                    ProtectedNameKind::ReservedRoot => "reserved_root",
+                    ProtectedNameKind::NullLiteral => "null_literal",
+                    ProtectedNameKind::HostGlobal => "host_global",
+                }.into());
+            }
+            Self::NotAccepted => put("failure", "not_accepted".into()),
+            Self::PositionNotAccepted => put("failure", "position_not_accepted".into()),
+            Self::Arguments => put("failure", "arguments".into()),
+            Self::Pattern(PatternMismatch::NotAnObject { entry }) => {
+                put("failure", "pattern_not_an_object".into());
+                put("entry_type", entry.clone().into());
+            }
+            Self::ItemMissingField(field) => {
+                put("failure", "pattern_missing_field".into());
+                put("field", field.clone().into());
+            }
+            Self::Pattern(PatternMismatch::MissingField { field, entry }) => {
+                put("failure", "pattern_missing_field".into());
+                put("field", field.clone().into());
+                put("entry_type", entry.clone().into());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ExpressionError {
     /// A filesystem builtin failed to resolve its file argument.
@@ -265,11 +413,10 @@ pub enum ExpressionError {
         name: String,
     },
 
-    /// A parse failure. The recursive-descent parser stays string-typed (§4); a
-    /// parse error is rarely the author's actual confusion in the observed
-    /// failures, so it is carried as last-mile text behind this single variant.
+    /// A syntax failure: the parser's native wording and the typed rule an
+    /// event sends in its place.
     #[error("parse error: {0}")]
-    Parse(String),
+    Parse(SyntaxError),
 
     /// A callback pattern binds a protected name or violates callback syntax.
     #[error("invalid callback: {message}")]
@@ -278,6 +425,9 @@ pub enum ExpressionError {
         span: crate::markdown::span::SourceSpan,
         /// The actionable rejection, retaining the shared binding rule.
         message: String,
+        /// The rule that refused the callback, which an event sends in
+        /// place of `message`.
+        rule: CallbackRule,
     },
 
     /// A callback failed at an original source position. Each enclosing
@@ -412,8 +562,11 @@ pub enum ExpressionError {
     ContractViolation {
         /// The function's canonical name.
         function: String,
-        /// What the call violated.
+        /// What the call violated, for `Display`.
         message: String,
+        /// The typed cause an event sends; `None` only for an error built
+        /// outside the engine.
+        fault: Option<Box<FunctionFault>>,
     },
 
     /// A function that reads a capture group's retained observations (such as
@@ -460,15 +613,17 @@ pub enum ExpressionError {
         detail: String,
     },
 
-    /// A path under a lazy reserved root that names no member of it. The root
-    /// cannot be shadowed and has no authored fallback, so the reference can
-    /// never resolve; it is surfaced instead of rendering empty. This is how the
-    /// removed `current.ctx.*` / `current.env.*` nesting fails after the clean
-    /// break (**R33**).
+    /// A path under a lazy reserved root that names no member of it: neither
+    /// a `ctx` variable nor a member the selected host adds. The root cannot
+    /// be shadowed and has no authored fallback, so the reference can never
+    /// resolve; it is surfaced instead of rendering empty, under the code
+    /// [`UNKNOWN_CURRENT_MEMBER_CODE`](super::UNKNOWN_CURRENT_MEMBER_CODE).
+    /// This is also how the removed `current.ctx.*` / `current.env.*`
+    /// nesting fails after the clean break (**R33**).
     #[error(
-        "`{path}` is not a member of the reserved `{root}` root: `current` mirrors \
-         the `ctx` variables by name, so there is no `current.ctx.*` or \
-         `current.env.*` nesting"
+        "`{path}` is not a member of the reserved `{root}` root: `current` holds \
+         the `ctx` variables by name, plus any members the selected host adds, \
+         so there is no `current.ctx.*` or `current.env.*` nesting"
     )]
     ReservedRootPathUnknown {
         /// The lazy root, `current`.
@@ -517,6 +672,14 @@ pub enum ExpressionError {
     #[error("{0}")]
     NestedData(Arc<super::data::DataError>),
 
+    /// A recognized list a `load_data` call read did not render: a typed
+    /// `dm.list.*` failure, with the text of the file it names when that
+    /// file is the list the call read (so its records can be positioned).
+    /// Authoring-fatal on every surface; `try` recovers only a row failure
+    /// ([`ListError::is_recoverable`](crate::markdown::lists::ListError::is_recoverable)).
+    #[error("load_data(): {}", .0.error)]
+    List(Box<ListLoadError>),
+
     /// A read-side function's fetch from an allowed host failed: the request
     /// failed (a network error, an HTTP error status) or the response was not
     /// UTF-8 text. Worded and graded like [`Other`](Self::Other), so it is not
@@ -533,6 +696,11 @@ pub enum ExpressionError {
         kind: RemoteReadKind,
         /// The remote runtime's description of the failure.
         message: String,
+        /// Whether `message` is the HTTP client's words or Darkmatter's own.
+        cause: RemoteCause,
+        /// The invalid configuration that refused the fetch, which a report
+        /// shows as its own finding in place of this one.
+        config: Option<Box<crate::config::load::ConfigError>>,
     },
 
     /// A schema file a read-side function needed beyond its argument could
@@ -549,6 +717,22 @@ pub enum ExpressionError {
         file: Box<FileReferenceDiagnostic>,
     },
 
+    /// A blast-radius call failed with its own registered code
+    /// (`blast-radius/invalid-base`, `blast-radius/invalid-symbol-query`, …)
+    /// and typed detail, which the event sends unchanged so a lifecycle
+    /// handler reads `err.code` and `err.detail` as the command reports them.
+    #[error("{function}(): {message}")]
+    BlastRadius {
+        /// The function's name.
+        function: &'static str,
+        /// The registered `blast-radius/*` code.
+        code: &'static str,
+        /// The code's typed detail.
+        detail: Box<serde_json::Value>,
+        /// The library error's `Display`, for this error's `Display`.
+        message: String,
+    },
+
     /// Migration catch-all for the long tail of pure builtins not yet
     /// individually classified. Always carries the function name, so it is never
     /// *less* informative than today's string.
@@ -556,9 +740,37 @@ pub enum ExpressionError {
     Other {
         /// The builtin's name.
         function: String,
-        /// The builtin's raw error message.
+        /// The builtin's raw error message, for `Display`.
         message: String,
+        /// The typed cause an event sends; `None` only for an error built
+        /// outside the engine.
+        fault: Option<Box<FunctionFault>>,
     },
+}
+
+impl ExpressionError {
+    /// An [`Other`](Self::Other) failure of `function` with its typed cause.
+    pub fn failed(function: impl Into<String>, message: impl Into<String>, fault: FunctionFault) -> Self {
+        Self::Other { function: function.into(), message: message.into(), fault: Some(Box::new(fault)) }
+    }
+
+    /// A [`ContractViolation`](Self::ContractViolation) of `function` with
+    /// its typed cause.
+    pub fn violated(function: impl Into<String>, message: impl Into<String>, fault: FunctionFault) -> Self {
+        Self::ContractViolation { function: function.into(), message: message.into(), fault: Some(Box::new(fault)) }
+    }
+}
+
+/// A `dm.list.*` failure reached through `load_data`.
+#[derive(Debug, Clone)]
+pub struct ListLoadError {
+    /// The typed failure.
+    pub error: crate::markdown::lists::ListError,
+    /// The BOM-stripped text of the list the call read, when the error is
+    /// in that file or in a schema file it names (whose reference it then
+    /// locates); `None` for a list nested deeper, whose text the call never
+    /// held.
+    pub text: Option<Arc<str>>,
 }
 
 fn display_file_reference(diagnostic: &FileReferenceDiagnostic) -> String {
@@ -766,6 +978,7 @@ impl ExpressionError {
                 super::data::DataError::ContractImport(diagnostic) => file_reference_is_fatal(diagnostic),
                 _ => true,
             },
+            ExpressionError::List(_) => true,
             // A broken return contract is a Darkmatter defect; a call that
             // does not bind keeps the old arity/arg-type severity.
             ExpressionError::Call(error) => {
@@ -853,6 +1066,10 @@ impl ExpressionError {
                 | DataError::ContractSchema { .. } => false,
             },
             Self::RemoteRead { kind, .. } => *kind == RemoteReadKind::Transport,
+            Self::List(list) => list.error.is_recoverable(),
+            // An index that cannot be opened is an absent answer, as a
+            // missing file is; a wrong query or a failed comparison is not.
+            Self::BlastRadius { code, .. } => *code == "blast-radius/symbol-index-unavailable",
             Self::NestedData(_)
             | Self::GlobReference { .. }
             | Self::UnknownFunction { .. }
@@ -887,6 +1104,14 @@ impl ExpressionError {
     pub fn data_failure(&self) -> Option<&Arc<super::data::DataError>> {
         match self.without_callbacks() {
             Self::Data(data) | Self::NestedData(data) => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The typed list failure this error carries, after callback wrappers.
+    pub fn list_failure(&self) -> Option<&ListLoadError> {
+        match self.without_callbacks() {
+            Self::List(list) => Some(list),
             _ => None,
         }
     }
@@ -1012,9 +1237,9 @@ fn is_recoverable_miss(diagnostic: &FileReferenceDiagnostic) -> bool {
 impl From<super::ParseError> for ExpressionError {
     fn from(error: super::ParseError) -> Self {
         if error.diagnostic_code().is_some() {
-            Self::InvalidCallback { span: error.position..error.position, message: error.to_string() }
+            Self::InvalidCallback { span: error.position..error.position, message: error.to_string(), rule: CallbackRule::Syntax(error.failure) }
         } else {
-            Self::Parse(error.to_string())
+            Self::Parse(SyntaxError::typed(error.to_string(), error.failure))
         }
     }
 }
@@ -1154,7 +1379,7 @@ mod tests {
 
         #[test]
         fn parse_is_not_authoring_fatal() {
-            let err = ExpressionError::Parse("unexpected token".to_string());
+            let err = ExpressionError::Parse("unexpected token".into());
             assert!(!err.is_authoring_fatal());
         }
 
@@ -1169,6 +1394,7 @@ mod tests {
             let err = ExpressionError::Other {
                 function: "round".to_string(),
                 message: "boom".to_string(),
+                fault: None,
             };
             assert!(!err.is_authoring_fatal());
         }
@@ -1178,10 +1404,12 @@ mod tests {
             let violation = ExpressionError::ContractViolation {
                 function: "recent_commits".to_string(),
                 message: "count must be at least 1, got 0".to_string(),
+                fault: None,
             };
             let other = ExpressionError::Other {
                 function: "recent_commits".to_string(),
                 message: "count must be at least 1, got 0".to_string(),
+                fault: None,
             };
             assert!(violation.is_authoring_fatal());
             assert!(!other.is_authoring_fatal());
@@ -1214,7 +1442,7 @@ mod tests {
 
     mod recovery {
         use super::*;
-        use crate::markdown::compose::expression::data::{DataError, DataSourceIdentity, DataSourceLocation};
+        use crate::markdown::compose::expression::data::{DataError, DataSourceIdentity};
         use crate::markdown::compose::expression::iteration::{IterationError, IterationLimitKind, IterationPath, IterationPosition};
         use biscuit_file::FileReferenceError;
 
@@ -1242,6 +1470,10 @@ mod tests {
             ExpressionError::Data(Arc::new(error))
         }
 
+        fn list(error: crate::markdown::lists::ListError) -> ExpressionError {
+            ExpressionError::List(Box::new(ListLoadError { error, text: None }))
+        }
+
         fn callback(error: ExpressionError) -> ExpressionError {
             ExpressionError::Callback {
                 function: "map".to_string(),
@@ -1254,8 +1486,9 @@ mod tests {
             DataError::Malformed {
                 identity: identity(),
                 format: biscuit_file::DataFormat::Yaml,
+                kind: Box::new(crate::markdown::compose::expression::data::MalformedKind::Syntax),
                 message: "bad".to_string(),
-                location: DataSourceLocation::default(),
+                location: Box::default(),
             }
         }
 
@@ -1265,6 +1498,8 @@ mod tests {
                 reference: "https://data.test/a.json".to_string(),
                 kind,
                 message: "boom".to_string(),
+                cause: RemoteCause::Provider,
+                config: None,
             }
         }
 
@@ -1279,7 +1514,7 @@ mod tests {
         /// One case per variant of [`ExpressionError`] and of
         /// [`DataError`]: the variant, and whether `try` may recover it.
         fn cases() -> Vec<(&'static str, ExpressionError, bool)> {
-            let other = |function: &str| ExpressionError::Other { function: function.to_string(), message: "x".into() };
+            let other = |function: &str| ExpressionError::Other { function: function.to_string(), message: "x".into(), fault: None };
             vec![
                 ("FileReference clean miss", ExpressionError::FileReference(miss(None)), true),
                 (
@@ -1323,7 +1558,7 @@ mod tests {
                     false,
                 ),
                 ("Parse", ExpressionError::Parse("unexpected".into()), false),
-                ("InvalidCallback", ExpressionError::InvalidCallback { span: 0..1, message: "x".into() }, false),
+                ("InvalidCallback", ExpressionError::InvalidCallback { span: 0..1, message: "x".into(), rule: CallbackRule::NotAccepted }, false),
                 ("Callback over a non-read failure", callback(other("upper")), false),
                 (
                     "IterationLimit",
@@ -1372,7 +1607,7 @@ mod tests {
                     },
                     false,
                 ),
-                ("ContractViolation", ExpressionError::ContractViolation { function: "f".into(), message: "x".into() }, false),
+                ("ContractViolation", ExpressionError::ContractViolation { function: "f".into(), message: "x".into(), fault: None }, false),
                 (
                     "FunctionContextNotCaptured",
                     ExpressionError::FunctionContextNotCaptured { function: "package".into(), group: ContextGroup::Git },
@@ -1450,10 +1685,36 @@ mod tests {
                         text: Arc::from("[1]"),
                         table: None,
                         wrapped: false,
+                        list: None,
                     }),
                     true,
                 ),
-                ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: "x".into() }), false),
+                (
+                    "List(InvalidRow)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::InvalidRow, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(State)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::State, "x").with_row(1)),
+                    true,
+                ),
+                (
+                    "List(ReservedField) in the template",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::ReservedField, "x")),
+                    false,
+                ),
+                (
+                    "List(Requirement)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Requirement, "x")),
+                    false,
+                ),
+                (
+                    "List(Cycle)",
+                    list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Cycle, "x")),
+                    false,
+                ),
+                ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: crate::markdown::compose::expression::data::InvalidOption::InvalidDelimiter }), false),
                 (
                     "Data(ContractSchema)",
                     data(DataError::ContractSchema {
@@ -1461,6 +1722,7 @@ mod tests {
                         source: Arc::new(simplified_schema::SchemaError::Convert {
                             property: "as".into(),
                             message: "unknown type".into(),
+                            cause: None,
                         }),
                     }),
                     false,
@@ -1673,7 +1935,7 @@ mod tests {
 
         #[test]
         fn parse_display_contains_parse() {
-            let err = ExpressionError::Parse("unexpected token".to_string());
+            let err = ExpressionError::Parse("unexpected token".into());
             assert!(err.to_string().contains("parse"), "{err}");
         }
 
@@ -1688,6 +1950,7 @@ mod tests {
             let err = ExpressionError::Other {
                 function: "round".to_string(),
                 message: "boom".to_string(),
+                fault: None,
             };
             assert_eq!(err.to_string(), "round(): boom");
         }

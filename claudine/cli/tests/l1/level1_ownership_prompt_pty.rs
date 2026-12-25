@@ -98,5 +98,5 @@ fn level1_pty_choosing_claude_decides_ownership_only() {
 
     assert!(argv.is_empty(), "Codex must not be spawned: {argv:?}");
     let flat = transcript.split_whitespace().collect::<Vec<_>>().join(" ").replace("┃ ", "");
-    assert!(flat.contains("takes a value for Codex"), "{transcript}");
+    assert!(flat.contains("does not fit codex: the switch takes a value, and none was forwarded with it"), "{transcript}");
 }

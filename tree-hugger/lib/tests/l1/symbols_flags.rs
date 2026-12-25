@@ -1665,3 +1665,160 @@ fn declaration_wrappers_pass_their_doc_to_a_single_declaration() {
         }
     }
 }
+
+/// Rust test entry points: every recognized marker spelling (arguments,
+/// `#[ignore]`, nested and compound `cfg_attr`, `rstest` and its qualified
+/// path, inline modules) sets `visibility.is_runnable_test`; helpers,
+/// decorators, look-alike paths, methods, trait items, nested functions and
+/// functions in a module inside a block never do.
+const RUNNABLE_SOURCE: &str = r#"#[test]
+fn ordinary() {}
+
+#[test]
+#[ignore = "slow"]
+fn ignored() {}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokio_arguments() {}
+
+#[cfg_attr(test, test)]
+fn cfg_attr_exact() {}
+
+#[cfg_attr(all(test, unix), cfg_attr(feature = "x", tokio::test))]
+async fn nested_cfg_attr() {}
+
+#[cfg_attr(test, allow(dead_code), rstest::rstest(a, b))]
+fn compound_cfg_attr(a: u8, b: u8) {}
+
+#[rstest]
+fn family() {}
+
+#[rstest::rstest]
+#[case(1)]
+fn qualified_family(#[case] n: u8) {}
+
+#[cfg(test)]
+fn cfg_test_helper() {}
+
+#[rstest::fixture]
+fn fixture_value() -> u8 { 1 }
+
+#[serial_test::serial]
+#[tracing::instrument]
+fn decorated_only() {}
+
+#[test_log::test]
+fn lookalike_path() {}
+
+#[cfg_attr(test, my::rstest)]
+fn lookalike_cfg_attr() {}
+
+mod outer {
+    #[test]
+    fn in_module() {}
+
+    mod inner {
+        #[tokio::test]
+        async fn deep() {}
+    }
+}
+
+struct Holder;
+
+impl Holder {
+    #[test]
+    fn method() {}
+}
+
+trait Checks {
+    #[test]
+    fn trait_item() {}
+}
+
+fn host() {
+    #[test]
+    fn nested() {}
+
+    mod local {
+        #[test]
+        pub fn in_local_module() {}
+    }
+}
+"#;
+
+#[test]
+fn runnable_test_flags_mark_module_level_entry_points_only() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("runnable.rs");
+    std::fs::write(&path, RUNNABLE_SOURCE).expect("write source");
+    let errors = TreeFile::new(&path).expect("parse").syntax_diagnostics();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let records = records_of(&path, &flags_query());
+    let runnable = |records: &[SymbolRecord]| -> BTreeSet<String> {
+        records
+            .iter()
+            .filter(|record| record.visibility.is_runnable_test)
+            .map(|record| in_file_name(record).to_string())
+            .collect()
+    };
+    let expected: BTreeSet<String> = [
+        "ordinary",
+        "ignored",
+        "tokio_arguments",
+        "cfg_attr_exact",
+        "nested_cfg_attr",
+        "compound_cfg_attr",
+        "family",
+        "qualified_family",
+        "outer::in_module",
+        "outer::inner::deep",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(runnable(&records), expected);
+
+    let flags_of = |name: &str| {
+        let record = records
+            .iter()
+            .find(|record| record.identity.name == name)
+            .unwrap_or_else(|| panic!("no `{name}` record"));
+        (record.visibility.is_test, record.visibility.is_runnable_test)
+    };
+    // `is_test` keeps its own, broader rules: test-only code and any
+    // attribute ending in `::test`.
+    assert_eq!(flags_of("cfg_test_helper"), (true, false), "a cfg(test) helper is test-only, not runnable");
+    assert_eq!(flags_of("lookalike_path"), (true, false), "a path ending in ::test is not a supported marker");
+    for name in ["fixture_value", "decorated_only", "lookalike_cfg_attr"] {
+        assert_eq!(flags_of(name), (false, false), "`{name}` is neither test-only nor runnable");
+    }
+    for name in ["method", "trait_item", "nested", "in_local_module"] {
+        if records.iter().any(|record| record.identity.name == name) {
+            assert!(!flags_of(name).1, "`{name}` is not a module-level free function");
+        }
+    }
+    assert!(records.iter().any(|record| record.identity.name == "method"), "methods are extracted, so the check bites");
+
+    // Without the Flags capability the flag is uncomputed, so cleared.
+    let projected = records_of(&path, &SymbolQuery::new());
+    assert!(runnable(&projected).is_empty(), "a projection without Flags clears the flag");
+}
+
+/// The flag is a Rust recognition rule: a Python `test_` function and a
+/// Java `@Test` method are test-only code but no runnable entry point yet.
+#[test]
+fn runnable_test_flags_are_not_inferred_for_other_languages() {
+    let dir = TempDir::new().expect("temp dir");
+    for (file, source, name) in [
+        ("test_sample.py", "def test_case():\n    pass\n", "test_case"),
+        ("Sample.java", "class Sample {\n    @Test void checks() {}\n}\n", "checks"),
+    ] {
+        let path = dir.path().join(file);
+        std::fs::write(&path, source).expect("write source");
+        let records = records_of(&path, &flags_query());
+        let record = records.iter().find(|record| record.identity.name == name).expect("the test record");
+        assert!(record.visibility.is_test, "{file}: control: test-only code");
+        assert!(!record.visibility.is_runnable_test, "{file}: no runnable flag outside Rust");
+    }
+}

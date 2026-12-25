@@ -1,6 +1,6 @@
 ---
 name: use-claudine
-description: Use the Claudine CLI and Rust library as a caller. Covers wrapped execution of agentic CLIs (`claudine claude|codex|gemini|opencode|kimi|qwen|goose|kilo|pi|antigravity`), the universal switches (`--yolo`, `-i`, `--edit`, `-m`, `--asp`/`--rsp`, `--timeout`, `--dry-run`, `--mcp`), executable Markdown with `claudine compose`, `inline-compose`, and `sequence` (Darkmatter composition by proxy — `{{{ }}}` interpolation, `ctx.*`, `::file` transclusion, `::block when=`, `::shell`, `$(...)`, `$schema`), lifecycle events (`initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`) and their actions (`say`, `effect`, `message`, `notify`, `shell`, `set`, `retry`, `resume`, `proxy`, `prep`, `edit`, `break`), `loop:`, sequences and groups, provider/model selection, shell pre-flight approval, shared skills/commands/agents sync, hooks and actions in `~/.claudine/config.yaml`, MCP, and the library/`claudine-contract` APIs. For changing Claudine's own source, load the repo's `claudine` skill instead.
+description: Use the Claudine CLI and Rust library as a caller. Covers wrapped execution of agentic CLIs (`claudine claude|codex|gemini|opencode|kimi|qwen|goose|kilo|pi|antigravity`), the universal switches (`--yolo`, `-i`, `--edit`, `-m`, `--asp`/`--rsp`, `--timeout`, `--dry-run`, `--mcp`), executable Markdown with `claudine compose`, `inline-compose`, and `sequence` (Darkmatter composition by proxy — `{{{ }}}` interpolation, `ctx.*`, `::file` transclusion, `::block when=`, `::shell`, `$(...)`, `$schema`), lifecycle events (`initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`) and their actions (`say`, `effect`, `message`, `notify`, `shell`, `set`, `retry`, `resume`, `proxy`, `prep`, `edit`, `break`), `loop:`, sequences and groups, provider/model selection, shell pre-flight approval, shared skills/commands/agents sync, hooks and actions in `~/.claudine/config.yaml`, MCP, change analysis (`claudine blast-radius`, `select-tests`, the `blast-radius` frontmatter list), and the library/`claudine-contract` APIs. For changing Claudine's own source, load the repo's `claudine` skill instead.
 ---
 
 # Using Claudine
@@ -30,6 +30,7 @@ This skill is for **callers**. To change Claudine itself, load the repo's
 | You want to… | Read |
 |---|---|
 | Run an agent through Claudine, or learn the switches and admin commands | [cli.md](cli.md) |
+| Find what a change can affect and which tests to run (`claudine blast-radius`) | [cli.md](cli.md#change-analysis-claudine-blast-radius) |
 | Write a prompt document for `compose`/`inline-compose` (Darkmatter features, provider choice, system prompt) | [composition.md](composition.md) |
 | React to a run: speech, notifications, retry, hand off, loop | [lifecycle.md](lifecycle.md) |
 | Run several steps or parallel work | [sequences.md](sequences.md) |
@@ -55,10 +56,11 @@ editor support of Claudine documents, load `use-dmls`.
    Darkmatter's grammar. Claudine adds the provider choice, lifecycle
    events, Claudine's own frontmatter keys, and the agent launch.
 5. **Every shell command must be approved before the run starts.** That
-   covers `::shell`, `$(…)`, and lifecycle `shell:`, in every branch. On a
+   covers `::shell`, `$(…)`, lifecycle `shell:`, and `shell(…)` calls (approved
+   only as their bytes), in every branch. On a
    terminal you're asked once. Without a terminal, an unapproved command
-   fails the run. `--yolo` approves everything for one run, but the built-in
-   blacklist still applies.
+   fails the run, so an unattended run needs its rules saved first. `--yolo`
+   approves no shell command; see [composition.md](composition.md).
 6. **`initialize` can never run shell.** Shell actions are allowed from
    `start` onward.
 7. **Exit codes:** `0` success; `1` failure, including an agent that exited 0
@@ -85,7 +87,7 @@ target: src
 success:
   - say: "Review of {{ target }} finished"
 failure:
-  - notify: "Review failed: {{ err.msg }}"
+  - notify: "Review failed: {{ err.message }}"
 ---
 # Review {{ target }}
 
@@ -113,16 +115,21 @@ You are in {{ ctx.repo }} on branch {{ ctx.branch }}.
   settings (run it or `claudine doctor --fix` when `md` warns about an older
   format 1 or format 2 `darkmatter-host` manifest). Change settings later with
   `claudine config`.
-- **On a terminal, `compose` always opens a provider picker** unless you
-  pass `--provider`/`--claude`/…. Frontmatter `agent:` only sets its
-  default. Without a terminal, `agent:` decides.
-- **`--dry-run` on `compose`/`inline-compose`/`sequence` runs nothing** —
-  no `$(…)`, `::shell`, lifecycle event, provider, or task — and exits `2`
-  when it finds any error or warning (including "no provider" without a
-  terminal). `--dry-run-shell` was removed.
-- **Frontmatter `yolo: true` turns on the provider's permission bypass**, but
-  doesn't approve shell commands. Only `--yolo` or `CLAUDINE_YOLO` does
-  that.
+- **A known installed agent can resolve automatically.** A terminal
+  offers review for unresolved choices. With `--silent` or a headless
+  invocation, supply an agent through the document or caller inputs.
+- **A dry run checks without launching anything.** It exits `0` for a
+  clean or info-only report, `1` for warnings only, and `2` for errors.
+  Use `--json` for diagnostics and predicted models.
+- **A called document keeps its own values.** A sequence task, `proxy`, or
+  `prep` target starts with its own frontmatter and only fills gaps from
+  its caller. Pass `with:` to override what it writes; a command-line
+  setter (including `--model`) outranks even that. See
+  [composition.md](composition.md#what-a-called-document-receives).
+- **YOLO is only the provider's permission bypass.** `--yolo`, `-y`,
+  `CLAUDINE_YOLO=true`, and frontmatter `yolo: true` never approve a shell
+  command. Frontmatter `yolo` passes to called documents; a child that
+  authors `yolo: false` stays supervised.
 - **A stale binary.** If `claudine` disagrees with the docs, rebuild it with
   `cd claudine && just install`.
 - **Tests and scripts that compose shipped prompts** should set
@@ -140,5 +147,7 @@ rusty-biscuit monorepo (main checkout `/Volumes/coding/personal/rusty-biscuit/`)
 - `claudine/docs/topics/system-prompt.md`, `pre-flight-checks.md`,
   `timeouts.md`, and `schemas.md`
 - `claudine/docs/cli/sequence.md` and `steer.md`
+- `claudine/docs/topics/blast-radius.md`: `claudine blast-radius` and
+  `select-tests`
 - `claudine/contract/README.md`: the `InferenceAdapter` crate
 - `darkmatter/docs/`: everything the composition pipeline does

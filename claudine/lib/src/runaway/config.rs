@@ -257,9 +257,9 @@ impl ScopeSelector {
             None => (trimmed, None),
         };
         let provider = Provider::parse_cli_name(agent_segment).ok_or_else(|| {
-            ClaudineError::ConfigValidation(format!(
+            ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExitScopeUnknownAgent).value(scope).name(agent_segment).text(format!(
                 "exit-expression scope `{scope}` references unknown agent `{agent_segment}`"
-            ))
+            )))
         })?;
         match model_segment {
             None | Some("") => Ok(Self::Agent(provider)),
@@ -476,9 +476,7 @@ pub fn resolve_guard_settings(
 pub fn validate_exit_expressions(entries: &[ExitExpressionEntry]) -> Result<()> {
     for entry in entries {
         if entry.patterns.is_empty() {
-            return Err(ClaudineError::ConfigValidation(
-                "exit-expression entry has an empty `patterns` list".to_string(),
-            ));
+            return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExitPatternsEmpty).text("exit-expression entry has an empty `patterns` list".to_string(),)));
         }
         if let Some(scope) = &entry.scope {
             // Validate the scope parses cleanly and references a known agent.

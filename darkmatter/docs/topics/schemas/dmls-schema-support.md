@@ -49,7 +49,9 @@ All three are covered below, and the [coverage matrix](#coverage-matrix) gives t
 
 ## How DMLS Assembles the Effective Schema
 
-Before any schema intelligence can fire, DMLS must decide *which* schema applies. It reproduces the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering) — nothing schema-related is editor-specific:
+Before any schema intelligence can fire, DMLS must decide *which* schema applies. A registered host can designate a standalone data kind for Markdown frontmatter. The host registers a YAML definition for the kind and a trigger whose sole match condition requires that literal `kind:`. The trigger payload also declares the literal. DMLS uses the kind definition for the full mapping, including any `$schema` field. For example, in a registered Claudine `kind: task` document, `$schema` can check a nested sequence's inputs at runtime. The editor uses the task kind's closed schema for the file's keys.
+
+Other Markdown documents use the compose precedence described in [Authoring Schemas](./authoring-schemas.md#schema-layering).
 
 ```mermaid
 flowchart TD
@@ -82,12 +84,12 @@ A few details worth knowing:
 - the cache is also keyed on the document's file-resolution context: its repository, its folder, its tree root and how that was chosen, the home folder, the environment (so `SCHEMAS_DIR`), and the extra `@` roots. A `$schema: ^shape.yaml` that resolves to a package's `shape.yaml` is never served to the same text once the package root changes; the schema is assembled again for the new context
 - a failed assembly is cached together with the files its error names, so fixing an imported schema file clears the error without reopening the document
 - a document's trigger registry (its schema-root files classified, its triggers loaded, their payloads resolved) is prepared once and then served from memory to every request, with no file read. A large payload, such as Claudine's, is expanded once instead of on every keystroke, completion, or hover. The registry is prepared again only when DMLS learns that one of its inputs changed:
-  - a watched-file event or a save for a schema-root file, a trigger's payload, or a file the payload imports or uses as an example. The file is re-read and compared by content hash, so a save that changed nothing prepares nothing; a file created in or removed from a schema root or one of those files' folders always counts
+  - a watched-file event or a save for a schema-root file, a trigger's payload, or a file the payload imports or uses as an example. The file is re-read and compared by content hash, so a save that changed nothing prepares nothing; a file created in or removed from a schema root or one of those files' folders always counts, as does a schema file or folder reported below a folder that a recursive `%` reference searched
   - a save-triggered rescan (clients without a file watcher), a configuration change, or a package-manifest change
 - registries are prepared ahead of the requests that need them. At server start, a background thread prepares the registry of every workspace scope (each workspace folder, and each package and package area the repository's package catalog places inside it) before it lists the workspace files, so a broken trigger in an unopened package is reported at startup and a document in any of those scopes is answered from memory from its first request. The scopes are prepared again after each refresh (a watched or saved schema file, a server rescan, a configuration change, or a package-manifest change), so a newly declared package is prepared without a document opening there. Each document's own registry is prepared on a background worker the first time a request or diagnostics refresh needs it, reusing the prepared scopes' root contents; its schema-dependent requests wait for it, and its diagnostics are published once it is installed, while the server keeps handling edits, cancellation, and shutdown. A document outside every prepared scope gets its roots read then, and the folder's roots are never substituted for its own
-- a YAML file in a schema root that does not parse and does not claim `kind: schema-trigger` is unclassified: it is neither a trigger nor a named schema, and it never breaks trigger discovery for the other files. A file that claims `kind: schema-trigger` but fails to load (not valid YAML, a bad envelope or `match`, or a payload that does not load) is skipped: the document's other valid triggers still apply, the skipped trigger contributes nothing to validation, completion, or hover, and a `dm.schema.invalid_trigger` warning is published on that file (see [Invalid discovered triggers](./schema-triggers.md#invalid-discovered-triggers)). A schema root that cannot be read leaves the document without a registry, with a `dm.schema.prepare` error
+- a YAML file in a schema root that does not parse and does not claim `kind: schema-trigger` is unclassified: it is neither a trigger nor a named schema, and it never breaks trigger discovery for the other files. A file that claims `kind: schema-trigger` but fails to load (not valid YAML, a bad envelope or `match`, or a payload that does not load) is skipped: the document's other valid triggers still apply, the skipped trigger contributes nothing to validation, completion, or hover, and a typed failure warning is published on that file (see [Invalid discovered triggers](./schema-triggers.md#invalid-discovered-triggers)). A schema root that cannot be read leaves the document without a registry, with a typed failure error
 - a registry failure is logged when its state changes (a new failure, a different one, or a recovery), not on every request; the log lines are listed in [DMLS Indexing](../../lsp/indexing.md)
-- saving a schema file applies the change even while that file is open in the editor; unsaved edits in an open trigger or `$schema` file reach the Markdown documents that use it only after the save. YAML documents are the exception: an unsaved `kind: yaml-schema` definition, a file it imports, and a root `$schema` file and its imports are what they are judged by (see [YAML Documents](#yaml-documents))
+- saving a schema file applies the change even while that file is open in the editor; unsaved edits in an open trigger file reach the Markdown documents that use it only after the save. Unsaved edits in the file a document's own `$schema` names apply at once, and closing it unsaved goes back to the saved file. YAML documents are the exception: an unsaved `kind: yaml-schema` definition, a file it imports, and a root `$schema` file and its imports are what they are judged by (see [YAML Documents](#yaml-documents))
 - when a schema fails to load, DMLS keeps the **last good** bundle serving completion and hover rather than flapping to nothing mid-keystroke. A skipped trigger is not such a failure: its schema is dropped, as above, and the valid triggers keep serving
 
 DMLS searches the same five [schema roots](./definition.md#schema-roots) as `md`, for the document being edited (when it is inside an open workspace folder), so the editor and the terminal apply the same triggers and resolve the same bare-name `$schema`. `SCHEMAS_DIR` and the home folder come from the environment the editor started the server with: a GUI editor that was not launched from your shell may lack `SCHEMAS_DIR`, and a changed value takes effect after a server restart. Additional always-on baselines arrive through [configuration](#extensibility-through-configuration).
@@ -104,8 +106,9 @@ the file kinds a registration may carry:
 
 | Kind | Claudine's files | What they do in the editor |
 |---|---|---|
-| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a Claudine document by their `match:` (a lifecycle event, `prompt`, `agent`, `model`, `sequence`, …) and type its frontmatter |
-| `yaml-schema` | `formal-sequence-file.yaml` | judges a whole YAML file with `kind: sequence` |
+| `schema-trigger` | `composition.yaml`, `inline-composition.yaml`, `sequence-document.yaml` | select a composition or sequence document by its frontmatter |
+| `schema-trigger` | `task-document.yaml`, `group-document.yaml`, `group-catalog-document.yaml` | select Markdown frontmatter that declares `kind: task`, `kind: group`, or `kind: group-catalog` |
+| `yaml-schema` | `formal-sequence-file.yaml`, `task-file.yaml`, `group-file.yaml`, `group-catalog-file.yaml` | define the sequence, task, group, and group catalog contracts |
 | `namespace-schema` | `seq.yaml`, `loop.yaml`, `group.yaml` | declare the `seq`, `loop`, and `group` globals for completion, hover, and expression checks |
 | `schema` (types only) | `action.yaml`, `document.yaml`, `shared.yaml`, … | the types the files above import |
 
@@ -119,7 +122,7 @@ describes it.
 A document is Claudine's only when one of these triggers matches it. A
 document with only keys `md` shares with every host (`initialize:` alone,
 say) stays an `md` document, and a document two registered hosts both match
-is analyzed as `md` with a `dm.host.ambiguous` warning.
+is analyzed as `md` with a `integration/ambiguous` warning.
 
 - **Nothing to copy.** A copy of a Claudine trigger in a schema root is an
   ordinary trigger layered on top of the registered one, never a
@@ -128,7 +131,7 @@ is analyzed as `md` with a `dm.host.ambiguous` warning.
   instructions.
 - **An old install is reported.** A `register` entry naming an older
   Claudine's `~/.claudine/darkmatter-host.yaml` (a format 1 manifest) gets
-  a `dm.host.registration` warning asking you to run `claudine setup`,
+  a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning asking you to run `claudine setup`,
   which publishes the current bundle and rewrites the entry.
 - **The view follows upgrades.** When the installed files change, DMLS
   waits until they have been quiet for 300 ms, keeps serving the last
@@ -167,7 +170,7 @@ off the request path, by a background worker of its own, and requests serve
 its last resolution from memory: nothing a slot names is read or evaluated
 while you type. Until the first resolution arrives, completion offers the
 template's literal parts and diagnostics report `dm.schema.slot_pending`; an
-unapproved read is a `dm.schema.slot_approval_required` warning whose quick
+unapproved read is a `schema/not-approved/non-interactive` warning whose quick
 fixes approve it for the session or always (saving the file to your
 `permissions.file-read`).
 
@@ -211,7 +214,7 @@ does, through the same library entry point, and then projects the result:
 No baseline and no trigger is layered in on either route. For example, with
 the `roster` definition from
 [Defining a YAML Document Kind](./authoring-schemas.md#defining-a-yaml-document-kind)
-in `schemas/roster.yaml`, this open file gets one `dm.schema.constraint`
+in `schemas/roster.yaml`, this open file gets one `parameters/invalid-value`
 error on the `2`:
 
 ```yaml
@@ -229,8 +232,8 @@ repository root DMLS captured for the document, are configuration files:
 
 | Path | Contract |
 |---|---|
-| `~/.darkmatter.yaml` | `user-config` in `darkmatter/schemas/darkmatter-config.yaml` |
-| `<repo-root>/.darkmatter.yaml` | `repository-config` in `darkmatter/schemas/darkmatter-config.yaml` |
+| `~/.darkmatter.yaml` | `user-config` in `darkmatter/registration/darkmatter-config.yaml` |
+| `<repo-root>/.darkmatter.yaml` | `repository-config` in `darkmatter/registration/darkmatter-config.yaml` |
 | `~/.claudine/config.yaml` | `user-config` in `claudine/registration/claudine-config.yaml` |
 | `<repo-root>/.claudine/config.yaml` | `repository-config` in `claudine/registration/claudine-config.yaml` |
 
@@ -243,7 +246,7 @@ the contract rejects is reported where it is written. For example, in
 `<repo-root>/.claudine/config.yaml`:
 
 ```yaml
-logging: false   # dm.schema.unknown_key: only the user file has `logging`
+logging: false   # parameters/unknown: only the user file has `logging`
 ```
 
 - An authored `kind` or `$schema` in a configuration file is data, not a
@@ -276,12 +279,13 @@ a host manifest, or runs anything. See
 
 | Situation | Diagnostic |
 |---|---|
-| The file is not one admissible YAML document (malformed, a duplicate or non-string key, a second document) | one `dm.frontmatter.yaml_parse` error at the parser's position, and nothing else. A file whose `kind` claims `schema`, `yaml-schema`, or (in a `schemas/` folder) `schema-trigger` reports it under its own envelope code instead |
-| The `kind` is claimed by two definitions, by a definition that failed, or cannot be ruled out because a definition in the roots failed | one `dm.schema.prepare` error on the `kind` value, with the definition files as related information |
-| The root `$schema` does not resolve, or names a definition that fails | `dm.schema.prepare` (or the declaration's own code) on the `$schema` value; a failure inside the referenced file is related information in that file |
+| The file is not one admissible YAML document (malformed, a duplicate or non-string key, a second document) | one `frontmatter/malformed` error at the parser's position, and nothing else. A file whose `kind` claims `schema`, `yaml-schema`, or (in a `schemas/` folder) `schema-trigger` reports it under its own envelope code instead |
+| The `kind` is claimed by two definitions, by a definition that failed, or cannot be ruled out because a definition in the roots failed | one the typed cause classification error on the `kind` value, with the definition files as related information |
+| The root `$schema` does not resolve, or names a definition that fails | the typed cause classification (or the declaration's own code) on the `$schema` value; a failure inside the referenced file is related information in that file |
 | The document does not meet its schema | the frontmatter codes, ranged the same way: a missing key on its parent mapping, an undeclared key on the key, a type or constraint failure on the value. A missing required key and an undeclared key are **errors** in either strict mode or not, since no compose step can supply or strip them |
-| A Darkmatter kind's own checks (`schema`, `schema-trigger`, `yaml-schema`) | `dm.schema.kind_check` errors, located where the library located them (for a trigger, on the bad `$path` glob) |
-| A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) whose callables fail the catalog reader (a folded-name collision, a reused built-in name, a missing or disagreeing category, `narrows(...)` in a mutation; a duplicate overload is a type-definition error at the later overload) | one `dm.schema.callable_catalog` error per failure at the failing declaration, with the conflicting declaration as related information; the file stays claimed by its kind and never falls back to a root `$schema`. The editor and `md schema validate` run the same reader, so both report the same errors |
+| A Darkmatter kind's own checks (`schema`, `schema-trigger`, `yaml-schema`) | `parameters/invalid-value` errors, located where the library located them (for a trigger, on the bad `$path` glob) |
+| A list document (`kind: list`, or a registered host's list kind) whose structure is wrong: an unknown root key, a missing or non-array rows property, a row that is neither a name nor a mapping, a bad or missing `name`, a reserved key, or a malformed `template`, `$state`, or `$schema` | one error per finding under the corresponding event classification, such as `list/invalid-type` or `schema/malformed`, on the key of an unknown or reserved key, on the mapping that lacks a missing value, otherwise on the value. The definition's own problem at the same place is not repeated. Nothing a declaration names is read and no template runs; see [Checking a list without rendering it](../list-documents.md#checking-a-list-without-rendering-it) |
+| A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) whose callables fail the catalog reader (a folded-name collision, a reused built-in name, a missing or disagreeing category, `narrows(...)` in a mutation; a duplicate overload is a type-definition error at the later overload) | one `schema/invalid-type` error per failure at the failing declaration, with the conflicting declaration as related information; the file stays claimed by its kind and never falls back to a root `$schema`. The editor and `md schema validate` run the same reader, so both report the same errors |
 
 Each problem is published once, and the selected definition is the only
 judge of the file's shape. In a `kind: schema` or `kind: yaml-schema` file,
@@ -293,7 +297,7 @@ token. A definition problem is the kind's, so the reading's error for the
 same text is not repeated beside it. In a `kind: schema-trigger` file in a
 `schemas/` folder, the trigger's own envelope error is published only while
 no definition has judged the file (for example while it does not load);
-once one has, its report, with the trigger's `dm.schema.kind_check`
+once one has, its report, with the trigger's `parameters/invalid-value`
 findings, is the whole verdict.
 
 A file in a `schemas/` folder is a trigger file only when its `kind` is the
@@ -326,7 +330,7 @@ description: null       # an optional string admits null
 categories: [ops, ops]  # a list of strings; duplicates are data
 ```
 
-and this one gets one `dm.schema.missing_required` error for `owner`,
+and this one gets one `parameters/missing` error for `owner`,
 exactly as `md schema validate` judges it:
 
 ```yaml
@@ -339,7 +343,7 @@ expression, a root-union arm of the wrong shape, an unknown named type) is
 the route's failure to prepare, published once on its token as in Markdown
 frontmatter. A bare name resolves in the inline `$schema` alone: a sibling
 `types` key is data, never a library of named types, so a `$schema`
-property naming one of its entries is a `dm.schema.invalid_type_definition`
+property naming one of its entries is a `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown`
 error on that name, as `md schema validate` reports it (exit `1`). Write the
 file as `kind: schema` to give it a `types` table.
 
@@ -446,28 +450,31 @@ Only capabilities that are actually implemented are ever advertised — the capa
 
 ### Diagnostics
 
-Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS computes them on every change and publishes them, including an empty batch when a document becomes clean. Schema diagnostics arrive with precise, source-spanned ranges — value problems range the value, `unknown_key` ranges the offending key, and `missing_required` ranges the parent mapping so it is always visible.
+Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS computes them on every change and publishes them, including an empty batch when a document becomes clean. Schema diagnostics arrive with precise, source-spanned ranges — value problems range the value, `parameters/unknown` ranges the offending key, and `parameters/missing` ranges the parent mapping so it is always visible.
 
 | Code                                                           | Meaning                                                                                               |
 |----------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
-| `dm.frontmatter.yaml_parse`                                    | the frontmatter YAML could not be parsed                                                              |
-| `dm.schema.invalid_schema_shape`                               | the `$schema` value is not a valid schema shape (also covers a rejected standalone outer declaration) |
-| `dm.schema.invalid_type_definition`                            | a property definition in a schema-authoring surface is invalid, including an unknown named type, contradictory constraints on a reused type, a named-type cycle, an unsupported postfix on a union-typed reference, and a composition operand (`...name` or a `$extends` item) whose target cannot be found or is not a named object, ranged on the whole operand with the target's declaration as related information (see [Named-type references](#named-type-references)) |
-| `dm.schema.prepare`                                            | the schema could not be resolved, merged, or compiled; in a standalone schema file, an explicit `Name@file` target that cannot be found or read |
-| `dm.schema.type_mismatch`                                      | a value did not match its declared type                                                               |
-| `dm.schema.constraint`                                         | a non-type constraint failed (range, length, pattern, enum, …)                                        |
-| `dm.schema.missing_required`                                   | a required key is absent — **strict mode only**                                                       |
-| `dm.schema.unknown_key`                                        | a key the schema does not declare is present                                                          |
-| `dm.schema.removed_key`                                        | a key declared `removed(<replacement>)` is present; the message carries the replacement                |
-| `dm.schema.near_miss_key`                                      | **warning**: an undeclared key on an object that opts in with `$advise-unknown-keys` is near one declared key |
-| `dm.schema.invalid_file_reference`                             | a `file(...)`-typed value failed to parse or resolve (a well-formed reference to a file that does not exist is not reported in the editor; `md` still rejects a missing `file(eager)` target) |
-| `dm.schema.invalid_suggestion`                                 | a `suggest(...)` candidate is invalid metadata for its target schema                                  |
-| `dm.schema.missing_simplified_envelope`                        | reserved: a referenced bare property map lacking an envelope; the loader now rejects such a file instead |
-| `dm.schema.document_malformed`                                 | a recognized standalone schema envelope is malformed                                                  |
-| `dm.style.unknown_key` / `dm.style.deprecated_key`             | `style:` surface problems                                                                             |
-| `dm.expression.malformed` / `dm.expression.unknown_function`   | expression-typed frontmatter values that do not parse or call an unknown function (errors)            |
-| `dm.expression.undeclared_property`                            | an expression reads an undeclared document property (advisory warning; the property is valid)         |
-| `dm.expression.undeclared_member`                              | an expression reads a member its value's known object type does not declare (advisory warning)        |
+| `frontmatter/malformed`                                    | the frontmatter YAML could not be parsed                                                              |
+| `schema/malformed`                               | the `$schema` value is not a valid schema shape (also covers a rejected standalone outer declaration) |
+| `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown`                            | a property definition in a schema-authoring surface is invalid, including an unknown named type, contradictory constraints on a reused type, a named-type cycle, an unsupported postfix on a union-typed reference, and a composition operand (`...name` or a `$extends` item) whose target cannot be found or is not a named object, ranged on the whole operand with the target's declaration as related information (see [Named-type references](#named-type-references)) |
+| the typed cause classification                                            | the schema could not be resolved, merged, or compiled; in a standalone schema file, an explicit `Name@file` target that cannot be found or read |
+| `parameters/invalid-type`                                      | a value did not match its declared type                                                               |
+| `parameters/invalid-value`                                         | a non-type constraint failed (range, length, pattern, enum, …)                                        |
+| `parameters/missing`                                   | a required key is absent — **strict mode only**; in a Claudine prompt, only a `required; eager` input, as a **warning** with or without strict mode (see [Claudine prompts](#claudine-prompts)) |
+| `output/required-property`                             | **warning**, Claudine prompts only: a required property that is not `eager` is, or may be, missing or invalid when the provider's completion check runs |
+| `parameters/unknown`                                        | a key the schema does not declare is present                                                          |
+| `parameters/removed`                                        | a key declared `removed(<replacement>)` is present; the message carries the replacement                |
+| `parameters/unknown`                                      | **warning**: an undeclared key on an opted-in object is near one declared key, with advice for the authored placement |
+| `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing-file`, `system/file/not-readable`                             | a `file(...)`-typed value failed to parse or resolve (a well-formed reference to a file that does not exist is not reported in the editor; `md` still rejects a missing `file(eager)` target) |
+| `schema/malformed`                                 | a `suggest(...)` candidate is invalid metadata for its target schema                                  |
+| `schema/missing`                        | reserved: a referenced bare property map lacking an envelope; the loader now rejects such a file instead |
+| `schema/malformed`                                 | a recognized standalone schema envelope is malformed                                                  |
+| `style/unknown` / `style/deprecated`             | `style:` surface problems                                                                             |
+| `expression/malformed` / `expression/unknown`   | expression-typed frontmatter values that do not parse or call an unknown function (errors)            |
+| `interpolate/undefined-untyped` or `condition/undefined-untyped`                            | an expression reads an undeclared document property (advisory warning; the property is valid)         |
+| `interpolate/undefined-untyped` or `condition/undefined-untyped`                              | an expression reads a member its value's known object type does not declare (advisory warning)        |
+| `expression/not-allowed`                     | a lifecycle `shell:` command or `set` value's `$( … )` reads a value that does not exist when commands are approved, such as `err` (error; see [Guard `detail` before you read it](../lifecycle/error-handling.md#guard-detail-before-you-read-it)) |
+| `expression/unknown`                         | a dotted `current` read names a member the document's host does not have (error)                      |
 
 The severity policy follows one guiding principle: *diagnose edit-time problems, not compose-time ones*. A document is a template; values arrive at compose time via CLI `--set`, seeds, `$(...)` expansion, or an interactive prompt. So:
 
@@ -475,6 +482,52 @@ The severity policy follows one guiding principle: *diagnose edit-time problems,
 - a key whose `default(...)` fills it, because it is missing or written as `null`, is never missing, even in strict mode, and expressions read it as present; a default that breaks its own definition is reported at its inline `$schema` declaration (or at the `$schema` value that references its file), and the document is not changed
 - a value holding a deferred `{{ … }}` or `$(...)` construct is not type-checked; its type is unknowable until the value is real
 - `unknown_key` is a warning by default and an error in strict mode
+
+#### Claudine prompts
+
+When the registered `claudine` host identifies a Markdown document as a
+prompt it runs (`claudine compose` or `claudine inline-compose`; not a
+sequence, task, group, or group catalog document), DMLS judges a missing property by when
+Claudine needs it:
+
+- A `required; eager` property is an input the caller supplies at launch.
+  An editor cannot know whether a caller will, so its absence is one
+  `parameters/missing` **warning** on the frontmatter mapping, with or
+  without `schema.strict`.
+- Any other `required` property is due only when the run finishes, because a
+  `start` action, a frontmatter mutation, or (inline) the agent can still
+  write it. Its absence is never a `parameters/missing` diagnostic. Instead,
+  when nothing the document shows supplies it, DMLS publishes one
+  `output/required-property` warning on the property's key under `$schema`
+  (in a root union, the key in the alternative the document can still
+  match). A property declared in a referenced schema file is reported on the
+  `$schema` reference (in a list of references, the entry naming that file),
+  with the declaration in that file as related information; one declared by
+  the baseline or a trigger is reported on the frontmatter mapping, with
+  that file as related information.
+
+```yaml
+---
+$schema:
+  spec: string(required; eager)   # warning: parameters/missing on the mapping
+  ticket: string(required)        # warning: output/required-property on `ticket`
+agent: claude
+---
+```
+
+A `start: [{ set: { ticket: T-1 } }]` stack, or a written `ticket` value,
+clears the `ticket` warning. A written template counts as a value when text
+surrounds its `{{ … }}` (`"T-{{ n }}"`) or it is a `$( … )` expression; a
+value that is one whole `{{ … }}` can still render to nothing, so it may keep
+the warning. An inline prompt whose authored `prompt` text
+names the property as a whole word (`Set the ticket.`) leaves it to the agent
+and gets no warning. Type and constraint problems of a written value are
+reported as for any document. The event's `detail` (`property`, `problem`,
+`certainty`) is what a `blocked` or `failure` handler guarded by
+`err.code == 'output/required-property'` reads, and DMLS completes and checks
+those fields there. `md schema validate` reports the same warnings for the
+same document; see
+[Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt).
 
 Standalone schema documents **own their problems**: when a `kind: schema` file is open in the editor, its `invalid_suggestion` warnings and `document_malformed` errors are published on that file, never duplicated onto the Markdown documents consuming it.
 
@@ -514,7 +567,7 @@ conflicts with.
 #### Named-type references
 
 Named-type failures are defects of the schema, not of a document value, so
-DMLS publishes them as `dm.schema.invalid_type_definition` wherever the
+DMLS publishes them as `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` wherever the
 reference is written: in a Markdown document's inline `$schema` or in a
 standalone schema file. Five library errors are projected this way:
 
@@ -559,12 +612,12 @@ standalone schema file. Five library errors are projected this way:
 - A standalone schema file resolves its own references, so a missing name
   (`title: nope`) is reported on the file itself. An explicit target there
   that cannot be found or read (`Name@./missing.yaml`) is a
-  `dm.schema.prepare` diagnostic on the target text.
+  the typed cause classification diagnostic on the target text.
   This includes definitions in a separate `types` table that the exported
   `$schema` does not use; an unused `types.unused: missing` still reports
   the unknown name at `missing`.
 - `suggest(...)` candidates written on a reference are checked against the
-  resolved type, as `dm.schema.invalid_suggestion`. An invalid candidate the
+  resolved type, as `schema/malformed`. An invalid candidate the
   type inherits is reported in the file that declared it.
 
 In a schema file, an invalid definition is ranged at the token the grammar rejected, such as an unknown constraint name, rather than the whole value. The same holds for the core types: an unknown, repeated, misplaced, or mixed `alphanumeric` option is ranged on the option, and a non-null default on `null` (`null(default(1))`) on its argument. A native YAML null definition (`review: null`, `review: ~`, or `review:` with no value) is the `null` type and produces no diagnostic, while a quoted `""` is still *expected a type name*. A value that breaks a type is an ordinary value diagnostic: under a schema whose `initialize` actions exclude `{ shell: shell(required) }`, a `shell` action there is ranged on that list item, exactly as `md schema validate` reports it. This also holds for the line-wrapped spellings the schema grammar accepts: a plain value continued onto more-indented lines, a quoted value or flow collection continued across lines, and a list whose `-` sits at its parent key's column (see [Source-Aware Presentation Boundary](../../../../simplified-schema/docs/topics/language/types.md#source-aware-presentation-boundary)). Hover and completion work on continuation lines and indentless list items too, and select the same schema node as the conventional spelling.
@@ -634,7 +687,7 @@ While *authoring a schema* — inside an inline `$schema` value, a `type-definit
 - `alphanumeric` options inside `alphanumeric(` before the first `;`, leaving out the options already written there; after the `;`, only constraints
 - definition scaffolds: `{}`, `[]`, and `Name@./types.yaml`
 - constraint keywords from the [`SimplifiedSchema` Constraints](./schema-constraints.md) catalog, **filtered by the subject type's accepted-constraint list** — `min(` is not offered under a `boolean`, and the postfix `[](...)` list offers only the array-level constraint surface
-- keys of a schema object's `$constraints:` mapping, leaving out the keys already written there: a declaration's root (or a root-union arm) is offered `min-keys`, `max-keys`, `uncounted-keys`, `closed`, and `not-empty`, and a property's object is also offered `required` and `generated`. A flag is inserted with its only value (`closed: true`); a counted key leaves its value to you (`min-keys: `). A table of named declarations (a standalone `types:` table, or a frontmatter value typed `schema(mapping)`) has no object of its own, so a `$constraints:` written directly in it is offered nothing and is diagnosed as a grammar error
+- keys of a schema object's `$constraints:` mapping, leaving out the keys already written there: a declaration's root (or a root-union arm) is offered `min-keys`, `max-keys`, `uncounted-keys`, `closed`, `not-empty`, and `error-record`, and a property's object is also offered `required` and `generated`. A flag is inserted with its only value (`closed: true`); a counted key leaves its value to you (`min-keys: `). A table of named declarations (a standalone `types:` table, or a frontmatter value typed `schema(mapping)`) has no object of its own, so a `$constraints:` written directly in it is offered nothing and is diagnosed as a grammar error
 
   ```yaml
   $schema:
@@ -711,8 +764,10 @@ tree:
 
   A leaf below the recursion (`value` at level 3) hovers exactly as it does
   at the top: its type, presence, and description. A
-  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type, stored once
-  because two or more places use it, hovers in the same named form. A stored
+  [shared](../../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types) acyclic type that two or more
+  places in the schema write hovers in the same named form. A structured
+  type written at one place is stored once too, but hovers as an inline type
+  would (`Type: object`), exactly as before such types were stored. A stored
   union, recursive or shared, instead lists its alternatives exactly as the
   inlined union does (see
   [Union-typed properties and list items](../../../dmls/docs/hover.md#union-typed-properties-and-list-items)).
@@ -726,7 +781,7 @@ tree:
   reports it.
 - **Cycles that never descend are schema errors.** `a: b` with `b: a`, or a
   self-union such as `a: [a, string]`, is published as
-  `dm.schema.invalid_type_definition` on one reference of the cycle, with
+  `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` on one reference of the cycle, with
   every other reference, in this document or another file, as related
   information (see [Named-type references](#named-type-references)). The
   failed schema depends on every file of the cycle, so fixing any of them
@@ -762,7 +817,7 @@ Document highlights currently cover headings and wiki links; schema keys are not
 
 ### Quick Fixes and Formatting
 
-One schema-specific code action ships today: **add a missing required key**, offered directly on a `dm.schema.missing_required` diagnostic (and therefore only in strict mode). Other code actions — create the missing file, migrate a deprecated `style:` key, close an unclosed `::block`, wrap a malformed interpolation in a literal — are schema-adjacent rather than schema-driven. Whole-document **formatting** is byte-equivalent to the `md clean` cleanup sequence; it is a document-level operation, not a schema one.
+One schema-specific code action ships today: **add a missing required key**, offered directly on a `parameters/missing` diagnostic (and therefore only in strict mode). Other code actions — create the missing file, migrate a deprecated `style:` key, close an unclosed `::block`, wrap a malformed interpolation in a literal — are schema-adjacent rather than schema-driven. Whole-document **formatting** is byte-equivalent to the `md clean` cleanup sequence; it is a document-level operation, not a schema one.
 
 ### Content policies
 
@@ -863,7 +918,7 @@ The scorecard: one dimension is the LSP capability, the other is the Darkmatter 
 4. Constraint violations for enums; `invalid_suggestion` linting for advisory candidates.
 5. Enum choices rigid; `suggest(...)` candidates advisory — they never validate.
 6. Alternatives combine; an authored `literal(...)` discriminant that selects one union arm narrows key completion to it, per item in a `U[]` list.
-7. Unknown names, constraint conflicts, cycles that never descend into a child value, unsupported union postfixes, and composition operands that cannot be composed are `dm.schema.invalid_type_definition` at the reference (the whole operand for composition), with related locations for conflicting declarations, the cycle's other references, and the union's definition. A recursive type that descends is supported at any depth (see [Recursive types](#recursive-types)).
+7. Unknown names, constraint conflicts, cycles that never descend into a child value, unsupported union postfixes, and composition operands that cannot be composed are `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` at the reference (the whole operand for composition), with related locations for conflicting declarations, the cycle's other references, and the union's definition. A recursive type that descends is supported at any depth (see [Recursive types](#recursive-types)).
 8. Local names offered bare (never a pattern key or `$constraints`; a type named `$extends` only from a `types` table); `name@this` only for a built-in collision; imported names with their target. After `...` and in a `$extends` scalar or sequence item of a schema object (not one written directly in a `types` table or a `schema(mapping)` value, where `$extends` names a type and its value is offered type definitions), including an item of a `$extends: [a,` list continued onto a later line, and a `$extends` scalar, a block-sequence item, or a spread continued across lines in any scalar presentation (plain, quoted with or without its closing quote, literal, or folded), only named object types are offered: known non-objects, alias cycles, and the receiving type are omitted, and a target DMLS cannot read passively is kept. Editing an imported file, including in an unsaved buffer, refreshes the importer's diagnostics and completions.
 9. Go-to-definition on every reference spelling; whole-file `$schema` references also render as links.
 10. Pattern keys validate but are not offered as completions — an inline object's keys are the author's own.

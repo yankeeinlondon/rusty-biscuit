@@ -25,6 +25,8 @@ use crate::markdown::compose::block_pairs::{
     BlockOpenKind, BlockPair, BlockPairError, scan_block_pairs_in,
 };
 use crate::markdown::compose::body_origin::DataRanges;
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
+use crate::markdown::compose::expression::CallbackRule;
 use crate::markdown::compose::directives_api::{
     BlockScanError, DirectiveKind, ParsedDirective, read_key_token, scan_darkmatter_directives_in,
 };
@@ -44,6 +46,9 @@ pub struct HeaderProblem {
     pub span: Range<usize>,
     /// What is wrong.
     pub message: String,
+    /// The grammar rule the header broke, which an event sends in place of
+    /// `message`.
+    pub failure: DirectiveFailure,
     /// Whether this is a callback grammar defect
     /// ([`CollectionError::InvalidCallback`]) rather than a malformed header
     /// ([`CollectionError::Malformed`]).
@@ -51,8 +56,8 @@ pub struct HeaderProblem {
 }
 
 impl HeaderProblem {
-    fn malformed(span: Range<usize>, message: impl Into<String>) -> Self {
-        Self { span, message: message.into(), callback: false }
+    fn malformed(span: Range<usize>, message: impl Into<String>, failure: DirectiveFailure) -> Self {
+        Self { span, message: message.into(), failure, callback: false }
     }
 }
 
@@ -113,10 +118,12 @@ pub(crate) fn read_raw_header(text: &str, kw_len: usize, base: usize, line: usiz
         None => raw.problems.push(HeaderProblem::malformed(
             base + kw_len..base + kw_len,
             "expected a source variable path after the keyword",
+            DirectiveFailure::of(DirectiveRule::MissingTarget),
         )),
         Some('"' | '\'') => raw.problems.push(HeaderProblem::malformed(
             base + source_start..base + text.len(),
             "the source must be a variable path, not a quoted value",
+            DirectiveFailure::of(DirectiveRule::InvalidSource).found(&text[source_start..]),
         )),
         Some(_) => {
             while cursor.current().is_some_and(|ch| !ch.is_whitespace()) {
@@ -130,6 +137,7 @@ pub(crate) fn read_raw_header(text: &str, kw_len: usize, base: usize, line: usiz
                     format!(
                         "`{token}` is not a valid source: use a dotted variable path without `{{{{ }}}}`, calls, operators, or brackets"
                     ),
+                    DirectiveFailure::of(DirectiveRule::InvalidSource).found(token),
                 ));
             }
             raw.source = Some(Spanned::new(token.to_string(), span));
@@ -153,11 +161,13 @@ pub(crate) fn read_raw_header(text: &str, kw_len: usize, base: usize, line: usiz
                 raw.problems.push(HeaderProblem::malformed(
                     base + start..base + cursor.pos(),
                     "unexpected extra positional argument: a region takes one quoted callback",
+                    DirectiveFailure::of(DirectiveRule::UnexpectedText).expected("one quoted callback").found(&text[start..cursor.pos()]),
                 ));
             } else {
                 raw.problems.push(HeaderProblem::malformed(
                     base + start..base + cursor.pos(),
                     "the positional callback must precede the options",
+                    DirectiveFailure::of(DirectiveRule::Misplaced).found("callback").expected("before the options"),
                 ));
             }
             continue;
@@ -170,6 +180,7 @@ pub(crate) fn read_raw_header(text: &str, kw_len: usize, base: usize, line: usiz
             raw.problems.push(HeaderProblem::malformed(
                 base + key_start..base + key_start + 1,
                 "an option needs a name before `=`",
+                DirectiveFailure::of(DirectiveRule::Expected).expected("option name").found("="),
             ));
             cursor.advance();
             continue;
@@ -199,6 +210,7 @@ pub(crate) fn read_raw_header(text: &str, kw_len: usize, base: usize, line: usiz
                         raw.problems.push(HeaderProblem::malformed(
                             base + value_start..base + text.len(),
                             error.message,
+                            error.failure,
                         ));
                         break;
                     }
@@ -232,6 +244,7 @@ fn read_quoted(
             problems.push(HeaderProblem::malformed(
                 base + start..base + text.len(),
                 error.message,
+                error.failure,
             ));
             None
         }
@@ -250,9 +263,9 @@ fn is_source_path(token: &str) -> bool {
 
 /// Checks the grammar of one quoted expression; `condition` selects condition
 /// mode, otherwise the value must be a `pattern => expression` callback.
-fn check_expression(quoted: &QuotedExpression, what: &str, condition: bool) -> Result<(), HeaderProblem> {
+fn check_expression(quoted: &QuotedExpression, option: &str, what: &str, condition: bool) -> Result<(), HeaderProblem> {
     if quoted.text.trim().is_empty() {
-        return Err(HeaderProblem::malformed(quoted.span.clone(), format!("{what} must not be empty")));
+        return Err(HeaderProblem::malformed(quoted.span.clone(), format!("{what} must not be empty"), DirectiveFailure::of(DirectiveRule::EmptyValue).option(option)));
     }
     let outcome = if condition {
         parse(&quoted.text).map(|_| ())
@@ -268,6 +281,7 @@ fn check_expression(quoted: &QuotedExpression, what: &str, condition: bool) -> R
         HeaderProblem {
             span,
             message: format!("invalid {what}: {}", error.message),
+            failure: DirectiveFailure::of(DirectiveRule::InvalidExpression).option(option).syntax(error.failure),
             callback: !condition,
         }
     })
@@ -283,7 +297,7 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
     let RawHeader { source, callback, options, mut problems, .. } = raw;
 
     if let Some(callback) = &callback
-        && let Err(problem) = check_expression(callback, "callback", false)
+        && let Err(problem) = check_expression(callback, "callback", "callback", false)
     {
         problems.push(problem);
     }
@@ -305,20 +319,27 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
             problems.push(HeaderProblem::malformed(
                 key_span,
                 "`fn=` is not supported: write the callback as the quoted positional argument",
+                DirectiveFailure::of(DirectiveRule::Unsupported).option("fn").expected("quoted positional callback"),
             ));
             continue;
         }
         if !OPTION_NAMES.contains(&name) {
-            let message = match &option.value {
-                None if name.starts_with('-') => format!("unknown flag `{name}`: options take a quoted value"),
-                None => format!("unexpected positional argument `{name}`: a region takes one quoted callback"),
-                Some(_) => format!("unknown option `{name}`"),
+            let (message, failure) = match &option.value {
+                None if name.starts_with('-') => (
+                    format!("unknown flag `{name}`: options take a quoted value"),
+                    DirectiveFailure::of(DirectiveRule::UnknownOption).option(name),
+                ),
+                None => (
+                    format!("unexpected positional argument `{name}`: a region takes one quoted callback"),
+                    DirectiveFailure::of(DirectiveRule::UnexpectedText).expected("one quoted callback").found(name),
+                ),
+                Some(_) => (format!("unknown option `{name}`"), DirectiveFailure::of(DirectiveRule::UnknownOption).option(name)),
             };
-            problems.push(HeaderProblem::malformed(key_span, message));
+            problems.push(HeaderProblem::malformed(key_span, message, failure));
             continue;
         }
         if seen.contains(&name) {
-            problems.push(HeaderProblem::malformed(key_span, format!("option `{name}` is given more than once")));
+            problems.push(HeaderProblem::malformed(key_span, format!("option `{name}` is given more than once"), DirectiveFailure::of(DirectiveRule::RepeatedOption).option(name)));
             continue;
         }
         seen.push(name);
@@ -328,15 +349,17 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
                 problems.push(HeaderProblem::malformed(
                     key_span,
                     format!("`{name}` is a bare flag: write `{name}=\"...\"`"),
+                    DirectiveFailure::of(DirectiveRule::MissingValue).option(name).expected("quoted value"),
                 ));
             }
             Some(RawValue::Empty(span)) => {
-                problems.push(HeaderProblem::malformed(span.clone(), format!("`{name}` needs a quoted value")));
+                problems.push(HeaderProblem::malformed(span.clone(), format!("`{name}` needs a quoted value"), DirectiveFailure::of(DirectiveRule::EmptyValue).option(name)));
             }
             Some(RawValue::Bare(value)) if name != "sort-order" => {
                 problems.push(HeaderProblem::malformed(
                     value.span.clone(),
                     format!("the value of `{name}` must be quoted"),
+                    DirectiveFailure::of(DirectiveRule::UnquotedValue).option(name).found(value.value.clone()),
                 ));
             }
             Some(RawValue::Bare(value)) => {
@@ -345,6 +368,7 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
                     None => problems.push(HeaderProblem::malformed(
                         value.span.clone(),
                         "`sort-order` must be exactly `asc` or `desc`",
+                        DirectiveFailure::of(DirectiveRule::InvalidValue).option("sort-order").expected("asc or desc").found(value.value.clone()),
                     )),
                 }
                 sort_order_key = Some(key_span);
@@ -355,6 +379,7 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
                     None => problems.push(HeaderProblem::malformed(
                         quoted.span.clone(),
                         "`sort-order` must be exactly `asc` or `desc`",
+                        DirectiveFailure::of(DirectiveRule::InvalidValue).option("sort-order").expected("asc or desc").found(quoted.text.clone()),
                     )),
                 }
                 sort_order_key = Some(key_span);
@@ -362,8 +387,7 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
             Some(RawValue::Quoted(quoted)) => {
                 let condition = name == "when";
                 let what = if condition { "condition" } else { "callback" };
-                if let Err(mut problem) = check_expression(quoted, &format!("`{name}` {what}"), condition) {
-                    problem.callback = !condition;
+                if let Err(problem) = check_expression(quoted, name, &format!("`{name}` {what}"), condition) {
                     problems.push(problem);
                 }
                 let slot = match name {
@@ -385,12 +409,12 @@ fn check(raw: RawHeader) -> Result<CollectionHeader, Vec<HeaderProblem>> {
             .nth(1)
             .map(|option| option.key.span.clone())
             .unwrap_or_default();
-        problems.push(HeaderProblem::malformed(second, "`while` and `until` are mutually exclusive"));
+        problems.push(HeaderProblem::malformed(second, "`while` and `until` are mutually exclusive", DirectiveFailure::of(DirectiveRule::OptionConflict).option("while").other("until")));
     }
     if let Some(key_span) = sort_order_key
         && !seen.contains(&"sort")
     {
-        problems.push(HeaderProblem::malformed(key_span, "`sort-order` requires `sort`"));
+        problems.push(HeaderProblem::malformed(key_span, "`sort-order` requires `sort`", DirectiveFailure::of(DirectiveRule::RequiresOption).option("sort-order").other("sort")));
     }
 
     if !problems.is_empty() {
@@ -529,10 +553,13 @@ pub(super) fn site(source: &str, path: Option<&Path>, span: Range<usize>) -> Col
 
 fn problem_error(source: &str, path: Option<&Path>, problem: HeaderProblem) -> CollectionError {
     let site = site(source, path, problem.span);
-    if problem.callback {
-        CollectionError::InvalidCallback { site, message: problem.message }
-    } else {
-        CollectionError::Malformed { site, message: problem.message, note: None }
+    // An empty value has no expression rule to report, so it is a header
+    // defect like the empty positional callback, never a callback one.
+    match problem.failure.syntax.clone() {
+        Some(syntax) if problem.callback => {
+            CollectionError::InvalidCallback { site, message: problem.message, rule: CallbackRule::Syntax(syntax) }
+        }
+        _ => CollectionError::Malformed { site, message: problem.message, failure: problem.failure, note: None },
     }
 }
 
@@ -540,6 +567,7 @@ fn structural_error(source: &str, path: Option<&Path>, error: &BlockPairError) -
     CollectionError::Malformed {
         site: site(source, path, line_span(source, error.line())),
         message: error.to_string(),
+        failure: error.failure(),
         note: error.note(),
     }
 }

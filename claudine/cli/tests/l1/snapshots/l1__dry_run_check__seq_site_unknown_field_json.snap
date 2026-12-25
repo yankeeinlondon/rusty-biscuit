@@ -3,24 +3,96 @@ source: claudine/cli/tests/l1/dry_run_check.rs
 expression: envelope
 ---
 {
-  "file": "/work/seq.md",
+  "file": "/work/seq.yaml",
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.schema.unknown_key",
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "Additional properties are not allowed ('whem' was unexpected)",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/t.yaml",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "t",
+          "property": "sequence[0]"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "unknown_key",
+        "property": "/whem",
+        "via": "frontmatter",
+        "schema_path": "/additionalProperties",
+        "suggestions": [
+          "when"
+        ],
+        "offending_properties": [
+          "whem"
+        ],
+        "certain": false
+      },
+      "title": "Unknown Parameter: /whem",
+      "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `when`\n\nThe value comes from the document's frontmatter."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
       "expected_type": null,
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "did you mean `when`?",
+      "related": [
+        {
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
+          "source": {
+            "file": "/work/t.yaml",
+            "line": 3,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "t",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
+          "source": {
+            "file": "/work/t.yaml",
+            "line": 3,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ],
       "trail": [
         {
           "kind": "host",
@@ -34,6 +106,7 @@ expression: envelope
   "summary": {
     "errors": 1,
     "warnings": 0,
-    "info": 0
-  }
+    "info": 2
+  },
+  "models": []
 }

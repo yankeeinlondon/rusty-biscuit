@@ -33,7 +33,7 @@ fn normalize_ws(s: &str) -> String {
 /// Writes `md_content` to a temp file, stages a `goose` provider stub that
 /// appends to a marker file on any invocation, then runs `claudine <subcommand>
 /// --goose <file>`. Asserts the process exits 1, stderr carries the
-/// `removed validation/handler key` header, names `expected_key`, includes the
+/// `Removed Parameter: <key> (parameters/removed)` title, names `expected_key`, includes the
 /// `expected_replacement_substr` guidance, and — critically — that the marker
 /// file was never written (the provider was not launched).
 #[cfg(unix)]
@@ -72,7 +72,9 @@ fn assert_removed_key_rejected(
         "`{subcommand}` must exit 1 for removed key `{expected_key}`; stderr:\n{plain_err}"
     );
     assert!(
-        normalized.contains("removed validation/handler key"),
+        normalized.contains(&format!(
+            "Removed Parameter: {expected_key} (parameters/removed)"
+        )),
         "stderr must carry the diagnostic header for `{expected_key}`; stderr:\n{plain_err}"
     );
     assert!(
@@ -100,7 +102,7 @@ fn compose_rejects_pre_checks_key() {
         "---\npre_checks:\n  - command: test\n---\nBody\n",
         "compose",
         "pre_checks",
-        "lifecycle stack instead",
+        "in the initialize or start lifecycle event instead",
     );
 }
 
@@ -111,7 +113,7 @@ fn compose_rejects_post_checks_key() {
         "---\npost_checks:\n  - command: test\n---\nBody\n",
         "compose",
         "post_checks",
-        "lifecycle stack instead",
+        "in the success or finalize lifecycle event instead",
     );
 }
 
@@ -122,7 +124,7 @@ fn compose_rejects_handle_key() {
         "---\nhandle: shell fix\n---\nBody\n",
         "compose",
         "handle",
-        "other lifecycle action",
+        "Use a lifecycle shell action, or another lifecycle action, instead",
     );
 }
 
@@ -133,7 +135,7 @@ fn compose_rejects_handle_timeout_key() {
         "---\nhandle_timeout:\n  - action: retry\n---\nBody\n",
         "compose",
         "handle_timeout",
-        "recovery actions instead",
+        "Use the recovery actions of the blocked or failure lifecycle events instead",
     );
 }
 
@@ -144,7 +146,7 @@ fn compose_rejects_handle_inline_body_unchanged_key() {
         "---\nhandle_inline_body_unchanged:\n  - action: retry\n---\nBody\n",
         "compose",
         "handle_inline_body_unchanged",
-        "recovery actions instead",
+        "Use the recovery actions of the blocked or failure lifecycle events instead",
     );
 }
 
@@ -155,7 +157,7 @@ fn compose_rejects_deviate_key() {
         "---\ndeviate: shell fix\n---\nBody\n",
         "compose",
         "deviate",
-        "plus a recovery action",
+        "followed by a recovery action, such as retry or resume, instead",
     );
 }
 
@@ -172,7 +174,7 @@ fn inline_compose_rejects_pre_checks_key() {
         "---\nprompt: Generate the body\npre_checks:\n  - command: test\n---\nBody\n",
         "inline-compose",
         "pre_checks",
-        "lifecycle stack instead",
+        "in the initialize or start lifecycle event instead",
     );
 }
 
@@ -189,6 +191,6 @@ fn sequence_rejects_deviate_key() {
         "---\nsequence:\n  - alpha\ndeviate: shell fix\n---\nRun step {{seq}}\n",
         "sequence",
         "deviate",
-        "plus a recovery action",
+        "followed by a recovery action, such as retry or resume, instead",
     );
 }

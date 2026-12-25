@@ -8,6 +8,7 @@ pub mod errors;
 pub mod file_tree;
 mod graph;
 pub(crate) use graph::AuthoredLocator;
+pub(crate) use graph::passive;
 pub(crate) mod html;
 pub(crate) mod local;
 pub mod meta;
@@ -126,21 +127,22 @@ fn map_reference_parse_error(err: crate::markdown::compose::TransclusionError) -
             ctx,
             line,
             message,
+            failure,
             caret_col,
             authored,
         } => ReferenceError::ParseDirective {
             ctx: ctx.clone(),
             line,
             message,
-            directive_text: directive_text_at_line(&ctx.content, line),
+            failure,
+            directive_text: directive_text_at_line(&ctx.content, line).into(),
             caret_col,
             authored,
         },
-        other => {
-            // This is a fallback for errors that aren't ParseDirective but
-            // occurred during parsing.
-            ReferenceError::Validation(other.to_string())
+        crate::markdown::compose::TransclusionError::SectionShape { key, ctx, line, supplier } => {
+            ReferenceError::SectionShape { key, ctx, line, supplier }
         }
+        other => ReferenceError::DirectiveFailure(Box::new(other)),
     }
 }
 
@@ -287,7 +289,7 @@ impl Markdown {
                                 origin().as_ref(),
                                 &directive.span,
                             );
-                            at_inclusion(error, InclusionSite::of_directive(&admitted, &site))
+                            at_inclusion(error, InclusionSite::of_directive(&admitted, &site).map(|site| site.written_by(directive.kind)))
                         })?
                         .map(|path| path.to_string_lossy().to_string())
                 }
@@ -367,15 +369,19 @@ impl Markdown {
 
         // Frontmatter prologue/epilogue: an omitted field or `[]` lists
         // nothing, any other non-string shape is an error.
-        let fm_refs = parse_frontmatter_refs(admitted.frontmatter().as_map(), admitted.frontmatter_error_context())
-            .map_err(map_reference_parse_error)?;
+        let fm_refs = crate::markdown::compose::transclusion::parse_frontmatter_refs_observing(
+            &admitted,
+            admitted.frontmatter_error_context(),
+            &source,
+            options.passive_session(),
+        ).map_err(map_reference_parse_error)?;
         for (index, prologue) in fm_refs.prologue.iter().enumerate() {
             let resolved_target = if frontmatter_value_is_inline(prologue) {
                 None
             } else {
                 resolve_transclusion_target(prologue, &source, options)
                     .map_err(|error| {
-                        at_inclusion(error, InclusionSite::of_frontmatter_value(&admitted, "prologue", index, prologue))
+                        at_inclusion(error, InclusionSite::of_section_value(&admitted, "prologue", index, prologue))
                     })?
                     .map(|path| path.to_string_lossy().to_string())
             };
@@ -401,7 +407,7 @@ impl Markdown {
             } else {
                 resolve_transclusion_target(epilogue, &source, options)
                     .map_err(|error| {
-                        at_inclusion(error, InclusionSite::of_frontmatter_value(&admitted, "epilogue", index, epilogue))
+                        at_inclusion(error, InclusionSite::of_section_value(&admitted, "epilogue", index, epilogue))
                     })?
                     .map(|path| path.to_string_lossy().to_string())
             };

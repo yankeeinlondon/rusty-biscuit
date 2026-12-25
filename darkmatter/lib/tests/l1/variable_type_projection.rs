@@ -416,13 +416,15 @@ mod globals {
     fn reserved_roots_take_their_catalog_shapes() {
         let available = view(Availability::Available);
         let declared = DeclaredTypes::new(None).with_binding_view(&available);
-        assert_eq!(text(&type_of(&declared, "err.msg")), "string");
-        assert_eq!(text(&type_of(&declared, "err.code")), "string | null");
+        assert_eq!(text(&type_of(&declared, "err.message")), "string");
+        let code = type_of(&declared, "err.code");
+        assert!(!matches!(code, Shape::Unknown { .. }));
+        assert!(!text(&code).ends_with(" | null"), "the classified code is required");
         assert_eq!(text(&type_of(&declared, "timing.document_ms")), "number(integer;min(0)) | null");
         assert_eq!(text(&type_of(&declared, "ctx.today")), "date");
         assert!(matches!(type_of(&declared, "env.HOME"), Shape::Unknown { .. }));
-        assert!(matches!(declared_of(&declared, "err.msg"), DeclaredType::Host(Availability::Available)));
-        assert!(checks(&declared, "min(err.msg, 5)")[0].category() != Compatible);
+        assert!(matches!(declared_of(&declared, "err.message"), DeclaredType::Host(Availability::Available)));
+        assert!(checks(&declared, "min(err.message, 5)")[0].category() != Compatible);
     }
 
     /// Criterion 5: a global the event declares unavailable gets no type.
@@ -431,7 +433,7 @@ mod globals {
         let reason = UnavailabilityReason::new("test.no_failure");
         let unavailable = view(Availability::Unavailable(reason));
         let declared = DeclaredTypes::new(None).with_binding_view(&unavailable);
-        assert!(matches!(type_of(&declared, "err.msg"), Shape::Unknown { non_null: false }));
+        assert!(matches!(type_of(&declared, "err.message"), Shape::Unknown { non_null: false }));
         assert!(matches!(declared_of(&declared, "err"), DeclaredType::Host(Availability::Unavailable(_))));
     }
 

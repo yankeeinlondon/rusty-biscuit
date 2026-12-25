@@ -64,14 +64,52 @@ before it (an earlier call in the same expression included) are reported
 with the rejection:
 
 ```markdown
-{{ file_exists("") }}   ← dm.expression.always_false_call, reported first
+{{ file_exists("") }}   ← expression/arguments/invalid-value, reported first
 
-{{ min(true, 5) }}      ← dm.expression.incompatible_call rejects the document
+{{ min(true, 5) }}      ← expression/arguments/invalid-type rejects the document
 ```
 
 The pre-flight walk that `md compose` runs before approving shell commands
 checks the same surfaces, so it rejects the same call with the same earlier
 warnings ([Data contracts](../cli/data-contracts.md#which-diagnostics-in-which-order)).
+
+### Calls in a guarded inclusion target
+
+An inclusion is guarded when something can leave it out before its target
+is read: its own `when=`, an enclosing `::block`, `::map`, or `::filter`
+`when=`, or a collection's selection (the `::filter` predicate, `filter=`,
+`while=`, `until=`). A call inside such a target is still checked before
+anything runs, and a call that can never bind (category 5) still rejects
+the document. A warning about the call (category 3, or a call that is
+always false) is held instead, and reported only if composition reaches
+the target:
+
+```markdown
+---
+$schema:
+  year: string
+  enabled: boolean
+year: "2026"
+enabled: false
+---
+::file "./reports/{{ min(year, 2025) }}.md" when="enabled"
+```
+
+| `enabled` | Result |
+|---|---|
+| `false` | composes with no warning; `--deny all` succeeds |
+| `true` | one `expression/arguments/invalid-type` warning at `year`, reported just before the target is read; `--deny all` stops the document there, before the file is opened |
+
+A target repeated by a `::map` or `::filter` warns once for its authored
+site, however many copies reach it. The guard's own condition is not part
+of the target: its warnings are reported before anything runs, like every
+other condition's. So is a `{{ … }}` outside a target, even inside a
+`::block` whose condition is false.
+
+The reference checks (`md validate refs`, `md graph --validate`, and the
+check `md compose` runs first) report a held warning only for a target
+they reach. The shell-approval walk, which reads every target whatever its
+guard, leaves held warnings to composition.
 
 ## The five argument categories
 
@@ -98,7 +136,7 @@ $schema:
 | 5 | Can never bind | `min(flag, 5)`, `min("pear", 5)`, `min(1)` | **rejected** | error |
 
 By default, only category 5 stops `md compose`. Category 3 composes too, but each such
-argument is reported as a `dm.expression.uncertain_call` warning on stderr,
+argument is reported as a `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` warning on stderr,
 exactly as the editor shows it. Categories 1, 2, and 4 are silent; the editor's
 strict setting also warns for 2 and 4. A [blocking policy](../cli/policy.md)
 can make warnings stop composition without changing their severity (see
@@ -110,7 +148,13 @@ For `{{ min(count, 5) }}` on line 6 of `doc.md`, with `count: string` and
 
 ```text
 $ md compose doc.md
-⚠ `min(…)` at doc.md:6: argument 1 (`a`) is string | null, expected number (category 3: some values of that type convert and others do not)
+4
+■ Warning: Wrong Argument Type: min (expression/arguments/invalid-type)
+┃ An argument of `min` might not have a type the function accepts: some values of its type convert and others do not. Convert the value explicitly, or declare it more narrowly in the schema.
+┃
+┃ - argument 1 (`a`) expects number but is string | null
+┃
+┃ doc.md:6:8
 ```
 
 The same check covers lifecycle stacks: a category 3 call in a `when:` or an
@@ -125,7 +169,7 @@ same fields, decided once by the Darkmatter library:
 
 | Field | Example |
 |---|---|
-| code | `dm.expression.uncertain_call` |
+| code | `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` |
 | severity | `warning` (`error` for category 5) |
 | message | ``min: argument 1 (`a`) is string \| null, expected number (category 3: …)`` |
 | source | the file, and the one-based line and column where the argument starts |
@@ -233,7 +277,7 @@ with its own type error, for example a constraint the value does not meet.
 An object literal can copy another object's fields with a spread,
 `{ ...base, color: 'blue' }`. Its operand must be an object or `null`. When
 the operand's type proves it is neither, the check rejects the document under
-`dm.expression.invalid_spread_operand`, ranged on the operand alone:
+`expression/invalid-type`, ranged on the operand alone:
 
 | Expression (with `size: number(required)`, `maybe: number`) | Verdict |
 |---|---|
@@ -289,7 +333,7 @@ Only syntax the composition would evaluate:
 | Surface | Checked when | Not checked |
 |---|---|---|
 | frontmatter `{{ … }}` in any string value | frontmatter interpolation is enabled | keys the caller excludes, values inherited from a parent or supplied as data, literal tokens, `{{{ … }}}` |
-| body `{{ … }}` (directive targets included) | body interpolation is enabled | fenced and indented code (unless `interpolate_code_blocks`), `{{{ … }}}` |
+| body `{{ … }}` (directive targets included; a guarded target's warnings wait for it to be reached, see [above](#calls-in-a-guarded-inclusion-target)) | body interpolation is enabled | fenced and indented code (unless `interpolate_code_blocks`), `{{{ … }}}` |
 | `::block when="…"` conditions | page blocks are enabled | |
 | `::file` / `::code` `when=…` conditions | a transclusion stage is enabled | |
 | lifecycle `when:` predicates and action operands, in every branch | the host runs a lifecycle (`md compose`, Claudine) | an ignored verb's operand |
@@ -339,7 +383,7 @@ document's values:
 | a declared property (`size`, `fm.size`) | its declared type, plus `null` when it is optional |
 | a path into a typed object (`meta.count`) | the member's declared type, plus `null` when it, or any object on the path, is optional |
 | a constant index (`list[0]`, `pair[1]`) | the item's type, plus `null` unless a tuple position guarantees it |
-| `ctx.*`, `env`, `err`, `timing` | the shape `darkmatter.yaml` declares |
+| `ctx.*`, `env`, `err`, `timing` | the shape Darkmatter declares for that built-in global, one file each: [`ctx.yaml`](darkmatter/registration/ctx.yaml), [`env.yaml`](darkmatter/registration/env.yaml), [`err.yaml`](darkmatter/registration/err.yaml), [`timing.yaml`](darkmatter/registration/timing.yaml) |
 | a host global (Claudine's `loop.count`, `seq.index`) | the shape the host's catalog declares; nothing when the event declares the global unavailable |
 | a call (`length(count)`) | the function's declared `returns` type; for overloads, the union over every overload the argument count can select |
 | `x \|\| y` | `x`'s type without `null`, joined with `y`'s |

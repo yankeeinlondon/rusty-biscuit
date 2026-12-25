@@ -1,6 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
-assertion_line: 335
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 384
 expression: out
 ---
 ⤫ TransclusionError: unsupported reference type
@@ -8,5 +8,6 @@ expression: out
 ┃ The reference ftp://host/<script>alert(1)</script> uses an unsupported
 ┃ scheme or syntax.
 ┃ 
-┃ Supported: ./relative, implicit, @magic, &repo-root, ^repo-scoped,
-┃ ~/home, vault:, %, {{ENV}}
+┃ Write the directive's target as a supported reference: ./relative, an
+┃ implicit path, @magic, &repo-root, ^repo-scoped, ~/home, vault:, %, or
+┃ {{ENV}}.

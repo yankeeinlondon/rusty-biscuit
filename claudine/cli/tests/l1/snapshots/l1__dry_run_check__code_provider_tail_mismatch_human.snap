@@ -1,0 +1,16 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Agent Does Not Support This Request (agent/unsupported)
+    [TIME]
+  ┃ The forwarded argument `-c x=y`, supplied on the command line before `--`,
+  ┃ does not fit claude: the switch takes no value, but one was forwarded with
+  ┃ it. Pass the provider arguments after `--` to forward them as written.
+
+doc.md uses Claude model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

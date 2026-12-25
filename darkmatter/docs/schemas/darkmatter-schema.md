@@ -38,14 +38,22 @@ works the same in an installed binary as in a checkout (see
   `content_policy: null` passes schema validation; the policy parser rejects it.
 - The lifecycle events `md compose` runs (`initialize`, `composed`, `failed`,
   `cancelled`, and `finalize`), typed with md's actions from the shipped
-  [`md-lifecycle.yaml`](../../schemas/partials/md-lifecycle.yaml) partial,
+  [`md-lifecycle.yaml`](../../registration/partials/md-lifecycle.yaml) partial,
   which builds on the neutral action types of
-  [`lifecycle.yaml`](../../schemas/partials/lifecycle.yaml). An action md does
+  [`lifecycle.yaml`](../../registration/partials/lifecycle.yaml). An action md does
   not provide passes untyped, and another host's event keys stay ordinary
   frontmatter; see
   [Lifecycle Event Typing](../topics/schemas/definition.md#lifecycle-event-typing).
 - The `$schema` property itself, which documents may use to declare their own
   schema or override baseline definitions.
+- Which keys a parent never passes to a child. The baseline marks its
+  document-processing controls `isolated` (`$schema`, `last_updated`,
+  `content_policy`, `hash`, `style`, `change`, `ctx`, `prologue`, `epilogue`,
+  `ignore_invalid`, `interpolate_code_blocks`, and the five lifecycle
+  events), while `title`, `description`, `tags`, `draft`, `metadata`, and
+  `replace` stay inheritable for partials. This applies even when a caller
+  does not validate against the baseline; see
+  [Keys a Child Never Inherits](../topics/frontmatter-recursion.md#keys-a-child-never-inherits).
 
 ## Merge behavior and extensibility
 
@@ -65,4 +73,4 @@ works the same in an installed binary as in a checkout (see
 
 ## Schema source
 
-::code ../../schemas/partials/fm.yaml
+::code ../../registration/partials/fm.yaml

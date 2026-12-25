@@ -27,6 +27,10 @@ pub(super) struct KiloProvider;
 pub(super) static KILO_PROVIDER: KiloProvider = KiloProvider;
 
 impl ProviderBehavior for KiloProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::KILO
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         // Kilo's payloads share OpenCode's shape (`event_type` / `eventType`),
         // so payload-shape detection cannot uniquely identify Kilo. The wrapper

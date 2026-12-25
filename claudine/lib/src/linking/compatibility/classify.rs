@@ -26,11 +26,11 @@ pub fn classify_canonical_candidate(
     scope: ResourceScope,
 ) -> Result<ResourceReference> {
     let canonical_file = canonical_file_path(resource, &candidate.path).ok_or_else(|| {
-        ClaudineError::LinkingError(format!(
+        ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkNoEntrypoint).value(biscuit_file::to_forward_slash_string(&candidate.path)).text(format!(
             "no canonical markdown entrypoint for resource {:?} at {}",
             resource,
             biscuit_file::to_forward_slash_string(&candidate.path)
-        ))
+        )))
     })?;
 
     let content = std::fs::read_to_string(&canonical_file)?;

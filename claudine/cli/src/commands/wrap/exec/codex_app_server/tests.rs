@@ -97,6 +97,48 @@ fn resume_and_bypass_map_and_the_git_check_follows_exec() {
     assert!(plan(&strings(&["exec", "--json"]), &nested.path().join("a/b")).is_ok(), "an ancestor's .git counts");
 }
 
+/// The resumed argv Codex's profile assembles for a fresh `exec` argv.
+fn resumed(fresh: &[&str]) -> Vec<String> {
+    let profile = crate::commands::wrap::profile::profile_for_provider(Provider::Codex).unwrap();
+    crate::commands::wrap::resume::assemble_resume_args(
+        profile,
+        strings(&["exec", "resume", THREAD]),
+        &strings(fresh),
+        &[],
+    )
+    .unwrap()
+}
+
+/// A resumed launch carries `--sandbox` ahead of `resume`, so the mapper reads
+/// options on both sides of the selector and a managed resume gets the same
+/// thread parameters as the fresh start. `--add-dir`, which the mapper does
+/// not translate, keeps the native `exec` fallback for both.
+#[test]
+fn a_resumed_launch_selects_the_same_transport_as_its_opener() {
+    let repo = repository();
+    let managed = ["exec", "--sandbox", "workspace-write", "--model", "m", "--json", "--output-last-message", "/l"];
+    let fresh = plan(&strings(&managed), repo.path()).unwrap();
+    let resume_args = resumed(&managed);
+    assert_eq!(&resume_args[..5], strings(&["exec", "--sandbox", "workspace-write", "resume", THREAD]));
+    let resume = plan(&resume_args, repo.path()).unwrap();
+    let (ThreadRequest::Start { params: start }, ThreadRequest::Resume { thread_id, params }) = (&fresh.thread, &resume.thread) else {
+        panic!("a start and a resume: {fresh:?} {resume:?}")
+    };
+    assert_eq!(thread_id, THREAD);
+    assert_eq!(params, start, "thread/resume takes the same parameters as thread/start");
+    assert_eq!(resume.last_message, fresh.last_message);
+
+    let bypass = ["exec", "--dangerously-bypass-approvals-and-sandbox", "--json"];
+    let ThreadRequest::Resume { params, .. } = plan(&resumed(&bypass), repo.path()).unwrap().thread else {
+        panic!("a resumed thread")
+    };
+    assert_eq!(params["sandbox"], "danger-full-access");
+
+    let native = ["exec", "--sandbox", "workspace-write", "--add-dir", "/outside", "--json"];
+    assert_eq!(plan(&strings(&native), repo.path()), Err(Unmapped::Option("--add-dir".into())));
+    assert_eq!(plan(&resumed(&native), repo.path()), Err(Unmapped::Option("--add-dir".into())));
+}
+
 #[test]
 fn anything_without_an_exact_equivalent_stays_on_exec() {
     let repo = repository();

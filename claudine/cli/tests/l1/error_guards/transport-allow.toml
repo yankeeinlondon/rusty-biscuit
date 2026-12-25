@@ -49,7 +49,7 @@
 #
 # `d10-routing-change` — a ratified cross-spec deferral, not a burn-down. A typed
 # error IS in hand, but typing it here would change an authored matching surface
-# (`err.kind`/`err.variant`/`err.code` a `when:` clause selects on), which spec
+# (`err.type`/`err.code`/`err.code` a `when:` clause selects on), which spec
 # §D10 and decisions D-2/D-12 reserve for a separate versioned migration. The
 # entry's reason names the surface that would move. This is a closed decision, so
 # the set does not grow: a *new* collapse with a typed source still fails the
@@ -58,14 +58,6 @@
 # The `error-propagation-followup` burn-down is closed (all entries fixed or
 # reclassified); the tag no longer exists. A typed error in hand, inside this
 # feature's scope, is a defect to fix — never an entry here.
-
-[[allow]]
-shape = "error_text_field"
-file = "lib/src/harness/audit.rs"
-symbol = "audit_shell_commands"
-tag = "retained"
-reason = """
-The sink is `ShellAuditOutcome.message`, a pre-rendered prose field carrying terminal markup (`prose_escape`d text inside `<red-500>` spans). It is a partially-rendered view for the audit report, not a data record, and `audit_shell_commands` returns a `ShellAuditReport` rather than an `Err` — nothing propagates. The typed variants that carry structure (`ShellCommandDenied`, `ShellCommandBlacklisted`) are already destructured by the preceding match arms; the catch-all `Err(e)` arm this entry covers is the final render of everything else."""
 
 [[allow]]
 shape = "format_context"
@@ -77,19 +69,19 @@ A clap `value_parser` (`logs/mod.rs` `#[arg(long, value_parser = parse_naive_dat
 
 [[allow]]
 shape = "format_context"
+file = "cli/src/commands/blast_radius/mod.rs"
+symbol = "select_tests"
+tag = "retained"
+reason = """
+The final render of an unusable `BISCUIT_SLICE_MAX_TESTS`: `log::error` prints it and `select-tests` exits 2 (usage) before any report or `just` starts. `LimitError` is a closed, field-less enum whose `Display` is the whole message, and the value is never returned."""
+
+[[allow]]
+shape = "format_context"
 file = "cli/src/commands/actions.rs"
 symbol = "run"
 tag = "retained"
 reason = """
 Config-load failure is rendered with `log::error` and the function returns `Ok(())`. The typed error is rendered here and never returned; this line is the final render. The enclosing function's `Ok(())`-on-failure is a separate exit-status defect, recorded as follow-up 1 in `features/2026-07-13-error-propogation/burndown-triage.md` — spec D10 forbids changing exit status in the transport migration."""
-
-[[allow]]
-shape = "format_context"
-file = "cli/src/commands/document_check/choice.rs"
-symbol = "Check::root_choice"
-tag = "retained"
-reason = """
-The passive document check attaches the root picker's refusal (`AutocompleteNotInteractive`, `AutocompleteNoMatches`, `AutocompleteOverCap`) as a note on the located missing-document finding, saying why the real run would stop there. The refusal is never returned; this is the final render into the dry-run report, and the finding's own code and reference details carry the miss."""
 
 [[allow]]
 shape = "format_context"
@@ -197,14 +189,6 @@ The value is already a `String`: `OnRateLimit::parse` returns `Result<Self, Stri
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/looping/dsl.rs"
-symbol = "parse_actions"
-tag = "retained"
-reason = """
-`message` is the action grammar's own prose (`ActionError = String`), built inline by the DSL parser from the authored text; no typed error exists below it. The format prefixes the authored key path so the located `LoopInvalid` names the element."""
-
-[[allow]]
-shape = "format_context"
 file = "lib/src/dispatch/runner/mod.rs"
 symbol = "execute_actions"
 tag = "retained"
@@ -226,14 +210,6 @@ symbol = "parse_provider"
 tag = "retained"
 reason = """
 No typed error exists to lose. `Provider::parse_cli_name` returns `Option<Self>`, and `parse_provider_clap` builds the message from `None` plus a `&'static str` slug list. The sibling `String` shape exists to satisfy a clap `try_map`, and the only caller (`handle.rs`) discards the report with `.ok()`."""
-
-[[allow]]
-shape = "formatted_report"
-file = "cli/src/commands/compose/setters.rs"
-symbol = "parse_set_json"
-tag = "retained"
-reason = """
---set text is arbitrary user input. serde carries only line and column, which the message already reproduces, so no typed cause is lost."""
 
 [[allow]]
 shape = "formatted_report"
@@ -349,6 +325,62 @@ The YAML kind definitions during artifact generation and the once-per-process fa
 
 [[allow]]
 shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "PoolBuilder::intern"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "pool_definitions"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "pool"
+tag = "retained"
+reason = """
+Pooling the prepared payload during artifact generation. The serializer error or digest collision is named with the pool, digest, or trigger path into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command only and never reaches a runtime refusal."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped.rs"
+symbol = "generate"
+tag = "retained"
+reason = """
+The fresh candidate's read-back during artifact generation. The `Refusal` (reason, pointer, coordinates, detail) is rendered whole into the shared generation contract, which is String-carrying across all three owners (see the `prepare_payload` entry); the message is printed by the `shipped_schemas` developer command and the freshness test only."""
+
+[[allow]]
+shape = "to_string_collapse"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_json_schema"
+tag = "retained"
+reason = """
+A root `$defs` digest that does not decode while an accepted artifact's section is read. The shared section contract (`simplified_schema::shipped::RecordError`) is a JSON pointer and a message with no typed source; the refusal falls back to preparing the compiled text and is rendered only by the `shipped_schemas` developer command, never to a document author."""
+
+[[allow]]
+shape = "to_string_collapse"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_definitions"
+tag = "retained"
+reason = """
+A repeated identity or `$defs` key while an accepted artifact's typed definitions are rebuilt. The shared section contract (`simplified_schema::shipped::RecordError`) is a JSON pointer and a message with no typed source, so the `DefinitionTableError` contributes its index to the pointer and its text to the message; the refusal falls back to preparing the compiled text and is rendered only by the `shipped_schemas` developer command."""
+
+[[allow]]
+shape = "format_context"
+file = "lib/src/composition/schema/shipped/pool.rs"
+symbol = "restore_definitions"
+tag = "retained"
+reason = """
+A repeated identity or `$defs` key while an accepted artifact's typed definitions are rebuilt: the `DefinitionTableError`'s index locates the refusal's JSON pointer in the shared section contract (`simplified_schema::shipped::RecordError`), which has no typed source; the refusal falls back to preparing the compiled text."""
+
+[[allow]]
+shape = "format_context"
 file = "lib/src/composition/inventory/walk.rs"
 symbol = "walk"
 tag = "retained"
@@ -370,11 +402,3 @@ symbol = "check_member"
 tag = "retained"
 reason = """
 The build-time member envelope check; its refusal becomes a line of the build's panic message (see the `walk` entry for this file)."""
-
-[[allow]]
-shape = "to_string_collapse"
-file = "cli/src/commands/document_check/mod.rs"
-symbol = "Check::run"
-tag = "retained"
-reason = """
-The passive document check records a refused command-line argument (a malformed setter or `--set` value from `parse_composition_positionals`/`merge_set_overrides`, both `eyre` reports with no typed cause) as one `composition.invalid_arguments` finding whose message is that report's text. This is the final render into the dry-run report; nothing is returned."""

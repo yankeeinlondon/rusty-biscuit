@@ -3,6 +3,8 @@
 //! A slot evaluates in its defining file's context (the request context
 //! derived for that file, never a recapture of process state), with no
 //! document data: `fm` and document properties were refused at admission.
+//! The one exception is the scope a name-only symbol query searches, which
+//! is the validated document's ([`SlotEvaluator::with_document_scope`]).
 //! It reads through the command's [`DataRuntime`], so its `load_data` reads
 //! share the command's memo and read set, and every read is asked of the
 //! evaluator's [`ReadGate`] first. Each slot gets a fresh work budget of the
@@ -28,6 +30,7 @@ use crate::markdown::compose::context::capture::{CapturedObservations, ContextGr
 use crate::markdown::compose::expression::data::Observation;
 use crate::markdown::compose::expression::iteration::{IterationBudget, IterationLimits};
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadTarget};
+use crate::markdown::compose::expression::functions::blast_radius::DocumentScope;
 use crate::markdown::compose::expression::{ExpressionError, ResolutionContext, evaluate};
 
 use super::observations::SessionObservations;
@@ -108,6 +111,9 @@ pub(crate) struct SlotEvaluator {
     gates: Arc<dyn SlotGates>,
     remote: Option<RemoteFetchRuntime>,
     limits: IterationLimits,
+    lists: crate::markdown::lists::ListAuthority,
+    document_scope: Option<Arc<DocumentScope>>,
+    symbol_reading: crate::blast_radius::SymbolReading,
 }
 
 // The slot session builds evaluators; until it lands only tests do.
@@ -121,7 +127,33 @@ impl SlotEvaluator {
             gates: Arc::new(SameGate(Arc::new(DenyAllReads))),
             remote: None,
             limits: IterationLimits::default(),
+            lists: Default::default(),
+            document_scope: None,
+            symbol_reading: crate::blast_radius::SymbolReading::default(),
         }
+    }
+
+    /// Searches `scope`, the validated document's, in a slot's symbol
+    /// queries, while everything else in the slot (relative references,
+    /// every other function) keeps the defining file's context.
+    #[must_use]
+    pub(crate) fn with_document_scope(mut self, scope: DocumentScope) -> Self {
+        self.document_scope = Some(Arc::new(scope));
+        self
+    }
+
+    /// Reads the symbol index as `reading` says in a slot's symbol queries.
+    #[must_use]
+    pub(crate) fn with_symbol_reading(mut self, reading: crate::blast_radius::SymbolReading) -> Self {
+        self.symbol_reading = reading;
+        self
+    }
+
+    /// Recognizes the list kinds `lists` knows when a slot reads a list.
+    #[must_use]
+    pub(crate) fn with_lists(mut self, lists: crate::markdown::lists::ListAuthority) -> Self {
+        self.lists = lists;
+        self
     }
 
     /// Asks `gate` about every read instead.
@@ -200,8 +232,11 @@ impl SlotEvaluator {
         resolution.data = self.data.clone();
         resolution.observations = self.observations.covering(observed_groups(parsed));
         resolution.slot_gate = Some(self.gates.gate_for(defining));
+        resolution.document_scope = self.document_scope.clone();
+        resolution.symbol_reading = self.symbol_reading;
         resolution.remote_fetch = self.remote.clone();
         resolution.iteration = IterationBudget::new(self.limits);
+        resolution.lists = self.lists.clone();
         let erased = parsed.erase();
         let lookup = ShortcutLookup::in_context(&Value::Null, &resolution);
         let (value, observations) =
@@ -316,11 +351,19 @@ pub(crate) fn walk_nodes(expr: &SpannedExpr, visit: &mut impl FnMut(&SpannedExpr
 /// The context a slot defined in `defining_file` evaluates in: the request
 /// context derived for that file, or the request context itself for a slot
 /// with no file (an inline document `$schema`, in-memory content).
+///
+/// A file outside the request's tree (an installed host's member under the
+/// home, which its `register` entry accepted) gets the trusted external
+/// derivation composition gives such a source; the ordinary one is invalid
+/// there, and every read judged from it would be refused.
 pub(crate) fn slot_context(request: &FileResolutionContext, defining_file: Option<&Path>) -> FileResolutionContext {
-    match defining_file {
-        Some(file) => request.for_source(file),
-        None => request.clone(),
+    let Some(file) = defining_file else { return request.clone() };
+    let ordinary = request.for_source(file);
+    if ordinary.validate().is_ok() {
+        return ordinary;
     }
+    let external = request.for_trusted_external_source(file);
+    if external.validate().is_ok() { external } else { ordinary }
 }
 
 /// The context inputs `expr` can read, found passively: each `ctx` group a

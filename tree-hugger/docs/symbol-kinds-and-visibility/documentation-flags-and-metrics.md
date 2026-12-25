@@ -17,7 +17,7 @@ impl Point {
 `hug --json-full` reports (trimmed):
 
 ```json
-{ "visibility": { "is_deprecated": true, "is_test": false },
+{ "visibility": { "is_deprecated": true, "is_test": false, "is_runnable_test": false },
   "docs": {},
   "metrics": { "parameters": 1, "has_docs": false, "lines": 3, "cyclomatic": 2 } }
 ```
@@ -198,8 +198,8 @@ the summary.
 
 ## Deprecation and test flags
 
-Two flags are computed when a query asks for `Capability::Flags`, which
-`hug --json`, `--jsonl` and `--json-full` always do; without it both are
+Three flags are computed when a query asks for `Capability::Flags`, which
+`hug --json`, `--jsonl` and `--json-full` always do; without it all three are
 `false`, meaning "not computed".
 
 **`visibility.is_deprecated`** is set by exactly these markers; every other
@@ -349,6 +349,57 @@ fn helper() {}              // not a test: nothing in this file says cfg(test)
 
 Add `#![cfg(test)]` at the top of the other file to mark it. Only the exact
 predicate `cfg(test)` counts: `#[cfg(all(test, …))]` is not recognized.
+
+**`visibility.is_runnable_test`** means **a test entry point**: a declaration
+the test runner calls as a test, as opposed to a helper that merely lives in
+test-only code. It is independent of `is_test`. Only Rust has rules today;
+every other language reports `false`. A Rust function is an entry point when
+it is a free function at module level (directly in the file, or in an inline
+`mod` whose ancestors are all inline `mod`s) and one of its outer attributes
+is exactly one of these paths, with or without arguments:
+
+- `#[test]` and `#[tokio::test]` (one test of the function's name);
+- `#[rstest]` and `#[rstest::rstest]` (a family: case and value expansion can
+  add tests below the function's name).
+
+A marker inside `cfg_attr`, at any nesting, counts too; its condition is not
+evaluated. `#[ignore]` does not remove the flag. The path is compared token
+by token, so `#[r#test]` and `#[tokio :: test]` count, while the absolute
+spelling `#[::tokio::test]` does not.
+
+```rust
+#[tokio::test(flavor = "multi_thread")]
+async fn connects() {}           // is_runnable_test (is_test too: ends in ::test)
+
+#[cfg_attr(test, rstest)]
+#[case(1)]
+fn parses(#[case] n: u8) {}      // is_runnable_test
+
+#[cfg(test)]
+mod tests {
+    #[rstest::fixture]
+    fn value() -> u8 { 1 }       // is_test only: a fixture is not an entry point
+
+    #[test]
+    fn checks() {}               // is_test and is_runnable_test
+}
+
+#[test_log::test]
+fn logged() {}                   // is_test only: other paths ending in ::test are not recognized
+
+impl Point {
+    #[test]
+    fn method() {}               // is_test only: a method is never an entry point
+}
+```
+
+A nested function, a function in a `mod` declared inside a block, a method, a
+trait item, and a function whose only attributes are decorators such as
+`#[serial_test::serial]` or `#[tracing::instrument]` are never entry points.
+Attribute aliases and other test generators are not recognized.
+`hug blast-radius` reads this flag to find the tests a change reaches and
+name them for nextest; see
+[Tests a change reaches](../blast-radius.md#tests-a-change-reaches).
 
 The rules are a syntax and file-name heuristic, not a claim that a test
 runner executes the symbol. Only the attributes named here are read; nothing

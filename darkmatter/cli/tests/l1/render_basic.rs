@@ -252,7 +252,7 @@ fn test_line_numbers_html_output() {
         .stdout(predicate::str::contains("main"));
 }
 
-/// - emits the error type name (`TransclusionError`) on stderr,
+/// - emits the error code (`transclude/cycle`) on stderr,
 /// - emits a human-readable summary (`cycle detected`),
 /// - emits a hint-tagged token from the rendered block.
 #[test]
@@ -270,9 +270,9 @@ fn test_block_rendering_transclusion_cycle_tty() {
         .arg(&a)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("TransclusionError"))
-        .stderr(predicate::str::contains("cycle detected"))
-        .stderr(predicate::str::contains("Break the cycle"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(transclude/cycle\)$").unwrap())
+        .stderr(predicate::str::contains("already being included"))
+        .stderr(predicate::str::contains("Remove one of these inclusions"));
 }
 
 /// Non-TTY block rendering: the same cycle error must still produce
@@ -293,11 +293,11 @@ fn test_block_rendering_transclusion_cycle_non_tty() {
     assert!(!output.status.success(), "expected non-zero exit code");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("cycle detected"),
+        stderr.contains("already being included"),
         "stderr should contain human-readable summary in non-TTY mode\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("Break the cycle"),
+        stderr.contains("Remove one of these inclusions"),
         "stderr should contain hint from rendered block in non-TTY mode\nstderr:\n{stderr}"
     );
 }

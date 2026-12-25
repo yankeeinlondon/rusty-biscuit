@@ -242,7 +242,7 @@ pub fn shape_from_simplified_schema_with_definitions(
     }
 }
 
-/// The constraints that govern presence, timing, deferral, or
+/// The constraints that govern presence, timing, deferral, propagation, or
 /// documentation, never a value's type.
 fn is_annotation(constraint: &Constraint) -> bool {
     matches!(
@@ -250,6 +250,7 @@ fn is_annotation(constraint: &Constraint) -> bool {
         Constraint::Required
             | Constraint::Default(_)
             | Constraint::Generated
+            | Constraint::Isolated
             | Constraint::Deferred
             | Constraint::Example(_)
             | Constraint::Category(_)
@@ -599,7 +600,7 @@ impl<'r> Translator<'r> {
             .filter(|constraint| {
                 !matches!(
                     constraint,
-                    Constraint::Category(_) | Constraint::Operands(_) | Constraint::Deferred
+                    Constraint::Category(_) | Constraint::Operands(_) | Constraint::Deferred | Constraint::Isolated
                 )
             })
             .cloned()

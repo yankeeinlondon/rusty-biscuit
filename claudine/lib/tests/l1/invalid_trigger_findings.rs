@@ -21,7 +21,7 @@ use simplified_schema::triggers::TriggerSource;
 const MEMORY_TRIGGER: &str = "kind: schema-trigger\ntitle: Memory Trigger\nnotes: TODO\nmatch:\n";
 
 /// A valid trigger: a document setting `gate` must carry a numeric `count`.
-const GATE_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  count: number(required)\n";
+const GATE_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  count: number(required; eager)\n";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -104,7 +104,7 @@ fn counted<T>(body: impl FnOnce() -> T) -> (T, u64, u64) {
 /// A trigger selected by a string or numeric `count`, requiring `ticket`. The
 /// optional numeric `count` is declared by the document's own `$schema`:
 /// cleanup drops only values the authored schema declares optional.
-const COUNT_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  group:\n    - count: string(required)\n    - count: number(required)\n$schema:\n  ticket: string(required)\n";
+const COUNT_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  group:\n    - count: string(required)\n    - count: number(required)\n$schema:\n  ticket: string(required; eager)\n";
 
 fn sources(findings: &TriggerFindings) -> Vec<TriggerSource> {
     findings.warnings().into_iter().map(|warning| warning.source).collect()
@@ -205,6 +205,10 @@ fn repeated_checks_record_each_trigger_once_in_discovery_order() {
 #[test]
 fn a_composition_warning_and_a_check_finding_are_one_trigger() {
     let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.root.join(".git/objects")).unwrap();
+    std::fs::create_dir_all(fixture.root.join(".git/refs/heads")).unwrap();
+    std::fs::write(fixture.root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(fixture.root.join(".git/config"), "[core]\nrepositoryformatversion = 0\nbare = false\n").unwrap();
     let document = fixture.document("composed.md", "title: Composed");
     let findings = TriggerFindings::default();
     fixture.verdict(&document, &findings).expect("the prompt passes its checks");
@@ -221,6 +225,16 @@ fn a_composition_warning_and_a_check_finding_are_one_trigger() {
     findings.record_compose_warnings(&report.warnings);
 
     assert_eq!(sources(&findings), [fixture.trigger("memory.yaml")]);
+    let warning = report.warnings.iter().find(|warning| warning.invalid_trigger_source().is_some()).expect("composition reports the skipped trigger");
+    let event = warning.user_event().expect("the composition warning keeps its typed schema cause");
+    assert_eq!(event.facts().classification.as_str(), "schema/malformed");
+    assert_ne!(event.message(), "The message for this event could not be prepared.");
+    let child_only = TriggerFindings::default();
+    child_only.record_compose_warnings(&report.warnings);
+    let kept = child_only.warnings();
+    let record = claudine::composition::report_diagnostics::trigger_warning_diagnostic(&kept[0]);
+    assert_eq!(record.user_event().unwrap().facts().at, event.facts().at);
+    assert_eq!(record.user_event().unwrap().facts().classification, event.facts().classification);
 }
 
 #[cfg(feature = "work-counters")]
@@ -384,7 +398,7 @@ fn separate_calls_see_trigger_creation_replacement_removal_and_repair() {
 
     verdict().expect("no trigger applies");
 
-    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required)\n");
+    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required; eager)\n");
     let error = verdict().expect_err("`ticket` is required");
     assert!(matches!(error, CompositionError::MissingProperties { .. }), "{error:?}");
 
@@ -399,7 +413,7 @@ fn separate_calls_see_trigger_creation_replacement_removal_and_repair() {
     assert_eq!(sources(&findings), [fixture.trigger("memory.yaml"), fixture.trigger(trigger)]);
     assert_eq!(findings.take_undelivered().len(), 2);
 
-    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required)\n");
+    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required; eager)\n");
     let error = verdict().expect_err("the repaired trigger applies");
     assert!(matches!(error, CompositionError::MissingProperties { .. }), "{error:?}");
     assert!(findings.take_undelivered().is_empty(), "the earlier warning is not repeated");

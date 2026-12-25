@@ -1,0 +1,323 @@
+Dry run of biscuit-terminal/docs/research/terminals/_fleet.md (no commands run)
+
+task Wezterm (sequence[0])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Ghostty (sequence[1])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Rex (sequence[2])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task iTerm2 (sequence[3])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task cmux (sequence[4])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task kitty (sequence[5])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task konsole (sequence[6])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task AppleTerminal (sequence[7])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Alacritty (sequence[8])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Contour (sequence[9])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Foot (sequence[10])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task GNOME Terminal (sequence[11])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Termius (sequence[12])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Warp (sequence[13])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Windows Terminal (sequence[14])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Tabby (sequence[15])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Hyper (sequence[16])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task PuTTY (sequence[17])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task MobaXterm (sequence[18])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task SecureCRT (sequence[19])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task ConEmu (sequence[20])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Cmder (sequence[21])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task mintty (sequence[22])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Terminator (sequence[23])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Tilix (sequence[24])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Xfce Terminal (sequence[25])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task GNOME Console (sequence[26])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Guake (sequence[27])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Yakuake (sequence[28])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task xterm (sequence[29])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task rxvt-unicode (sequence[30])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+task Terminology (sequence[31])
+  ℹ this task has no executable, so it composes the body of biscuit-
+    terminal/docs/research/terminals/_fleet.md
+  ✗ no provider for this task; a non-interactive run fails here
+      1. --provider flag  not given
+      2. _fleet.md agent  not set
+      hint: add `agent: <provider>` to _fleet.md, or run with `--provider
+            <provider>`
+  ℹ not checked: model requirement (no provider)
+
+Dry run found 32 errors and 0 warnings; 32 checks not run. Previewed 32 of 32 tasks.

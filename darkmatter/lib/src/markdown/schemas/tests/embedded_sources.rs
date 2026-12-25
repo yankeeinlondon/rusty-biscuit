@@ -15,7 +15,7 @@ use super::content_policy_fixtures::{
 };
 use crate::markdown::Markdown;
 use crate::markdown::schemas::embedded::{self, EmbeddedDocument};
-use crate::markdown::schemas::catalog::{DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog};
+use crate::markdown::schemas::catalog::{DARKMATTER_GLOBALS, GlobalCatalog};
 use crate::markdown::schemas::resolve::{prepare_embedded_inline_schema, prepare_embedded_schema};
 use simplified_schema::resolve::ResolvedSchema;
 use crate::markdown::schemas::DarkmatterSchemas;
@@ -59,16 +59,18 @@ fn property<'a>(resolved: &'a ResolvedSchema, name: &str) -> &'a PropertyDef {
 
 #[test]
 fn the_shipped_baseline_prepares_without_dependencies() {
-    // The baseline is the catalog's `fm` declaration, prepared from the
-    // embedded table as the catalog prepares it.
+    // The baseline is the `fm` namespace's type, prepared from the embedded
+    // table from where its file imports it.
     let declaration: serde_yaml_ng::Value =
         serde_yaml_ng::from_str("fm: fm@./partials/fm.yaml").expect("declaration");
-    let (resolved, _) = prepare_embedded_inline_schema(&declaration, DARKMATTER_CATALOG_PATH, embedded::SHIPPED, "")
+    let (resolved, _) = prepare_embedded_inline_schema(&declaration, embedded::FM_NAMESPACE_PATH, embedded::SHIPPED, "")
         .expect("the shipped baseline prepares");
     assert!(resolved.imports.is_empty());
     assert!(resolved.examples.is_empty());
     assert!(resolved.referenced_files.is_empty());
-    let PropertyDef::Single(fm) = property(&resolved, "fm") else {
+    // `fm` and the types it reaches are stored; open them as the copy reads.
+    let fm = simplified_schema::resolve::substitute_acyclic_definitions(property(&resolved, "fm"), &resolved.definitions);
+    let PropertyDef::Single(fm) = &fm else {
         panic!("fm is a single atom");
     };
     let TypeExpr::InlineObject(fm) = &fm.ty else {
@@ -227,12 +229,12 @@ fn an_embedded_namespace_is_distinct_from_a_disk_file_with_the_same_path() {
 
 // ── shared mutation table ──────────────────────────────────────────────────
 
-/// The shipped catalog bundle's texts, in [`CATALOG_PATH`], [`BASELINE_PATH`],
+/// An aggregate catalog over the shipped partials: the bundle's texts, in [`CATALOG_PATH`], [`BASELINE_PATH`],
 /// [`OTHER_PARTIAL_PATHS`], [`POLICY_SCHEMA_PATH`] order.
 struct Shipped<'a> {
     catalog: &'a str,
     baseline: &'a str,
-    others: [&'a str; 4],
+    others: [&'a str; 6],
     policy: &'a str,
 }
 
@@ -303,13 +305,15 @@ macro_rules! mutation_columns {
                 run_column(
                     $column,
                     Shipped {
-                        catalog: include_str!("../../../../../schemas/darkmatter.yaml"),
-                        baseline: include_str!("../../../../../schemas/partials/fm.yaml"),
+                        catalog: include_str!("../../../../tests/fixtures/aggregate_catalog.yaml"),
+                        baseline: include_str!("../../../../../registration/partials/fm.yaml"),
                         others: [
-                            include_str!("../../../../../schemas/partials/style.yaml"),
-                            include_str!("../../../../../schemas/partials/context-variables.yaml"),
-                            include_str!("../../../../../schemas/partials/error.yaml"),
-                            include_str!("../../../../../schemas/partials/timing.yaml"),
+                            include_str!("../../../../../registration/partials/style.yaml"),
+                            include_str!("../../../../../registration/partials/context-variables.yaml"),
+                            include_str!("../../../../../registration/partials/error.yaml"),
+                            include_str!("../../../../../registration/partials/timing.yaml"),
+                            include_str!("../../../../../registration/partials/classification.yaml"),
+                            include_str!("../../../../../registration/partials/user-event.yaml"),
                         ],
                         policy: include_str!("../../../../../../content-policy/schemas/content-policy.yaml"),
                     },

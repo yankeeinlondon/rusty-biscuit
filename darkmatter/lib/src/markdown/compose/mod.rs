@@ -107,7 +107,8 @@ mod call_precheck;
 pub mod conditions;
 pub mod context;
 mod frontmatter_interpolation;
-pub(crate) use frontmatter_interpolation::locate_frontmatter_span;
+pub(crate) use frontmatter_interpolation::PendingSectionTarget;
+pub(crate) use frontmatter_interpolation::{locate_frontmatter_span, locate_yaml_span};
 pub(crate) mod frontmatter_shell_expansion;
 pub(crate) mod glob_listing;
 pub(crate) mod icmp;
@@ -134,9 +135,12 @@ mod type_tests;
 
 pub mod block_pairs;
 pub mod collection_blocks;
+pub mod directive_failure;
 pub mod directives_api;
 pub mod directive_targets;
 pub mod expression;
+pub(crate) mod document_files;
+pub(crate) mod file_values;
 pub mod file_links;
 pub(crate) mod inline;
 pub mod interpolation;
@@ -173,7 +177,7 @@ pub use frontmatter_shell_expansion::{
     FRONTMATTER_SHELL_SUFFIXES, FrontmatterShellAction, FrontmatterShellBody,
     FrontmatterShellPipeline, FrontmatterShellSuffix, FrontmatterShellTernary,
     FrontmatterShellValue, ResolvedShellValue, ShellResultKind, ShellSuffixDescriptor,
-    ShellSuffixError, AuthoredShellCommand, authored_shell_command, authored_shell_template, check_frontmatter_shell_value, describe_suffix,
+    ShellSuffixError, SuffixRule, AuthoredShellCommand, authored_shell_command, authored_shell_template, check_frontmatter_shell_value, describe_suffix,
     execute_resolved_shell_values, execute_shell_values_with, expected_suffixes,
     parse_frontmatter_shell_suffixes, parse_frontmatter_shell_value_spanned,
 };
@@ -184,13 +188,15 @@ pub use shell_blocks::ShellBlockError;
 pub use shell_expansion::ShellCommandOrigin;
 pub use shell_expansion::ShellExpansionError;
 pub use shell_expansion::ShellTimeoutBehavior;
-pub use context::effective_state::{EffectiveState, EffectiveStateBuilder};
+pub use context::effective_state::{EffectiveState, EffectiveStateBuilder, inherit_beneath};
 pub use context::shared_frontmatter::SharedFrontmatter;
+pub use file_values::{EvaluatedValue, FileValue, FileValueBindings, FileValueMode};
 pub(crate) use context::effective_state::ResolvingLookup;
 pub use context::options::{
     CallerInputRecord, CallerInputRecords, ComposeOptions, ComposeSource, caller_input_records_for_overrides,
     file_resolution_context_identity,
 };
+pub use context::launch_spelling::{LaunchRootAliases, SelectedSpelling, UnrepresentableSelectedPath};
 pub use context::request::{
     ComposeRequest, ContextBuildError, RequestSnapshot, build_resolution_context,
     build_resolution_context_with_catalog, capture_resolution_context, derive_in_own_repository,
@@ -202,7 +208,9 @@ pub use context::repository_scope_catalog;
 pub(crate) use context::options::ReferenceGraphOptionsIdentity;
 pub use context::report::{ComposeFailure, ComposeReport, ComposeWarning, SourceRange};
 pub use context::runtime::ComposeContext;
-pub use value_origin::{OverrideLayer, OverrideOrigin};
+pub use value_origin::{
+    OverrideLayer, OverrideOrigin, SourceTier, Supplier, SupplyFacts, SupplySite, ValuePathSegment, ValueSource, ValueSources,
+};
 pub use perf::{
     ComposePerfMetric, ComposePerfReport, ComposeStage, ShellCommandSpan, redact_shell_command,
 };
@@ -234,11 +242,18 @@ use tracing::instrument;
 pub use super::normalize::HeadingLevel;
 
 /// The host callback of [`Markdown::compose_with_frontmatter_hook`]: the
-/// root document's resolved frontmatter and the environment its body will
+/// root document's resolved frontmatter and the context its body will
 /// render with, which the callback may change.
 pub type ResolvedFrontmatterHook<'h> = dyn FnMut(
         &crate::markdown::Frontmatter,
         &mut std::collections::HashMap<String, String>,
+    ) -> MarkdownResult<()>
+    + 'h;
+
+/// The resolved frontmatter and runtime context before the body renders.
+pub type ResolvedContextHook<'h> = dyn FnMut(
+        &crate::markdown::Frontmatter,
+        &mut ComposeContext,
     ) -> MarkdownResult<()>
     + 'h;
 
@@ -324,6 +339,17 @@ impl Markdown {
         &self,
         request: &ComposeRequest,
         hook: &mut ResolvedFrontmatterHook<'_>,
+    ) -> MarkdownResult<(Markdown, ComposeReport)> {
+        self.compose_with_context_hook(request, &mut |frontmatter, context| hook(frontmatter, context.env_mut()))
+    }
+
+    /// Compose with a host callback that can also set `ctx.model` independently
+    /// from the environment. The timing and error contract match
+    /// [`compose_with_frontmatter_hook`](Self::compose_with_frontmatter_hook).
+    pub fn compose_with_context_hook(
+        &self,
+        request: &ComposeRequest,
+        hook: &mut ResolvedContextHook<'_>,
     ) -> MarkdownResult<(Markdown, ComposeReport)> {
         let mut result = request.admitted_document(self).into_owned();
         let report = result.run_root_pipeline_hooked(request.clone(), Some(hook))?;

@@ -57,6 +57,14 @@ pub(crate) trait ReadGate: Send + Sync + fmt::Debug {
     fn admits_lexically(&self, _target: &ReadTarget) -> bool {
         true
     }
+
+    /// What decides this gate's answers, when it can say: two gates with
+    /// the same authority answer every read alike now, so a request-local
+    /// memo keyed by it may compute one answer for both. `None` keys a memo
+    /// by the gate itself.
+    fn authority(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What a read names.
@@ -97,11 +105,12 @@ pub struct ReadTarget {
 
 impl ReadTarget {
     /// The target an observation names. A file or URL observation is a
-    /// content read, an existence answer or missing probe is a probe, and a
+    /// content read, as is the use of a file's indexed declarations, an existence answer or missing probe is a probe, and a
     /// listing is a listing.
     pub(crate) fn from_observation(function: &str, observation: &Observation) -> Option<Self> {
         let (kind, location) = match observation.kind {
-            ObservationKind::File => (ReadKind::Content, ReadLocation::Local(PathBuf::from(&observation.entry))),
+            // Stored declarations reveal what reading the file would.
+            ObservationKind::File | ObservationKind::Indexed => (ReadKind::Content, ReadLocation::Local(PathBuf::from(&observation.entry))),
             ObservationKind::Url => (ReadKind::Content, ReadLocation::Remote(url::Url::parse(&observation.entry).ok()?)),
             ObservationKind::Exists | ObservationKind::MissingProbe => {
                 (ReadKind::Probe, ReadLocation::Local(PathBuf::from(&observation.entry)))
@@ -137,6 +146,13 @@ pub enum GateRefusal {
     ApprovalRequired {
         needed: Vec<crate::markdown::schemas::slots::grants::Grant>,
     },
+    /// The handler failed while asking about the read.
+    ApprovalFailed {
+        /// The handler's failure message.
+        reason: String,
+        /// The handler's typed cause, when it supplied one.
+        event: crate::user_events::catalog::EventAttachment,
+    },
     /// The configuration's `permissions` block is invalid, so no read is
     /// decided; the error carries its own `dm.config.*` code.
     InvalidPermissions(crate::config::load::ConfigError),
@@ -157,6 +173,7 @@ impl fmt::Display for GateRefusal {
         match self {
             Self::Denied => f.write_str("the read is denied for this run"),
             Self::ApprovalRequired { .. } => f.write_str("the read needs approval"),
+            Self::ApprovalFailed { reason, .. } => write!(f, "the read approval could not be completed: {reason}"),
             Self::InvalidPermissions(error) => write!(f, "the configured permissions are invalid: {error}"),
             Self::NetworkDenied => {
                 write!(f, "`permissions.network` is `deny`; {}", crate::config::network::network_remedy().when_denied())

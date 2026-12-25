@@ -1,15 +1,21 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ no provider for this document; a non-interactive run fails here
-      1. --provider flag  not given
-      2. doc.md agent     not set
-      hint: add `agent: <provider>` to doc.md, or run with `--provider
-            <provider>`
+  ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
+  ┃ Nothing selects a provider here.
+  ┃
+  ┃ Add `agent: <provider>` to `doc.md`, or run with `--provider <provider>`.
+  ┃
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - doc.md agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
+
   ℹ not checked: model requirement (no provider)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 1 task.

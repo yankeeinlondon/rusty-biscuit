@@ -534,8 +534,13 @@ fn tolerant_namespace(ctx: &DocumentContext, offset: usize) -> Option<LocalNames
         .iter()
         .filter_map(|(key, value)| Some((key.as_str()?, value)))
         // Patterns and `$constraints` are never names (a `types` table
-        // refuses them); `$extends` is a name only in a `types` table.
-        .filter(|(key, _)| !(key.starts_with('<') || *key == "$constraints" || (!types_table && *key == "$extends")))
+        // refuses them); `$extends` and `$description` are names only in a
+        // `types` table.
+        .filter(|(key, _)| {
+            !(key.starts_with('<')
+                || *key == "$constraints"
+                || (!types_table && (*key == "$extends" || *key == "$description")))
+        })
         .map(|(key, value)| (key.to_string(), parse_property_definition(key, value).ok()))
         .collect();
     Some((names, types_table))

@@ -16,9 +16,111 @@ use serde_json::Value;
 
 use super::error::{DataError, format_name};
 
-/// The reason an unusable `delimiter` value is refused.
-const DELIMITER_REASON: &str =
-    "must be one ASCII character other than a double quote, CR, or LF (write a tab as \"\\t\")";
+/// Why an options-object value cannot apply, with the operands a report
+/// names. Its display is the sentence [`invalid_options_message`] wraps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvalidOption {
+    /// `header: []`.
+    EmptyHeader,
+    /// A `header` list item that is not a string.
+    HeaderItemType {
+        /// The 1-based item.
+        item: usize,
+        /// The JSON type found.
+        found: &'static str,
+    },
+    /// A `header` list item that is the empty string.
+    EmptyColumnName {
+        /// The 1-based item.
+        item: usize,
+    },
+    /// A `header` list naming one column twice.
+    RepeatedColumn {
+        /// The repeated name.
+        name: String,
+    },
+    /// The options argument is not an object.
+    NotAnObject {
+        /// The JSON type found.
+        found: &'static str,
+    },
+    /// A `format` naming no supported format.
+    UnknownFormat {
+        /// The name as written.
+        name: String,
+    },
+    /// An option of the wrong JSON type.
+    WrongType {
+        /// The accepted type: `string`, or `boolean | string[]` for `header`.
+        expected: &'static str,
+        /// The JSON type found.
+        found: &'static str,
+    },
+    /// A key that is not an option.
+    UnknownOption {
+        /// The key as written.
+        name: String,
+    },
+    /// A `delimiter` that is not one admissible ASCII character.
+    InvalidDelimiter,
+    /// A TSV `delimiter` other than a tab.
+    TsvDelimiter,
+    /// A tabular option on a format that is not CSV or TSV.
+    NotTabular {
+        /// The call's effective format.
+        format: DataFormat,
+    },
+}
+
+impl InvalidOption {
+    /// The snake_case token a user-event template branches on.
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::EmptyHeader => "empty_header",
+            Self::HeaderItemType { .. } => "header_item_type",
+            Self::EmptyColumnName { .. } => "empty_column_name",
+            Self::RepeatedColumn { .. } => "repeated_column",
+            Self::NotAnObject { .. } => "not_an_object",
+            Self::UnknownFormat { .. } => "unknown_format",
+            Self::WrongType { .. } => "wrong_type",
+            Self::UnknownOption { .. } => "unknown_option",
+            Self::InvalidDelimiter => "invalid_delimiter",
+            Self::TsvDelimiter => "tsv_delimiter",
+            Self::NotTabular { .. } => "not_tabular",
+        }
+    }
+}
+
+impl std::fmt::Display for InvalidOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyHeader => f.write_str("must name at least one column; omit it, or use true or false"),
+            Self::HeaderItemType { item, found } => {
+                write!(f, "must be a boolean or a list of column names, but item {item} is {}", article(found))
+            }
+            Self::EmptyColumnName { item } => write!(f, "item {item} is an empty column name"),
+            Self::RepeatedColumn { name } => write!(f, "names the column `{name}` more than once"),
+            Self::NotAnObject { found } => write!(f, "must be an object, but received {}", article(found)),
+            Self::UnknownFormat { name } => write!(f, "`{name}` is not a supported format; {FORMAT_NAMES}"),
+            Self::WrongType { expected, found } => {
+                let expected = if *expected == "string" { "a string" } else { "a boolean or a list of column names" };
+                write!(f, "must be {expected}, but received {}", article(found))
+            }
+            Self::UnknownOption { name } => write!(f, "`{name}` is not an option; use `format`, `delimiter`, or `header`"),
+            Self::InvalidDelimiter => f.write_str(
+                "must be one ASCII character other than a double quote, CR, or LF (write a tab as \"\\t\")",
+            ),
+            Self::TsvDelimiter => f.write_str(
+                "TSV data is tab-separated, so only \"\\t\" is accepted; read data separated by another character with format \"csv\"",
+            ),
+            Self::NotTabular { format } => write!(
+                f,
+                "applies only to CSV and TSV data, but this call reads {}; remove it or select a tabular format",
+                format_name(*format)
+            ),
+        }
+    }
+}
 
 /// The options a call chose; `None` is "not given" (absent or `null`), which
 /// [`effective_delimiter`] and [`effective_header`] turn into the format's
@@ -60,19 +162,19 @@ impl HeaderMode {
 /// name, or a repeated name.
 pub(crate) fn header_names(names: &[Value]) -> Result<Arc<[String]>, DataError> {
     if names.is_empty() {
-        return Err(invalid("header", "must name at least one column; omit it, or use true or false"));
+        return Err(invalid("header", InvalidOption::EmptyHeader));
     }
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(names.len());
     for (index, name) in names.iter().enumerate() {
         let Value::String(name) = name else {
-            return Err(invalid("header", format!("must be a boolean or a list of column names, but item {} is {}", index + 1, kind_of(name))));
+            return Err(invalid("header", InvalidOption::HeaderItemType { item: index + 1, found: kind_of(name) }));
         };
         if name.is_empty() {
-            return Err(invalid("header", format!("item {} is an empty column name", index + 1)));
+            return Err(invalid("header", InvalidOption::EmptyColumnName { item: index + 1 }));
         }
         if !seen.insert(name.as_str()) {
-            return Err(invalid("header", format!("names the column `{name}` more than once")));
+            return Err(invalid("header", InvalidOption::RepeatedColumn { name: name.clone() }));
         }
         out.push(name.clone());
     }
@@ -94,7 +196,7 @@ impl DataOptions {
             None | Some(Value::Null) => return Ok(Self::default()),
             Some(Value::Object(members)) => members,
             Some(other) => {
-                return Err(invalid("options", format!("must be an object, but received {}", kind_of(other))));
+                return Err(invalid("options", InvalidOption::NotAnObject { found: kind_of(other) }));
             }
         };
         let mut options = Self::default();
@@ -103,25 +205,27 @@ impl DataOptions {
                 (_, Value::Null) if matches!(key.as_str(), "format" | "delimiter" | "header") => {}
                 ("format", Value::String(name)) => {
                     options.format = Some(format_from_name(name).ok_or_else(|| {
-                        invalid("format", format!("`{name}` is not a supported format; {}", FORMAT_NAMES))
+                        invalid("format", InvalidOption::UnknownFormat { name: name.clone() })
                     })?);
                 }
                 ("delimiter", Value::String(text)) => options.delimiter = Some(delimiter_byte(text)?),
                 ("header", Value::Bool(true)) => options.header = Some(HeaderMode::FirstRecord),
                 ("header", Value::Bool(false)) => options.header = Some(HeaderMode::None),
                 ("header", Value::Array(names)) => options.header = Some(HeaderMode::Names(header_names(names)?)),
-                ("format", other) => return Err(invalid("format", format!("must be a string, but received {}", kind_of(other)))),
+                ("format", other) => {
+                    return Err(invalid("format", InvalidOption::WrongType { expected: "string", found: kind_of(other) }));
+                }
                 ("delimiter", other) => {
-                    return Err(invalid("delimiter", format!("must be a string, but received {}", kind_of(other))));
+                    return Err(invalid("delimiter", InvalidOption::WrongType { expected: "string", found: kind_of(other) }));
                 }
                 ("header", other) => {
                     return Err(invalid(
                         "header",
-                        format!("must be a boolean or a list of column names, but received {}", kind_of(other)),
+                        InvalidOption::WrongType { expected: "boolean | string[]", found: kind_of(other) },
                     ));
                 }
                 (unknown, _) => {
-                    return Err(invalid("options", format!("`{unknown}` is not an option; use `format`, `delimiter`, or `header`")));
+                    return Err(invalid("options", InvalidOption::UnknownOption { name: unknown.to_string() }));
                 }
             }
         }
@@ -140,10 +244,7 @@ impl DataOptions {
         match format {
             DataFormat::Csv => Ok(()),
             DataFormat::Tsv => match self.delimiter {
-                Some(delimiter) if delimiter != b'\t' => Err(invalid(
-                    "delimiter",
-                    "TSV data is tab-separated, so only \"\\t\" is accepted; read data separated by another character with format \"csv\"",
-                )),
+                Some(delimiter) if delimiter != b'\t' => Err(invalid("delimiter", InvalidOption::TsvDelimiter)),
                 _ => Ok(()),
             },
             _ => {
@@ -154,13 +255,7 @@ impl DataOptions {
                 } else {
                     return Ok(());
                 };
-                Err(invalid(
-                    key,
-                    format!(
-                        "applies only to CSV and TSV data, but this call reads {}; remove it or select a tabular format",
-                        format_name(format)
-                    ),
-                ))
+                Err(invalid(key, InvalidOption::NotTabular { format }))
             }
         }
     }
@@ -195,7 +290,7 @@ pub(crate) fn delimiter_byte(text: &str) -> Result<u8, DataError> {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
         (Some(only), None) if only.is_ascii() && !matches!(only, '"' | '\r' | '\n') => Ok(only as u8),
-        _ => Err(invalid("delimiter", DELIMITER_REASON)),
+        _ => Err(invalid("delimiter", InvalidOption::InvalidDelimiter)),
     }
 }
 
@@ -225,18 +320,27 @@ pub(crate) fn invalid_options_message(key: &str, reason: &str) -> String {
     format!("load_data(): option `{key}` is invalid: {reason}")
 }
 
-fn invalid(key: &'static str, reason: impl Into<String>) -> DataError {
-    DataError::InvalidOptions { key, reason: reason.into() }
+fn invalid(key: &'static str, reason: InvalidOption) -> DataError {
+    DataError::InvalidOptions { key, reason }
 }
 
+/// The JSON type of `value`, as a report names it.
 fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a string",
-        Value::Array(_) => "a list",
-        Value::Object(_) => "an object",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "list",
+        Value::Object(_) => "object",
+    }
+}
+
+fn article(kind: &str) -> String {
+    match kind {
+        "null" => "null".to_string(),
+        "object" => "an object".to_string(),
+        other => format!("a {other}"),
     }
 }
 
@@ -299,7 +403,7 @@ mod tests {
         for text in ["", ",,", "é", "\"", "\r", "\n", "\r\n"] {
             let error = delimiter_byte(text).unwrap_err();
             assert_eq!(key_of(&error), "delimiter", "{text:?}");
-            assert_eq!(error.to_string(), invalid_options_message("delimiter", DELIMITER_REASON), "{text:?}");
+            assert_eq!(error.to_string(), invalid_options_message("delimiter", &InvalidOption::InvalidDelimiter.to_string()), "{text:?}");
             let bound = DataOptions::from_bound(Some(&json!({"delimiter": text}))).unwrap_err();
             assert_eq!(bound.to_string(), error.to_string());
         }

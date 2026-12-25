@@ -131,12 +131,12 @@ pub fn assert_nothing_under(dir: &Path, name: &str) {
 /// blocks wrap and carry a gutter, so the check is on the text with both
 /// removed.
 pub fn assert_refused_outside_root(output: &str) {
-    assert!(collapsed(output).contains("outsidethemutationroot"), "expected a mutation-root refusal; output was:\n{output}");
+    assert!(collapsed(output).contains("isoutsidethefolderthisrunmaychange"), "expected a mutation-root refusal; output was:\n{output}");
 }
 
 /// Assert `output` reports no mutation-root refusal.
 pub fn assert_no_refusal(output: &str) {
-    assert!(!collapsed(output).contains("outsidethemutationroot"), "no write may be refused; output was:\n{output}");
+    assert!(!collapsed(output).contains("isoutsidethefolderthisrunmaychange"), "no write may be refused; output was:\n{output}");
 }
 
 fn collapsed(output: &str) -> String {

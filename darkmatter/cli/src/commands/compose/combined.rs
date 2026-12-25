@@ -1,7 +1,7 @@
 //! The combined report of an `md compose` run that a reference failure
 //! stopped.
 //!
-//! A reference failure stops `md compose` before anything runs. Before this
+//! A reference failure stops `md compose` before the body runs. Before this
 //! report existed, the run said only that; a document with a broken
 //! reference *and* a wrong call, a schema violation, or a body that would
 //! compose to nothing needed one run per problem. After a reference stop the
@@ -40,17 +40,19 @@ use darkmatter::findings::{
 };
 use darkmatter::markdown::compose::passive::{Deferral, DeferredConstruct, PassiveSession};
 use darkmatter::markdown::compose::policy::BlockingPolicy;
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic};
+use darkmatter::markdown::compose::report_diagnostics::{PENDING_SECTION_TARGET_CODE, error_diagnostics, reference_issue_row};
 use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest, ComposeWarning};
 use darkmatter::markdown::reference::types::ReferenceKind;
 use darkmatter::markdown::reference::validate::{
     ReferenceIssue, ReferenceSeverity, ReferenceValidationReport,
 };
 use darkmatter::markdown::{Markdown, MarkdownError};
+use darkmatter::user_events::catalog::EventAttachment;
 
+use super::Initialized;
 use crate::args::policy::ResolvedPolicy;
-use crate::output::report::ReportSink;
-use crate::output::stderr_report;
+use crate::output::report::{ReportSink, failure_diagnostics, failure_event, failure_record};
+use crate::output::{stderr_report, timestamps_enabled};
 
 /// The checks a call refusal leaves unchecked.
 const AFTER_CALL_REFUSAL: &[&str] = &["schema", "empty body"];
@@ -61,13 +63,16 @@ const AFTER_PREPARATION: &[&str] = &["empty body"];
 pub(crate) struct CombinedReport {
     report: FindingReport,
     label: String,
+    selected: Option<EventAttachment>,
 }
 
 impl CombinedReport {
     /// The findings for stderr, with the closing tally, ending in a newline.
     pub(crate) fn render(&self, launch_dir: &Path) -> String {
-        let presentation =
-            self.report.presentation().with_launch_dir(launch_dir).with_summary(tally(&self.label, self.report.counts()));
+        let presentation = self.report.presentation()
+            .with_launch_dir(launch_dir)
+            .with_summary(tally(&self.label, self.report.counts()))
+            .with_timestamps(timestamps_enabled());
         let mut rendered = stderr_report(&presentation);
         if !rendered.ends_with('\n') {
             rendered.push('\n');
@@ -82,6 +87,11 @@ impl CombinedReport {
             Some(sink) => sink.document_diagnostics(self.report.diagnostics().into_iter().cloned().collect()),
             None => eprint!("{}", self.render(launch_dir)),
         }
+    }
+
+    /// The primary failure of the check that stopped, independent of display order.
+    pub(super) fn selected_failure(&self) -> Option<EventAttachment> {
+        self.selected.clone()
     }
 }
 
@@ -103,14 +113,14 @@ fn plural(count: usize, noun: &str) -> String {
 /// those checks add nothing, so the run prints the reference report alone.
 pub(crate) fn after_refusal(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     report: &ReferenceValidationReport,
     launch_dir: &Path,
 ) -> Option<CombinedReport> {
     let mut collector = Collector::new(md, launch_dir);
     collector.references(reported_issues(report));
-    collector.passive_checks(md, request);
-    collector.finish()
+    collector.passive_checks(md, state.request());
+    collector.finish(None)
 }
 
 /// The combined report after the condition-blind pre-flight walk stopped at
@@ -124,18 +134,19 @@ pub(crate) fn after_refusal(
 /// checks add nothing.
 pub(crate) fn after_inclusion_stop(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     policy: &ResolvedPolicy,
     error: &Report,
     launch_dir: &Path,
     warnings_delivered: bool,
 ) -> Option<CombinedReport> {
-    let records = crate::output::report::failure_diagnostics(error);
-    if !records.iter().any(|record| record.code.starts_with("dm.reference.")) {
+    let records = failure_diagnostics(error);
+    let pending_section = records.iter().any(|record| record.code == PENDING_SECTION_TARGET_CODE);
+    if !pending_section && !records.iter().any(|record| record.code.starts_with("dm.reference.")) {
         return None;
     }
     let mut collector = Collector::new(md, launch_dir);
-    let blind = request
+    let blind = state.request()
         .clone()
         .map_options(|options| options.disable(darkmatter::markdown::compose::ComposeOperation::PageBlocks));
     let refuses = |issue: &ReferenceIssue| {
@@ -149,13 +160,31 @@ pub(crate) fn after_inclusion_stop(
         .flat_map(|report| &report.issues)
         .filter(|issue| refuses(issue) || (!warnings_delivered && issue.is_reported_warning()))
         .collect();
-    let mut references: Vec<Diagnostic> = listed.iter().map(|issue| reference_finding(issue)).collect();
-    if !listed.iter().any(|issue| refuses(issue)) {
+    let mut references: Vec<Diagnostic> = listed.iter().copied().map(reference_issue_row).collect();
+    let stopped = failure_record(error, records.iter());
+    let repeated = stopped.and_then(|record| record.identity.key()).and_then(|key| {
+        references.iter().find(|record| record.identity.key() == Some(key)).or_else(|| {
+            // The walk names no inclusion it came through, so a stop in an
+            // included child is the listed finding at the same place whatever
+            // trail reached it.
+            key.occurrence().enclosing().is_empty().then(|| {
+                references.iter().find(|record| {
+                    record.identity.key().is_some_and(|listed| {
+                        listed.cause() == key.cause()
+                            && listed.occurrence().document() == key.occurrence().document()
+                            && listed.occurrence().slot() == key.occurrence().slot()
+                    })
+                })
+            })?
+        })
+    });
+    let selected = repeated.or(stopped).map(|record| record.event.clone());
+    if pending_section || repeated.is_none() {
         references.extend(records);
     }
     collector.references(references);
-    collector.passive_checks(md, request);
-    collector.finish()
+    collector.passive_checks(md, state.request());
+    collector.finish(selected)
 }
 
 /// The combined report after the call check or the schema verdict stopped
@@ -164,13 +193,13 @@ pub(crate) fn after_inclusion_stop(
 /// stop's own records. `None` otherwise: the run reports `error` as before.
 pub(crate) fn after_check_failure(
     md: &Markdown,
-    request: &ComposeRequest,
+    state: &Initialized,
     policy: &ResolvedPolicy,
     error: &Report,
     launch_dir: &Path,
 ) -> Option<CombinedReport> {
     let stop = Stop::of(error)?;
-    let retry = request.clone().map_options(|options| {
+    let retry = state.map_options(|options| {
         let options = options.with_deferred_schema_verdict(true);
         match stop {
             Stop::Call => options.without_call_check().with_dry_run(),
@@ -178,18 +207,20 @@ pub(crate) fn after_check_failure(
         }
     });
     let report = match super::check_references(md, &retry, policy) {
-        Ok(super::ReferenceCheck::Refused(report)) => report,
+        Ok(super::ReferenceCheck::Refused { report, .. }) => report,
         _ => return None,
     };
     let mut collector = Collector::new(md, launch_dir);
     collector.references(reported_issues(&report));
-    let first = collector.push_all(crate::output::report::failure_diagnostics(error));
+    let records = failure_diagnostics(error);
+    let selected = failure_event(error, records.iter());
+    let first = collector.push_all(records);
     let unchecked = match stop {
         Stop::Call => AFTER_CALL_REFUSAL,
         Stop::Schema => AFTER_PREPARATION,
     };
     collector.not_checked(unchecked, stop.reason(), first);
-    collector.finish()
+    collector.finish(selected)
 }
 
 /// What stopped a check before the body was known.
@@ -229,20 +260,8 @@ fn reported_issues(report: &ReferenceValidationReport) -> Vec<Diagnostic> {
         .issues
         .iter()
         .filter(|issue| issue.severity == ReferenceSeverity::Error || issue.is_reported_warning())
-        .map(reference_finding)
+        .map(reference_issue_row)
         .collect()
-}
-
-/// `issue` as a finding, worded as the reference report words its row
-/// (`file not found in `::file``).
-fn reference_finding(issue: &ReferenceIssue) -> Diagnostic {
-    let mut finding = reference_issue_diagnostic(issue);
-    if let Some(details) = &finding.reference_details
-        && let (Some(reason), Some(construct)) = (&details.reason, &details.construct)
-    {
-        finding.message = darkmatter::findings::reference::reference_message(reason, construct);
-    }
-    finding
 }
 
 /// Builds one document's combined report.
@@ -267,10 +286,11 @@ impl Collector {
         Self { sink, subject, label, document, contributed: false }
     }
 
+    /// Pushes the reference check's `records`, one traversal's findings:
+    /// numbered, each identity names its own occurrence, so repeated
+    /// occurrences stay apart.
     fn references(&mut self, records: Vec<Diagnostic>) {
-        for record in records {
-            self.sink.push(self.subject, record);
-        }
+        self.sink.push_all(self.subject, records);
     }
 
     /// Pushes `records` from another check; the first one's id.
@@ -329,9 +349,12 @@ impl Collector {
                 // references are fixed; it still leaves the body unjudged,
                 // and that verdict is reported.
                 None => {
+                    // The cause is named by its event's title and code,
+                    // never by the error's native message.
                     let reason = error_diagnostics(&failure.error)
                         .first()
-                        .and_then(|record| record.message.lines().next().map(str::to_string))
+                        .and_then(|record| record.event.occurrence().map(|occurrence| occurrence.finished()))
+                        .map(|event| format!("{} ({})", event.title(), event.facts().classification.as_str()))
                         .map_or_else(
                             || "the document did not compose".to_string(),
                             |cause| format!("the document did not compose: {cause}"),
@@ -342,8 +365,8 @@ impl Collector {
         }
     }
 
-    fn finish(self) -> Option<CombinedReport> {
-        self.contributed.then(|| CombinedReport { report: self.sink.finish(), label: self.label })
+    fn finish(self, selected: Option<EventAttachment>) -> Option<CombinedReport> {
+        self.contributed.then(|| CombinedReport { report: self.sink.finish(), label: self.label, selected })
     }
 }
 
@@ -393,28 +416,33 @@ fn body_verdict(
             .map_or_else(|| "a construct was left as written".to_string(), |deferral| deferral.reason.describe());
         return BodyVerdict::Deferred(reason);
     }
-    if report.transclusions_skipped > 0 {
+    if let Some(section) = deferrals.iter().find(|deferral| {
+        deferral.construct == DeferredConstruct::Transclusion
+            && matches!(deferral.key.as_deref(), Some("prologue" | "epilogue"))
+    }) {
+        return BodyVerdict::Deferred(section.reason.describe());
+    }
+    if report.transclusions_unread > 0 {
         return BodyVerdict::DependsOnReference;
     }
-    EmptyBodyCause::classify_composed(authored, rendered, &report.excluded_blocks)
+    EmptyBodyCause::classify_composed(authored, rendered, report)
         .map_or(BodyVerdict::Visible, BodyVerdict::Empty)
 }
 
 /// `rendered` less what a dry run left as written: deferred `{{ … }}` spans,
-/// `::shell` lines, `::shell-block` and `::map`/`::filter` regions, and
+/// transclusions, `::shell` lines, `::shell-block` and `::map`/`::filter` regions, and
 /// every `::block` region whose condition it could not decide, with the
 /// blocks nested in it.
 fn without_deferred(rendered: &str, deferrals: &[Deferral]) -> String {
     let mut text = rendered.to_string();
     for deferral in deferrals {
-        if matches!(
-            deferral.construct,
-            DeferredConstruct::Interpolation
-                | DeferredConstruct::ShellDirective
-                | DeferredConstruct::ShellBlock
-                | DeferredConstruct::Collection
-        ) && !deferral.authored.is_empty()
-        {
+        let kept = match deferral.construct {
+            DeferredConstruct::Transclusion => deferral.key.is_none(),
+            DeferredConstruct::Interpolation | DeferredConstruct::ShellDirective
+            | DeferredConstruct::ShellBlock | DeferredConstruct::Collection => true,
+            _ => false,
+        };
+        if kept && !deferral.authored.is_empty() {
             text = text.replace(&deferral.authored, "");
         }
     }
@@ -454,37 +482,55 @@ fn without_deferred(rendered: &str, deferrals: &[Deferral]) -> String {
 /// block when the cause is excluded blocks.
 pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::path::PathBuf>, prospective: bool) -> Diagnostic {
     let lead = if prospective { "the body would be empty" } else { "the composed body is empty" };
-    let source = match cause {
-        EmptyBodyCause::ExcludedBlocks { blocks } if !blocks.is_empty() => {
-            DiagnosticSource::at(document, blocks[0].line, 1)
-        }
-        _ => DiagnosticSource::file_only(document),
+    let source = match cause.authored_position() {
+        Some((line, column)) => DiagnosticSource::at(document, line, column),
+        None => DiagnosticSource::file_only(document),
     };
-    Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint())
+    let mut record = Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
         .with_source(source)
+        .with_excerpt(cause.authored_excerpt().cloned());
+    darkmatter::user_events::document::attach(&mut record, "body/empty", cause.event_detail(), !prospective);
+    record
 }
 
 /// The `dm.compose.empty_body` warning of a composition that ran, when its
-/// body is empty: the composed `rendered` body of `md`, with the blocks its
-/// `report` left out.
+/// body is empty.
 pub(crate) fn empty_body_warning(
     md: &Markdown,
     rendered: &str,
     report: &darkmatter::markdown::compose::ComposeReport,
 ) -> Option<ComposeWarning> {
-    let cause = EmptyBodyCause::classify_composed(md.content(), rendered, &report.excluded_blocks)?;
+    let cause = EmptyBodyCause::classify_composed(md.content(), rendered, report)?;
     let document = md.source().as_ref().and_then(darkmatter::markdown::compose::ComposeSource::document_path);
-    let finding = empty_body_finding(&cause, document, false);
-    let mut warning = ComposeWarning::new("empty-body", finding.message.clone());
-    warning.code = Some(EMPTY_BODY_CODE.to_string());
-    warning.diagnostic = Some(Box::new(finding));
-    Some(warning)
+    Some(ComposeWarning::from_finding("empty-body", empty_body_finding(&cause, document, false)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use darkmatter::markdown::compose::passive::DeferralReason;
+
+    #[test]
+    fn empty_body_event_preserves_the_observed_cause_and_passive_certainty() {
+        use darkmatter::findings::ExcludedBlock;
+        for cause in [EmptyBodyCause::AuthoredEmpty, EmptyBodyCause::Whitespace, EmptyBodyCause::EmptyRendered,
+            EmptyBodyCause::ExcludedBlocks { blocks: vec![ExcludedBlock { line: 3, authored_column: Some(1), condition: "false".into(), excerpt: None }] }]
+        {
+            for prospective in [false, true] {
+                let record = empty_body_finding(&cause, None, prospective);
+                let event = record.user_event().unwrap();
+                assert_eq!(event.facts().classification.as_str(), "body/empty");
+                assert_eq!(event.facts().detail()["certain"], !prospective);
+                assert_eq!(event.facts().detail()["reason"], cause.event_detail()["reason"]);
+                darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.empty_body", record.event.occurrence().unwrap())
+                    .unwrap_or_else(|mismatch| panic!("{cause:?}: {mismatch}"));
+                assert!(!event.message().contains(&record.message), "the native message is not quoted: {}", event.message());
+                assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Warn);
+                assert!(!event.message().contains("could not be prepared"));
+                assert_eq!(record.code, EMPTY_BODY_CODE);
+            }
+        }
+    }
 
     fn deferral(construct: DeferredConstruct, authored: &str) -> Deferral {
         Deferral {
@@ -532,8 +578,18 @@ mod tests {
     #[test]
     fn an_empty_body_that_left_out_an_inclusion_is_not_judged() {
         let mut report = darkmatter::markdown::compose::ComposeReport::new();
-        report.transclusions_skipped = 1;
+        report.transclusions_unread = 1;
         assert_eq!(body_verdict("::file ./x.md\n", "\n", &report, &[]), BodyVerdict::DependsOnReference);
+    }
+
+    #[test]
+    fn an_unavailable_section_leaves_a_blank_body_unchecked() {
+        for key in ["prologue", "epilogue"] {
+            let report = darkmatter::markdown::compose::ComposeReport::new();
+            let mut section = deferral(DeferredConstruct::Transclusion, "");
+            section.key = Some(key.to_string());
+            assert!(matches!(body_verdict("", "", &report, &[section]), BodyVerdict::Deferred(_)));
+        }
     }
 
     #[test]

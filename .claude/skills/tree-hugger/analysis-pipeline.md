@@ -6,7 +6,7 @@ post-lookup predicates.
 
 ## Schema
 
-- **Schema v2 module, schema version 5.3**: `shared/schema_v2` with facet-based
+- **Schema v2 module, schema version 5.4**: `shared/schema_v2` with facet-based
   `SymbolRecord` and staged `FileSymbolIndex`; records, file indexes, CLI
   envelopes and analyzer fingerprints emit `SchemaVersion::CURRENT` (the module
   keeps its historical `v2` name). Records carry no timestamps, so output and
@@ -128,6 +128,21 @@ post-lookup predicates.
   `context` (impl header minus trait and body) into the header. Any
   `ERROR`/`MISSING` node gives `Unanalyzable` with its byte.
   `comparison_facts` (L1) pins the fingerprint invariants.
+- **Input reads** (`package/references/rust/reads.rs`, public types and
+  `package_input_reads` in `package/references/input_reads.rs`):
+  `Capability::InputReads` (prerequisite `Declarations`) sets
+  `FileSymbolIndex::input_reads` (`#[serde(skip)]`; `None` = not computed;
+  empty outside Rust; `coverage::project` clears it; needs a parse to
+  widen). `reads::extract` flattens the tree to leaf tokens (string literals
+  whole, comments and attributes dropped) so macro token trees read like
+  expressions, collects block-scoped `let` and zero-argument `fn … -> PathBuf`
+  root bindings, then records embeds, root-join chain ends and listed
+  literals. Facts hold anchor-relative paths only; `package_input_reads`
+  resolves them against the checkout and places them through the Rust
+  resolver's `site_placements`/`placement_identity` plus
+  `placement_test_gated` (a `#[cfg(test)]` `mod` on the route). Bump
+  `INPUT_READS_REVISION` with any change to what is extracted. User
+  contract: `tree-hugger/docs/input-reads.md`; L1: `rust_input_reads`.
 - **Symbol comparison** (`change/matching.rs`, `change/compare.rs`):
   `compare_changes` preflights with `StatusPolicy::Symbols`, captures both
   sides, and pairs exact moves (a unique delete/add pair with the same language
@@ -271,7 +286,12 @@ post-lookup predicates.
   a `tree_sitter::Node` in library code: `Node::parent()` descends from the
   root, so a climb is quadratic in depth (a generated 400 KB Rust file took 536
   s). The module holds the crate's only `unsafe` (one `Node::from_raw`, tied to
-  the installed tree).
+  the installed tree). The opposite trap: building an index costs a pass over
+  the whole file, so never install one around a few climbs that run per item.
+  Test placement did that once per placed test and made a 500-change
+  blast radius about fifteen times slower;
+  `placing_a_test_builds_no_whole_file_parent_index` now guards it (with the
+  `#[cfg(test)]` counter `parents::builds_on_this_thread`).
 - **Rust facts built once per file**: the definitions pass's pattern placement
   (`occurrences::RustPatterns`: walk, scope tree, placed sites) is finished by
   the bind pass (`OccurrenceSyntax::resolve` retargets the sites to records),

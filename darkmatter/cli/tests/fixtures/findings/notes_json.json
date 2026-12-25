@@ -4,46 +4,68 @@
   "document": null,
   "diagnostics": [
     {
-      "code": "dm.reference.missing_transclusion",
+      "code": "transclude/missing-file",
+      "type": "transclude",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "file not found in `::file`",
-      "source": {
-        "file": "<WS>/cwd/notes.md",
-        "line": 6,
-        "column": 1,
-        "inserted": false
+      "app": "md",
+      "at": "2026-11-30T00:00:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "<WS>/cwd/changes.md",
+        "line": 1,
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 63,
-        "end": 83
+      "trail": [
+        {
+          "frame": "included",
+          "file": "<WS>/cwd/notes.md",
+          "line": 6
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "missing_local_target",
+        "reference": "./missing.md",
+        "construct": "::file",
+        "failure": "no-match",
+        "base": "<WS>/cwd",
+        "resolved": "<WS>/cwd/missing.md",
+        "certain": true
       },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "::file",
-      "reference": "./missing.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "<WS>/cwd",
-      "resolved": "<WS>/cwd/missing.md",
-      "hint": "create missing.md, or correct the reference"
+      "title": "Missing File for Transclusion: ./missing.md",
+      "message": "No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference."
     },
     {
-      "code": "dm.compose.empty_body",
-      "severity": "warning",
-      "message": "the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)",
-      "source": {
+      "code": "body/empty",
+      "type": "body",
+      "subtype": "empty",
+      "severity": "warn",
+      "app": "md",
+      "at": "2026-11-30T00:00:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "<WS>/cwd/notes.md",
         "line": 5,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass the values those conditions read, or add body content outside the conditional blocks"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "excluded_blocks",
+        "blocks": [
+          {
+            "line": 5,
+            "authored_column": 1,
+            "condition": "draft"
+          }
+        ],
+        "certain": false
+      },
+      "title": "Empty Document Body",
+      "message": "The body would be empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `draft`\n\nSupply values that make a condition true, or add text outside the conditional blocks."
     }
   ],
   "summary": {

@@ -7,9 +7,6 @@
 //! deserialized. An `Option` field marked with [`present`] must be written
 //! (`null` for `None`), so a missing member is an error rather than `None`.
 
-use std::collections::BTreeMap;
-
-use indexmap::IndexMap;
 use serde::de::Error as _;
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -175,16 +172,6 @@ impl Serialize for DefinitionTable {
 impl<'de> Deserialize<'de> for DefinitionTable {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let pairs = Vec::<(DefKey, Definition)>::deserialize(deserializer)?;
-        let mut entries = IndexMap::with_capacity(pairs.len());
-        let mut by_json_key = BTreeMap::new();
-        for (key, definition) in pairs {
-            if by_json_key.insert(definition.json_key.clone(), key.clone()).is_some() {
-                return Err(D::Error::custom(format!("`$defs` key `{}` is stored twice", definition.json_key)));
-            }
-            if entries.insert(key.clone(), definition).is_some() {
-                return Err(D::Error::custom(format!("definition `{}` is stored twice", key.name)));
-            }
-        }
-        Ok(DefinitionTable::from_parts(entries, by_json_key))
+        DefinitionTable::try_from_ordered_entries(pairs).map_err(D::Error::custom)
     }
 }

@@ -21,6 +21,23 @@ repository defects.
   you compare (see `launched_spelling` in
   `claudine/cli/tests/l1/ctx_launch_anchor.rs`). This is the macOS form of the
   Windows short-name trap ([windows-paths.md](windows-paths.md)).
+- **Reproduce the `/var` split on Linux** by pointing `TMPDIR` at a symlink:
+  `mkdir -p /tmp/real && ln -sfn /tmp/real /tmp/link && TMPDIR=/tmp/link just
+  test-slice '…'`. Fixtures then spell paths `/tmp/link/…` while the CLI
+  resolves `/tmp/real/…`, and a lexical path comparison fails exactly as on
+  macOS (the Claudine dry-run check's "root wrote this inherited value" test
+  reproduced all three of its macOS failures this way).
+- **The `/var/…` spelling is a substring of `/private/var/…`.** A helper that
+  asks "which spelling does this message contain" and tries the raw one first
+  always answers "raw" here, even when the message holds the canonical one.
+  Try the canonical spelling first (`reported_source` in
+  `claudine/lib/src/composition/sequence/task/tests.rs`).
+- **A temp path here is about 50 characters longer than on Linux**
+  (`/var/folders/<2>/<30>/T/…`). A log entry that prints one wraps earlier in
+  an 80-column test terminal, so a sentence the test looks for can be split
+  across two lines with a `┃` bar between them. Linux, Windows, and WSL do not
+  show it. Before `contains`, replace `┃` with a space and collapse
+  whitespace; `replace('\n', " ")` alone leaves the bar in.
 - **The same split happens in production.** `current_dir()` is physical
   (`/private/var/…`), while `$HOME` keeps the spelling it was set with
   (`/var/…`). A lexical `launch == home` check silently misses. An in-process
@@ -44,6 +61,17 @@ repository defects.
   context and the path judged against it in one spelling
   (`SourceRepositories::own_repository_derivation`, `schemas::base_dir_for`).
   Linux CI never sees this; reproduce on `BUILD_MACOS`.
+- **A selected file crosses requests in either spelling.** A sequence opened
+  as `/var/…` hands its task a file below `/var/…` while Git, and so the
+  task's launch root, reports `/private/var/…`. The task then spells the file
+  absolute instead of checkout-relative, or (when the sequence's own
+  `for_source` context fails containment) reports `missing-context`. Launching
+  `claudine sequence` through a symlinked parent on Linux
+  (`workspace/alias -> cwd`, `ambient_context(&alias)`) reproduces both; see
+  `with_file_provenance::file_value_a_sequence_*_through_an_aliased_checkout_*`.
+  Fixing it by respelling a document's path changes what reports print for it
+  (`reference_report_baselines` on macOS), so check those baselines whenever
+  path spelling changes.
 - **macOS sweeps old files under `/tmp` but leaves populated directories.** A
   git worktree there loses its small `.git` pointer file first, and
   `git worktree list` then shows it as `prunable`. That is not corruption: run
@@ -120,12 +148,16 @@ before `main`, so in-process timing never sees it, and `sample` shows it as
   --help`), or compare the same test's later spawns.
 - In a full run, the tests that spawn the binary first pay it together.
 - It is not fixture state: a fresh `TMPDIR` or `HOME` does not trigger it.
-- It grows with the binary: about 4 s for the 397 MB debug `claudine`
-  (2026-11-20), which pushed single claudine-cli tests over the 5 s budget.
-  Because each Cargo command re-creates the file, a "warm" repeat run pays it
-  again. `.config/nextest.toml`'s `claudine-first-exec` setup script runs the
-  binary once before any test starts; do the same for another large binary
-  whose tests spawn it, rather than accepting the cost inside a test.
+- It grows with the binary. The 430 MB debug `claudine` took 4.4 s at its
+  first `--version` (then 0.01 s) on bolt, so every `claudine-cli` test that
+  spawned it first took 5.2-5.9 s, alone or in a run, and read as a slow test
+  (2026-11-30). An archive extraction makes new files too, so CI pays it.
+- The fix for a large binary is a macOS-only nextest setup script that runs
+  it once before the tests (`claudine-first-exec` in `.config/nextest.toml`).
+  Setup scripts get no `NEXTEST_BIN_EXE_*`, and `relative-to = "target"`
+  misses a `--target <triple>` build (CI's), so the script finds the binary
+  in the build output directory that `NEXTEST_DYLD_FALLBACK_LIBRARY_PATH`
+  lists first (remapped to the extracted archive).
 
 When `syspolicyd` is backlogged (seen 2026-11-23 at 140–170% CPU for
 days), that first-exec check costs 25–30 s per test binary, and a nextest
@@ -155,6 +187,15 @@ Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
 `/Library/Developer/CommandLineTools/usr/bin/git`, which a fixture that
 takes `git` from `PATH` pays on every call.
+
+## Loopback connections
+
+- **Connecting to a TCP port that is bound but not listening times out here**
+  (`ETIMEDOUT`, error 60, after about 8 s); Linux refuses at once. A test that
+  wants "connection refused" must connect to a closed port: bind a listener,
+  read its address, and drop it before connecting, as
+  `http_connection_failure_is_unreachable` in
+  `claudine/lib/src/diagnostics/user_events/tests.rs` does.
 
 ## Process groups
 
@@ -360,6 +401,47 @@ no longer watches files, so its user docs no longer describe fseventsd.
 
 ## Host conditions that look like repo failures
 
+- **`just cross-check … --os macos` fails with `line N: just: command not
+  found` after the archive builds (seen 2026-11-30 on `bolt`; fixed there on
+  2026-12-07 by installing `just` into `~/.cargo/bin`).** The remote
+  run is `bash -lc`, and `bolt`'s bash login profile puts `~/.cargo/bin` on
+  `PATH` but not `/opt/homebrew/bin`, where `just` used to live. The clone is already
+  checked out at the tested revision, so run the same tests there directly:
+  `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit && cargo nextest run -p <pkg> --features … <filters>'`.
+  On the same host, every `CliProcessFixture` spawn of `claudine context` or
+  `claudine compose --dry-run` takes about 5 s, alone or in parallel
+  (`context_command::*` too), while the same command outside the fixture
+  takes 1 s. The cause is not diagnosed yet.
+- **Exec'ing a newly written script over SSH can stall forever (seen
+  2026-12-01 on `bolt`).** A `#!/bin/sh` file created and `chmod +x`'d in the
+  same SSH session never starts when run by path, in `$TMPDIR` or under
+  `$HOME`, and still stalls on a second attempt; `/bin/sh <file>` runs it at
+  once. A Python fixture that writes fake tools on `PATH` therefore hangs
+  there, not fails. Inject a fake tool's reply in-process
+  (`patch.object(module.subprocess, "run", …)`, as `scripts/test-sweep.py`'s
+  `CargoMetadataShapeTests` does), or invoke the fake through its interpreter.
+    - Re-checked 2026-12-02 on macOS 27.2.1: the file carries no extended
+      attributes, and a copy cleared with `xattr -c` stalls the same way.
+    - Every `scripts/test-sweep.py` class that puts stub tools on `PATH`
+      (`DispatcherTests`, `WindowsDispatchTests`, `ScheduleTests`,
+      `PreflightTests`) hangs there for this reason, so the whole suite does
+      not finish. Run it with a wall-clock limit, and afterwards kill the
+      stalled stubs left under `$TMPDIR/tmp*/bin/`: they outlive the run.
+      They need `kill -9`, and `$TMPDIR` already ends in `/`, so match
+      `pgrep -fl "${TMPDIR}tmp"` rather than `"$TMPDIR/tmp.*/bin/"`.
+    - Re-checked 2026-12-02: it is not only fresh files. Any non-system
+      script run by path from an SSH session stalled, in `/tmp`, `$TMPDIR`,
+      and `$HOME`: a 10-minute-old tar-staged `scripts/sweep.sh`, a
+      3-week-old `~/.local/bin` script, and `#!/bin/sh`,
+      `#!/bin/bash`, or `#!/usr/bin/env bash` alike. System scripts
+      (`/usr/bin/zless`) and `/bin/bash <file>` run at once. The stalled
+      process has `/bin/bash` and dyld loaded but no descriptor open on
+      the script. For `scripts/test-sweep.py`, run only the classes that
+      need no stub on `PATH` there: `EstimateTests WorktreeScopeTests
+      WorktreeListShapeTests CargoMetadataShapeTests EngineTests
+      LauncherTests` (34 tests). A `ScheduleTests` case that drives the in-memory
+      scheduler and starts no stub (`-k relative_launchd`, for example)
+      also runs there.
 - **A GUI backend over SSH has no window server.** A process started over
   SSH (a push or `just test-l2` on `BUILD_MACOS`) runs in launchd's
   `Background` session (`launchctl managername`); only the desktop login's
@@ -465,6 +547,12 @@ no longer watches files, so its user docs no longer describe fseventsd.
   rejects an empty `"${arr[@]}"`; write `${arr[@]+"${arr[@]}"}`. Homebrew's
   Bash 5 hides the problem from whoever has it first on PATH. The cross-check
   shipping tests call `/bin/bash` explicitly.
+- **Bash 3.2 keeps the backslashes of a quoted `${v//pat/rep}` replacement**
+  (2026-12-02). `"${1//\'/\'\'}"` gives `'it''s'` on Bash 5 but `'it\'\'s'`
+  on `/bin/bash`, so a shell or PowerShell quoter built that way sends a
+  different command from a Mac. Put the quote characters in variables:
+  `local sq="'" q="'\\''"; printf "'%s'" "${1//$sq/$q}"`. Linux Bash cannot
+  reproduce it; `scripts/test-sweep.py` lints the sweep scripts for it.
 - **System Python is 3.9.** CI Python helpers must run on 3.9 (no
   `TestCase.enterContext`; use `addCleanup`). An L1 fixture that narrows
   `PATH` to `<fixture>/bin:/usr/bin:/bin` also picks up that `python3`, so a
@@ -654,3 +742,16 @@ to resolve a checkout directory to its device before calling `diskutil`. Volumes
 `/` and `/Volumes/coding` on the macOS build host can have different device
 IDs while reporting the same capacity and availability from one APFS
 container. Count that capacity once when projecting post-sweep free space.
+
+Over SSH on `bolt`, one `diskutil info -plist` call took about 27 s
+(2026-12-01). The sweep preview calls it once per newly seen volume, so a
+fixture that reaches `apfs_container` without patching it spends most of its
+time there; patch it everywhere except the test that is about APFS rows. The
+first run of freshly extracted scripts on that host also took 51 s, and the
+same run was fast afterwards, so read staged files once before timing a run.
+
+`launchd` accepts a relative `StandardOutPath` and opens it under the job's
+`WorkingDirectory`, while `launchctl print` preserves the relative spelling.
+A status reader must supply that base rather than opening the path from its
+own launch directory. Verified 2026-12-02 with temporary agents in `gui/501`:
+both absolute and relative output paths wrote the expected file and exited 0.

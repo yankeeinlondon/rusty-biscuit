@@ -477,6 +477,9 @@ fn write_constraint(out: &mut String, c: &Constraint, ty: Option<SimplifiedType>
     match c {
         Constraint::Required => out.push_str("required"),
         Constraint::Closed => out.push_str("closed"),
+        Constraint::ErrorRecord(contract) => {
+            let _ = write!(out, "error-record({})", contract.as_keyword());
+        }
         Constraint::Mapping => out.push_str("mapping"),
         Constraint::DeclaredRequired => out.push_str("declared-required"),
         Constraint::Container => out.push_str("container"),
@@ -495,6 +498,7 @@ fn write_constraint(out: &mut String, c: &Constraint, ty: Option<SimplifiedType>
         Constraint::Integer => out.push_str("integer"),
         Constraint::Unique => out.push_str("unique"),
         Constraint::Generated => out.push_str("generated"),
+        Constraint::Isolated => out.push_str("isolated"),
         Constraint::Deferred => out.push_str("deferred"),
 
         Constraint::Min(n) => {

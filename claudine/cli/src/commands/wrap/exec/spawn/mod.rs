@@ -19,12 +19,16 @@ mod captured;
 #[cfg(unix)]
 mod descendants;
 mod inherited;
+mod observation;
 mod retained;
 mod semantic;
 mod setup;
 
 pub(crate) use captured::{CapturedChildOutput, run_child_capture};
 pub(crate) use inherited::run_child;
+pub(crate) use observation::{SpawnObservation, spawn_observed};
+#[cfg(test)]
+pub(crate) use observation::{SpawnFault, faults as spawn_faults};
 pub(crate) use semantic::run_child_stream_semantic;
 
 #[cfg(test)]

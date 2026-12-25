@@ -222,6 +222,7 @@ pub fn prepare_contract(written: &str, document: &FileResolutionContext) -> Resu
         schema_error(SchemaError::Convert {
             property: CONTRACT_PROPERTY.to_string(),
             message: "the expanded contract lost its property".to_string(),
+            cause: None,
         })
     })?;
     if !contract_is_container(&property, &expansion.definitions, &mut Vec::new()) {
@@ -229,7 +230,7 @@ pub fn prepare_contract(written: &str, document: &FileResolutionContext) -> Resu
     }
     let bare = shape_from_property_def_with_definitions(&property, &NoNamedTypes, &expansion.definitions).map_err(
         |error| {
-            schema_error(SchemaError::Convert { property: CONTRACT_PROPERTY.to_string(), message: error.to_string() })
+            schema_error(SchemaError::Convert { property: CONTRACT_PROPERTY.to_string(), message: error.to_string(), cause: None })
         },
     )?;
     let lowered = to_json_schema_with_definitions(&expansion.schema, &expansion.definitions).map_err(schema_error)?;
@@ -627,6 +628,7 @@ pub fn expand_embedded_contract(
             schema_error(SchemaError::Convert {
                 property: CONTRACT_PROPERTY.to_string(),
                 message: "the expanded contract lost its property".to_string(),
+                cause: None,
             })
         })?;
         if !contract_is_container(&property, &resolved.definitions, &mut Vec::new()) {

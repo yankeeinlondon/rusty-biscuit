@@ -112,6 +112,17 @@ pub(crate) mod lifecycle {
         stack(rest) == Some(Surface::Predicate)
     }
 
+    /// Whether `rest`, a path below the loop block's root key, is a loop
+    /// predicate: `while`, `until`, or a `gate` item's `when` at any nesting
+    /// depth.
+    pub(crate) fn is_loop_predicate(rest: &[FmPathSegment<'_>]) -> bool {
+        match rest {
+            [Key("while" | "until")] => true,
+            [Key("gate"), rest @ ..] => stack(rest) == Some(Surface::Predicate),
+            _ => false,
+        }
+    }
+
     /// Whether `path` is a lifecycle predicate: an item's `when` at any
     /// nesting depth, or the loop's `while` / `until`.
     pub(crate) fn is_predicate(path: &[FmPathSegment<'_>]) -> bool {
@@ -201,7 +212,7 @@ fn push_first(ctx: &DocumentContext, lints: Vec<ProjectedNestedSpan>, out: &mut 
         };
         serde_json::to_value(payload).ok()
     });
-    out.push(Diagnostic {
+    let found = Diagnostic {
         range,
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(code::EXPRESSION_NESTED_SPAN_IN_LITERAL.to_string())),
@@ -212,7 +223,10 @@ fn push_first(ctx: &DocumentContext, lints: Vec<ProjectedNestedSpan>, out: &mut 
         ),
         data,
         ..Default::default()
-    });
+    };
+    out.push(super::document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
+        "reason": "nested_span_in_literal", "expression": lint.nested,
+    })));
 }
 
 #[cfg(test)]

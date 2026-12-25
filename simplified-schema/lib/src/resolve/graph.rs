@@ -21,15 +21,16 @@
 //! document can satisfy and a naive walker would loop on. Every other cycle
 //! describes a nesting grammar with a finite leaf.
 //!
-//! The same walk counts **use sites**: each distinct authored value
-//! reference, identified by the namespace it is written in, its full source
-//! path, and its target. The root's declarations and every definition a value
-//! reaches are walked once each, so two uses of a parent never multiply the
-//! single reference written in the parent's body, and a reference reached
-//! only through a `function(...)` signature counts for nothing. An acyclic
-//! definition with two or more sites whose value is **structured** (an object
-//! or dictionary, a tuple, or a list or union of something structured) is
-//! selected for storage as a shared definition.
+//! The same walk records **value references**: those written at the root or
+//! in a definition a value reaches. A reference reached only through a
+//! `function(...)` signature describes a callable and reaches nothing. Every
+//! acyclic definition a value reaches whose value is **structured** (an
+//! object or dictionary, a tuple, or a list or union of something structured)
+//! is selected for storage as a shared definition, however many times it is
+//! used. Each use still decides for itself whether a reference can represent
+//! it (see `recursive`). The editor's compatibility projection narrows the
+//! selection to definitions with two or more authored use sites (see
+//! `presentation`).
 //!
 //! A composed object contributes the edges of its winning members (see
 //! `composition`), each attributed to the declaration that wrote it. A
@@ -43,7 +44,10 @@ use std::{
 
 use indexmap::IndexMap;
 
-use super::{ImportEngine, Namespace, pattern_key_source_name};
+use super::{
+    ImportEngine, Namespace, pattern_key_source_name,
+    presentation::{self, AuthoredSite},
+};
 use crate::{
     SchemaArm, SchemaShape, SchemaRoot,
     errors::{CycleReference, SchemaError},
@@ -99,20 +103,17 @@ struct Graph {
     targets: HashMap<(Option<usize>, SchemaSourcePath), usize>,
     /// Every value reference: the body it is written in and its target.
     value_sites: Vec<(Option<usize>, usize)>,
-    /// The distinct value sites already recorded, by target, namespace, and
-    /// path, so the root walk and a walk of the root's own named types count
-    /// one authored reference once.
-    seen_sites: HashSet<(usize, SchemaSourceId, SchemaSourcePath)>,
-    /// One entry per distinct value site, in discovery order.
-    counted: Vec<(Option<usize>, usize)>,
+    /// Every value reference with the namespace and path that wrote it,
+    /// recorded only for the editor's compatibility projection.
+    authored: Option<Vec<AuthoredSite>>,
 }
 
 /// The definitions expansion treats as references rather than inlining.
 pub(super) struct Discovery {
     /// The members of every reference cycle.
     pub(super) cyclic: HashSet<DefKey>,
-    /// The acyclic definitions selected for storage: structured values with
-    /// at least two distinct authored use sites.
+    /// The acyclic definitions selected for storage: structured values a
+    /// value reaches.
     pub(super) shared: HashSet<DefKey>,
 }
 
@@ -133,7 +134,10 @@ impl ImportEngine<'_> {
         current: &Namespace,
         root: &SchemaSourcePath,
     ) -> Result<Discovery, SchemaError> {
-        let mut graph = Graph::default();
+        let mut graph = Graph {
+            authored: presentation::legacy_sharing().then(Vec::new),
+            ..Graph::default()
+        };
         match schema {
             SchemaRoot::Single(shape) => {
                 self.discover_shape(shape, current, root, Position::TOP, None, &mut graph);
@@ -295,9 +299,13 @@ impl ImportEngine<'_> {
         graph.targets.insert((from, path.clone()), to);
         if !position.in_function {
             graph.value_sites.push((from, to));
-            let source = namespace.key.source_id();
-            if graph.seen_sites.insert((to, source, path.clone())) {
-                graph.counted.push((from, to));
+            if let Some(authored) = &mut graph.authored {
+                authored.push(AuthoredSite {
+                    from,
+                    to,
+                    source: namespace.key.source_id(),
+                    path: path.clone(),
+                });
             }
         }
         if let Some(from) = from {
@@ -315,8 +323,9 @@ impl ImportEngine<'_> {
 }
 
 impl Graph {
-    /// The acyclic definitions with two or more distinct use sites written at
-    /// the root or in a body a value reaches, whose value is structured.
+    /// The acyclic definitions a value reaches whose value is structured,
+    /// narrowed to repeated authored uses inside the editor's compatibility
+    /// projection.
     fn shared(&self, cyclic: &HashSet<DefKey>) -> HashSet<DefKey> {
         // A body reached only through a `function(...)` signature describes
         // a callable: its references are not value uses.
@@ -336,21 +345,21 @@ impl Graph {
                 }
             }
         }
-        let mut sites = vec![0usize; self.nodes.len()];
-        for &(from, to) in &self.counted {
-            if from.is_none_or(|from| reachable[from]) {
-                sites[to] += 1;
-            }
-        }
         let mut structured = HashMap::new();
         let mut shared = HashSet::new();
         for (node, (key, _)) in self.nodes.iter().enumerate() {
-            if sites[node] >= 2
+            // A template type's returned definition is held under a
+            // synthetic name only for its one expansion: it is never stored.
+            if reachable[node]
+                && key.name != super::TEMPLATE_TYPE_NAME
                 && !cyclic.contains(key)
                 && self.is_structured(node, cyclic, &mut structured, &mut HashSet::new())
             {
                 shared.insert(key.clone());
             }
+        }
+        if let Some(sites) = &self.authored {
+            presentation::retain_repeated(&mut shared, sites, &reachable, |node| self.key(node));
         }
         shared
     }

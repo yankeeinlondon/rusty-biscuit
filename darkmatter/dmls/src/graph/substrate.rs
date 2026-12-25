@@ -630,6 +630,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_after_a_contained_raw_block_is_not_indexed_while_an_active_tag_is() {
+        let source = "# Title\n\n> <STYLE>\n> b {}\n> </STYLE>\n>\n> ```html\n> <a href=\"./sample.md\">s</a> <img src=\"./sample.png\">\n> <video src=\"./sample.mp4\"></video> <audio src=\"./sample.mp3\"></audio> <source src=\"./sample.ogg\">\n> <iframe src=\"./sample.html\"></iframe> <script src=\"./sample.js\"></script>\n> <link rel=\"stylesheet\" href=\"./sample.css\"> <meta name=\"author\" content=\"sample\"> <style>b {}</style>\n> ```\n>\n> <a href=\"./active.md\">a</a> <img src=\"./active.png\">\n";
+
+        let index = index_document(Path::new("/w/doc.md"), source);
+
+        let links: Vec<_> = index.links.iter().map(|link| (link.raw_target.as_str(), link.line)).collect();
+        assert_eq!(links, [("./active.md", 14)]);
+        let uses: Vec<_> = index.file_uses.iter().map(|fact| (fact.raw_target.as_str(), fact.line)).collect();
+        assert_eq!(uses, [("./active.png", 14)]);
+    }
+
+    #[test]
     fn a_multiline_html_tag_is_indexed_at_its_document_span_and_line() {
         let source = "---\ntitle: t\n---\n\n<a\n  href=\"./other.md\">x</a> <img\n  src=\"./image.png\">\n";
 

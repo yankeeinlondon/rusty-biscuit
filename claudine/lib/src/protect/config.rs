@@ -128,9 +128,9 @@ impl ProtectConfig {
             if let Some(RuleGroupConfig::Detailed(d)) = toggle
                 && !d.allow_paths.is_empty()
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ProtectAllowPathsUnsupported).name(name).text(format!(
                     "allow_paths is not supported for group `{name}`"
-                )));
+                ))));
             }
         }
 
@@ -140,9 +140,7 @@ impl ProtectConfig {
                 source,
             })?;
             if cp.surface == ScanSurface::WritePath {
-                return Err(ClaudineError::ConfigValidation(
-                    "custom pattern surface 'write_path' is not supported".to_string(),
-                ));
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ProtectWritePathSurface).text("custom pattern surface 'write_path' is not supported".to_string(),)));
             }
         }
 

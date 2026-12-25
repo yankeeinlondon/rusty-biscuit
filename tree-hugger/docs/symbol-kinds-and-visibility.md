@@ -90,7 +90,7 @@ this page covers, the record for `fetch` is:
     "declaration_text": "pub async fn fetch(&self, scale: i32) -> i32",
     "signature_text": "pub async fn fetch(&self, scale: i32) -> i32"
   },
-  "visibility": { "level": "Public", "is_deprecated": true, "is_test": false },
+  "visibility": { "level": "Public", "is_deprecated": true, "is_test": false, "is_runnable_test": false },
   "modifiers": [{ "type": "Async" }],
   "metrics": { "parameters": 1, "has_docs": false, "lines": 3, "cyclomatic": 2 }
 }
@@ -182,7 +182,11 @@ deprecation marker (`#[deprecated]`, `@Deprecated`, `[Obsolete]`, a
 `@deprecated` doc tag, a Go `Deprecated:` paragraph). `visibility.is_test`
 marks test-only code: declarations in a test file such as `*_test.go`, ones
 with a test attribute such as `#[test]` or `@Test`, and everything inside a
-Rust `#[cfg(test)]` item. Both flags are syntax and file-name heuristics. See
+Rust `#[cfg(test)]` item. `visibility.is_runnable_test` narrows that to test
+entry points, the functions a runner calls as tests (in Rust, a module-level
+`#[test]`, `#[tokio::test]`, `#[rstest]` or `#[rstest::rstest]` function), so
+a fixture helper inside `mod tests` is test-only but not runnable. These flags
+are syntax and file-name heuristics. See
 [Documentation, Flags and Metrics](./symbol-kinds-and-visibility/documentation-flags-and-metrics.md).
 
 ### Metrics

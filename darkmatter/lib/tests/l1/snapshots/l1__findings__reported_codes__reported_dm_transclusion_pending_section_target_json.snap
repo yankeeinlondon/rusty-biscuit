@@ -1,0 +1,38 @@
+---
+source: darkmatter/lib/tests/l1/findings.rs
+expression: json
+---
+{
+  "diagnostics": [
+    {
+      "code": "transclude/not-ready",
+      "type": "transclude",
+      "subtype": "not-ready",
+      "severity": "error",
+      "app": "md",
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/work/doc.md",
+        "line": 2,
+        "column": 11
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "pending_section_target",
+        "property": "prologue",
+        "name": "prologue",
+        "certain": true
+      },
+      "title": "Transclusion Not Ready: prologue",
+      "message": "The `prologue:` target depends on `prologue`, whose command output is not available before approval, so its contents cannot be checked in advance. Write a static file reference in `prologue:`."
+    }
+  ],
+  "counts": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  }
+}

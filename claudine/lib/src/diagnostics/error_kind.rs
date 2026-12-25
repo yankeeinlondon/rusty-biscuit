@@ -1,23 +1,5 @@
-//! Map a synthesized session `error_kind` label to a locked diagnostic code.
-//!
-//! Provider, cap, timeout, and runaway failures never reach the lifecycle `err`
-//! global as a typed [`ClaudineError`]/[`HarnessError`]: they are surfaced
-//! through the synthesized `session_end` summary's honest per-guard
-//! `error_kind` string (e.g. `step_timeout`, `runaway_repetition`,
-//! `rate_limit`) and carried into the lifecycle stack via
-//! [`LifecycleErrorInfo::from_action_failure`]. This module is the seam that
-//! lets that string still project the full [`Diagnostic`] facet surface
-//! (`err.code` / `err.category` / `err.disposition` / `err.origin`) without a
-//! detour through a typed error.
-//!
-//! The cap/auth half reuses the operator badge classifier
-//! ([`badge_category_for_kind`]) so a kind classifies the same way for handling
-//! as it does for the human badge.
-//!
-//! [`ClaudineError`]: crate::error::ClaudineError
-//! [`HarnessError`]: crate::harness::error::HarnessError
-//! [`LifecycleErrorInfo::from_action_failure`]: crate::composition::lifecycle_context::LifecycleErrorInfoExt::from_action_failure
-//! [`Diagnostic`]: super::Diagnostic
+//! Project synthesized session labels onto the retained diagnostic snapshot
+//! catalog. Public runtime event projection is [`super::user_events::from_runtime_kind`].
 
 use crate::stream::badges::{BadgeCategory, badge_category_for_kind};
 

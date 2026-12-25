@@ -31,6 +31,7 @@ use std::path::Path;
 use biscuit_speaks::{SpeedLevel, TtsConfig, TtsFailoverStrategy};
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::terminal::Terminal;
+use biscuit_terminal::prelude::TerminalRenderable;
 use darkmatter::lifecycle::LifecycleEffects;
 use tracing::warn;
 
@@ -125,6 +126,23 @@ pub fn reject_incompatible_calls(
     .map_err(CompositionError::from)
 }
 
+/// [`reject_incompatible_calls`] for the events of a sequence or group
+/// written at `site`; `events` is the mapping holding them.
+///
+/// ## Errors
+///
+/// As [`reject_incompatible_calls`], naming the property as `site`'s file
+/// writes it.
+pub(crate) fn reject_incompatible_container_calls(
+    events: &serde_json::Value,
+    site: darkmatter::lifecycle::LifecycleCallSite<'_>,
+    schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
+) -> Result<Vec<darkmatter::markdown::compose::ComposeWarning>, CompositionError> {
+    let lifecycle = parse_lifecycle_config(events, site.source_path)?;
+    darkmatter::lifecycle::reject_incompatible_calls_at(events, &lifecycle, site, registry::claudine_registry(), schema)
+        .map_err(CompositionError::from)
+}
+
 /// Check the shape every `with:` shares and return its mapping; see
 /// [`darkmatter::lifecycle::with_mapping_shape`].
 ///
@@ -162,18 +180,25 @@ fn claudine_parse_options<'a>(
 pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecycle.json";
 
 /// Claudine's host lifecycle artifact: its event registry, its parse options
-/// (unknown verbs rejected, the embedded Playa effect names), versioned
-/// against its namespace catalog
-/// ([`darkmatter::lifecycle::host_profile::lifecycle_artifact`]).
+/// (unknown verbs rejected, the embedded Playa effect names), and every
+/// active classified user-event code with its template's `detail` field names,
+/// versioned against its namespace
+/// catalog
+/// ([`darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors`]).
 ///
 /// The `catalog_hash` is the one Darkmatter's namespace preparation computes
 /// over the inventory's namespace members and every bundled file their
 /// resolution reads
 /// ([`prepare_namespace_catalog`](crate::composition::schema::globals::prepare_namespace_catalog)),
-/// so it is the hash a reader of the published bundle checks. Generation
-/// reads only the compiled inventory, never the committed copy at
-/// [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas` writes that
-/// copy, and a test keeps it fresh.
+/// so it is the hash a reader of the published bundle checks; that
+/// preparation resolves through the Simplified Schema and Darkmatter process
+/// registries. The event registry comes from [`claudine_registry`], whose
+/// host globals are read
+/// through [`claudine_globals`](crate::composition::schema::globals::claudine_globals):
+/// Claudine's compiled-in shipped artifact when accepted, else the catalog
+/// prepared from the namespace members. Generation never reads the committed
+/// copy at [`LIFECYCLE_ARTIFACT_PATH`]; the root `just shipped-schemas`
+/// writes that copy, and a test keeps it fresh.
 ///
 /// ## Errors
 ///
@@ -181,10 +206,11 @@ pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecy
 /// do not prepare.
 pub fn lifecycle_artifact() -> Result<String, String> {
     let catalog = crate::composition::schema::globals::prepare_namespace_catalog()?;
-    Ok(darkmatter::lifecycle::host_profile::lifecycle_artifact(
+    Ok(darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors(
         &claudine_parse_options(None, None),
         playa::SoundEffect::all_names(),
         &catalog.hash,
+        &[],
     ))
 }
 
@@ -444,6 +470,14 @@ pub trait LifecycleEmitter: Sync {
 
     /// Fire a local desktop notification.
     fn emit_notification(&self, title: &str);
+
+    /// Deliver a captured classified occurrence without changing its public facts.
+    fn emit_user_event(&self, _signal: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, term: &Terminal) {
+        if !occurrence.claim_terminal_delivery() { return; }
+        let occurrence = crate::diagnostics::user_events::attributed(occurrence);
+        let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
+        crate::render::console::write_stderr_line(&entry.render(term));
+    }
 
     /// Write a styled `Info` status line to stderr.
     ///

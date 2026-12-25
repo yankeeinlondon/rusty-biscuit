@@ -42,7 +42,14 @@ enum Artifact {
     Stale,
     /// The artifact without its `success` event.
     LackingEvent,
+    /// [`Self::Shipped`] in a format 4 manifest with [`SEQUENCE_STATES`].
+    SequenceStates,
 }
+
+/// Sequence states that type one code no built-in host reports and one it
+/// reports with other fields.
+const SEQUENCE_STATES: &str = r#"markdown-sequence-states: {"action-keys": ["prompt"], "task-option-keys": ["when"], "errors": {"composition.list_not_runnable": {"row": {"type": "number", "optional": false}}, "sequence/not-allowed": {"row": {"type": "number", "optional": false}}}}
+"#;
 
 /// The host a row's documents are opened under.
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +165,13 @@ rows! {
         &["min(timing.document_ms, 7)"],
     )];
 
+    /// A built-in host's `err` is typed by its own contracts, never by the
+    /// codes its manifest's sequence states declare.
+    sequence_state_codes_do_not_type_a_built_in_hosts_error: Host::Claudine(Artifact::SequenceStates) => vec![case(
+        "---\nfailure:\n  - when: err.code == 'composition.list_not_runnable'\n    then:\n      - stdout: \"{{ min(err.detail.row, 4) }}\"\n  - when: err.code == 'sequence/not-allowed'\n    then:\n      - stdout: \"{{ min(err.detail.row, 5) }}\"\n---\nBody\n".to_string(),
+        &["min(err.detail.row, 4)", "min(err.detail.row, 5)"],
+    )];
+
     /// R1-F1.3: Claudine's `loop` gate, beside a valid `until`.
     loop_gate_narrows_until_a_write: Host::Claudine(Artifact::Shipped) => vec![case(
         format!("{HEAD}loop:\n  max: 3\n  until: loop.count > 2\n  gate:\n    - when: count\n      then:\n        - stdout: \"{{{{ min(count, 5) }}}}\"\n        - set:\n            count: 7\n        - stdout: \"{{{{ min(count, 6) }}}}\"\n---\nBody\n"),
@@ -185,10 +199,10 @@ rows! {
     /// in `md`'s `failed`; reading it is no expression diagnostic.
     claudine_error_events_read_err: Host::Claudine(Artifact::Shipped) => ["blocked", "failure"]
         .into_iter()
-        .map(|event| Case { quiet: true, ..case(format!("---\n{event}:\n  - stdout: \"{{{{ err.msg }}}}\"\n---\nBody\n"), &[]) })
+        .map(|event| Case { quiet: true, ..case(format!("---\n{event}:\n  - stdout: \"{{{{ err.message }}}}\"\n---\nBody\n"), &[]) })
         .collect();
     md_failed_reads_err: Host::Md =>
-        vec![Case { quiet: true, ..case("---\nfailed:\n  - stdout: \"{{ err.msg }}\"\n---\nBody\n".to_string(), &[]) }];
+        vec![Case { quiet: true, ..case("---\nfailed:\n  - stdout: \"{{ err.message }}\"\n---\nBody\n".to_string(), &[]) }];
 
     /// R1-F1.8: every other host-only verb's expression operand takes the
     /// guarded scope: the communication verbs.
@@ -224,6 +238,7 @@ fn bundle_for(artifact: Artifact) -> crate::host_fixtures::Bundle {
     let bundle = claudine_host::bundle();
     match artifact {
         Artifact::Shipped => bundle,
+        Artifact::SequenceStates => bundle.with_format(4),
         Artifact::Absent => {
             let mut bundle = bundle;
             bundle.members.remove(&bundle.lifecycle.clone());
@@ -243,7 +258,14 @@ fn check(host: Host, cases: Vec<Case>) {
     let workspace = LspWorkspace::new();
     let root = workspace.path();
     match host {
-        Host::Claudine(artifact) => claudine_host::install(root, &bundle_for(artifact)),
+        Host::Claudine(artifact) => {
+            claudine_host::install(root, &bundle_for(artifact));
+            if let Artifact::SequenceStates = artifact {
+                let manifest = root.join("home/.claudine/darkmatter-host.yaml");
+                let text = std::fs::read_to_string(&manifest).unwrap();
+                write(&manifest, &format!("{text}{SEQUENCE_STATES}"));
+            }
+        }
         Host::Md => crate::registered_host_views::repository(root, &[]),
     }
     write(&root.join(".dmls.toml"), STRICT);
@@ -287,7 +309,7 @@ fn check(host: Host, cases: Vec<Case>) {
         if case.quiet {
             let expression: Vec<&Value> = diagnostics
                 .iter()
-                .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.expression.")))
+                .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.expression.")))
                 .collect();
             assert!(expression.is_empty(), "{label}\n{expression:#?}");
         }
@@ -314,7 +336,7 @@ fn line_of(text: &str, needle: &str) -> u64 {
 fn call_lines(diagnostics: &[Value]) -> Vec<u64> {
     let mut lines: Vec<u64> = diagnostics
         .iter()
-        .filter(|diagnostic| CALL_CODES.iter().any(|code| diagnostic["code"] == json!(code)))
+        .filter(|diagnostic| CALL_CODES.iter().any(|code| crate::common::matches_event_code(diagnostic, code)))
         .map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64().unwrap())
         .collect();
     lines.sort_unstable();
@@ -364,4 +386,134 @@ fn library_lines(host: Host, text: &str) -> Vec<u64> {
         .collect();
     lines.sort_unstable();
     lines
+}
+
+/// A `resume` long form's `delay` and `backoff` under the registered Claudine
+/// host view, in a Markdown document and in a YAML sequence: completion
+/// offers both keys and `backoff`'s two values, and a delay literal the
+/// duration grammar refuses is flagged at its `delay` key.
+mod resume_pacing {
+    use serde_json::{Value, json};
+
+    use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of};
+    use crate::common::{LspFixture, LspWorkspace};
+    use crate::union_item_editor::{Document, position, request};
+
+    /// A Markdown document whose `failure` stack holds one `resume` with
+    /// `{FIELDS}` below its message.
+    const MARKDOWN: &str = "---\nagent: claude\nfailure:\n  - resume:\n      message: continue\n{FIELDS}---\n\nBody\n";
+    /// The same stack in a YAML sequence.
+    const SEQUENCE: &str = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\nfailure:\n  - resume:\n      message: continue\n{FIELDS}";
+
+    /// One session over Claudine's installed registration.
+    struct Session<'w> {
+        fixture: Fixture,
+        lsp: LspFixture<'w>,
+    }
+
+    impl<'w> Session<'w> {
+        fn start(workspace: &'w LspWorkspace) -> Self {
+            let fixture = Fixture::new(workspace.path());
+            let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+            lsp.initialize(initialize_params(&fixture.repo()));
+            Self { fixture, lsp }
+        }
+
+        fn open(&mut self, name: &str, text: &str) -> (Document, Vec<Value>) {
+            let uri = uri_of(&self.fixture.document(name, text));
+            if name.ends_with(".yaml") {
+                self.lsp.notify(
+                    "textDocument/didOpen",
+                    json!({ "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": text } }),
+                );
+            } else {
+                open(&self.lsp, &uri, text);
+            }
+            let diagnostics = self.lsp.wait_for_diagnostics(&uri);
+            (Document { uri, text: text.to_string() }, diagnostics)
+        }
+
+        /// The completion labels at the end of the first `after` in `text`.
+        fn labels(&mut self, name: &str, text: &str, after: &str) -> Vec<String> {
+            let (document, _) = self.open(name, text);
+            let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in {text:?}")) + after.len();
+            let completion = request(&mut self.lsp, "textDocument/completion", &document, at);
+            let items = completion.get("items").unwrap_or(&completion).as_array().cloned().unwrap_or_default();
+            items.iter().filter_map(|item| item["label"].as_str().map(str::to_string)).collect()
+        }
+    }
+
+    const DURATION: &str = "lifecycle/invalid-value/duration";
+
+    /// Both document kinds, by file name and template.
+    const KINDS: [(&str, &str); 2] = [("md", MARKDOWN), ("yaml", SEQUENCE)];
+
+    fn document(template: &str, fields: &str) -> String {
+        template.replace("{FIELDS}", fields)
+    }
+
+    #[test]
+    fn resume_completes_delay_backoff_and_backoff_values() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for (extension, template) in KINDS {
+            let keys = document(template, "      \n");
+            let labels = session.labels(&format!("resume-keys.{extension}"), &keys, "message: continue\n      ");
+            for key in ["delay", "backoff"] {
+                if !labels.iter().any(|label| label == key) {
+                    failures.push(format!("{extension}: `{key}` under resume: {labels:?}"));
+                }
+            }
+            let values = document(template, "      backoff: \n");
+            let labels = session.labels(&format!("resume-backoff.{extension}"), &values, "backoff: ");
+            let mut offered: Vec<&str> = labels.iter().map(String::as_str).collect();
+            offered.sort_unstable();
+            if offered != ["exponential", "fixed"] {
+                failures.push(format!("{extension}: backoff values {labels:?}"));
+            }
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_malformed_resume_delay_is_flagged_at_its_delay_key() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for (extension, template) in KINDS {
+            let valid = document(template, "      delay: 2s\n      backoff: exponential\n");
+            let (_, clean) = session.open(&format!("resume-valid.{extension}"), &valid);
+            if !duration_ranges(&clean).is_empty() {
+                failures.push(format!("{extension}: a valid delay is flagged: {clean:#?}"));
+            }
+            let malformed = document(template, "      delay: \"2 mins\"\n");
+            let (_, diagnostics) = session.open(&format!("resume-malformed.{extension}"), &malformed);
+            let at = malformed.find("delay:").unwrap();
+            let expected = (position(&malformed, at), position(&malformed, at + "delay".len()));
+            if duration_ranges(&diagnostics) != [expected] {
+                failures.push(format!("{extension}: expected one duration diagnostic at `delay`: {diagnostics:#?}"));
+                continue;
+            }
+            let found = diagnostics.iter().find(|diagnostic| diagnostic["data"]["user_event"]["code"] == DURATION).unwrap();
+            let detail = &found["data"]["user_event"]["detail"];
+            let facts = [&detail["reason"], &detail["property"], &detail["event"], &detail["duration_fault"], &detail["unit"]];
+            if facts != [&json!("malformed"), &json!("failure[0].resume.delay"), &json!("failure"), &json!("unknown_unit"), &json!("mins")] {
+                failures.push(format!("{extension}: duration facts {detail:#}"));
+            }
+            crate::common::assert_claimed("darkmatter.lifecycle_error", found);
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The ranges of every `lifecycle/invalid-value/duration` diagnostic.
+    fn duration_ranges(diagnostics: &[Value]) -> Vec<(Value, Value)> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["data"]["user_event"]["code"] == DURATION)
+            .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
+            .collect()
+    }
 }

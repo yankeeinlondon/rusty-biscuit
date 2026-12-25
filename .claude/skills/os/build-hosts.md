@@ -46,6 +46,12 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   `all` (the default) skips the local OS and names it in the banner. It
   errors if no other OS is declared. An explicit `--os` runs even when it
   matches the local OS, and errors if that host is undeclared.
+- **Narrowing a run.** Pass plain nextest name filters
+  (`just cross-check claudine-cli --os macos loop_break::a_break_from`). A
+  filterset with parentheses (`-E 'test(=…)'`) does not survive the recipe
+  and remote shells: the run fails with a shell syntax error, no test runs,
+  and the summary still prints `pass`. Confirm the `Summary` line's test
+  count before trusting a narrowed run.
 - **Archive vs native mode.** By default every leg runs CI's nextest archive
   mode, with the builder's target dir hidden; on `wsl` it catches failures
   that only the `wsl2-ubuntu` CI leg would see. `--mode native` runs the
@@ -217,6 +223,23 @@ of every live worktree on that host. To rehearse, use a linked worktree, or
 publish from fetched files with `observation_notes.py publish-receipt --kind
 rig`.
 
+**A stopped leg leaves its run folders, and build-wsl's disk fills.** Each
+leg writes `<clone dir>/cross-check-<host>-<pid>-<time>-{build,consume,…}`
+(1–3 GB each) and removes them only when it ends normally; a leg whose local
+`just cross-check` is killed leaves them, and the lock if it held one. On
+build-wsl one clone's target dir reached 70 GB, and the shared disk went from
+29 GB to 0 free within three legs; a full disk shows as `unable to write
+file` during checkout or `No space left on device (os error 28)` while
+compiling, and the summary says `the run never reached its tests`. That is
+not a test failure: with no leg running (`pgrep -af "nextest|cargo "`), remove
+the leftover run folders and `rusty-biscuit/target/<triple>/debug/incremental`
+of your own clone, `git worktree prune` in it, and rerun. The login shell
+there is zsh, where an unmatched glob aborts the whole command line, so wrap
+cleanup in `bash -c`. On an otherwise idle rig (measured 2026-12-18),
+`claudine` took 21 minutes on WSL2 and 22 on Windows, and `claudine-cli` 51
+and 53; one agent background job may run for two hours, so queue these two
+packages in a job of their own.
+
 **Working around a stale lock** (Linux). Make a private clone that only
 *reads* the standing one: `git clone --shared --no-checkout <clone
 dir>/rusty-biscuit ~/scratch/<name>`. Send any missing base commit as a
@@ -233,15 +256,43 @@ as a `git diff --cached --binary <base>` built with a temporary
   `cross-check` sends `bash -lc 'bash "$0"' <script>` instead. Suspect this
   whenever a login-shell remote command reports a failure that the output
   contradicts.
+- **A Windows leg and a WSL leg running at the same time slow each other
+  severalfold.** Measured 2026-12-07 on `claudine-cli` L1: together, WSL took
+  2,599 s with 1,907 tests at or above 5 s and Windows 2,147 s with 1,431;
+  one at a time, WSL took 878 s with none and Windows 1,291 s with 499. A
+  macOS leg alongside either changes nothing. When a slow-test count from
+  these two rigs matters, run `--os windows` to completion before starting
+  `--os wsl`; a timing from an overlapped pair says nothing about the test.
+- **To time tests one at a time on a rig, add `--test-threads 1` and the test
+  names.** `just cross-check claudine-cli --os windows --test-threads 1
+  <name> <name> …` runs the named tests serially on an otherwise idle rig.
+  The expected-test listing refuses the flag (`cross-check-manifest-exit: 1`),
+  so the leg publishes no observation; the tests still run and each `PASS [
+  …s]` line is that test alone. Keep a batch to about fifty names: the list
+  travels on one command line. Measured 2026-12-07: the 499 `claudine-cli`
+  tests at 5.0–8.4 s in the Windows package run took 2.2–5.0 s this way
+  (median 3.0 s), so a Windows package figure near 5 s is mostly competition
+  for the rig, not the test.
 - **A `macos` leg builds its archive, then fails with `just: command not
-  found`.** On bolt, `just` is installed only at `/opt/homebrew/bin/just`, and
-  the bash login profile that `cross-check`'s `bash -lc` reads leaves
-  `/opt/homebrew/bin` off `PATH`; `~/.cargo/bin` is on it. The leg prints
-  `macos FAIL` without running a test. Every package fails the same way, so it
-  is the rig, not the change; check with `ssh bolt 'bash -lc "command -v
-  just"'`. The fix is on the rig: put `eval "$(/opt/homebrew/bin/brew
-  shellenv)"` in bolt's `~/.bash_profile`, or install `just` into
-  `~/.cargo/bin`. Seen 2026-11-23.
+  found`.** Fixed on bolt on 2026-12-07 by installing `just` into
+  `~/.cargo/bin` (the Homebrew copy was removed). Before that, `just` was only
+  at `/opt/homebrew/bin/just`, and the bash login profile that `cross-check`'s
+  `bash -lc` reads leaves `/opt/homebrew/bin` off `PATH`; `~/.cargo/bin` is on
+  it. The leg prints `macos FAIL` without running a test. Every package fails
+  the same way, so it is the rig, not the change; check with `ssh bolt 'bash
+  -lc "command -v just"'`. Any tool a leg needs must be in `~/.cargo/bin` or
+  another directory on that bash `PATH`: a Homebrew-only tool fails the same
+  way. Seen 2026-11-23 and 2026-12-07. If it recurs, the area's own recipe runs in
+  the standing clone with the path set:
+  `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit/<area> && just test --no-fail-fast'`.
+  The clone is at the tree the failed leg printed as `cross-check-tree`.
+- **A `-E 'test(…)'` filterset does not survive a cross-check leg.**
+  `just cross-check <pkg> -E 'test(/x/)'` fails locally with `syntax error
+  near unexpected token` because the recipe re-splits its arguments, and
+  `scripts/cross-check.sh … -E 'test(/x/)'` fails the same way on the rig,
+  inside `_expected_manifest` and `_test`. Pass plain substring filters, which
+  need no quoting: `scripts/cross-check.sh --os windows claudine-cli
+  setup_command:: registrations_command::`.
 - **`build-linux` can run out of memory linking Darkmatter's archive.** A
   `just cross-check darkmatter --os linux` compile builds every target together,
   `browser` included, and the kernel kills `ld` (`collect2: fatal error: ld
@@ -261,6 +312,12 @@ as a `git diff --cached --binary <base>` built with a temporary
   clone's `target\` is left poisoned, so the retry fails with `E0463: can't
   find crate`. Run the legs one after another, and discard a clone whose build
   hit 1455.
+    - Even when both legs pass, their slow-test lists are inflated by the
+      overlap. On 2026-12-10, overlapping legs recorded 531 slow `claudine-cli`
+      tests on Windows and 228 on WSL2. The same tests measured alone on
+      Windows ran in 1.0–4.6 s. Before you attempt a speed fix on a slow test
+      seen in an overlapped run, measure it alone with a positional filter
+      (`./scripts/cross-check.sh claudine --os windows <test-name>`).
 - **Windows `PATH` tools are Cygwin's.**
   - `python3` is a broken shim; use `py` for anything that runs
     `scripts/ci/*.py`.
@@ -309,11 +366,13 @@ Disk-space crises are handled by the `storage-strategy` skill. What
 - Use `just sweep [host|all]` for the Cargo sweep and `just sweep-status [host|all]` for
   projected free space, cleanup savings, and the sweep schedule. Omit the host
   to run locally, pass an SSH destination, or use `all` for this machine and every
-  configured `BUILD_*` destination. Use `just install-sweep` to register the local
-  schedule from a durable checkout. A Windows target
-  can resolve its checkout from its installed Cargo sweep task when the
-  standard coding checkout is absent. The cross-check clone for the calling
-  worktree is the final fallback. A WSL target sweeps inside the guest.
+  configured `BUILD_*` destination. Use `just install-sweep` from any worktree
+  to register the local schedule; it anchors in the primary checkout and
+  covers every live worktree at each run. A remote target runs the caller's
+  sweep scripts against `$CODING_DIR/rusty-biscuit`; a Windows target falls
+  back to its installed Cargo sweep task's directory, and the cross-check
+  clone for the calling worktree is the final fallback on every OS. A WSL
+  target sweeps inside the guest.
   For Windows-side VHDX compaction, see `docs/kache-strategy.md`.
 - No scheduled sweep covers standing clones or scratch checkouts.
   `cross-check-refresh` is how clones get retired, including standalone
@@ -357,6 +416,10 @@ whenever the rig has it switched on. Exporting the variables as empty is
 required, because unsetting is not enough: host config or a `cargo` shim can
 bring a wrapper back. Do the same in a private
 scratch checkout on a host that doesn't qualify.
+A test that needs Cargo's own `target/<profile>/incremental` must set them
+empty too: the macOS host's `~/.cargo/config.toml` sets
+`build.rustc-wrapper = "kache"`, and a kache-wrapped build leaves no
+incremental directory even with `CARGO_INCREMENTAL=1` (found 2026-12-02).
 
 - **"Output not writeable" in a Linux archive build** means the target holds
   read-only, cache-linked artifacts: they share device/inode with kache store

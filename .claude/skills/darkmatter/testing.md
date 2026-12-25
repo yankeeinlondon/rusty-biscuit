@@ -22,6 +22,13 @@ have no declared override at all: handing one back re-contaminates the child.
 `cli/tests/common/protected_env.rs` is the shared classification both the
 builder and the guard read.
 
+`SHELL` is one of those application inputs and is removed by default: `md`
+asks the login shell about every command name `PATH` does not carry (alias
+lookup) before it decides the command's approval, and an inherited shell that
+does not answer holds the run for the two-second lookup bound (2.1 s per such
+test on the Windows rig). A test of the login shell declares a stub with
+`application_input("SHELL", …)`.
+
 Do not hand-build an `md` command or undo isolation afterward;
 `cli/tests/l1/spawn_site_guard.rs` rejects raw spawns, post-build CWD/PATH/
 environment-clear escapes, a post-build `.env`/`.env_remove` naming any
@@ -53,6 +60,18 @@ The ordinary local L1 recipe excludes `slow_` tests and leaves the internal
 their required targets; CI enables both features when constructing all-tier
 coverage.
 
+**Located-diagnostic guard.** `located_diagnostic_guard.rs` in darkmatter
+lib, cli, dmls and claudine lib, cli runs the shared engine
+`cli/tests/common/located_diagnostic_guard.rs` over that crate's `src/`. Every
+construction of a position with a line needs an entry keyed
+`(path, item, count)`: `Captures` (the item must hold a capture spelling from
+`CAPTURE_SPELLINGS`), `CapturedBy` (the named item must), or `NoSite` with a
+reason. `LinkOnly` names an accepted file-only producer by item and a code
+`anchor`. Counts are per construction, not per route: an item whose one
+construction is reached by a capturing and a non-capturing caller says so in
+`how`. Removing a `LinkOnly` entry does not fail the guard; a changed anchor
+does. The engine's self-tests are in darkmatter-cli's guard file.
+
 **Context guards.** `context_construction_guard.rs` in darkmatter lib, cli,
 dmls, messenger lib/cli, claudine lib/cli, and claudine-gen runs the shared
 engine `cli/tests/common/context_guard.rs` over that crate's `src/`:
@@ -68,6 +87,20 @@ seeds `ctx.*`. The production-scope rule (`#[cfg(test)]` blanking) lives in
 `source_scan::production_sources`, shared with
 `semantic_results_never_persist.rs`; files below an inline
 `#[cfg(test)] mod tests { .. }` (its `tests/` directory) are test-only too.
+
+**Template inventories.** A new `EvaluationLookup` implementation must be
+classified in `lib/src/markdown/compose/tests/lookup_parity.rs::INVENTORY`.
+The restricted `FactsLookup` is covered through public template admission and
+rendering tests, since it has no ambient namespaces. Register a new shipped
+partial in both `schemas/embedded.rs::SHIPPED` and that module's expected-table
+test, then regenerate shipped artifacts. Classify a new trigger in
+`lib/tests/l1/shipped_schema_corpus.rs::EXCEPTIONS` as `Class::Trigger`, so the
+corpus checks its inline payload instead of trying to load it as a schema.
+User-event assets additionally need
+`just user-event-catalog --write`; the Cargo build checker rejects a stale
+literal inventory before semantic L1 verification can run. Write mode generates
+the classification partial before a rebuilt check loads it, so a stale active
+code cannot prevent its own regeneration.
 
 **Glob guard.** `lib/tests/l1/glob_implementation_guard.rs` keeps
 `GlobReference` the one glob implementation. It scans the production source
@@ -184,6 +217,27 @@ carries no hyperlinks, so the location's OSC 8 link is checked on WezTerm, which
 orders link parameters itself. Byte contracts (plain, data, exit codes) stay in
 Level 1 (`lib/tests/l1/reference_report.rs`, `cli/tests/l1/reference_report.rs`).
 
+## DMLS sessions
+
+`dmls/tests/common/mod.rs`'s `LspFixture` runs the server in process. Wait on
+what the assertion needs; a response proves only that its request ran:
+
+| To assert | Wait with |
+| --- | --- |
+| an edit's diagnostics, or that nothing was published | `barrier()`: handled, published, worker jobs submitted |
+| anything a schema registry decides, hover of a host's types | `wait_for_registry_jobs()`: a barrier, plus those jobs and the host presentations |
+| the above, when `workspace/symbol`'s index build does not matter | `flush_server()`; never in a test that counts parses |
+| a worker event | `wait_for_event(..)` **before** any barrier, which discards earlier events |
+| several messages seen at once | `start_with_inbox_gate`, then `hold_inbox()`, send, `wait_for_admitted(method)` per message, `release_inbox_hold()` |
+
+`take_buffered_diagnostics(uri)` returns the newest buffered publication first
+and `discard_diagnostics()` drops them all. To count work, settle, snapshot
+`dmls::work_counters::work_counts()`, act, then wait without sending a
+document request, which could itself analyze
+(`tests/l1/work_amount.rs`). Write each document to disk before opening it:
+a buffer with no file refreshes every open document. Details: "L1 sessions"
+in [dmls.md](dmls.md).
+
 ## DMLS full-graph oracle
 
 `dmls/tests/common/oracle.rs` builds one `WorkspaceGraph` over every Markdown
@@ -210,7 +264,7 @@ when changing the oracle.
 - `docs_corpus.rs` parses the fenced `md` examples of `map.md`, `filter.md` and
   `iterables.md`: a block counts when its opener is at column 0 and contains
   neither `<` nor `...`; prose containing "mismatched", "invalid" or
-  "malformed" marks an expected `dm.collection.malformed` rejection. Keep those
+  "malformed" marks an expected `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened` rejection. Keep those
   conventions when editing the pages.
 - Count effects with controlled handlers to prove short-circuiting; use small
   limits for budget boundaries and keep one defaults-parity assertion.

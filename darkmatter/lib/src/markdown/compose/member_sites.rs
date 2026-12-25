@@ -205,6 +205,7 @@ pub(crate) struct MemberCandidate {
     pub(crate) order: usize,
     /// The finished warning, located where the member was authored.
     pub(crate) warning: ComposeWarning,
+    pub(crate) detail: Option<crate::user_events::interpolation::UndefinedValue>,
 }
 
 /// A document's member candidates, by site and node ordinal.
@@ -239,7 +240,23 @@ impl MemberCandidates {
             .filter(|candidate| candidate.expression.matches(expression))
             .collect();
         found.sort_by_key(|candidate| candidate.order);
-        found.into_iter().map(|candidate| candidate.warning.clone()).collect()
+        found.into_iter().map(|candidate| {
+            let warning = candidate.warning.clone();
+            if let Some(detail) = &candidate.detail {
+                warning.event.get_or_init(|| {
+                    let record = warning.diagnostic.as_deref();
+                    let location = record.and_then(|record| record.source.as_ref()).and_then(|source| {
+                        Some(crate::user_events::EventLocation {
+                            file: biscuit_file::to_forward_slash_string(source.file.as_ref()?),
+                            line: source.line.and_then(std::num::NonZeroUsize::new),
+                            column: source.column.and_then(std::num::NonZeroUsize::new), section: source.section.clone(),
+                        })
+                    });
+                    detail.clone().occurrence(location).with_evidence(warning.display.clone())
+                });
+            }
+            warning
+        }).collect()
     }
 }
 
@@ -314,6 +331,7 @@ mod tests {
                 key.clone(),
                 ordinal,
                 MemberCandidate {
+                    detail: None,
                     expression: "[a.b, a.c]".into(),
                     order,
                     warning: warning(message),
@@ -382,6 +400,7 @@ mod tests {
             key.clone(),
             1,
             MemberCandidate {
+                detail: None,
                 expression: "a.b".into(),
                 order: 2,
                 warning: ComposeWarning {

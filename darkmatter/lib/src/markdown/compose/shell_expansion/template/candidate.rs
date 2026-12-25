@@ -480,6 +480,51 @@ pub fn value_read_roots(value: &Value) -> Vec<String> {
     roots.into_iter().map(|read| read.root).collect()
 }
 
+/// Whether a target authored in the body depends on an unresolved
+/// frontmatter value. Bare reads shadowed by a collection local are resolved.
+pub(crate) fn reads_pending_target(
+    target: &str,
+    pending: &HashSet<String>,
+    scope: Option<&crate::markdown::compose::expression::LexicalScope>,
+) -> bool {
+    ExpressionFinder::find_all_plain(target).iter().any(|location| {
+        let Ok(expr) = parse(&location.expression) else { return false };
+        let mut reads = Vec::new();
+        read_roots(&expr, &mut reads);
+        reads.iter().any(|read| {
+            pending.contains(&read.root)
+                && (read.frontmatter || scope.is_none_or(|scope| scope.resolve(&read.root).is_none()))
+        })
+    })
+}
+
+/// Whether a collection's selecting callback (`pattern => body`, as a
+/// `::filter` predicate, `filter=`, `while=`, or `until=` is written)
+/// depends on an unresolved frontmatter value. The pattern's names are the
+/// callback's own; other bare reads shadowed by a collection local are
+/// resolved, as in [`reads_pending_target`].
+pub(crate) fn reads_pending_callback(
+    callback: &str,
+    pending: &HashSet<String>,
+    scope: Option<&crate::markdown::compose::expression::LexicalScope>,
+) -> bool {
+    use crate::markdown::compose::expression::BindingPattern;
+    let Ok(callback) = crate::markdown::compose::expression::parse_callback(callback) else {
+        return false;
+    };
+    let bound = |root: &str| match &callback.pattern {
+        BindingPattern::Identifier(name) => name == root,
+        BindingPattern::Fields(fields) => fields.iter().any(|field| field == root),
+    };
+    let mut reads = Vec::new();
+    read_roots(&callback.body, &mut reads);
+    reads.iter().any(|read| {
+        pending.contains(&read.root)
+            && (read.frontmatter
+                || (!bound(&read.root) && scope.is_none_or(|scope| scope.resolve(&read.root).is_none())))
+    })
+}
+
 /// Whether `expr` reads any of `roots` as a global, not through `fm.`.
 pub(crate) fn reads_global_root(expr: &Expr, roots: &[&str]) -> bool {
     let mut reads = Vec::new();
@@ -550,6 +595,16 @@ mod read_root_tests {
     fn callback_dependencies_keep_explicit_frontmatter_and_exclude_locals() {
         let value = json!("{{ map(items, p => [p.name, local.p, fm.p, fm['p.name'], outer]) }}");
         assert_eq!(value_read_roots(&value), ["items", "p", "p.name", "outer"]);
+    }
+
+    #[test]
+    fn a_selecting_callback_reads_pending_keys_but_not_its_own_names() {
+        let pending: HashSet<String> = ["flag".to_string(), "n".to_string()].into();
+        assert!(reads_pending_callback("n => flag != 'off'", &pending, None));
+        assert!(reads_pending_callback("{n, m} => fm.n", &pending, None));
+        assert!(!reads_pending_callback("n => n == 'a'", &pending, None));
+        assert!(!reads_pending_callback("{n} => n", &pending, None));
+        assert!(!reads_pending_callback("not a callback", &pending, None));
     }
 
     #[test]

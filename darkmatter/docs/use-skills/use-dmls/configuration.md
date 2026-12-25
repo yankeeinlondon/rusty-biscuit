@@ -65,7 +65,7 @@ extension sends no settings, so **in VS Code, use `.dmls.toml`**.
 | `formatting.markdown.<rule>` | none | workspace defaults for Format Document; a document's own `style.markdown` overrides them |
 | `symbols.frontmatter` | `false` | add top-level frontmatter keys to the outline |
 | `semantic_tokens.enable` | `true` | master switch for semantic tokens |
-| `style.strict`, `hints.inlay`, `diagnostics.debounce_ms` | — | accepted but have no effect yet |
+| `style.strict`, `hints.inlay` | — | accepted but have no effect yet |
 
 The code-action categories are `create-missing-file`, `add-missing-key`,
 `migrate-deprecated-style`, `close-directive-block`,

@@ -1076,23 +1076,11 @@ impl FileSystem {
         }
     }
 
-    /// Returns the appropriate icon for a tree node with trailing space for PUA alignment.
+    /// Returns the node's icon and its separator from the entry name.
     ///
-    /// Nerd Font icons are in the Private Use Area (PUA: U+E000-U+F8FF) and often
-    /// display wider than their measured width (1 column). This method adds a
-    /// trailing space after Nerd Font icons to ensure proper alignment in
-    /// tree output.
-    ///
-    /// ## Arguments
-    ///
-    /// * `node` - The tree node to get an icon for
-    /// * `depth` - Current depth in the tree (0 = root level)
-    /// * `is_nerd_font` - Whether to use Nerd Font icons
-    ///
-    /// ## Returns
-    ///
-    /// A string containing the icon character followed by a space for Nerd Font
-    /// icons, or just the icon character for Unicode fallbacks.
+    /// Nerd Font file glyphs get a second space because they can occupy more
+    /// than their measured single column. Unicode and directory glyphs have
+    /// one trailing space.
     ///
     /// ## Examples
     ///
@@ -1107,13 +1095,7 @@ impl FileSystem {
     ///     metrics: None,
     /// };
     ///
-    /// // Nerd Font: icon + space for PUA width compensation
-    /// let nerd_icon = fs.get_icon_with_padding(&file, 0, Some(true));
-    /// assert_eq!(nerd_icon.chars().count(), 2); // icon + space
-    ///
-    /// // Unicode: no extra padding needed
-    /// let unicode_icon = fs.get_icon_with_padding(&file, 0, Some(false));
-    /// assert_eq!(unicode_icon.chars().count(), 1); // just the icon
+    /// assert_eq!(fs.get_icon_with_padding(&file, 0, Some(false)), "📄 ");
     /// ```
     pub fn get_icon_with_padding(
         &self,
@@ -1122,12 +1104,10 @@ impl FileSystem {
         is_nerd_font: Option<bool>,
     ) -> String {
         let icon = self.get_icon(node, depth, is_nerd_font);
-        let use_nerd = is_nerd_font.unwrap_or(false);
-
-        if use_nerd {
-            format!("{} ", icon)
+        if is_nerd_font == Some(true) && node.is_file() {
+            format!("{icon}  ")
         } else {
-            icon.to_string()
+            format!("{icon} ")
         }
     }
 
@@ -2062,42 +2042,27 @@ impl FileSystem {
         });
 
         // Resolve the icon: custom root icon override or the default dir icon.
-        let icon_str = match self.root_icon {
-            Some(kind) => {
-                let icon = kind.nerd_char();
-                if use_nerd {
-                    format!("{} ", icon)
-                } else {
-                    kind.unicode_str().to_string()
-                }
-            }
-            None => {
-                let icon = self.get_dir_icon(&name, use_nerd);
-                if use_nerd {
-                    format!("{} ", icon)
-                } else {
-                    icon.to_string()
-                }
-            }
+        let icon = match self.root_icon {
+            Some(kind) if use_nerd => kind.nerd_char().to_string(),
+            Some(kind) => kind.unicode_str().to_string(),
+            None => self.get_dir_icon(&name, use_nerd).to_string(),
         };
 
-        // When no dimmed prefix is configured, preserve the original rendering.
         let Some(prefix) = &self.root_prefix else {
             if is_tty {
-                output.push_str(&format!("\x1b[1;34m{}{}\x1b[0m\n", icon_str, name));
+                output.push_str(&format!("\x1b[1;34m{icon} {name}\x1b[0m\n"));
             } else {
-                output.push_str(&format!("{}{}\n", icon_str, name));
+                output.push_str(&format!("{icon} {name}\n"));
             }
             return;
         };
 
         if is_tty {
             output.push_str(&format!(
-                "{}\x1b[2m{}\x1b[0m\x1b[1;34m{}\x1b[0m\n",
-                icon_str, prefix, name
+                "{icon} \x1b[2m{prefix}\x1b[0m\x1b[1;34m{name}\x1b[0m\n"
             ));
         } else {
-            output.push_str(&format!("{}{}{}\n", icon_str, prefix, name));
+            output.push_str(&format!("{icon} {prefix}{name}\n"));
         }
     }
 
@@ -2138,7 +2103,6 @@ impl FileSystem {
             };
             let line_prefix = format!("{}{}", prefix, connector);
 
-            // Get icon with padding (space after Nerd Font icons)
             let icon = self.get_icon_with_padding(node, depth, is_nerd_font);
 
             // Calculate available width for the name
@@ -3281,6 +3245,7 @@ impl MarkdownRenderable for FileSystem {
     /// performed under [`RenderStrictness::Lossy`] so the lossy diagnostic
     /// the renderer would otherwise raise stays out of the CLI output stream
     /// — Markdown intentionally has no terminal box-drawing characters.
+    /// A visible root is the outer list item, and every level is a tight list.
     ///
     /// Styling (color, dim, italic) and Nerd Font icons are dropped, as are
     /// the Unicode fallback icon glyphs (📂 / 📄). The spec calls for icons
@@ -3291,6 +3256,12 @@ impl MarkdownRenderable for FileSystem {
         let mut snapshot = self.clone();
         snapshot.ensure_tree_built();
         let mut node = snapshot.fs_render_tree_inner();
+        if snapshot.show_root
+            && let NodeKind::Root { children } = &mut node.kind
+        {
+            let root = RenderNode::list_item(None, std::mem::take(children));
+            children.push(RenderNode::list(false, None, vec![root]));
+        }
         // Plain Markdown: strip `fs-icon` spans (and their trailing separator
         // space) so glyphs like 📂 / 📄 do not leak into portable output.
         // The classed spans remain in MarkdownPlus and Browser.
@@ -3300,7 +3271,12 @@ impl MarkdownRenderable for FileSystem {
             ..MarkdownRenderOptions::default()
         };
         match render_markdown_node(&node, &opts) {
-            Ok(rendered) => rendered.output,
+            Ok(rendered) => rendered
+                .output
+                .split('\n')
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
             Err(error) => {
                 tracing::error!(%error, "FileSystem markdown render failed");
                 String::new()
@@ -4124,10 +4100,7 @@ mod tests {
             metrics: None,
         };
         let padded = fs.get_icon_with_padding(&node, 0, Some(true));
-        // Should be icon + space
-        assert_eq!(padded.chars().count(), 2);
-        assert!(padded.ends_with(' '));
-        assert!(padded.starts_with(icons::nerd::ext::RUST));
+        assert_eq!(padded, format!("{}  ", icons::nerd::ext::RUST));
     }
 
     #[test]
@@ -4140,9 +4113,7 @@ mod tests {
             metrics: None,
         };
         let padded = fs.get_icon_with_padding(&node, 0, Some(false));
-        // Should be just the icon (no padding)
-        assert_eq!(padded.chars().count(), 1);
-        assert_eq!(padded, icons::unicode::file::BASE.to_string());
+        assert_eq!(padded, "📄 ");
     }
 
     #[test]
@@ -4154,9 +4125,8 @@ mod tests {
             is_symlink: false,
             metrics: None,
         };
-        // None defaults to unicode (no padding)
         let padded = fs.get_icon_with_padding(&node, 0, None);
-        assert_eq!(padded.chars().count(), 1);
+        assert_eq!(padded, "📄 ");
     }
 
     // ============================================================
@@ -5672,36 +5642,33 @@ mod tests {
 
     #[test]
     fn test_render_uses_nerd_font_setting() {
-        use std::fs;
-
         let temp = tempfile::tempdir().expect("create temp dir");
-        fs::write(temp.path().join("main.rs"), "").expect("create file");
-
-        let mut fs_tree = FileSystem::new(temp.path()).expect("valid path");
+        let subdir = temp.path().join("sub");
+        std::fs::create_dir(&subdir).expect("create subdirectory");
+        std::fs::write(subdir.join("main.rs"), "").expect("create file");
+        let mut fs_tree = FileSystem::new(temp.path())
+            .expect("valid path")
+            .with_root_display_name("project");
         fs_tree.ensure_tree_built();
 
-        // With Nerd Font enabled
-        let mut term_nerd = crate::terminal::TerminalBuilder::default()
-            .width(80)
-            .build();
-        term_nerd.is_nerd_font = Some(true);
-        let result_nerd = fs_tree.render(&term_nerd);
+        let mut term = Terminal::new_optimistic(80);
+        term.is_tty = false;
+        term.is_nerd_font = Some(true);
+        let nerd = fs_tree.render(&term);
+        let folder = icons::nerd::dir::BASE;
+        let rust = icons::nerd::ext::RUST;
+        assert!(nerd.starts_with(&format!("{folder} project\n")), "{nerd:?}");
+        assert!(nerd.contains(&format!("└── {folder} sub\n")), "{nerd:?}");
+        assert!(nerd.contains(&format!("└── {rust}  main.rs")), "{nerd:?}");
 
-        // With Nerd Font disabled
-        let mut term_unicode = crate::terminal::TerminalBuilder::default()
-            .width(80)
-            .build();
-        term_unicode.is_nerd_font = Some(false);
-        let result_unicode = fs_tree.render(&term_unicode);
-
-        // Both should contain the file name
-        assert!(result_nerd.contains("main.rs"));
-        assert!(result_unicode.contains("main.rs"));
-
-        // Results should differ due to different icons
-        // Nerd Font adds a space after the icon for PUA compensation
-        // so the outputs will be different lengths or content
-        // (We can't assert exact icons since they depend on font rendering)
+        for setting in [Some(false), None] {
+            term.is_nerd_font = setting;
+            let unicode = fs_tree.render(&term);
+            assert!(unicode.starts_with("📂 project\n"), "{unicode:?}");
+            assert!(unicode.contains("└── 📂 sub\n"), "{unicode:?}");
+            assert!(unicode.contains("└── 📄 main.rs"), "{unicode:?}");
+        }
+        assert_eq!(fs_tree.render_optimistic(Some(80)), fs_tree.render(&term));
     }
 
     #[test]
@@ -7429,17 +7396,19 @@ mod tests {
     }
 
     #[test]
-    fn render_markdown_outputs_nested_list_with_no_box_drawing() {
+    fn render_markdown_outputs_tight_lists_with_optional_root() {
         let temp = build_fixture_tree();
-        let mut fs = FileSystem::new(temp.path()).expect("fs");
-        fs.ensure_tree_built();
-
-        let md = fs.render_markdown();
-        assert!(!md.contains('├'), "markdown must not contain ├");
-        assert!(!md.contains('└'), "markdown must not contain └");
-        assert!(!md.contains('│'), "markdown must not contain │");
-        // Native Markdown list bullets degrade from the TreeConnectors hint.
-        assert!(md.contains("- "), "expected `- ` markdown bullets in: {md}");
+        let fs = FileSystem::new(temp.path())
+            .expect("fs")
+            .with_root_display_name("project");
+        assert_eq!(
+            fs.render_markdown(),
+            "- project\n  - src\n    - main.rs\n  - README.md"
+        );
+        assert_eq!(
+            fs.show_root(false).render_markdown(),
+            "- src\n  - main.rs\n- README.md"
+        );
     }
 
     #[test]
@@ -8271,20 +8240,16 @@ mod tests {
 
     #[test]
     fn test_dimmed_root_prefix_render_optimistic() {
-        // render_optimistic uses no TTY, so no ANSI codes. The prefix and
-        // target should appear concatenated in the root line.
         let temp = tempfile::tempdir().expect("temp");
         std::fs::write(temp.path().join("a.txt"), "x").unwrap();
         let mut fs = FileSystem::new(temp.path())
             .unwrap()
             .with_dimmed_root_prefix("/docs/")
-            .with_root_display_name("topics");
+            .with_root_display_name("topics")
+            .with_root_icon(RootIconKind::Repository);
         fs.ensure_tree_built();
         let output = fs.render_optimistic(Some(120));
-        // First line is the root; should contain both prefix and target
-        let first_line = output.lines().next().expect("root line");
-        assert!(first_line.contains("/docs/"), "prefix in: {first_line:?}");
-        assert!(first_line.contains("topics"), "target in: {first_line:?}");
+        assert_eq!(output.lines().next(), Some("📦 /docs/topics"));
     }
 
     #[test]

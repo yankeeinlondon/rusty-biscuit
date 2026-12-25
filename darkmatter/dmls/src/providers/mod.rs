@@ -32,7 +32,7 @@ pub mod type_definition_argument;
 pub mod wiki;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsp_types::{
@@ -58,6 +58,8 @@ use crate::source_map::SourceMap;
 /// current document's node in that graph (`None` when a fresh buffer has not
 /// yet been indexed into the loaded snapshot).
 pub struct DocumentContext<'a> {
+    /// Occurrences shared by the open buffer when no frontmatter overlay exists.
+    pub events: Option<&'a crate::workspace::documents::DocumentEvents>,
     /// The document URI.
     pub uri: &'a Uri,
     /// The document's resolved filesystem path (the graph's logical key).
@@ -75,8 +77,9 @@ pub struct DocumentContext<'a> {
     pub config: &'a DmlsConfig,
     /// Per-client capability gates.
     pub profile: &'a ClientProfile,
-    /// The frontmatter overlay (AST + effective schema) for this document, when
-    /// it has a frontmatter block. `None` for documents without frontmatter.
+    /// The document's schema and authoring overlay, including a matched event
+    /// template whose frontmatter is missing. Ordinary Markdown without
+    /// frontmatter has no overlay.
     pub overlay: Option<&'a DocumentOverlay>,
     /// The document's file-resolution context, or why it has none. Every
     /// file reference resolves through it; with a failure, none resolves.
@@ -89,9 +92,49 @@ pub struct DocumentContext<'a> {
 }
 
 impl DocumentContext<'_> {
+    pub(crate) fn user_event(&self, key: String, capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
+        if let Some(overlay) = self.overlay { overlay.analysis.user_event(key, capture) }
+        else if let Some(events) = self.events { events.capture(key, capture) }
+        else { capture().with_app(darkmatter::user_events::EventApp::Dmls) }
+    }
+
+    /// The shared text of the open snapshot this context borrows, for a
+    /// finding that retains its authored site. `None` for a context built
+    /// without a snapshot store, whose findings keep one line.
+    pub(crate) fn snapshot_source(&self) -> Option<&Arc<str>> {
+        self.events?.source().filter(|source| std::ptr::eq(source.as_ptr(), self.text.as_ptr()) && source.len() == self.text.len())
+    }
+
+    /// The authored line at `range`'s start, located at one-based character
+    /// `column`, with the snapshot retained around it when this context
+    /// borrows one.
+    pub(crate) fn excerpt_at(&self, range: lsp_types::Range, column: usize) -> Option<darkmatter::findings::DiagnosticExcerpt> {
+        use darkmatter::findings::DiagnosticExcerpt;
+        let file = Some(self.path.to_path_buf());
+        let line = range.start.line as usize + 1;
+        let start = self.source_map.lsp_to_byte(range.start)?;
+        let end = self.source_map.lsp_to_byte(range.end).filter(|end| *end >= start).unwrap_or(start);
+        match self.snapshot_source() {
+            Some(source) => DiagnosticExcerpt::anchored(file, source, start..end, line, column),
+            None => DiagnosticExcerpt::at_offset(file, self.text, start, line, column),
+        }
+    }
+
+    pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        self.overlay.and_then(|overlay| overlay.analysis.occurrence_for(event))
+            .or_else(|| self.events.and_then(|events| events.occurrence_for(event)))
+    }
+
     /// The file-resolution context, or why the document has none.
     pub fn file_context(&self) -> Result<&FileResolutionContext, &ContextFailure> {
         self.resolution.context()
+    }
+
+    /// The copy of the compiled-in source `source` in the document's
+    /// repository, when it holds that file with the compiled text
+    /// ([`crate::workspace::shipped_checkout_copy`]).
+    pub(crate) fn shipped_checkout_copy(&self, source: &Path) -> Option<PathBuf> {
+        crate::workspace::shipped_checkout_copy(self.file_context().ok()?.repository_root()?, source)
     }
 
     /// Resolves `raw` against the document's context, probing the
@@ -514,7 +557,19 @@ impl ProviderRegistry {
     }
 
     /// Hover: first non-empty wins.
+    ///
+    /// Every provider reads the overlay's compatibility projection
+    /// ([`DocumentOverlay::presentation`](crate::overlay::DocumentOverlay::presentation))
+    /// and the host view's ([`HostView::presentation`](crate::overlay::hosts::HostView::presentation))
+    /// when they have one, so a named type used once is presented as written,
+    /// inline, while completion labels and diagnostics read the stored
+    /// definitions (completion formats its type details from the same
+    /// projections: `dsl::with_site_scopes`, `dsl::presented_host_catalogs`).
     pub fn hover(&self, ctx: &DocumentContext, offset: usize) -> Option<Hover> {
+        let presentation = ctx.overlay.and_then(crate::overlay::DocumentOverlay::presentation);
+        let host = ctx.host.as_ref().map(crate::overlay::hosts::HostView::presentation);
+        let projected = DocumentContext { overlay: presentation.as_ref().or(ctx.overlay), host, ..*ctx };
+        let ctx = &projected;
         for provider in &self.providers {
             match catch_unwind(AssertUnwindSafe(|| provider.hover(ctx, offset))) {
                 Ok(Some(hover)) => return Some(hover),
@@ -532,12 +587,14 @@ impl ProviderRegistry {
         merged
     }
 
-    /// Diagnostics: union (namespaced sources prevent collisions).
+    /// Diagnostics with internal checker identities, before the LSP publisher
+    /// substitutes each retained occurrence's active classification.
     ///
     /// The lifecycle host is read once for the pass from the document's
     /// selected host view ([`DocumentContext::host_view`]) and shared by
     /// every provider that [reads it](Provider::reads_lifecycle_host).
     pub fn diagnostics(&self, ctx: &DocumentContext) -> Vec<Diagnostic> {
+        crate::work_counters::record_provider_diagnostic_run();
         self.diagnostics_discovering(ctx, pass_lifecycle_host)
     }
 

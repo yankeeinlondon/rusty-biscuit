@@ -135,7 +135,12 @@ fn compose_prompt_markdown(
     // primary and appendix requirements. Transcluded prompt fragments grow it
     // from the launch evidence that produced it.
     let invocation = &shared_ctx.invocation;
-    let options = crate::composition::compose_options_with_context(shared_ctx.runtime.clone())
+    // Composed before any provider spawns: the wrapper, and no child.
+    let options = crate::composition::with_claudine_current(
+        crate::composition::compose_options_with_context(shared_ctx.runtime.clone()),
+        Some(invocation),
+        None,
+    )
         .with_context_authority(invocation.compose_context_authority())
         .with_shell_child_environment(invocation.env_baseline().shell_child_environment());
     let options = match source_path(source) {

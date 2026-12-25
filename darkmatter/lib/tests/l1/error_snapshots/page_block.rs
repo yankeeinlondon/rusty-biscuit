@@ -11,7 +11,7 @@ use super::helpers::{assert_contains_all, render, render_with_ansi, test_ctx_lin
 
 #[test]
 fn parse_directive_shows_line_and_hint() {
-    let err = PageBlockError::ParseDirective {
+    let err = PageBlockError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         ctx: Box::new(test_ctx_lines(15, "test.md")),
         line: 12,
         message: "unexpected token".into(),
@@ -108,16 +108,16 @@ fn unterminated_block_emits_ansi_styling() {
         "expected OSC 8 hyperlink for linked path; got:\n{out:?}"
     );
 
-    // SGR 7 (inverse) for the highlighted ::end-block token in the hint.
+    // The hint's `::end-block` is a code span, styled apart from its prose.
     assert!(
-        out.contains("\x1b[7m"),
-        "expected SGR inverse (\\x1b[7m) around ::end-block hint token; got:\n{out:?}"
+        out.contains("\x1b[2m::end-block\x1b[0m"),
+        "expected the code-span style around the ::end-block hint token; got:\n{out:?}"
     );
 }
 
 #[test]
 fn condition_delegates_inner_block() {
-    let err = PageBlockError::Condition(Box::new(ConditionError::Parse {
+    let err = PageBlockError::Condition(Box::new(ConditionError::Parse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken),
         ctx: Box::new(test_ctx_lines(8, "test.md")),
         expr: "a &&& b".into(),
         line: 4,

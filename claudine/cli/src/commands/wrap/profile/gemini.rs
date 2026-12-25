@@ -9,6 +9,7 @@ use super::{
     PromptDelivery, WrapperProfile, has_any_flag, has_flag, option_value,
     prompt_delivery_append_flags,
 };
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
 
 pub(crate) struct GeminiWrapper;
@@ -35,7 +36,9 @@ impl WrapperProfile for GeminiWrapper {
             if let Some(existing) = option_value(args, flag)
                 && !existing.eq_ignore_ascii_case(value)
             {
-                bail!("--yolo conflicts with existing '{flag} {existing}' for gemini");
+                return Err(super::super::flags::WrapperArgumentError::ApprovalModeConflict {
+                    provider: self.provider(), value: existing.to_string(),
+                }.into_captured_report());
             }
             return Ok(super::YoloOutcome::applied());
         }
@@ -114,10 +117,7 @@ impl WrapperProfile for GeminiWrapper {
     }
 
     fn apply_non_interactive_flags(&self, args: &mut [String]) -> Result<()> {
-        if has_flag(args, "-i") || has_flag(args, "--prompt-interactive") {
-            bail!("--non-interactive conflicts with interactive prompt mode for gemini");
-        }
-        Ok(())
+        super::apply::reject_interactive_prompt_flags(self.provider(), args)
     }
 
     fn apply_system_prompt(
@@ -161,5 +161,21 @@ impl WrapperProfile for GeminiWrapper {
             "--resume".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// `--resume` shares the launch's option surface. The system prompt
+    /// travels in `GEMINI_SYSTEM_MD` through the child environment.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::value("--approval-mode", Replay::AfterTail),
+            ResumeOption::value("--include-directories", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+            ResumeOption::value("--allowed-mcp-server-names", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

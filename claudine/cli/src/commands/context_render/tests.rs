@@ -175,6 +175,17 @@ fn unordered_list_uses_dash_bullet_and_hanging_indent() {
 }
 
 #[test]
+fn a_paragraph_wraps_between_words_within_the_report_width() {
+    let text = "alpha bravo charlie delta echo foxtrot golf hotel ".repeat(8);
+    for (width, limit) in [(60, 59), (140, 139), (200, 139)] {
+        let out = render_paragraph(Prose::new(text.trim()), &plain_term(width));
+        assert!(max_line_visible_width(&out) <= limit, "width {width}:\n{out}");
+        let words: Vec<&str> = out.split_whitespace().collect();
+        assert_eq!(words, text.split_whitespace().collect::<Vec<_>>(), "width {width}:\n{out}");
+    }
+}
+
+#[test]
 fn unordered_list_empty_yields_empty_string() {
     let term = styled_term(80);
     assert!(render_unordered_list(&[], &term).is_empty());

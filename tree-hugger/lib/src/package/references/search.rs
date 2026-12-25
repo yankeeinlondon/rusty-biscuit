@@ -3,7 +3,7 @@
 //! checks against a base package, and the breadth-first walk to deeper
 //! dependents.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,14 +11,15 @@ use rayon::prelude::*;
 
 use super::inventory::{InaccessibleSource, InventoryFile, PackageInventory};
 use super::resolver::{
-    self, ImplClause, Lookup, PackageResolver, ResolutionLimit, ResolverContext, ResolverFamily, ResolverInput, RouteKind, RouteStep,
-    Target, UseSite,
+    self, ImplClause, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, ResolverFamily,
+    ResolverInput, RouteKind, RouteStep, Target, UnresolvedContext, UseSite,
 };
 use super::{
     ConfigLimit, Dependent, DependentLimit, DependentOwner, EvidenceKind, EvidenceSite, LimitedFile, NAME_ONLY_LIST_LIMIT,
     NameOnlyCount, ReferenceSeed, SeedDependents, Tier, imported_name,
 };
 use crate::analysis::name_identity;
+use crate::blast_radius::UnplacedReason;
 use crate::change::CachePolicy;
 use crate::error::TreeHuggerError;
 use crate::file::query::{Capability, SymbolQuery};
@@ -58,6 +59,9 @@ pub(super) struct Side<'a> {
     /// Sources of a searched family that were read but could not be
     /// analyzed, in path order.
     pub failed: Vec<InaccessibleSource>,
+    /// Whether searches on this side capture each site's [`SiteTests`] for
+    /// a test search. Capturing never changes an ordinary answer.
+    pub capture_tests: bool,
 }
 
 /// How completely a side's package model holds one family's sources.
@@ -93,8 +97,10 @@ fn model_damaged(index: &FileSymbolIndex) -> bool {
         })
 }
 
+// Flags give every owner its test flags, and the test search its entry
+// points.
 fn model_query() -> SymbolQuery {
-    SymbolQuery::new().capabilities([Capability::Declarations, Capability::Containment, Capability::Reexports])
+    SymbolQuery::new().capabilities([Capability::Declarations, Capability::Containment, Capability::Reexports, Capability::Flags])
 }
 
 fn full_query() -> SymbolQuery {
@@ -102,6 +108,7 @@ fn full_query() -> SymbolQuery {
         Capability::Declarations,
         Capability::Containment,
         Capability::Reexports,
+        Capability::Flags,
         Capability::Occurrences,
     ])
 }
@@ -145,6 +152,7 @@ impl<'a> Side<'a> {
             damaged: Vec::new(),
             recovered: BTreeSet::new(),
             failed: Vec::new(),
+            capture_tests: false,
         };
         if families.is_empty() {
             return side;
@@ -293,6 +301,54 @@ impl<'a> Side<'a> {
         }
     }
 
+    /// The placement evidence of a scoped lookup that this side's model
+    /// proves (see [`TrustedPlacements`]): none when the ordinary answer
+    /// was withheld for incomplete sources, and each context only when its
+    /// declaration would be trusted as a unique answer with no recorded
+    /// route.
+    fn trusted_pairs(
+        &self, path: &Path, language: ProgrammingLanguage, judged: &Lookup, scoped: &LookupResult, seed: &Target,
+    ) -> TrustedPlacements {
+        let mut placements = TrustedPlacements::default();
+        if self.withheld(judged, scoped) {
+            return placements;
+        }
+        let trusted = |target: &Target| {
+            matches!(
+                self.trusted(Lookup::Unique { target: target.clone(), route: Vec::new() }, path, language, None),
+                Lookup::Unique { .. }
+            )
+        };
+        placements.undecided.clone_from(&scoped.undecided);
+        for edge in &scoped.edges {
+            if !trusted(&edge.target) {
+                placements.undecided.push(edge.using);
+            } else if edge.target == *seed {
+                placements.pairs.push((edge.using, Some(edge.endpoint)));
+            } else {
+                placements.other.push(edge.using);
+            }
+        }
+        placements
+    }
+
+    /// The contexts of a scoped lookup where this side's model proves that
+    /// nothing binds the use, under the rule that trusts an ordinary
+    /// [`Lookup::Missing`].
+    fn trusted_absence(&self, path: &Path, language: ProgrammingLanguage, judged: &Lookup, scoped: &LookupResult) -> Vec<PlacementKey> {
+        if self.withheld(judged, scoped) || self.trusted(Lookup::Missing, path, language, None) != Lookup::Missing {
+            return Vec::new();
+        }
+        scoped.absent.clone()
+    }
+
+    /// Whether the ordinary answer was withheld for incomplete sources
+    /// that the scoped lookup did not itself report.
+    fn withheld(&self, judged: &Lookup, scoped: &LookupResult) -> bool {
+        let withheld = Lookup::Limited(ResolutionLimit::IncompleteSources);
+        *judged == withheld && scoped.lookup != withheld
+    }
+
     /// Whether the side's source at `path` parsed only with recovery
     /// anywhere in the file, as the package model (or, for a search
     /// candidate of another family, its occurrence analysis) records. Never
@@ -330,7 +386,23 @@ impl<'a> Side<'a> {
         if analyzed.index.language != ProgrammingLanguage::Rust || records.next().is_none() { Some(record) } else { None }
     }
 
-    fn resolver(&self, language: ProgrammingLanguage) -> Option<&dyn PackageResolver> {
+    /// The modeled index of the file at `path` and its source, when it was
+    /// analyzed.
+    pub(super) fn model(&self, path: &Path) -> Option<(&'a InventoryFile, &FileSymbolIndex)> {
+        let file = *self.by_path.get(path)?;
+        let analyzed = self.models.get(path)?.as_ref().as_ref().ok()?;
+        Some((file, &analyzed.index))
+    }
+
+    /// Every modeled declaration with its file.
+    pub(super) fn records(&self) -> impl Iterator<Item = (&Path, &SymbolRecord)> {
+        self.models
+            .iter()
+            .filter_map(|(path, analyzed)| Some((path.as_path(), analyzed.as_ref().as_ref().ok()?)))
+            .flat_map(|(path, analyzed)| analyzed.index.symbols.iter().map(move |record| (path, record)))
+    }
+
+    pub(super) fn resolver(&self, language: ProgrammingLanguage) -> Option<&dyn PackageResolver> {
         self.resolvers.get(&ResolverFamily::of(language)).map(|resolver| resolver.as_ref())
     }
 
@@ -369,6 +441,50 @@ pub(super) struct RawSite {
     pub owner_seed: Option<ReferenceSeed>,
     pub region: TextSpan,
     pub site: EvidenceSite,
+    /// What a test search reads of the site; `None` unless the side
+    /// [captures tests](Side::capture_tests).
+    pub tests: Option<Box<SiteTests>>,
+}
+
+/// A site as the test search reads it: the module placements it connects,
+/// and the owner only the test search attributes it to.
+#[derive(Debug, Clone)]
+pub(super) struct SiteTests {
+    /// The tier of the placement pairs: the ordinary tier, or the proven
+    /// tier when only some module contexts prove the seed (the ordinary
+    /// answer then stays name-only). The `uncertain` placements are always
+    /// name-only.
+    pub tier: Tier,
+    /// Proven (use, declaration) placement pairs. A `None` declaration
+    /// placement is a removed seed's, which is in the base: the use
+    /// placement binds nothing now, and the pinned base proves the removed
+    /// declaration in a placement of the same identity.
+    pub pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
+    /// The site's own placements. A proof is never widened to them.
+    pub contexts: Vec<PlacementKey>,
+    /// Placements proven to bind another declaration: never a name-only
+    /// candidate.
+    pub excluded: Vec<PlacementKey>,
+    /// Beside proven placement evidence (`pairs`, or a `route_unresolved`
+    /// proof): the use placements no answer decides. Each may bind the
+    /// seed, so it is a name-only candidate of its own; a proof in another
+    /// placement never raises it.
+    pub uncertain: Vec<PlacementKey>,
+    /// Every context the site's placements do not cover: those of its
+    /// file's module graph (a limited mount, possibly hidden modules), and
+    /// its `route_unresolved`.
+    pub unresolved: Vec<UnresolvedContext>,
+    /// The [`UnplacedReason::UnprovenModuleRoute`] contexts of this site's
+    /// own lookup: a proof without a placement pair (a removed seed's route
+    /// that changed, a binding proven without its module contexts). Unlike
+    /// the file's graph-level contexts, these count the site even beside
+    /// followed placements.
+    pub route_unresolved: Vec<UnresolvedContext>,
+    /// For a site without an ordinary owner: the innermost callable whose
+    /// declaration contains it, as the test search attributes it.
+    pub owner: Option<(DependentOwner, ReferenceSeed, TextSpan)>,
+    /// An ownerless site inside an import declaration.
+    pub import: bool,
 }
 
 /// What one search level found: sites per level seed, and the files that
@@ -387,49 +503,42 @@ pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seed
     if seeds.is_empty() {
         return result;
     }
-    let relevant: Vec<&InventoryFile> = inventory
+    crate::analysis::counters::count_package_search_seeds(seeds.len());
+    let level = LevelNames::build(&inventory.files, seeds);
+    let relevant: Vec<(&InventoryFile, &LanguageSeeds)> = inventory
         .files
         .iter()
-        .filter(|file| seeds.iter().any(|seed| related(seed.seed.language, file.source.language())))
+        .filter_map(|file| level.languages.get(&file.source.language()).map(|seeds| (file, seeds)))
         .collect();
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    for file in &relevant {
-        for seed in seeds {
-            for name in std::iter::once(&seed.seed.name).chain(&seed.aliases) {
-                names.insert(name_identity::key(file.source.language(), name).into_owned());
-            }
-        }
+    if relevant.is_empty() {
+        return result;
     }
-    if relevant.iter().any(|file| loads_modules_by_call(file.source.language())) {
-        names.insert(MODULE_LOADER.to_string());
-    }
-    let names: Vec<String> = names.into_iter().collect();
     let answers = match current.cache {
         CachePolicy::Use(cache) => {
-            let sources: Vec<_> = relevant.iter().map(|file| &file.source).collect();
-            cache.indexed_name_matches(&sources, &names)
+            let sources: Vec<_> = relevant.iter().map(|(file, _)| &file.source).collect();
+            cache.indexed_name_matches(&sources, &level.requested)
         }
         CachePolicy::Disabled => vec![None; relevant.len()],
     };
-    let to_analyze: Vec<&InventoryFile> = relevant
+    let to_analyze: Vec<(&InventoryFile, &LanguageSeeds)> = relevant
         .into_iter()
         .zip(answers)
-        .filter(|(file, answer)| match answer {
+        .filter(|((file, seeds), answer)| match answer {
             None => true,
-            Some(matched) => {
-                mentions(seeds, file.source.language(), |key| matched.iter().any(|name| name == key))
-                    || loader_mentions(seeds, file, matched.iter().any(|name| name == MODULE_LOADER))
-            }
+            Some(matched) => seeds.eligible(file, matched.iter().map(String::as_str)),
         })
-        .map(|(file, _)| file)
+        .map(|(candidate, _)| candidate)
         .collect();
-    current.analyze_full(&to_analyze);
+    if !to_analyze.is_empty() {
+        let files: Vec<&InventoryFile> = to_analyze.iter().map(|(file, _)| *file).collect();
+        current.analyze_full(&files);
+    }
 
     // Every candidate is judged before any lookup is settled: a candidate
     // that parsed only with recovery may itself carry a route, so it limits
     // what the lookups of the others prove.
-    let mut searched: Vec<(&InventoryFile, Analysis)> = Vec::new();
-    for file in to_analyze {
+    let mut searched: Vec<(&InventoryFile, &LanguageSeeds, Analysis)> = Vec::new();
+    for (file, seeds) in to_analyze {
         let analysis = current.full.get(&file.path).cloned().expect("analyzed above");
         let analyzed = match analysis.as_ref() {
             Ok(analyzed) => analyzed,
@@ -440,13 +549,12 @@ pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seed
         };
         let index = &analyzed.index;
         let language = index.language;
-        let used: BTreeSet<String> = index
+        let used = index
             .occurrences
             .iter()
-            .map(|occurrence| name_identity::key(language, &occurrence.target.name).into_owned())
-            .chain(index.imports.iter().map(|import| name_identity::key(language, imported_name(import)).into_owned()))
-            .collect();
-        if !mentions(seeds, language, |key| used.contains(key)) && !loader_mentions(seeds, file, used.contains(MODULE_LOADER)) {
+            .map(|occurrence| name_identity::key(language, &occurrence.target.name))
+            .chain(index.imports.iter().map(|import| name_identity::key(language, imported_name(import))));
+        if !seeds.eligible(file, used) {
             continue;
         }
         if index.parsed_with_recovery {
@@ -454,11 +562,14 @@ pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seed
             current.recover(&file.path, language);
             continue;
         }
-        searched.push((file, analysis.clone()));
+        searched.push((file, seeds, analysis.clone()));
     }
 
     let current: &Side<'_> = current;
-    for (file, analysis) in &searched {
+    // Work totals, published once per level.
+    let mut indexed = 0;
+    let mut visited = 0;
+    for (file, file_seeds, analysis) in &searched {
         let Ok(analyzed) = analysis.as_ref() else { continue };
         let index = &analyzed.index;
         let language = index.language;
@@ -474,12 +585,14 @@ pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seed
             current,
             base: base.and_then(|base| base.resolver(language).map(|resolver| (base, resolver))),
         };
-        for (position, seed) in seeds.iter().enumerate() {
-            if related(seed.seed.language, language) {
-                collect_sites(&cx, seed, &mut result.sites[position]);
-            }
+        let evidence = FileEvidence::build(&cx);
+        indexed += evidence.indexed;
+        for (position, matched) in evidence.matches(file_seeds, &mut visited) {
+            collect_sites(&cx, &evidence, &seeds[position], &matched, &mut result.sites[position], &mut visited);
         }
     }
+    crate::analysis::counters::count_package_evidence_index_entries(indexed);
+    crate::analysis::counters::count_package_evidence_match_entries(visited);
     result
 }
 
@@ -506,13 +619,122 @@ enum Settled {
     Excluded,
 }
 
+/// A side's trusted reading of one scoped lookup's module contexts.
+#[derive(Debug, Default)]
+struct TrustedPlacements {
+    /// (use, declaration) placements that bind the seed. A pair's endpoint
+    /// is the declaration's placement.
+    pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
+    /// Use placements that bind another declaration.
+    other: Vec<PlacementKey>,
+    /// Use placements neither proven nor excluded: the context's own
+    /// answer is limited, or its declaration is not trusted.
+    undecided: Vec<PlacementKey>,
+}
+
+/// What a test search keeps of one site's lookup (see [`SiteTests`]).
+#[derive(Debug, Default)]
+struct Captured {
+    pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
+    /// Use placements proven to bind another declaration.
+    excluded: Vec<PlacementKey>,
+    /// Use placements whose proof has no compatible route.
+    unresolved: Vec<UnresolvedContext>,
+    /// Beside a proven context, the use placements no answer decides.
+    undecided: Vec<PlacementKey>,
+}
+
+/// Settles one site's lookup for the ordinary report and, when the side
+/// captures tests, records its placement evidence in `captured`. The
+/// ordinary answer is the same either way: placement evidence never
+/// changes it.
 fn settle_lookup(
     cx: &FileCx<'_>,
     seed: &LevelSeed,
     resolver: &dyn PackageResolver,
     resolve: impl Fn(&dyn PackageResolver) -> Lookup,
+    captured: &mut Captured,
 ) -> Settled {
-    let lookup = cx.current.judged(resolver, cx.path, cx.index.language, &resolve);
+    if !cx.current.capture_tests {
+        let lookup = cx.current.judged(resolver, cx.path, cx.index.language, &resolve);
+        return settle_answer(cx, seed, lookup, &resolve);
+    }
+    let language = cx.index.language;
+    let (lookup, scoped) = capturing(cx.current, resolver, cx, &resolve);
+    let trusted = cx.current.trusted_pairs(cx.path, language, &lookup, &scoped, &seed.target);
+    captured.excluded = trusted.other;
+    if seed.seed.id.is_some() {
+        captured.pairs = trusted.pairs;
+    } else {
+        let absent = cx.current.trusted_absence(cx.path, language, &lookup, &scoped);
+        (captured.pairs, captured.unresolved) = removed_pairs(cx, seed, resolver, &absent, &resolve);
+    }
+    // Beside a proven context, one the resolver cannot decide may bind the
+    // seed too: a name-only candidate in its own placement, never proven by
+    // the other context's answer.
+    if !captured.pairs.is_empty() || !captured.unresolved.is_empty() {
+        captured.undecided = trusted.undecided;
+    }
+    settle_answer(cx, seed, lookup, &resolve)
+}
+
+/// `side`'s judged answer to `resolve` for a use in `cx`, and the scoped
+/// placement evidence behind it.
+fn capturing(
+    side: &Side<'_>, resolver: &dyn PackageResolver, cx: &FileCx<'_>, resolve: &impl Fn(&dyn PackageResolver) -> Lookup,
+) -> (Lookup, LookupResult) {
+    let mut scoped = None;
+    let lookup = side.judged(resolver, cx.path, cx.index.language, |resolver| {
+        let result = resolver.resolve_capturing(cx.site, &mut || resolve(resolver));
+        let lookup = result.lookup.clone();
+        scoped = Some(result);
+        lookup
+    });
+    let scoped = scoped.unwrap_or_else(|| LookupResult {
+        lookup: lookup.clone(),
+        edges: Vec::new(),
+        absent: Vec::new(),
+        undecided: Vec::new(),
+        unresolved: Vec::new(),
+    });
+    (lookup, scoped)
+}
+
+/// The placement pairs of a use of a removed seed: a current use
+/// placement `absent` proves unbound pairs (with any declaration
+/// placement, as the declaration is in the base) only when the pinned base
+/// proves the removed declaration in a placement of the same
+/// [identity](PlacementIdentity), so a shared file never transfers one
+/// route's historical proof to another. While the base proves it anywhere,
+/// an unbound placement without that partner (the route moved to another
+/// target, or its module was renamed) is unresolved.
+fn removed_pairs(
+    cx: &FileCx<'_>, seed: &LevelSeed, resolver: &dyn PackageResolver, absent: &[PlacementKey],
+    resolve: &impl Fn(&dyn PackageResolver) -> Lookup,
+) -> (Vec<(PlacementKey, Option<PlacementKey>)>, Vec<UnresolvedContext>) {
+    let Some((base, base_resolver)) = cx.base else { return Default::default() };
+    if absent.is_empty() || !base.contains(cx.path) {
+        return Default::default();
+    }
+    let (lookup, scoped) = capturing(base, base_resolver, cx, resolve);
+    let proving = base.trusted_pairs(cx.path, cx.index.language, &lookup, &scoped, &seed.target).pairs;
+    let proven: Vec<PlacementIdentity> = proving.iter().filter_map(|&(using, _)| base_resolver.placement_identity(using)).collect();
+    if proven.is_empty() {
+        return Default::default();
+    }
+    let mut pairs = Vec::new();
+    let mut unresolved = Vec::new();
+    for &using in absent {
+        if resolver.placement_identity(using).is_some_and(|identity| proven.contains(&identity)) {
+            pairs.push((using, None));
+        } else {
+            unresolved.push(UnresolvedContext { target: Some(using.target), reason: UnplacedReason::UnprovenModuleRoute });
+        }
+    }
+    (pairs, unresolved)
+}
+
+fn settle_answer(cx: &FileCx<'_>, seed: &LevelSeed, lookup: Lookup, resolve: &impl Fn(&dyn PackageResolver) -> Lookup) -> Settled {
     let target = &seed.target;
     // A public removed seed can omit its original ID. Equal spelling
     // among several Rust records leaves the base declaration uncertain.
@@ -528,7 +750,7 @@ fn settle_lookup(
         Lookup::Outside if seed.seed.id.is_some() => Settled::Excluded,
         // The base can rule out an unrelated outside use, but an outside
         // current route never supplies the absence needed for dangling.
-        Lookup::Outside => match base_lookup(cx, &resolve) {
+        Lookup::Outside => match base_lookup(cx, resolve) {
             Some(Lookup::Unique { target: found, .. }) if !base_matches(&found) => Settled::Excluded,
             Some(Lookup::CompetingModuleTargets(found)) if !found.iter().any(base_matches) => Settled::Excluded,
             Some(Lookup::Outside | Lookup::Local | Lookup::Missing) => Settled::Excluded,
@@ -537,7 +759,7 @@ fn settle_lookup(
         Lookup::Limited(ResolutionLimit::OutsideScope)
             if seed.seed.id.is_none() && cx.index.language == ProgrammingLanguage::Rust =>
         {
-            match base_lookup(cx, &resolve) {
+            match base_lookup(cx, resolve) {
                 Some(Lookup::Unique { target: found, .. }) if !base_matches(&found) => Settled::Excluded,
                 Some(Lookup::CompetingModuleTargets(found)) if !found.iter().any(base_matches) => Settled::Excluded,
                 _ => Settled::Unproven(Some(ResolutionLimit::OutsideScope)),
@@ -549,7 +771,7 @@ fn settle_lookup(
             let relevant = if seed.seed.id.is_some() {
                 found.contains(target)
             } else {
-                match base_lookup(cx, &resolve) {
+                match base_lookup(cx, resolve) {
                     Some(Lookup::Unique { target: found, .. }) => base_matches(&found),
                     Some(Lookup::CompetingModuleTargets(found)) => found.iter().any(base_matches),
                     Some(Lookup::Outside | Lookup::Local | Lookup::Missing) => false,
@@ -566,7 +788,7 @@ fn settle_lookup(
         Lookup::Missing if seed.seed.id.is_some() => Settled::Excluded,
         // A removed seed: nothing binds the use now. It is dangling when the
         // base package binds it uniquely to the removed declaration.
-        Lookup::Missing => match base_lookup(cx, &resolve) {
+        Lookup::Missing => match base_lookup(cx, resolve) {
             None => Settled::Unproven(None),
             Some(Lookup::Unique { target: found, route }) if &found == target => Settled::Proven { tier, route },
             Some(Lookup::Unique { target: found, .. }) if unknown_base_id(&found) => {
@@ -591,35 +813,210 @@ fn base_lookup(cx: &FileCx<'_>, resolve: impl FnOnce(&dyn PackageResolver) -> Lo
     Some(side.judged(resolver, cx.path, cx.index.language, resolve))
 }
 
-fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
+/// How one seed reaches one evidence name of a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Reach {
+    /// The name is the seed's declared name.
+    declared: bool,
+    /// The name is one of the seed's re-export spellings.
+    exposed: bool,
+    /// The name is a local alias of one of the seed's names: an aliased
+    /// import, a renamed module-bound local, or a computed one (an alias of
+    /// every seed).
+    alias: bool,
+    /// The name is a local a resolver binds to a module member.
+    bound: bool,
+}
+
+/// A declared relation target, with the record that declares it.
+struct RelationEntry<'e> {
+    record: &'e SymbolRecord,
+    kind: EvidenceKind,
+    target: &'e SymbolRef,
+    span: &'e TextSpan,
+    looked_up: &'e str,
+}
+
+/// The ordinals of one file's evidence written with one normalized name.
+#[derive(Default)]
+struct EvidenceGroup {
+    impls: Vec<usize>,
+    relations: Vec<usize>,
+    occurrences: Vec<usize>,
+    fields: Vec<usize>,
+}
+
+/// One eligible file's evidence indexed by normalized name, built once per
+/// file and level so that matching visits only the evidence a seed can
+/// reach. An ordinal is the entry's position in its original collection
+/// (relations in non-member then member record order, `Extends` before
+/// `Implements`), which is the order evidence settles in.
+struct FileEvidence<'e> {
+    impls: &'e [ImplClause],
+    relations: Vec<RelationEntry<'e>>,
+    groups: HashMap<String, EvidenceGroup>,
+    /// The names each local alias stands for: an aliased import's original
+    /// name, a renamed module-bound local's member.
+    origins: HashMap<String, Vec<String>>,
+    /// Module-bound locals of a computed member, which alias every seed.
+    computed: HashSet<String>,
+    module_bound: HashSet<String>,
+    /// Entries examined while building, rejected ones included.
+    indexed: usize,
+}
+
+impl<'e> FileEvidence<'e> {
+    fn build(cx: &FileCx<'e>) -> Self {
+        let language = cx.index.language;
+        let key = |name: &str| name_identity::key(language, name).into_owned();
+        let mut evidence = Self {
+            impls: &[],
+            relations: Vec::new(),
+            groups: HashMap::new(),
+            origins: HashMap::new(),
+            computed: HashSet::new(),
+            module_bound: HashSet::new(),
+            indexed: 0,
+        };
+        // `use a::parse as p` makes `p` a use of the import.
+        for import in &cx.index.imports {
+            evidence.indexed += 1;
+            if import.alias.is_some() {
+                evidence.origins.entry(key(&import.name)).or_default().push(key(imported_name(import)));
+            }
+        }
+        // Locals a resolver binds to a module member without an import
+        // record (CommonJS destructuring of `require`): every use is looked
+        // up, and a renamed one is an alias of its member.
+        if let Some(resolver) = cx.resolver {
+            for (local, member) in resolver.module_locals(cx.site) {
+                evidence.indexed += 1;
+                let local = key(&local);
+                match member {
+                    Some(member) => evidence.origins.entry(local.clone()).or_default().push(key(&member)),
+                    None => {
+                        evidence.computed.insert(local.clone());
+                    }
+                }
+                evidence.module_bound.insert(local);
+            }
+            evidence.impls = resolver.impl_clauses(cx.site);
+        }
+        let text = cx.site.source.source();
+        for (ordinal, clause) in evidence.impls.iter().enumerate() {
+            evidence.indexed += 1;
+            let looked_up =
+                text.get(clause.span.start_byte as usize..clause.span.end_byte as usize).expect("span from the same source");
+            evidence.groups.entry(key(looked_up)).or_default().impls.push(ordinal);
+        }
+        let records = cx.index.symbols.iter().filter(|record| record.scope != SymbolScope::Member);
+        let members = cx.index.symbols.iter().filter(|record| record.scope == SymbolScope::Member);
+        for record in records.chain(members) {
+            let relations = [(EvidenceKind::Extends, &record.relations.extends), (EvidenceKind::Implements, &record.relations.implements)];
+            for (kind, targets) in relations {
+                // The Rust impl summary may repeat or omit clause sites, so
+                // only the authored header supplies the relation.
+                if language == ProgrammingLanguage::Rust && kind == EvidenceKind::Implements {
+                    continue;
+                }
+                for target in targets {
+                    evidence.indexed += 1;
+                    let Some(span) = target.source_span.as_ref() else { continue };
+                    let looked_up = terminal_name(cx, target);
+                    evidence.groups.entry(key(looked_up)).or_default().relations.push(evidence.relations.len());
+                    evidence.relations.push(RelationEntry { record, kind, target, span, looked_up });
+                }
+            }
+        }
+        for (ordinal, occurrence) in cx.index.occurrences.iter().enumerate() {
+            evidence.indexed += 1;
+            let group = evidence.groups.entry(key(&occurrence.target.name)).or_default();
+            if occurrence.field_use.is_some() {
+                group.fields.push(ordinal);
+            } else {
+                group.occurrences.push(ordinal);
+            }
+        }
+        evidence
+    }
+
+    /// The evidence each of `seeds` reaches, by seed position in input
+    /// order, each list in ordinal order. Only populated groups are visited:
+    /// a seed the file never names costs nothing.
+    fn matches(&self, seeds: &LanguageSeeds, visited: &mut usize) -> BTreeMap<usize, SeedEvidence> {
+        let mut by_seed: BTreeMap<usize, SeedEvidence> = BTreeMap::new();
+        let mut reached: BTreeMap<usize, Reach> = BTreeMap::new();
+        for (name, group) in &self.groups {
+            *visited += 1;
+            reached.clear();
+            for &(position, roles) in seeds.names.get(name).into_iter().flatten() {
+                let reach = reached.entry(position).or_default();
+                reach.declared |= roles.declared;
+                reach.exposed |= roles.exposed;
+            }
+            // An alias applies to the seed's own names only; alias chains
+            // are not followed.
+            for origin in self.origins.get(name).into_iter().flatten() {
+                *visited += 1;
+                for &(position, _) in seeds.names.get(origin).into_iter().flatten() {
+                    reached.entry(position).or_default().alias = true;
+                }
+            }
+            if self.computed.contains(name) {
+                for &position in &seeds.positions {
+                    reached.entry(position).or_default().alias = true;
+                }
+            }
+            if reached.is_empty() {
+                continue;
+            }
+            let bound = self.module_bound.contains(name);
+            for (&position, &reach) in &reached {
+                let reach = Reach { bound, ..reach };
+                let seed = by_seed.entry(position).or_default();
+                seed.impls.extend(group.impls.iter().map(|&ordinal| (ordinal, reach)));
+                seed.relations.extend(group.relations.iter().map(|&ordinal| (ordinal, reach)));
+                seed.occurrences.extend(group.occurrences.iter().map(|&ordinal| (ordinal, reach)));
+                *visited += group.impls.len() + group.relations.len() + group.occurrences.len();
+                // A field use is evidence for the field's declared name alone.
+                if reach.declared {
+                    seed.fields.extend(&group.fields);
+                    *visited += group.fields.len();
+                }
+            }
+        }
+        // Groups come in hash order; precedence is the original order.
+        for seed in by_seed.values_mut() {
+            seed.impls.sort_unstable_by_key(|&(ordinal, _)| ordinal);
+            seed.relations.sort_unstable_by_key(|&(ordinal, _)| ordinal);
+            seed.occurrences.sort_unstable_by_key(|&(ordinal, _)| ordinal);
+            seed.fields.sort_unstable();
+        }
+        by_seed
+    }
+}
+
+/// The evidence of one file one seed reaches, by ordinal into the
+/// [`FileEvidence`] collections.
+#[derive(Default)]
+struct SeedEvidence {
+    impls: Vec<(usize, Reach)>,
+    relations: Vec<(usize, Reach)>,
+    occurrences: Vec<(usize, Reach)>,
+    fields: Vec<usize>,
+}
+
+fn collect_sites(
+    cx: &FileCx<'_>,
+    evidence: &FileEvidence<'_>,
+    seed: &LevelSeed,
+    matched: &SeedEvidence,
+    out: &mut Vec<RawSite>,
+    visited: &mut usize,
+) {
     let language = cx.index.language;
     let reference = &seed.seed;
-    let seed_key = name_identity::key(language, &reference.name).into_owned();
-    let exposed: BTreeSet<String> =
-        seed.aliases.iter().map(|alias| name_identity::key(language, alias).into_owned()).collect();
     let own_file = reference.id.is_some() && cx.path == reference.file;
-    // Aliases of an import of the seed's name: `use a::parse as p` makes
-    // `p` a use of the import.
-    let mut aliases: BTreeSet<String> = BTreeSet::new();
-    for import in &cx.index.imports {
-        let original = name_identity::key(language, imported_name(import));
-        if import.alias.is_some() && (original == seed_key || exposed.contains(original.as_ref())) {
-            aliases.insert(name_identity::key(language, &import.name).into_owned());
-        }
-    }
-    // Locals a resolver binds to a module member without an import record
-    // (CommonJS destructuring of `require`): every use is looked up, and a
-    // renamed one is an alias of its member, and one of a computed member
-    // an alias of every seed.
-    let mut module_bound: BTreeSet<String> = BTreeSet::new();
-    for (local, member) in cx.resolver.map(|resolver| resolver.module_locals(cx.site)).unwrap_or_default() {
-        let local = name_identity::key(language, &local).into_owned();
-        let member = member.map(|member| name_identity::key(language, &member).into_owned());
-        if member.as_ref().is_none_or(|member| *member == seed_key || exposed.contains(member)) {
-            aliases.insert(local.clone());
-        }
-        module_bound.insert(local);
-    }
     let mut seen: HashMap<u32, usize> = HashMap::new();
     let mut push = |out: &mut Vec<RawSite>, site: RawSite| match seen.get(&site.site.span.start_byte) {
         Some(&at) => {
@@ -634,34 +1031,30 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
     };
 
     // Both sources of relation evidence reserve their terminal names before
-    // occurrences are collected. The Rust impl summary may repeat or omit
-    // those sites, so only its authored header supplies the relation.
+    // occurrences are collected.
     let mut proven_terminals: Vec<TextSpan> = Vec::new();
-    let impls = cx.resolver.map_or(&[][..], |resolver| resolver.impl_clauses(cx.site));
-    for clause in impls {
+    for &(ordinal, reach) in &matched.impls {
+        let clause = &evidence.impls[ordinal];
         let looked_up = cx.site.source.source()
             .get(clause.span.start_byte as usize..clause.span.end_byte as usize)
             .expect("span from the same source");
-        let key = name_identity::key(language, looked_up);
-        let by_alias = aliases.contains(key.as_ref());
-        let by_exposed = exposed.contains(key.as_ref());
-        if key != seed_key && !by_exposed && !by_alias {
-            continue;
-        }
-        let occurrence = written_occurrence(language, &clause.span, looked_up, &cx.index.occurrences);
+        let occurrence = written_occurrence(language, &clause.span, looked_up, &cx.index.occurrences, visited);
         let resolver = cx.resolver.expect("impl clauses come from the resolver");
         let binding = |resolver: &dyn PackageResolver| {
             resolver.resolve_impl_path(cx.site, clause.span.start_byte, &clause.trait_path)
         };
-        let (tier, route, limit) = match settle_lookup(cx, seed, resolver, binding) {
+        let mut captured = Captured::default();
+        let mut lexical = false;
+        let (tier, route, limit) = match settle_lookup(cx, seed, resolver, binding, &mut captured) {
             Settled::Proven { tier, route } => (tier, route, None),
             Settled::Unproven(limit) => {
                 if own_file && limit != Some(ResolutionLimit::ConditionalDeclaration) && occurrence.is_some_and(|site| {
                     site.confidence == Confidence::Scoped && site.target.id.as_ref() == reference.id.as_ref()
                 }) {
+                    lexical = true;
                     (Tier::Established, Vec::new(), None)
                 } else {
-                    if by_exposed || (by_alias && key != seed_key) {
+                    if reach.exposed || (reach.alias && !reach.declared) {
                         continue;
                     }
                     (Tier::NameOnly, Vec::new(), limit)
@@ -676,6 +1069,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         if tier != Tier::NameOnly {
             proven_terminals.push(clause.span.clone());
         }
+        let tests = site_tests(cx, seed, tier, &clause.span, owner.is_none(), captured, lexical);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -686,116 +1080,97 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                 kind: EvidenceKind::Implements, written: clause.written.clone(), span: clause.span.clone(),
                 route, limit, field_access: None,
             },
+            tests,
         });
     }
 
-    let records = cx.index.symbols.iter().filter(|record| record.scope != SymbolScope::Member);
-    let members = cx.index.symbols.iter().filter(|record| record.scope == SymbolScope::Member);
-    for record in records.chain(members) {
-        let relations = [(EvidenceKind::Extends, &record.relations.extends), (EvidenceKind::Implements, &record.relations.implements)];
-        for (kind, targets) in relations {
-            if language == ProgrammingLanguage::Rust && kind == EvidenceKind::Implements {
-                continue;
-            }
-            for target in targets {
-                // A base is identified by the terminal name it writes
-                // (`Shape` in `geo::Shape<u8>` or `Geo /* c */ . Shape`);
-                // the resolver proves which declaration the path names.
-                let looked_up = terminal_name(cx, target);
-                let key = name_identity::key(language, looked_up);
-                // The same local aliases as the occurrences below: a base
-                // written `GeoShape` after `import { Shape as GeoShape }`.
-                let by_alias = aliases.contains(key.as_ref());
-                let by_exposed = exposed.contains(key.as_ref());
-                if key != seed_key && !by_exposed && !by_alias {
-                    continue;
+    for &(ordinal, reach) in &matched.relations {
+        // A base is identified by the terminal name it writes (`Shape` in
+        // `geo::Shape<u8>` or `Geo /* c */ . Shape`), or by a local alias
+        // of it (`GeoShape` after `import { Shape as GeoShape }`); the
+        // resolver proves which declaration the path names.
+        let RelationEntry { record, kind, target, span, looked_up } = evidence.relations[ordinal];
+        let file_local = match (&target.id, own_file) {
+            (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
+            (Some(_), _) => None,
+            (None, _) => Some(Tier::NameOnly),
+        };
+        let Some(file_local) = file_local else { continue };
+        let written = target.name.clone();
+        let occurrence = written_occurrence(language, span, looked_up, &cx.index.occurrences, visited);
+        let mut captured = Captured::default();
+        let lexical = file_local != Tier::NameOnly;
+        let (tier, route, limit) = match file_local {
+            Tier::NameOnly => match cx.resolver {
+                Some(resolver) => {
+                    let resolve = |resolver: &dyn PackageResolver| {
+                        relation_lookup(resolver, cx.site, record, target, occurrence)
+                    };
+                    match settle_lookup(cx, seed, resolver, resolve, &mut captured) {
+                        Settled::Proven { tier, route } => (tier, route, None),
+                        Settled::Excluded => continue,
+                        Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
+                    }
                 }
-                let Some(span) = target.source_span.clone() else { continue };
-                let file_local = match (&target.id, own_file) {
-                    (Some(id), true) if Some(id) == reference.id.as_ref() => Some(Tier::Established),
-                    (Some(_), _) => None,
-                    (None, _) => Some(Tier::NameOnly),
-                };
-                let Some(file_local) = file_local else { continue };
-                let written = target.name.clone();
-                let occurrence = written_occurrence(language, &span, looked_up, &cx.index.occurrences);
-                let (tier, route, limit) = match file_local {
-                    Tier::NameOnly => match cx.resolver {
-                        Some(resolver) => {
-                            let resolve = |resolver: &dyn PackageResolver| {
-                                relation_lookup(resolver, cx.site, record, target, occurrence)
-                            };
-                            match settle_lookup(cx, seed, resolver, resolve) {
-                                Settled::Proven { tier, route } => (tier, route, None),
-                                Settled::Excluded => continue,
-                                Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
-                            }
-                        }
-                        None => (Tier::NameOnly, Vec::new(), None),
-                    },
-                    tier => (tier, Vec::new(), None),
-                };
-                // A written qualifier excludes only what no resolver limited:
-                // a limit says the name may reach the seed by a route the
-                // resolver cannot follow (PHP's `class_alias`).
-                // Only a proof follows an alias, as for an occurrence.
-                if tier == Tier::NameOnly
-                    && (by_exposed
-                        || (by_alias && key != seed_key)
-                        || (limit.is_none() && qualifier_excludes(reference, &written)))
-                {
-                    continue;
-                }
-                // A clause outside the member's declaration belongs to its
-                // written region unless a type record already gave it an owner.
-                let header = (record.scope == SymbolScope::Member && !within(&span, &record.source.declaration_span))
-                    .then_some(occurrence)
-                    .flatten();
-                let (owner, owner_seed, region) = match header {
-                    Some(occurrence) => attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &span),
-                    None => owned_by(cx, record),
-                };
-                if tier != Tier::NameOnly {
-                    proven_terminals.push(span.clone());
-                }
-                push(out, RawSite {
-                    tier,
-                    path: cx.path.to_path_buf(),
-                    owner,
-                    owner_seed,
-                    region,
-                    site: EvidenceSite { kind, written, span, route, limit, field_access: None },
-                });
-            }
+                None => (Tier::NameOnly, Vec::new(), None),
+            },
+            tier => (tier, Vec::new(), None),
+        };
+        // A written qualifier excludes only what no resolver limited:
+        // a limit says the name may reach the seed by a route the
+        // resolver cannot follow (PHP's `class_alias`).
+        // Only a proof follows an alias, as for an occurrence.
+        if tier == Tier::NameOnly
+            && (reach.exposed
+                || (reach.alias && !reach.declared)
+                || (limit.is_none() && qualifier_excludes(reference, &written)))
+        {
+            continue;
         }
+        // A clause outside the member's declaration belongs to its
+        // written region unless a type record already gave it an owner.
+        let header = (record.scope == SymbolScope::Member && !within(span, &record.source.declaration_span))
+            .then_some(occurrence)
+            .flatten();
+        let (owner, owner_seed, region) = match header {
+            Some(occurrence) => attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, span),
+            None => owned_by(cx, record),
+        };
+        if tier != Tier::NameOnly {
+            proven_terminals.push(span.clone());
+        }
+        let tests = site_tests(cx, seed, tier, span, owner.is_none(), captured, lexical);
+        push(out, RawSite {
+            tier,
+            path: cx.path.to_path_buf(),
+            owner,
+            owner_seed,
+            region,
+            site: EvidenceSite { kind, written, span: span.clone(), route, limit, field_access: None },
+            tests,
+        });
     }
 
-    for occurrence in &cx.index.occurrences {
-        // A field use is a field's evidence alone, read below; a shorthand's
-        // value is its own occurrence at the same span.
-        if occurrence.field_use.is_some() {
-            continue;
-        }
-        let key = name_identity::key(language, &occurrence.target.name);
-        let by_alias = aliases.contains(key.as_ref());
-        let by_exposed = exposed.contains(key.as_ref());
-        if key != seed_key && !by_alias && !by_exposed {
-            continue;
-        }
+    // A field use is a field's evidence alone, read below; a shorthand's
+    // value is its own occurrence at the same span.
+    for &(ordinal, reach) in &matched.occurrences {
+        let occurrence = &cx.index.occurrences[ordinal];
         // A positive trait token always goes through the clause lookup.
-        if impls.binary_search_by_key(&occurrence.span.start_byte, |clause| clause.span.start_byte).is_ok() {
+        if evidence.impls.binary_search_by_key(&occurrence.span.start_byte, |clause| clause.span.start_byte).is_ok() {
             continue;
         }
-        let bound = module_bound.contains(key.as_ref());
-        let Some(file_local) = occurrence_tier(reference, own_file, occurrence, by_alias && cx.resolver.is_none(), bound)
+        let resolved = cx.resolver.is_some();
+        let Some(file_local) = occurrence_tier(reference, own_file, occurrence, reach.alias && !resolved, reach.bound, resolved)
         else {
             continue;
         };
         let written = occurrence.target.qualified_name.clone().unwrap_or_else(|| occurrence.target.name.clone());
+        let mut captured = Captured::default();
+        let lexical = file_local != Tier::NameOnly;
         let (tier, route, limit) = match file_local {
             Tier::NameOnly => match cx.resolver {
                 Some(resolver) => {
-                    match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence)) {
+                    match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence), &mut captured) {
                         Settled::Proven { tier, route } => (tier, route, None),
                         Settled::Excluded => continue,
                         Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -808,18 +1183,18 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         if tier == Tier::NameOnly {
             // Only a proof follows a re-export alias; a same-spelled name
             // alone is no evidence for it.
-            if by_exposed && key != seed_key && !by_alias {
+            if reach.exposed && !reach.declared && !reach.alias {
                 continue;
             }
             // The same holds for a local alias the file-local lookup left
             // unbound (Python's `P()` after `from m import Point as P`).
-            if by_alias && key != seed_key && occurrence.import_span.is_none() && !bound {
+            if reach.alias && !reach.declared && occurrence.import_span.is_none() && !reach.bound {
                 continue;
             }
             if (occurrence.kind == OccurrenceKind::Call && !callable(reference.kind))
                 || (limit.is_none() && qualifier_excludes(reference, &written))
                 || receiver_excludes(reference, language, occurrence, &written)
-                || qualifies_another(reference, occurrence, &written, &cx.index.occurrences)
+                || qualifies_another(reference, occurrence, &written, &cx.index.occurrences, visited)
                 || qualifies_proven_clause(cx, occurrence, &proven_terminals)
             {
                 continue;
@@ -830,6 +1205,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
             OccurrenceKind::Call => EvidenceKind::Call,
             OccurrenceKind::Usage => EvidenceKind::Usage,
         };
+        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), captured, lexical);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -837,18 +1213,18 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
             owner_seed,
             region,
             site: EvidenceSite { kind, written, span: occurrence.span.clone(), route, limit, field_access: None },
+            tests,
         });
     }
 
     // Field uses: only a resolver proves the field, from a written type.
-    for occurrence in &cx.index.occurrences {
-        let Some(field) = &occurrence.field_use else { continue };
-        if name_identity::key(language, &occurrence.target.name) != seed_key {
-            continue;
-        }
+    for &ordinal in &matched.fields {
+        let occurrence = &cx.index.occurrences[ordinal];
+        let field = occurrence.field_use.as_ref().expect("indexed as a field use");
+        let mut captured = Captured::default();
         let (tier, route, limit) = match cx.resolver {
             Some(resolver) => {
-                match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence)) {
+                match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence), &mut captured) {
                     Settled::Proven { tier, route } => (tier, route, None),
                     Settled::Excluded => continue,
                     Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -858,6 +1234,7 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
         };
         let written = written_field(language, occurrence, field);
         let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &occurrence.span);
+        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), captured, false);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -872,7 +1249,111 @@ fn collect_sites(cx: &FileCx<'_>, seed: &LevelSeed, out: &mut Vec<RawSite>) {
                 limit,
                 field_access: Some(field.access),
             },
+            tests,
         });
+    }
+}
+
+/// What a test search reads of one kept site at `span` (see [`SiteTests`]),
+/// when the side captures it. `captured` is the lookup's placement
+/// evidence; `lexical` marks a binding the file's own scope proved, whose
+/// pairs are the shared routes of the use and the seed's declaration.
+fn site_tests(
+    cx: &FileCx<'_>,
+    seed: &LevelSeed,
+    tier: Tier,
+    span: &TextSpan,
+    ownerless: bool,
+    captured: Captured,
+    lexical: bool,
+) -> Option<Box<SiteTests>> {
+    if !cx.current.capture_tests {
+        return None;
+    }
+    let Some(resolver) = cx.resolver else {
+        return Some(Box::new(SiteTests {
+            tier,
+            pairs: Vec::new(),
+            contexts: Vec::new(),
+            excluded: Vec::new(),
+            uncertain: Vec::new(),
+            unresolved: vec![UnresolvedContext { target: None, reason: UnplacedReason::UnsupportedLanguage }],
+            route_unresolved: Vec::new(),
+            owner: ownerless.then(|| test_owner(cx, span)).flatten(),
+            import: false,
+        }));
+    };
+    let (contexts, mut unresolved) = resolver.site_placements(cx.site, span.start_byte);
+    let mut test_tier = tier;
+    let mut route_unresolved = Vec::new();
+    let mut uncertain = Vec::new();
+    let pairs = if lexical {
+        let declared = cx.current.record(&seed.target).map(|record| {
+            record.source.name_span.as_ref().map_or(record.source.declaration_span.start_byte, |name| name.start_byte)
+        });
+        match declared {
+            Some(declared) => {
+                let (pairs, lexical_unresolved) = resolver.lexical_pairs(cx.site, span.start_byte, declared);
+                unresolved = lexical_unresolved;
+                pairs.into_iter().map(|(using, endpoint)| (using, Some(endpoint))).collect()
+            }
+            None => Vec::new(),
+        }
+    } else {
+        let pairs = captured.pairs;
+        // Some module contexts prove the seed while others disagree: the
+        // ordinary answer stays name-only, the proven placements do not (the
+        // undecided ones stay name-only in `uncertain`).
+        if tier == Tier::NameOnly && !pairs.is_empty() {
+            test_tier = if cx.path == seed.seed.file { Tier::Established } else { Tier::Resolved };
+        }
+        route_unresolved = captured.unresolved;
+        uncertain = captured.undecided;
+        uncertain.sort_unstable();
+        uncertain.dedup();
+        if test_tier != Tier::NameOnly && pairs.is_empty() && route_unresolved.is_empty() {
+            route_unresolved.extend(contexts.iter().map(|key| UnresolvedContext {
+                target: Some(key.target),
+                reason: UnplacedReason::UnprovenModuleRoute,
+            }));
+        }
+        route_unresolved.sort_unstable();
+        route_unresolved.dedup();
+        unresolved.extend_from_slice(&route_unresolved);
+        unresolved.sort_unstable();
+        unresolved.dedup();
+        pairs
+    };
+    Some(Box::new(SiteTests {
+        tier: test_tier,
+        pairs,
+        contexts,
+        excluded: captured.excluded,
+        uncertain,
+        unresolved,
+        route_unresolved,
+        owner: ownerless.then(|| test_owner(cx, span)).flatten(),
+        import: ownerless && resolver.in_import(cx.site, span.start_byte),
+    }))
+}
+
+/// The innermost function, method or constructor whose declaration
+/// contains `span`, as a modeled owner (a nested callable maps to its
+/// nearest modeled ancestor): the test search's owner of a site the
+/// ordinary search leaves ownerless, such as one inside a closure.
+fn test_owner(cx: &FileCx<'_>, span: &TextSpan) -> Option<(DependentOwner, ReferenceSeed, TextSpan)> {
+    let record = cx
+        .index
+        .symbols
+        .iter()
+        .filter(|record| {
+            matches!(record.kind, SymbolKindV2::Function | SymbolKindV2::Method | SymbolKindV2::Constructor)
+                && within(span, &record.source.declaration_span)
+        })
+        .min_by_key(|record| record.source.declaration_span.end_byte - record.source.declaration_span.start_byte)?;
+    match owned_by(cx, record) {
+        (Some(owner), Some(seed), region) => Some((owner, seed, region)),
+        _ => None,
     }
 }
 
@@ -913,15 +1394,6 @@ pub(super) fn related(seed_language: ProgrammingLanguage, file_language: Program
     seed_language == file_language || (family(seed_language) != 0 && family(seed_language) == family(file_language))
 }
 
-/// Whether a file of `language` whose used and imported names satisfy
-/// `holds` can mention any seed.
-fn mentions(seeds: &[LevelSeed], language: ProgrammingLanguage, holds: impl Fn(&str) -> bool) -> bool {
-    seeds.iter().any(|seed| {
-        related(seed.seed.language, language)
-            && std::iter::once(&seed.seed.name).chain(&seed.aliases).any(|name| holds(&name_identity::key(language, name)))
-    })
-}
-
 /// The CommonJS loader: a local destructured from `require('./m')` has no
 /// import record, so neither the stored import index nor the used names
 /// carry the member's name (`read` in `const { read: parse } = …`).
@@ -931,23 +1403,115 @@ fn loads_modules_by_call(language: ProgrammingLanguage) -> bool {
     matches!(language, ProgrammingLanguage::JavaScript | ProgrammingLanguage::TypeScript)
 }
 
-/// Whether `file` calls the module loader (or a dynamic `import()`, which
-/// no name index records) and its text spells a seed's name, so a member it
-/// binds may be the seed. The same rule judges stored and freshly analyzed
-/// files.
-fn loader_mentions(seeds: &[LevelSeed], file: &InventoryFile, calls_loader: bool) -> bool {
-    let language = file.source.language();
-    if !loads_modules_by_call(language) {
-        return false;
+/// How a seed is reachable by one normalized name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct NameRoles {
+    /// The seed's declared name.
+    declared: bool,
+    /// One of its re-export spellings.
+    exposed: bool,
+}
+
+/// The seeds a file of one language may refer to, built once per level.
+#[derive(Debug, Default)]
+struct LanguageSeeds {
+    /// Every compatible seed position, in input order.
+    positions: Vec<usize>,
+    /// Each name a compatible seed is reachable by, normalized for the
+    /// file's language, with the seeds it reaches in input order. Two
+    /// seeds can share a name and keep their own positions.
+    names: HashMap<String, Vec<(usize, NameRoles)>>,
+    /// The compatible seeds' names as authored, for the loader rule's text
+    /// check.
+    spellings: BTreeSet<String>,
+}
+
+impl LanguageSeeds {
+    fn build(language: ProgrammingLanguage, seeds: &[LevelSeed]) -> Self {
+        let mut built = Self::default();
+        for (position, seed) in seeds.iter().enumerate() {
+            if !related(seed.seed.language, language) {
+                continue;
+            }
+            built.positions.push(position);
+            let roles = std::iter::once((&seed.seed.name, NameRoles { declared: true, exposed: false }))
+                .chain(seed.aliases.iter().map(|alias| (alias, NameRoles { declared: false, exposed: true })));
+            for (name, role) in roles {
+                built.spellings.insert(name.clone());
+                let reached = built.names.entry(name_identity::key(language, name).into_owned()).or_default();
+                match reached.last_mut() {
+                    Some((last, merged)) if *last == position => {
+                        merged.declared |= role.declared;
+                        merged.exposed |= role.exposed;
+                    }
+                    _ => reached.push((position, role)),
+                }
+            }
+        }
+        built
     }
-    let text = file.source.source();
-    if !calls_loader && !super::ecma::writes_dynamic_import(text) {
-        return false;
+
+    /// Whether `file`, whose used and imported names (normalized for its
+    /// language) are `names`, may refer to one of these seeds: it uses one
+    /// of their names, or it calls the module loader (or a dynamic
+    /// `import()`, which no name index records) and its text spells one of
+    /// them, so a member it binds may be the seed. The same rule judges
+    /// stored and freshly analyzed files.
+    fn eligible<N: AsRef<str>>(&self, file: &InventoryFile, names: impl IntoIterator<Item = N>) -> bool {
+        let loads = loads_modules_by_call(file.source.language());
+        let mut calls_loader = false;
+        for name in names {
+            let name = name.as_ref();
+            if self.names.contains_key(name) {
+                return true;
+            }
+            calls_loader |= loads && name == MODULE_LOADER;
+        }
+        if !loads {
+            return false;
+        }
+        let text = file.source.source();
+        if !calls_loader && !super::ecma::writes_dynamic_import(text) {
+            return false;
+        }
+        self.spellings.iter().any(|spelling| text.contains(spelling.as_str()))
     }
-    seeds.iter().any(|seed| {
-        related(seed.seed.language, language)
-            && std::iter::once(&seed.seed.name).chain(&seed.aliases).any(|name| text.contains(name.as_str()))
-    })
+}
+
+/// The names one search level looks up, per file language.
+struct LevelNames {
+    /// The seeds of each inventory language with a compatible seed.
+    languages: HashMap<ProgrammingLanguage, LanguageSeeds>,
+    /// The union of every language's normalized names, plus the module
+    /// loader when a file that loads modules by call is searched; sorted
+    /// and distinct.
+    requested: Vec<String>,
+}
+
+impl LevelNames {
+    /// The names of `seeds` for the languages of `files`.
+    fn build(files: &[InventoryFile], seeds: &[LevelSeed]) -> Self {
+        let mut languages: HashMap<ProgrammingLanguage, LanguageSeeds> = HashMap::new();
+        let mut absent: Vec<ProgrammingLanguage> = Vec::new();
+        for file in files {
+            let language = file.source.language();
+            if languages.contains_key(&language) || absent.contains(&language) {
+                continue;
+            }
+            let built = LanguageSeeds::build(language, seeds);
+            if built.positions.is_empty() {
+                absent.push(language);
+            } else {
+                languages.insert(language, built);
+            }
+        }
+        let mut requested: BTreeSet<String> =
+            languages.values().flat_map(|seeds| seeds.names.keys().cloned()).collect();
+        if languages.keys().any(|language| loads_modules_by_call(*language)) {
+            requested.insert(MODULE_LOADER.to_string());
+        }
+        Self { languages, requested: requested.into_iter().collect() }
+    }
 }
 
 /// The self type owns the impl only when its own written path establishes
@@ -987,16 +1551,19 @@ fn terminal_name<'s>(cx: &FileCx<'s>, target: &'s SymbolRef) -> &'s str {
 }
 
 /// The occurrence that writes a relation's target at `span`: the same token,
-/// so its ordinary lookup is the clause's.
+/// so its ordinary lookup is the clause's. `visited` counts the occurrences
+/// read.
 fn written_occurrence<'o>(
     language: ProgrammingLanguage,
     span: &TextSpan,
     looked_up: &str,
     occurrences: &'o [Occurrence],
+    visited: &mut usize,
 ) -> Option<&'o Occurrence> {
     let key = name_identity::key(language, looked_up);
     let from = occurrences.partition_point(|occurrence| occurrence.span.start_byte < span.start_byte);
     occurrences[from..].iter().take_while(|occurrence| occurrence.span.start_byte == span.start_byte).find(|occurrence| {
+        *visited += 1;
         occurrence.field_use.is_none()
             && occurrence.span == *span
             && name_identity::key(language, &occurrence.target.name) == key
@@ -1023,13 +1590,15 @@ fn relation_lookup(
 /// The file-local tier of a same-named occurrence, or `None` when its file
 /// proves it refers to something else. `NameOnly` is what a resolver may
 /// still prove. `drop_alias`: an unbound use of a local import alias is no evidence
-/// without a resolver to prove it.
+/// without a resolver to prove it. `resolved`: a resolver judges this file,
+/// so an import in the seed's own file is its lookup to decide.
 fn occurrence_tier(
     seed: &ReferenceSeed,
     own_file: bool,
     occurrence: &Occurrence,
     drop_alias: bool,
     module_bound: bool,
+    resolved: bool,
 ) -> Option<Tier> {
     match occurrence.confidence {
         Confidence::Scoped => match (&occurrence.target.id, occurrence.import_span.is_some()) {
@@ -1039,8 +1608,10 @@ fn occurrence_tier(
             (_, false) if module_bound => Some(Tier::NameOnly),
             // Bound to another declaration, or to a binding without a record.
             (Some(_), _) | (None, false) => None,
-            // An import in the seed's own file names something elsewhere.
-            (None, true) if own_file => None,
+            // Without a resolver, an import in the seed's own file is taken
+            // to name something elsewhere; with one, its lookup decides
+            // (Rust's `use super::helper;` in an inline module).
+            (None, true) if own_file && !resolved => None,
             (None, true) => Some(Tier::NameOnly),
         },
         Confidence::NameOnly | Confidence::Unresolved if drop_alias => None,
@@ -1081,7 +1652,7 @@ fn qualifier_excludes(seed: &ReferenceSeed, written: &str) -> bool {
 }
 
 /// A record's qualified name without its result's file prefix.
-fn in_file_name(identity: &crate::shared::IdentityFacet, prefix: &str) -> String {
+pub(super) fn in_file_name(identity: &crate::shared::IdentityFacet, prefix: &str) -> String {
     let name = &identity.qualified_name;
     match name.strip_prefix(prefix) {
         Some(rest) if !identity.is_namespace_rooted && !prefix.is_empty() => rest.to_string(),
@@ -1104,7 +1675,14 @@ fn receiver_excludes(seed: &ReferenceSeed, language: ProgrammingLanguage, occurr
 /// Whether `occurrence` is only the qualifier of a longer written path at
 /// the same site (`demo::parse` in `demo::parse::parse()`), which names a
 /// module or type: it can refer to the seed only when the seed is one.
-fn qualifies_another(seed: &ReferenceSeed, occurrence: &Occurrence, written: &str, all: &[Occurrence]) -> bool {
+/// `all` is in span-start order; `visited` counts the occurrences read.
+fn qualifies_another(
+    seed: &ReferenceSeed,
+    occurrence: &Occurrence,
+    written: &str,
+    all: &[Occurrence],
+    visited: &mut usize,
+) -> bool {
     if is_container_kind(seed.kind) {
         return false;
     }
@@ -1112,11 +1690,11 @@ fn qualifies_another(seed: &ReferenceSeed, occurrence: &Occurrence, written: &st
     // A path's occurrences may each cover only their own segment, so the
     // longer path's occurrence starts at most a separator (and whitespace)
     // after this one ends.
-    all.iter().any(|other| {
-        let follows = other.span.start_byte >= occurrence.span.start_byte
-            && other.span.start_byte <= occurrence.span.end_byte + 4;
-        follows
-            && other.span != occurrence.span
+    let from = all.partition_point(|other| other.span.start_byte < occurrence.span.start_byte);
+    let last = occurrence.span.end_byte.saturating_add(4);
+    all[from..].iter().take_while(|other| other.span.start_byte <= last).any(|other| {
+        *visited += 1;
+        other.span != occurrence.span
             && other.target.qualified_name.as_deref().is_some_and(|name| name.starts_with(&longer))
     })
 }
@@ -1213,12 +1791,7 @@ fn owned_by<'r>(cx: &FileCx<'r>, mut record: &'r SymbolRecord) -> (Option<Depend
             None => break,
         }
     }
-    let owner = DependentOwner {
-        id: record.id.clone(),
-        name: record.identity.name.clone(),
-        qualified_name: record.identity.qualified_name.clone(),
-        kind: record.kind,
-    };
+    let owner = DependentOwner::from_record(record);
     let seed = ReferenceSeed {
         file: cx.path.to_path_buf(),
         language: cx.index.language,
@@ -1350,3 +1923,5 @@ pub(super) fn file_targets(side: &mut Side<'_>, path: &Path) -> Vec<(TextSpan, s
     found
 }
 
+#[cfg(test)]
+mod tests;

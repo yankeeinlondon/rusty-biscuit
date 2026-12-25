@@ -13,6 +13,12 @@
 //! baseline view. Event names come from the registry's descriptors, never
 //! from a list kept here.
 //!
+//! A host's grammar can also put stacks inside other values (a sequence
+//! task's `failure:`). [`LifecycleHost::for_document`] finds those through
+//! the document's own schema: an event key deeper in the document holds a
+//! stack only where its type admits lifecycle actions, so a user's own key of
+//! the same name stays data.
+//!
 //! Passive: views are built from descriptors, catalogs, and artifacts only;
 //! DMLS never runs host code and does not depend on any host.
 
@@ -21,8 +27,8 @@ use std::sync::Arc;
 
 use darkmatter::lifecycle::host_profile::HostLifecycleProfile;
 use darkmatter::lifecycle::md_host;
-use darkmatter::lifecycle::registry::{EventId, EventRegistry, KeyResolution};
-use darkmatter::lifecycle::LifecycleConfig;
+use darkmatter::lifecycle::registry::{EventId, EventRegistry, KeyResolution, Role};
+use darkmatter::lifecycle::{AuthoredSegment, LifecycleConfig};
 use darkmatter::lifecycle::error::LifecycleError;
 use darkmatter::markdown::compose::expression::{
     Availability, BindingView, ParseError, SpannedExpr, is_reserved_namespace,
@@ -30,6 +36,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::schemas::catalog::GlobalCatalog;
 use darkmatter::markdown::span::SourceSpan;
 
+use crate::overlay::error_codes::KnownCodes;
 use crate::overlay::expressions::{self, ScalarProjection};
 use crate::overlay::{FmEntry, FmPathSegment, FmValueKind, FrontmatterAst};
 
@@ -38,30 +45,157 @@ use crate::overlay::{FmEntry, FmPathSegment, FmValueKind, FrontmatterAst};
 pub struct LifecycleHost {
     registry: Arc<EventRegistry>,
     profile: Option<Arc<HostLifecycleProfile>>,
+    error_codes: Arc<KnownCodes>,
+    /// The paths of the document's stacks that are not at a root key, each
+    /// ending in its event key.
+    nested: Arc<[Vec<AuthoredSegment>]>,
+}
+
+/// The stack a frontmatter path lies in, and where in the path.
+#[derive(Debug, Clone)]
+pub struct StackSite {
+    /// The event whose stack it is.
+    pub event: StackEvent,
+    /// How many leading segments name the stack: its event key is the last.
+    pub depth: usize,
 }
 
 impl LifecycleHost {
     /// The `md` host.
     pub fn md() -> Self {
-        Self { registry: md_host::registry().clone(), profile: None }
+        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::builtin("md"), nested: Arc::default() }
     }
 
     /// The lifecycle host of the document's selected host view
     /// ([`HostView`](crate::overlay::hosts::HostView)): a registered host's
-    /// profile, or the `md` host. Reads nothing: the view was selected when
-    /// the document's schema was prepared.
+    /// profile, or the `md` host, with the document's nested stacks. Reads no
+    /// file: the view was selected when the document's schema was prepared.
     pub fn for_document(ctx: &crate::providers::DocumentContext) -> Self {
-        ctx.host_view().lifecycle().clone()
+        let mut host = ctx.host_view().lifecycle().clone();
+        host.nested = host.nested_stacks(ctx).into();
+        host
     }
 
-    /// The host of a registered host's lifecycle `profile`.
-    pub(crate) fn of(profile: Arc<HostLifecycleProfile>) -> Self {
-        Self { registry: profile.registry().clone(), profile: Some(profile) }
+    fn nested_stacks(&self, ctx: &crate::providers::DocumentContext) -> Vec<Vec<AuthoredSegment>> {
+        let Some(ast) = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<Vec<AuthoredSegment>> = Vec::new();
+        let mut memo = None;
+        for (index, entry) in ast.entries().iter().enumerate() {
+            if self.event_of_key(&entry.key).is_none() {
+                continue;
+            }
+            let path = ast.path_at(index);
+            // A sequence item has no key of its own, and whatever lies inside
+            // a stack (the `success` verb, for one) belongs to that stack.
+            if path.len() < 2
+                || !matches!(path.last(), Some(FmPathSegment::Key(_)))
+                || matches!(path[0], FmPathSegment::Key(root) if self.event_of_key(root).is_some())
+                || found.iter().any(|stack| starts_with(&path, stack))
+            {
+                continue;
+            }
+            let memo = memo.get_or_insert_with(|| crate::providers::frontmatter::lifecycle_shapes(ctx));
+            if memo.holds_lifecycle_actions(&path) {
+                found.push(path.iter().map(authored_segment).collect());
+            }
+        }
+        found
+    }
+
+    /// The paths of the document's stacks below its root keys, in document
+    /// order, each ending in its event key.
+    pub fn nested(&self) -> &[Vec<AuthoredSegment>] {
+        &self.nested
+    }
+
+    /// `profile`'s host, with the typed detail its sequence `states` declare
+    /// for an external host's codes. A built-in host's contracts are its own.
+    pub(crate) fn of_with_states(
+        profile: Arc<HostLifecycleProfile>,
+        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+    ) -> Self {
+        let error_codes = if matches!(profile.registry().host(), "md" | "claudine") {
+            KnownCodes::builtin(profile.registry().host())
+        } else {
+            KnownCodes::for_host_with_states(profile.error_codes(), states)
+        };
+        Self { registry: profile.registry().clone(), profile: Some(profile), error_codes, nested: Arc::default() }
     }
 
     /// The host's event registry.
     pub fn registry(&self) -> &Arc<EventRegistry> {
         &self.registry
+    }
+
+    /// Whether the host keeps `verb` as an ignored action, under its
+    /// unknown-verb policy: `md` ignores another host's verbs and the ones it
+    /// does not provide, a closed profile ignores none.
+    pub fn ignores_verb(&self, verb: &str) -> bool {
+        match &self.profile {
+            Some(profile) => profile.parse_options(None).unknown_verbs.ignores(verb),
+            None => md_host::parse_options(None).unknown_verbs.ignores(verb),
+        }
+    }
+
+    /// The lifecycle parser's verdict on one stack scalar at `site`, as
+    /// [`darkmatter::lifecycle::scalar_action`] gives it under this host's
+    /// unknown-verb policy. `property` is the scalar's authored path. Passive:
+    /// nothing is evaluated.
+    #[allow(clippy::result_large_err)]
+    pub fn admit_scalar(
+        &self,
+        raw: &str,
+        slot: ActionSlot,
+        property: &darkmatter::lifecycle::actions::LifecyclePath,
+        event: &StackEvent,
+        path: &Path,
+    ) -> Result<darkmatter::lifecycle::actions::LifecycleAction, LifecycleError> {
+        let signal = self.registry.signal(event.id).unwrap_or(darkmatter::lifecycle::LifecycleSignal::Start);
+        darkmatter::lifecycle::scalar_action(raw, slot == ActionSlot::Item, property, signal, event.name(), path, &|verb| {
+            self.ignores_verb(verb)
+        })
+    }
+
+    /// The lifecycle verbs a call may name in `event`'s stack: every verb the
+    /// parser knows, `set` included, that the host does not ignore and whose
+    /// action type the event admits, in name order. A pure expression
+    /// function is admitted as an action but changes nothing, so it is not
+    /// offered: of the expression verbs, only effects and `edit` are.
+    pub fn call_verbs(&self, event: &StackEvent) -> Vec<&'static str> {
+        use darkmatter::lifecycle::registry::ActionType;
+        let admitted = self.registry.actions(event.id);
+        let mut verbs = darkmatter::lifecycle::actions::all_lifecycle_verbs();
+        if !verbs.contains(&"set") {
+            verbs.push("set");
+            verbs.sort_unstable();
+        }
+        verbs.retain(|verb| {
+            let kind = if *verb == "shell" {
+                ActionType::Shell
+            } else if darkmatter::lifecycle::actions::is_lifecycle_control_verb(verb) {
+                ActionType::Flow
+            } else if darkmatter::lifecycle::actions::CommunicationChannel::from_verb(verb).is_some() {
+                ActionType::Communicate
+            } else if *verb == "set"
+                || darkmatter::lifecycle::actions::is_lifecycle_only_verb(verb)
+                || darkmatter::effects::catalog::EFFECT_DESCRIPTORS
+                    .iter()
+                    .any(|effect| effect.signature.split('(').next() == Some(*verb))
+            {
+                ActionType::Expression
+            } else {
+                return false;
+            };
+            admitted.contains(kind) && !self.ignores_verb(verb)
+        });
+        verbs
+    }
+
+    /// The contracts of the error records the host can report.
+    pub fn template_types(&self) -> &darkmatter::user_events::inspection::EventTypeCatalog {
+        self.error_codes.template_types()
     }
 
     /// Parses and statically validates the document's lifecycle under this
@@ -70,10 +204,11 @@ impl LifecycleHost {
     /// ## Errors
     ///
     /// The parser's [`LifecycleError`].
-    // `LifecycleError` is 136 bytes on Windows, where `PathBuf` is 8 bytes
-    // wider, and 128 elsewhere. Shrinking it means changing public fields that
-    // Claudine's twin enum copies, which allows the lint on Windows the same way.
-    #[cfg_attr(windows, allow(clippy::result_large_err))]
+    // `LifecycleError` is 136 bytes (144 on Windows, where `PathBuf` is 8
+    // bytes wider): its shape variants carry a boxed typed fault beside the
+    // fields Claudine's twin enum copies. Shrinking it means changing those
+    // public fields, so the lint is allowed here instead.
+    #[allow(clippy::result_large_err)]
     pub fn parse_lifecycle(&self, frontmatter: &serde_json::Value, path: &Path) -> Result<LifecycleConfig, LifecycleError> {
         let Some(profile) = &self.profile else {
             return md_host::parse_lifecycle(frontmatter, path, None);
@@ -85,19 +220,165 @@ impl LifecycleHost {
 
     /// The event whose stack `path` (rooted at the frontmatter) lies in.
     pub fn stack_event(&self, path: &[FmPathSegment<'_>]) -> Option<StackEvent> {
-        match path.first()? {
-            FmPathSegment::Key(key) => self.event_of_key(key),
-            FmPathSegment::Index(_) => None,
+        self.stack_site(path).map(|site| site.event)
+    }
+
+    /// The stack `path` lies in, at a root key or nested.
+    pub fn stack_site(&self, path: &[FmPathSegment<'_>]) -> Option<StackSite> {
+        let FmPathSegment::Key(root) = path.first()? else {
+            return None;
+        };
+        if let Some(event) = self.event_of_key(root) {
+            return Some(StackSite { event, depth: 1 });
         }
+        let stack = self.nested.iter().find(|stack| starts_with(path, stack))?;
+        let AuthoredSegment::Key(key) = stack.last()? else {
+            return None;
+        };
+        Some(StackSite { event: self.event_of_key(key)?, depth: stack.len() })
+    }
+
+    /// Whether the value at `path` is a predicate of the stack it lies in.
+    pub fn is_predicate(&self, path: &[FmPathSegment<'_>]) -> bool {
+        use crate::diagnostics::nested_span::lifecycle;
+        match self.stack_site(path) {
+            Some(site) if site.depth > 1 => site.holds_predicate(path),
+            _ => lifecycle::is_predicate(path),
+        }
+    }
+
+    /// [`stack_event`](Self::stack_event) for a path known only by its keys,
+    /// as a buffer that does not parse leaves it.
+    pub fn stack_event_of_keys(&self, keys: &[&str]) -> Option<StackEvent> {
+        if let Some(event) = self.event_of_key(keys.first()?) {
+            return Some(event);
+        }
+        self.nested.iter().find_map(|stack| {
+            let names: Vec<&str> = stack
+                .iter()
+                .filter_map(|segment| match segment {
+                    AuthoredSegment::Key(key) => Some(key.as_str()),
+                    AuthoredSegment::Index(_) => None,
+                })
+                .collect();
+            keys.starts_with(&names).then(|| self.event_of_key(names.last()?)).flatten()
+        })
+    }
+
+    /// [`StackSite::action_slot`] for a value known only by its keys, as a
+    /// buffer that does not parse leaves it: `keys` are the keys above the
+    /// value, its own key last for a mapping value, and `item` says the value
+    /// is a list item there. The event whose stack holds the slot, or `None`
+    /// where no call may stand (a whole `then:`/`else:` value, an operand, a
+    /// key outside every stack).
+    pub fn action_slot_of_keys(&self, keys: &[&str], item: bool) -> Option<StackEvent> {
+        let event = self.stack_event_of_keys(keys)?;
+        let depth = if self.event_of_key(keys.first()?).is_some() {
+            1
+        } else {
+            self.nested.iter().find_map(|stack| {
+                let names: Vec<&str> = stack
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        AuthoredSegment::Key(key) => Some(key.as_str()),
+                        AuthoredSegment::Index(_) => None,
+                    })
+                    .collect();
+                keys.starts_with(&names).then_some(names.len())
+            })?
+        };
+        let mut rest = &keys[depth..];
+        if event.is_iteration_gate() {
+            let ["gate", tail @ ..] = rest else { return None };
+            rest = tail;
+        }
+        // Branch lists hold items; a branch's whole value is no slot.
+        let admitted = if item {
+            rest.iter().all(|key| matches!(*key, "then" | "else"))
+        } else {
+            rest.is_empty()
+        };
+        admitted.then_some(event)
     }
 
     /// The event a root frontmatter key holds the stack of.
     pub fn event_of_key(&self, key: &str) -> Option<StackEvent> {
         match self.registry.resolve_key(key) {
-            KeyResolution::Event(id) => Some(StackEvent { registry: self.registry.clone(), id }),
+            KeyResolution::Event(id) => Some(StackEvent {
+                registry: self.registry.clone(),
+                id,
+                error_codes: Arc::clone(&self.error_codes),
+            }),
             KeyResolution::Renamed { .. } | KeyResolution::Data => None,
         }
     }
+}
+
+/// Where a scalar may stand for one lifecycle action written as a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionSlot {
+    /// The whole value of a stack root: `finalize: info('done')`, or a loop's
+    /// `gate:`.
+    Root,
+    /// An item of a stack root's list or of a conditional's `then`/`else`
+    /// list. Bare text there (`- stop`) is a verb, not a call.
+    Item,
+}
+
+impl StackSite {
+    /// The action slot `path`, the one this site was found for, names: a
+    /// stack root's whole value or a list item of the root or of a branch.
+    /// `None` for a guard, a mapping value (an action's operand, a `with`
+    /// entry), and a whole `then`/`else` value, which keep their own forms.
+    pub fn action_slot(&self, path: &[FmPathSegment<'_>]) -> Option<ActionSlot> {
+        let mut rest = path.get(self.depth..)?;
+        // The iteration gate's key holds the loop block; its `gate:` is the
+        // stack.
+        if self.event.is_iteration_gate() {
+            let [FmPathSegment::Key("gate"), tail @ ..] = rest else { return None };
+            rest = tail;
+        }
+        if rest.is_empty() {
+            return Some(ActionSlot::Root);
+        }
+        loop {
+            match rest {
+                [FmPathSegment::Index(_)] => return Some(ActionSlot::Item),
+                [FmPathSegment::Index(_), FmPathSegment::Key("then" | "else"), tail @ ..] if !tail.is_empty() => rest = tail,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether `path`, the one this site was found for, is a guard of its
+    /// stack or a predicate of the loop block.
+    fn holds_predicate(&self, path: &[FmPathSegment<'_>]) -> bool {
+        use crate::diagnostics::nested_span::lifecycle;
+        // The iteration gate's key holds the loop block, whose `while`,
+        // `until`, and `gate` item guards are its predicates.
+        if self.event.is_iteration_gate() {
+            lifecycle::is_loop_predicate(&path[self.depth..])
+        } else {
+            lifecycle::is_stack_predicate(&path[self.depth..])
+        }
+    }
+}
+
+/// `segment` as a lifecycle location spells it.
+pub(crate) fn authored_segment(segment: &FmPathSegment<'_>) -> AuthoredSegment {
+    match segment {
+        FmPathSegment::Key(key) => AuthoredSegment::Key((*key).to_string()),
+        FmPathSegment::Index(index) => AuthoredSegment::Index(*index),
+    }
+}
+
+fn starts_with(path: &[FmPathSegment<'_>], stack: &[AuthoredSegment]) -> bool {
+    path.len() >= stack.len()
+        && stack.iter().zip(path).all(|(stack, path)| match (stack, path) {
+            (AuthoredSegment::Key(stack), FmPathSegment::Key(path)) => stack == path,
+            (AuthoredSegment::Index(stack), FmPathSegment::Index(path)) => stack == path,
+            _ => false,
+        })
 }
 
 /// One event of a [`LifecycleHost`], with the registry it belongs to.
@@ -105,6 +386,7 @@ impl LifecycleHost {
 pub struct StackEvent {
     registry: Arc<EventRegistry>,
     id: EventId,
+    error_codes: Arc<KnownCodes>,
 }
 
 impl StackEvent {
@@ -121,6 +403,18 @@ impl StackEvent {
     /// The registry's own view of the event, without host-catalog globals.
     pub fn globals(&self) -> &BindingView {
         self.registry.globals(self.id)
+    }
+
+    /// Active built-in classifications or the external host's published codes.
+    pub fn error_codes(&self) -> &KnownCodes {
+        &self.error_codes
+    }
+
+    /// Whether this is the host's iteration gate, whose root key holds the
+    /// loop block (`while`/`until`, a `gate` stack, loose verbs) rather than
+    /// a stack.
+    pub fn is_iteration_gate(&self) -> bool {
+        self.registry.role(self.id) == Some(Role::IterationGate)
     }
 }
 
@@ -187,9 +481,12 @@ pub struct StackExpression<'a> {
     /// Where `text` starts in the scalar's analyzed text.
     start: usize,
     /// The authored range a cursor must be in: the `{{ … }}` span, or the
-    /// whole guard scalar.
+    /// whole guard or action scalar.
     reach: SourceSpan,
     projection: ScalarProjection,
+    /// The action slot of a whole scalar read as one action
+    /// ([`scalar_stack_expressions`]); `None` for a span or a guard.
+    slot: Option<ActionSlot>,
 }
 
 impl StackExpression<'_> {
@@ -215,27 +512,54 @@ impl StackExpression<'_> {
         self.projection.is_exact()
     }
 
-    /// The authored range a hover or completion cursor must fall in.
+    /// The authored range a hover or completion cursor must fall in: the
+    /// located `{{ … }}` span, else the whole scalar.
     pub fn reach(&self) -> &SourceSpan {
         &self.reach
     }
 
-    /// The offset into [`text`](Self::text) of a document cursor, when the
-    /// projection is exact and the cursor is inside the text.
-    pub fn text_offset(&self, document_offset: usize) -> Option<usize> {
-        let analyzed = self.projection.analyzed_offset(document_offset)?;
+    /// The offset into [`text`](Self::text) of a document cursor inside
+    /// [`reach`](Self::reach), through the scalar's exact map or its cursor
+    /// map ([`ScalarProjection::cursor_offset`]); `None` when the cursor is
+    /// elsewhere or neither map describes it.
+    pub fn cursor_offset(&self, document_offset: usize) -> Option<usize> {
+        if !self.reach.contains(&document_offset) {
+            return None;
+        }
+        let analyzed = self.projection.cursor_offset(document_offset)?;
         let offset = analyzed.checked_sub(self.start)?;
         (offset <= self.text.len()).then_some(offset)
+    }
+
+    /// The authored range of a range of [`text`](Self::text), through
+    /// [`ScalarProjection::locate`]: for a hover's range or a cursor match,
+    /// never an edit.
+    pub fn locate(&self, range: std::ops::Range<usize>) -> Option<SourceSpan> {
+        self.projection.locate(self.start + range.start..self.start + range.end)
     }
 
     pub fn parse(&self) -> Result<SpannedExpr, ParseError> {
         expressions::parse(&self.text)
     }
+
+    /// The action slot of a whole stack scalar read as one action, whose
+    /// [`text`](Self::text) is the decoded scalar: a call such as
+    /// `info('done')`, a bare verb, or text the call grammar refuses. `None`
+    /// for a `{{ … }}` span or a guard.
+    pub fn action_slot(&self) -> Option<ActionSlot> {
+        self.slot
+    }
+
+    /// The scalar's projection, for a caller that also needs its whole span.
+    pub fn projection(&self) -> &ScalarProjection {
+        &self.projection
+    }
 }
 
 /// Every expression inside a lifecycle stack value, in document order: the
-/// `{{ … }}` spans of any scalar beneath the stack, and each item's `when`
-/// guard that holds no span. `skip` names entries another surface already
+/// `{{ … }}` spans of any scalar beneath the stack, each item's `when`
+/// guard that holds no span, and each action slot's scalar that holds none
+/// ([`scalar_stack_expressions`]). `skip` names entries another surface already
 /// analyzes (an Expression-typed value), which contribute nothing here.
 ///
 /// This walks the whole document; a request about one cursor uses
@@ -259,21 +583,40 @@ pub fn stack_expressions<'a>(
 }
 
 /// The lifecycle expressions inside the one scalar entry `index`, in order:
-/// its `{{ … }}` spans, or, for a `when` guard holding no span, the guard
-/// itself. Empty for a non-scalar entry or one outside every stack.
+/// its `{{ … }}` spans, or, for a `when` guard or an action slot
+/// ([`StackSite::action_slot`]) holding no span, the whole decoded scalar.
+/// An action slot's scalar is yielded whatever it holds (a call, a bare verb,
+/// text the call grammar refuses); its readers decide what it is through the
+/// lifecycle parser. An action slot that is an alias to a scalar is yielded
+/// as its definition's text, ranged on the alias; any other alias, a
+/// collection, a blank scalar, and one outside every stack yield nothing.
 pub fn scalar_stack_expressions<'a>(
     host: &LifecycleHost,
     document: &str,
     ast: &'a FrontmatterAst,
     index: usize,
 ) -> Vec<StackExpression<'a>> {
-    let Some(entry) = ast.entries().get(index).filter(|entry| entry.kind == FmValueKind::Scalar) else {
+    let Some(entry) = ast.entries().get(index).filter(|entry| matches!(entry.kind, FmValueKind::Scalar | FmValueKind::Alias)) else {
         return Vec::new();
     };
     let path = ast.path_at(index);
-    let Some(event) = host.stack_event(&path) else {
+    let Some(site) = host.stack_site(&path) else {
         return Vec::new();
     };
+    let predicate = site.holds_predicate(&path);
+    let slot = if predicate { None } else { site.action_slot(&path) };
+    let event = site.event;
+    if entry.kind == FmValueKind::Alias {
+        // An aliased action is read as the parser reads it, its definition's
+        // text, and ranged on the alias.
+        let Some((projection, analyzed)) = slot.and_then(|_| ScalarProjection::for_alias(entry)) else {
+            return Vec::new();
+        };
+        if analyzed.contains("{{") || analyzed.trim().is_empty() {
+            return Vec::new();
+        }
+        return vec![StackExpression { event, entry, index, start: 0, reach: entry.value_span.clone(), projection, text: analyzed, slot }];
+    }
     let spans: Vec<StackExpression<'a>> = expressions::scalar_interpolations(document, entry, index)
         .into_iter()
         .map(|interpolation| StackExpression {
@@ -281,18 +624,19 @@ pub fn scalar_stack_expressions<'a>(
             entry,
             index,
             start: interpolation.analyzed_start(),
-            reach: interpolation.outer_span(),
+            reach: interpolation.located_outer().unwrap_or_else(|| interpolation.outer_span()),
             projection: interpolation.projection().clone(),
             text: interpolation.text,
+            slot: None,
         })
         .collect();
-    if !spans.is_empty() || !crate::diagnostics::nested_span::lifecycle::is_stack_predicate(&path[1..]) {
+    if !spans.is_empty() || !(predicate || slot.is_some()) {
         return spans;
     }
     let Some((projection, analyzed)) = ScalarProjection::for_value(entry, document) else {
         return spans;
     };
-    // A guard holding a `{{ … }}` span is analyzed through that span.
+    // A guard or action holding a `{{ … }}` span is analyzed through that span.
     if analyzed.contains("{{") || analyzed.trim().is_empty() {
         return spans;
     }
@@ -304,6 +648,7 @@ pub fn scalar_stack_expressions<'a>(
         reach: entry.value_span.clone(),
         projection,
         text: analyzed,
+        slot,
     }]
 }
 
@@ -401,9 +746,10 @@ mod tests {
         let texts: Vec<&str> = walked.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(
             texts,
-            ["plain != ''", "first", "second", "quoted", "block", "tagged", "wrapped"],
-            "a span-holding guard is analyzed through its span; the typed guard is skipped"
+            ["plain != ''", "first", "second", "quoted", "block", "tagged", "wrapped", "stop", "stop"],
+            "a span-holding guard is analyzed through its span; the typed guard is skipped; each branch item is an action slot"
         );
+        assert!(walked.iter().all(|e| (e.text == "stop") == (e.action_slot() == Some(ActionSlot::Item))));
         // Two spans of one scalar come from that scalar alone, in order.
         let pair = walked.iter().find(|e| e.text == "first").unwrap().index;
         let own: Vec<String> =
@@ -446,6 +792,7 @@ mod tests {
         fixture.root_catalog("work/schemas", "acme");
         let installed = crate::overlay::hosts::InstalledHosts {
             hosts: fixture.hosts(&[&format!("../relay/{}", crate::host_fixtures::MANIFEST_NAME)]),
+            presentation: crate::overlay::hosts::HostPresentation::Pending,
             version: 1,
             load_error: None,
         };

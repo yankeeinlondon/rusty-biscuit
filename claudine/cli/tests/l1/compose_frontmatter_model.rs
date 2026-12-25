@@ -155,7 +155,7 @@ fn dry_run_accepts_the_frontmatter_model_without_a_launch_or_refresh() {
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(2), "{envelope}");
-    assert_eq!(envelope["diagnostics"][0]["code"], "composition.model_required", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "agent/missing", "{envelope}");
 
     assert!(!launch_file.exists(), "dry-run must not launch the provider");
     assert!(

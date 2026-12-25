@@ -222,6 +222,27 @@ completes and hovers locals using the same scope the composer uses. See
 [DMLS diagnostics](../../dmls/docs/diagnostics.md) and
 [features](../../dmls/docs/features.md).
 
+## List documents in the editor
+
+DMLS knows [list documents](./list-documents.md) (`kind: list`, and a
+registered host's list kind such as Claudine's `kind: sequence`) from both
+sides, without rendering one:
+
+- **In the list file**, root keys complete from the built-in definition,
+  and each structural problem (an unknown root key, a bad row or `name`, a
+  reserved key, a malformed `template`, `$state`, or `$schema`) is an error
+  with its active classification, such as `list/invalid-type`, ranged on the
+  token or mapping at fault. The occurrence is available as `data.user_event`. Nothing a declaration names is read and no template
+  runs; see
+  [Checking a list without rendering it](./list-documents.md#checking-a-list-without-rendering-it).
+- **In a document that reads it**, an uncontracted
+  `load_data('./roster.yaml')` is typed from the list's declaration, so a
+  callback over the rows completes the template keys and generated fields;
+  see [Typing a list read in the editor](./loading-data.md#typing-a-list-read-in-the-editor).
+- **In a lifecycle handler**, `err.code == '…'` completes the selected host's active codes, including list classifications.
+  `err.detail.` completes the matching detail fields; see
+  [Error codes in a handler](./lifecycle/host-artifact.md#error-codes-in-a-handler).
+
 ## Learn more
 
 - [How DMLS resolves file references](../../dmls/docs/file-references.md):

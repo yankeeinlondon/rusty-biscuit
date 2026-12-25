@@ -116,7 +116,7 @@ fn reference_labels(items: &[Value]) -> Vec<String> {
 fn named_type_diagnostics(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect()
 }
 
@@ -182,7 +182,7 @@ fn an_exported_schema_keeps_local_types_and_imports_available_to_the_editor() {
         "contentChanges": [{ "text": edited }],
     }));
     let diagnostics = fixture.wait_for_diagnostics(&schema.uri);
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic["code"] == "dm.schema.invalid_suggestion"), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed")), "{diagnostics:?}");
     let hover = request_at(&mut fixture, "textDocument/hover", &schema, offset + 1);
     assert!(hover["contents"]["value"].as_str().unwrap_or_default().contains("Declares: **number**"), "{hover}");
     assert_eq!(std::fs::read_to_string(&schema.path).unwrap(), schema.text, "the edited namespace comes from the buffer");
@@ -405,7 +405,7 @@ fn a_missing_name_in_an_inline_schema_is_a_schema_definition_error_at_the_refere
         assert!(
             diagnostics
                 .iter()
-                .all(|diagnostic| diagnostic["code"] != json!("dm.schema.type_mismatch")),
+                .all(|diagnostic| !crate::common::matches_event_code(diagnostic, "parameters/invalid-type")),
             "{name}: not a document-value error: {diagnostics:?}"
         );
     }
@@ -748,7 +748,7 @@ fn suggestions_on_a_reference_are_checked_against_the_resolved_target() {
     let invalid = |diagnostics: &[Value]| -> Vec<Value> {
         diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_suggestion"))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/malformed"))
             .map(|diagnostic| diagnostic["range"].clone())
             .collect()
     };

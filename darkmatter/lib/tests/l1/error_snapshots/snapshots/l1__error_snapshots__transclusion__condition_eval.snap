@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 175
 expression: out
 ---
 ⤫ TransclusionError: condition evaluation failed
@@ -13,3 +14,5 @@ expression: out
 ┃ ```
 ┃ 
 ┃ Error: length(): items not found
+┃ 
+┃ Correct the when= condition, or supply the values it reads.

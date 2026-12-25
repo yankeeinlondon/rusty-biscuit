@@ -29,6 +29,7 @@ fn runtime_ctx<'a>(fx: &'a Fixture) -> LifecycleRuntimeContext<'a> {
 /// prompt-present check would reject the empty seed.
 fn materialized_with_prompt(prompt: &str) -> MaterializedHarnessPrompt {
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter: serde_json::Value::Null,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),
@@ -40,10 +41,11 @@ fn materialized_with_prompt(prompt: &str) -> MaterializedHarnessPrompt {
         document_epoch: None,
         lifecycle: None,
         frontmatter_view: darkmatter::markdown::compose::SharedFrontmatter::default(),
-        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&serde_json::Value::Null),
+        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&serde_json::Value::Null, &Default::default()),
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         loop_values: None,
         mcp_body_tags: Vec::new(),
+        attempt_pid: Default::default(),
     }
 }
 
@@ -66,9 +68,10 @@ fn a_resume_followup_recorded_on_the_model_overrides_the_composed_body() {
 
     let outcome = outcome_with(StackControl::Resume {
         message: "RESUME FOLLOW-UP INPUT".to_string(),
-        max_attempts: 2,
+        max_attempts: 2, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -117,10 +120,9 @@ fn the_model_session_decides_whether_the_launch_resumes() {
         resume_capable_profile(),
         &base_args,
         &claudine::composition::ProviderTail::default(),
-        &base_env,
+        base_env.clone(),
         None,
         &materialized,
-        &[],
         true,
         None,
         None,
@@ -141,10 +143,9 @@ fn the_model_session_decides_whether_the_launch_resumes() {
         resume_capable_profile(),
         &base_args,
         &claudine::composition::ProviderTail::default(),
-        &base_env,
+        base_env.clone(),
         Some("sess-77"),
         &materialized,
-        &[],
         true,
         None,
         None,
@@ -178,9 +179,10 @@ fn a_retry_after_a_resume_drops_the_live_session() {
     // A resume adopts the live session onto the new attempt slice.
     let resume = outcome_with(StackControl::Resume {
         message: "keep going".to_string(),
-        max_attempts: 3,
+        max_attempts: 3, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &resume,
         1,
         active.iteration_mut(),
@@ -202,10 +204,11 @@ fn a_retry_after_a_resume_drops_the_live_session() {
     let retry = outcome_with(StackControl::Retry {
         max_attempts: 3,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay: std::time::Duration::ZERO,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry,
         2,
         active.iteration_mut(),

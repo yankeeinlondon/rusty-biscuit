@@ -1,0 +1,17 @@
+---
+source: claudine/lib/src/composition/error/tests.rs
+expression: block
+---
+⤫ CompositionError: OpenCode needs a model
+┃ 
+┃ No model specified! OpenCode requires a model in non-interactive mode.
+┃ You can set one with any of the following methods:
+┃ 
+┃   • use the CLI switch --model <model>
+┃   • set OPENCODE_MODEL to a valid model name
+┃   • add a model entry to OpenCode's own configuration
+┃ 
+┃ provider: from `agent` at prompts/review.md:2:1
+┃ 
+┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
+┃ frontmatter

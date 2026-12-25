@@ -39,8 +39,10 @@
 //! bundle refuses is refused at that slot.
 //!
 //! The scope is independent of the template read gate
-//! ([`crate::slots::TemplateReads`]): a returned definition's reads must pass
-//! both. It also covers reads a host makes through
+//! ([`crate::slots::TemplateReads`]): a returned definition's reads of an
+//! installed bundle's members must pass both. An embedded bundle's listed
+//! members are compiled-in verified bytes that name no host file, so the
+//! gate is neither asked about nor told of them; its refusals still apply. It also covers reads a host makes through
 //! [`buffers::read`](super::buffers::read), so a host evaluating a slot's
 //! own data files does that outside the scope.
 
@@ -391,6 +393,18 @@ pub(super) fn read(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
             active.reads.served.push(member);
         }
         Some(Ok(bytes))
+    })
+}
+
+/// Whether `path` is a listed member of the embedded (virtual-root) bundle in
+/// force: compiled-in verified bytes that name no host file, so a template
+/// read gate is never asked about it ([`crate::slots::reads`]).
+pub(crate) fn is_virtual_member(path: &Path) -> bool {
+    ACTIVE.with_borrow(|active| {
+        active.as_ref().is_some_and(|active| {
+            active.sources.virtual_root
+                && active.sources.place(path).is_some_and(|member| active.sources.members.contains_key(&member))
+        })
     })
 }
 

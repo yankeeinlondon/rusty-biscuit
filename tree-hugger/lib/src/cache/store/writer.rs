@@ -3,6 +3,7 @@
 //! job leaves the others' changes in place. Every job is answered after the
 //! transaction ends; when the commit fails, each gets that error.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -11,25 +12,23 @@ use super::schema::{self, PROJECTION_REVISION, Projection};
 use super::{
     AnalysisKey, BATCH_LIMIT, COLLECTION_INTERVAL_SECONDS, COLLECTION_LEASE_SECONDS, Clock, CollectionReport,
     Coverage, CoverageOrder, Finisher, IDLE_SECONDS, PathKey, ProjectionRepair, Projections, RepairOutcome, Reply,
-    ScopeGeneration, StoreError, WriteBundle, WriteOutcome, finisher,
+    ScopePublication, StoreError, WriteBundle, WriteOutcome, finisher,
 };
 use crate::cache::storage::SECTION_WIRE_VERSION;
 
 const LAST_COLLECTION: &str = "last_collection";
 const COLLECTION_CLAIM: &str = "collection_claim";
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) enum WriteJob {
     Publish(Box<WriteBundle>, Reply<WriteOutcome>),
     RepairProjections(Box<ProjectionRepair>, Reply<RepairOutcome>),
     Touch(Vec<AnalysisKey>, Reply<()>),
-    BeginScope(PathKey, Reply<ScopeGeneration>),
-    /// `None` when the scope's generation is no longer `seen`.
-    Reconcile {
-        root: PathKey,
-        seen: ScopeGeneration,
+    /// Replaces `scope`'s whole mapping if its generation is still `seen`.
+    PublishScope {
+        scope: PathKey,
+        seen: i64,
         files: Vec<(PathKey, AnalysisKey)>,
-        reply: Reply<Option<Reconciled>>,
+        reply: Reply<ScopePublication>,
     },
     /// Every root when a collection is due and now claimed; `None` otherwise.
     ClaimCollection(Reply<Option<Vec<ListedRoot>>>),
@@ -41,16 +40,8 @@ pub(super) enum WriteJob {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Reconciled {
-    pub(super) generation: ScopeGeneration,
-    pub(super) files: usize,
-    pub(super) skipped: usize,
-}
-
 /// A package row as a collection claim listed it.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) struct ListedRoot {
     pub(super) id: i64,
     pub(super) root: PathKey,
@@ -68,18 +59,9 @@ impl WriteJob {
                 finisher(reply, in_savepoint(transaction, |c| repair_projections(c, &repair)))
             }
             WriteJob::Touch(keys, reply) => finisher(reply, in_savepoint(transaction, |c| touch(c, &keys, now))),
-            WriteJob::BeginScope(root, reply) => {
-                finisher(reply, in_savepoint(transaction, |c| begin_scope(c, &root, now)))
+            WriteJob::PublishScope { scope, seen, files, reply } => {
+                finisher(reply, in_savepoint(transaction, |c| publish_scope(c, &scope, seen, files, now)))
             }
-            WriteJob::Reconcile {
-                root,
-                seen,
-                files,
-                reply,
-            } => finisher(
-                reply,
-                in_savepoint(transaction, |c| reconcile(c, &root, seen, &files, now)),
-            ),
             WriteJob::ClaimCollection(reply) => finisher(reply, in_savepoint(transaction, |c| claim(c, now))),
             WriteJob::Collect { doomed, reply } => {
                 finisher(reply, in_savepoint(transaction, |c| collect(c, &doomed, now)))
@@ -92,8 +74,7 @@ impl WriteJob {
             WriteJob::Publish(_, reply) => finisher(reply, Err(error)),
             WriteJob::RepairProjections(_, reply) => finisher(reply, Err(error)),
             WriteJob::Touch(_, reply) => finisher(reply, Err(error)),
-            WriteJob::BeginScope(_, reply) => finisher(reply, Err(error)),
-            WriteJob::Reconcile { reply, .. } => finisher(reply, Err(error)),
+            WriteJob::PublishScope { reply, .. } => finisher(reply, Err(error)),
             WriteJob::ClaimCollection(reply) => finisher(reply, Err(error)),
             WriteJob::Collect { reply, .. } => finisher(reply, Err(error)),
         };
@@ -394,57 +375,71 @@ fn touch(connection: &Connection, keys: &[AnalysisKey], now: i64) -> rusqlite::R
     Ok(())
 }
 
-fn begin_scope(connection: &Connection, root: &PathKey, now: i64) -> rusqlite::Result<ScopeGeneration> {
-    connection
-        .prepare_cached(
-            "INSERT INTO package (root, generation, last_used) VALUES (?1, 0, ?2) \
-             ON CONFLICT (root) DO UPDATE SET last_used = excluded.last_used",
-        )?
-        .execute(params![&root.0, now])?;
-    connection
-        .prepare_cached("SELECT generation FROM package WHERE root = ?1")?
-        .query_row([&root.0], |row| row.get(0))
-        .map(ScopeGeneration)
-}
-
-fn reconcile(
+fn publish_scope(
     connection: &Connection,
-    root: &PathKey,
-    seen: ScopeGeneration,
-    files: &[(PathKey, AnalysisKey)],
+    scope: &PathKey,
+    seen: i64,
+    files: Vec<(PathKey, AnalysisKey)>,
     now: i64,
-) -> rusqlite::Result<Option<Reconciled>> {
-    let package = connection
+) -> rusqlite::Result<ScopePublication> {
+    let row = connection
         .prepare_cached("SELECT id, generation FROM package WHERE root = ?1")?
-        .query_row([&root.0], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+        .query_row([&scope.0], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
         .optional()?;
-    let Some((id, generation)) = package.filter(|(_, generation)| *generation == seen.0) else {
-        return Ok(None);
-    };
-    connection
-        .prepare_cached("DELETE FROM file WHERE package_id = ?1")?
-        .execute([id])?;
-    let mut insert = connection.prepare_cached(
-        "INSERT INTO file (package_id, path, analysis_key) SELECT ?1, ?2, key FROM analysis WHERE key = ?3 \
-         ON CONFLICT (package_id, path) DO UPDATE SET analysis_key = excluded.analysis_key",
-    )?;
-    let (mut recorded, mut skipped) = (0, 0);
-    for (path, key) in files {
-        if insert.execute(params![id, &path.0, &key.0[..]])? == 0 {
-            skipped += 1;
-        } else {
-            recorded += 1;
+    // An absent row is a scope never published, or one collection removed.
+    if row.map_or(0, |(_, generation)| generation) != seen {
+        return Ok(ScopePublication::Superseded);
+    }
+    let files: BTreeMap<PathKey, AnalysisKey> = files.into_iter().collect();
+    if let Some((id, generation)) = row
+        && generation > 0
+        && is_mapping(connection, id, &files)?
+    {
+        connection.prepare_cached("UPDATE package SET last_used = ?1 WHERE id = ?2")?.execute([now, id])?;
+        return Ok(ScopePublication::Unchanged { generation });
+    }
+    let mut stored = connection.prepare_cached("SELECT EXISTS (SELECT 1 FROM analysis WHERE key = ?1)")?;
+    let mut missing = 0;
+    for key in files.values() {
+        if !stored.query_row([&key.0[..]], |row| row.get::<_, bool>(0))? {
+            missing += 1;
         }
     }
-    let generation = generation + 1;
-    connection
-        .prepare_cached("UPDATE package SET generation = ?1, last_used = ?2 WHERE id = ?3")?
-        .execute(params![generation, now, id])?;
-    Ok(Some(Reconciled {
-        generation: ScopeGeneration(generation),
-        files: recorded,
-        skipped,
-    }))
+    if missing > 0 {
+        return Ok(ScopePublication::Incomplete { missing });
+    }
+    let generation = seen + 1;
+    let id: i64 = connection
+        .prepare_cached(
+            "INSERT INTO package (root, generation, last_used) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (root) DO UPDATE SET generation = excluded.generation, last_used = excluded.last_used \
+             RETURNING id",
+        )?
+        .query_row(params![&scope.0, generation, now], |row| row.get(0))?;
+    connection.prepare_cached("DELETE FROM file WHERE package_id = ?1")?.execute([id])?;
+    let mut insert = connection.prepare_cached("INSERT INTO file (package_id, path, analysis_key) VALUES (?1, ?2, ?3)")?;
+    for (path, key) in &files {
+        insert.execute(params![id, &path.0, &key.0[..]])?;
+    }
+    Ok(ScopePublication::Published { generation })
+}
+
+/// Whether the package row `id` maps exactly `files`.
+fn is_mapping(connection: &Connection, id: i64, files: &BTreeMap<PathKey, AnalysisKey>) -> rusqlite::Result<bool> {
+    let mut statement = connection.prepare_cached("SELECT path, analysis_key FROM file WHERE package_id = ?1 ORDER BY path")?;
+    let mut rows = statement.query([id])?;
+    let mut expected = files.iter();
+    while let Some(row) = rows.next()? {
+        // Blobs and path keys both order by unsigned bytes.
+        let same = expected.next().is_some_and(|(path, key)| {
+            row.get_ref(0).and_then(|value| Ok(value.as_blob()? == path.0)).unwrap_or(false)
+                && row.get_ref(1).and_then(|value| Ok(value.as_blob()? == key.0)).unwrap_or(false)
+        });
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(expected.next().is_none())
 }
 
 fn meta(connection: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {

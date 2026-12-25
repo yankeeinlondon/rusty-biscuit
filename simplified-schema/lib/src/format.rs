@@ -62,8 +62,10 @@ use jsonschema::{Keyword, ValidationError, ValidationOptions, paths::Location};
 use serde_json::{Map, Value};
 use url::Url;
 
+use crate::validation::{DeclarationFault, DeclarationSubject, KeywordFault, ValidationProblem};
 use crate::coercion::{ContentFormat, content_error};
 use crate::file_context::resolve_document_file_ref;
+use crate::simplified::types::RecordContract;
 use crate::simplified::{
     Constraint, DynamicElement, DynamicKind, DynamicList, PropertyAtom, PropertyDef, SchemaArm, SchemaDeclaration, SchemaRoot, SchemaShape, SimplifiedType,
     TypeExpr, declaration_options_payload, parse_type_definition_value, serialize_property_atom,
@@ -112,6 +114,11 @@ pub const DARKMATTER_SCHEMA_KEYWORD: &str = "x-darkmatter-schema";
 /// `number(integer)`, whose whole numbers must also lie below 2^64 in
 /// magnitude; raw JSON Schema `integer` has no such ceiling.
 pub const DARKMATTER_INTEGER_KEYWORD: &str = "x-darkmatter-integer";
+
+/// Keyword naming the [`RecordContract`] an error record satisfies, the
+/// lowered form of `$constraints: { error-record: … }`. Only a validator
+/// compiled with a [`crate::validate::RecordCheck`] asserts it.
+pub const DARKMATTER_ERROR_RECORD_KEYWORD: &str = "x-darkmatter-error-record";
 
 /// Format name registered for the `yaml` content-format string type (Feature
 /// D). The value must parse as valid YAML with no duplicate key; because JSON
@@ -260,9 +267,18 @@ pub(crate) fn register_darkmatter_formats_with(
                 Ok(_) => context_free_path(value).is_none_or(|path| path.exists()),
                 Err(_) => false,
             },
+            // A supplied occurrence names its file from the context that
+            // wrote it ([`super::validate::CallerOrigins::judging`]).
             super::validate::FileValues::Resolved { base_dir, fallback, context, .. } => {
-                resolve_file_reference_in_context(value, base_dir.as_deref(), fallback.as_deref(), context)
-                    .is_ok()
+                match super::validate::text_occurrence(value) {
+                    super::validate::Occurrence::Supplied(origin) => {
+                        resolve_file_reference_in_context(value, None, None, &origin)
+                    }
+                    super::validate::Occurrence::Authored => {
+                        resolve_file_reference_in_context(value, base_dir.as_deref(), fallback.as_deref(), context)
+                    }
+                }
+                .is_ok()
             }
         })
         .with_format(DARKMATTER_FILE_REFERENCE_FORMAT, |value: &str| {
@@ -491,9 +507,10 @@ impl<'i> Keyword<'i> for DarkmatterIntegerKeyword {
         if Self::check(instance) {
             Ok(())
         } else {
-            Err(ValidationError::custom(format!(
-                "{instance} is not a number(integer): its magnitude must be below 2^64"
-            )))
+            Err(raise(
+                format!("{instance} is not a number(integer): its magnitude must be below 2^64"),
+                KeywordFault::IntegerMagnitude,
+            ))
         }
     }
 
@@ -549,10 +566,10 @@ impl<'i> Keyword<'i> for DarkmatterUrlSchemeKeyword {
     fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
         match instance {
             Value::String(s) if self.check(s) => Ok(()),
-            Value::String(s) => Err(ValidationError::custom(format!(
-                "`{s}` does not use an allowed URL scheme ({})",
-                self.schemes.join(", ")
-            ))),
+            Value::String(s) => Err(raise(
+                format!("`{s}` does not use an allowed URL scheme ({})", self.schemes.join(", ")),
+                KeywordFault::UrlScheme { allowed: self.schemes.clone() },
+            )),
             _ => Ok(()),
         }
     }
@@ -606,7 +623,7 @@ pub fn schema_keyword_factory<'a>(
 pub fn judge_type_definition(constraints: &[Constraint], instance: &Value) -> Result<(), String> {
     let payload = declaration_options_payload("<atom>", constraints).map_err(|error| error.to_string())?;
     let options = TypeDefinitionOptions::from_payload(&payload, DARKMATTER_TYPE_DEFINITION_KEYWORD)?;
-    DarkmatterTypeDefinitionKeyword { options }.check(instance)
+    DarkmatterTypeDefinitionKeyword { options }.check(instance).map_err(|refused| refused.message)
 }
 
 /// Judges `instance` as the value of a `schema` atom carrying `constraints`:
@@ -619,7 +636,110 @@ pub fn judge_type_definition(constraints: &[Constraint], instance: &Value) -> Re
 /// As [`judge_type_definition`].
 pub fn judge_schema(constraints: &[Constraint], instance: &Value) -> Result<(), String> {
     let payload = declaration_options_payload("<atom>", constraints).map_err(|error| error.to_string())?;
-    SchemaOptions::from_payload(&payload)?.judge(instance)
+    SchemaOptions::from_payload(&payload)?.judge(instance).map_err(|refused| refused.message)
+}
+
+/// A refused declaration: the native sentence, and the reason a host words.
+struct Refused {
+    message: String,
+    fault: DeclarationFault,
+}
+
+impl Refused {
+    /// A refusal the SimplifiedSchema parser raised.
+    fn parser(error: &crate::errors::SchemaError) -> Self {
+        let fault = error.grammar_fault().map_or(DeclarationFault::Unparsed, |fault| DeclarationFault::Grammar(Box::new(fault.clone())));
+        Self { message: error.to_string(), fault }
+    }
+}
+
+/// `subject` as the native messages name it.
+fn subject_text(subject: &DeclarationSubject) -> String {
+    let arm = subject.arm.map(|index| format!("root-union arm {index}: ")).unwrap_or_default();
+    match &subject.property {
+        Some(name) => format!("{arm}`{name}`"),
+        None => "the definition".to_string(),
+    }
+}
+
+thread_local! {
+    /// The typed reason behind each native keyword message raised on this
+    /// thread. `jsonschema` carries a custom keyword's message and nothing
+    /// else, so the reason travels beside it, keyed by that message.
+    static RAISED: std::cell::RefCell<Vec<(String, KeywordFault)>> = const { std::cell::RefCell::new(Vec::new()) };
+
+    /// The problems behind each refused error record, beside its fault in
+    /// [`RAISED`] and keyed by the same message.
+    static RECORD_PROBLEMS: std::cell::RefCell<Vec<(String, Vec<ValidationProblem>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many raised reasons a thread keeps; an older one is dropped.
+const RAISED_LIMIT: usize = 64;
+
+/// A custom keyword error whose reason [`raised`] returns for `message`.
+pub(crate) fn raise<'i>(message: String, fault: KeywordFault) -> ValidationError<'i> {
+    RAISED.with_borrow_mut(|raised| {
+        raised.retain(|(known, _)| known != &message);
+        if raised.len() == RAISED_LIMIT { raised.remove(0); }
+        raised.push((message.clone(), fault));
+    });
+    ValidationError::custom(message)
+}
+
+/// The reason [`raise`] recorded for a keyword error's `message`.
+pub(crate) fn raised(message: &str) -> Option<KeywordFault> {
+    RAISED.with_borrow(|raised| raised.iter().rev().find(|(known, _)| known == message).map(|(_, fault)| fault.clone()))
+}
+
+/// The refusal of an error record. The message spells out every problem, so
+/// two records share one message only when their problems are the same.
+fn raise_record<'i>(contract: RecordContract, problems: Vec<ValidationProblem>) -> ValidationError<'i> {
+    let words: Vec<String> = problems
+        .iter()
+        .map(|problem| if problem.path.is_empty() { problem.message.clone() } else { format!("{}: {}", problem.path, problem.message) })
+        .collect();
+    let message = words.join("; ");
+    RECORD_PROBLEMS.with_borrow_mut(|raised| {
+        raised.retain(|(known, _)| known != &message);
+        if raised.len() == RAISED_LIMIT { raised.remove(0); }
+        raised.push((message.clone(), problems));
+    });
+    raise(message, KeywordFault::ErrorRecord { contract })
+}
+
+/// The problems [`raise_record`] recorded for a keyword error's `message`,
+/// with paths relative to the record.
+pub(crate) fn raised_record(message: &str) -> Option<Vec<ValidationProblem>> {
+    RECORD_PROBLEMS.with_borrow(|raised| raised.iter().rev().find(|(known, _)| known == message).map(|(_, problems)| problems.clone()))
+}
+
+type KeywordResult<'a> = Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>>;
+
+/// Factory for the `x-darkmatter-error-record` keyword, judged by `check`.
+pub(crate) fn error_record_keyword_factory(
+    check: crate::validate::RecordCheck,
+) -> impl for<'a> Fn(&'a Map<String, Value>, &'a Value, Location) -> KeywordResult<'a> + Send + Sync + 'static {
+    move |_, schema, _| {
+        let contract = schema.as_str().and_then(RecordContract::parse)
+            .ok_or_else(|| ValidationError::schema(format!("{DARKMATTER_ERROR_RECORD_KEYWORD} must name a record contract")))?;
+        Ok(Box::new(ErrorRecordKeyword { contract, check: check.clone() }))
+    }
+}
+
+struct ErrorRecordKeyword {
+    contract: RecordContract,
+    check: crate::validate::RecordCheck,
+}
+
+impl<'i> Keyword<'i> for ErrorRecordKeyword {
+    fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
+        let problems = (self.check)(self.contract, instance);
+        if problems.is_empty() { Ok(()) } else { Err(raise_record(self.contract, problems)) }
+    }
+
+    fn is_valid(&self, instance: &'i Value) -> bool {
+        (self.check)(self.contract, instance).is_empty()
+    }
 }
 
 /// The `type-definition(...)` declaration options a keyword payload carries.
@@ -702,16 +822,16 @@ impl TypeDefinitionOptions {
     /// resolved (`crate::claims` checks `forms` then). A `literal` or `enum` alternative
     /// passes only when it denotes non-empty strings: these constructors
     /// declare names, and a numeric or boolean literal claims none.
-    fn judge(&self, def: &PropertyDef, subject: &str) -> Result<(), String> {
+    fn judge(&self, def: &PropertyDef, judged: &DeclarationSubject) -> Result<(), Refused> {
+        let subject = subject_text(judged);
         if let Some(forms) = &self.forms {
             let alternatives = def.alternatives().unwrap_or(match def {
                 PropertyDef::Single(atom) => std::slice::from_ref(atom),
                 PropertyDef::Union(atoms) => atoms,
             });
-            let expected = forms
-                .iter()
-                .map(|form| format!("`{}(...)`", form.as_keyword()))
-                .collect::<Vec<_>>();
+            let keywords: Vec<&'static str> = forms.iter().map(|form| form.as_keyword()).collect();
+            let form_fault = |found: Option<String>| DeclarationFault::Form { subject: judged.clone(), expected: keywords.clone(), found };
+            let expected = keywords.iter().map(|keyword| format!("`{keyword}(...)`")).collect::<Vec<_>>();
             let expected = match expected.as_slice() {
                 [one] => one.clone(),
                 [first, second] => format!("{first} or {second}"),
@@ -721,25 +841,34 @@ impl TypeDefinitionOptions {
             for alternative in alternatives {
                 match alternative_form(alternative, forms) {
                     FormVerdict::Admitted => {}
-                    FormVerdict::OtherForm => return Err(format!("{subject} must be declared as {expected}")),
+                    FormVerdict::OtherForm => {
+                        return Err(Refused { message: format!("{subject} must be declared as {expected}"), fault: form_fault(None) });
+                    }
                     FormVerdict::NotNonEmptyStrings => {
-                        return Err(format!(
-                            "{subject} must be declared as {expected}; `{}` does not denote non-empty strings",
-                            serialize_property_atom(alternative)
-                        ));
+                        let found = serialize_property_atom(alternative);
+                        return Err(Refused {
+                            message: format!("{subject} must be declared as {expected}; `{found}` does not denote non-empty strings"),
+                            fault: form_fault(Some(found)),
+                        });
                     }
                 }
             }
         }
         if self.declared_required && (!def.is_required() || def.admits_null()) {
-            return Err(format!("{subject} must be declared `required`, with no alternative that admits null"));
+            return Err(Refused {
+                message: format!("{subject} must be declared `required`, with no alternative that admits null"),
+                fault: DeclarationFault::NotRequired { subject: judged.clone() },
+            });
         }
         if self.container && container_admission(def) == ContainerAdmission::NotContainer {
-            return Err(format!(
-                "{subject} must denote a container (an array, tuple, object, or dictionary, \
-                 optionally `| null`); `{}` does not",
-                serialize_property_def(def)
-            ));
+            let found = serialize_property_def(def);
+            return Err(Refused {
+                message: format!(
+                    "{subject} must denote a container (an array, tuple, object, or dictionary, \
+                     optionally `| null`); `{found}` does not"
+                ),
+                fault: DeclarationFault::NotContainer { subject: judged.clone(), found },
+            });
         }
         Ok(())
     }
@@ -825,17 +954,20 @@ impl SchemaOptions {
     /// the standalone parser reads a `types` table: its own `$extends` key
     /// names a declaration rather than composing, while every entry's value
     /// is still a schema object.
-    fn judge(&self, instance: &Value) -> Result<(), String> {
+    fn judge(&self, instance: &Value) -> Result<(), Refused> {
         if self.mapping && !instance.is_object() {
-            let carrier = match instance {
-                Value::Array(_) => "a list",
-                Value::String(_) => "a reference",
-                Value::Null => "null",
-                Value::Bool(_) => "a boolean",
-                Value::Number(_) => "a number",
-                Value::Object(_) => "a mapping",
+            let (carrier, token) = match instance {
+                Value::Array(_) => ("a list", "list"),
+                Value::String(_) => ("a reference", "reference"),
+                Value::Null => ("null", "null"),
+                Value::Bool(_) => ("a boolean", "boolean"),
+                Value::Number(_) => ("a number", "number"),
+                Value::Object(_) => ("a mapping", "mapping"),
             };
-            return Err(format!("the declaration must be a mapping, not {carrier}"));
+            return Err(Refused {
+                message: format!("the declaration must be a mapping, not {carrier}"),
+                fault: DeclarationFault::NotMapping { carrier: token },
+            });
         }
         let mode = if self.mapping { MappingMode::Table } else { MappingMode::Object };
         let declaration = parse_schema_instance(instance, mode)?;
@@ -844,35 +976,42 @@ impl SchemaOptions {
         }
         match &declaration {
             SchemaDeclaration::Reference(_) => Ok(()),
-            SchemaDeclaration::Schema(SchemaRoot::Single(shape)) => self.judge_shape(shape, ""),
+            SchemaDeclaration::Schema(SchemaRoot::Single(shape)) => self.judge_shape(shape, None),
             SchemaDeclaration::Schema(SchemaRoot::Union(arms)) => {
                 arms.iter().enumerate().try_for_each(|(index, arm)| match arm {
-                    SchemaArm::Inline(shape) => self.judge_shape(shape, &format!("root-union arm {index}: ")),
+                    SchemaArm::Inline(shape) => self.judge_shape(shape, Some(index)),
                     SchemaArm::FileRef(_) => Ok(()),
                 })
             }
         }
     }
 
-    fn judge_shape(&self, shape: &SchemaShape, prefix: &str) -> Result<(), String> {
+    fn judge_shape(&self, shape: &SchemaShape, arm: Option<usize>) -> Result<(), Refused> {
         for (name, options) in &self.properties {
             let Some(def) = shape.properties.get(name) else {
-                return Err(format!("{prefix}the schema must declare `{name}`"));
+                let prefix = arm.map(|index| format!("root-union arm {index}: ")).unwrap_or_default();
+                return Err(Refused {
+                    message: format!("{prefix}the schema must declare `{name}`"),
+                    fault: DeclarationFault::MissingProperty { name: name.clone(), arm },
+                });
             };
-            options.judge(def, &format!("{prefix}`{name}`"))?;
+            options.judge(def, &DeclarationSubject { property: Some(name.clone()), arm })?;
         }
         Ok(())
     }
 }
 
-fn parse_type_definition_instance(instance: &Value) -> Result<PropertyDef, String> {
-    let yaml = serde_yaml_ng::to_value(instance).map_err(|error| error.to_string())?;
-    parse_type_definition_value("<instance>", &yaml).map_err(|error| error.to_string())
+fn yaml_of(instance: &Value) -> Result<serde_yaml_ng::Value, Refused> {
+    serde_yaml_ng::to_value(instance).map_err(|error| Refused { message: error.to_string(), fault: DeclarationFault::Unparsed })
 }
 
-fn parse_schema_instance(instance: &Value, mode: MappingMode) -> Result<SchemaDeclaration, String> {
-    let yaml = serde_yaml_ng::to_value(instance).map_err(|error| error.to_string())?;
-    parse_schema_declaration_located_as(&yaml, mode).map_err(|failure| crate::errors::SchemaError::from(failure).to_string())
+fn parse_type_definition_instance(instance: &Value) -> Result<PropertyDef, Refused> {
+    parse_type_definition_value("<instance>", &yaml_of(instance)?).map_err(|error| Refused::parser(&error))
+}
+
+fn parse_schema_instance(instance: &Value, mode: MappingMode) -> Result<SchemaDeclaration, Refused> {
+    parse_schema_declaration_located_as(&yaml_of(instance)?, mode)
+        .map_err(|failure| Refused::parser(&crate::errors::SchemaError::from(failure)))
 }
 
 struct DarkmatterTypeDefinitionKeyword {
@@ -880,15 +1019,15 @@ struct DarkmatterTypeDefinitionKeyword {
 }
 
 impl DarkmatterTypeDefinitionKeyword {
-    fn check(&self, instance: &Value) -> Result<(), String> {
+    fn check(&self, instance: &Value) -> Result<(), Refused> {
         let def = parse_type_definition_instance(instance)?;
-        self.options.judge(&def, "the definition")
+        self.options.judge(&def, &DeclarationSubject::default())
     }
 }
 
 impl<'i> Keyword<'i> for DarkmatterTypeDefinitionKeyword {
     fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-        self.check(instance).map_err(ValidationError::custom)
+        self.check(instance).map_err(|refused| raise(refused.message, KeywordFault::Declaration(refused.fault)))
     }
 
     fn is_valid(&self, instance: &'i Value) -> bool {
@@ -902,7 +1041,7 @@ struct DarkmatterSchemaKeyword {
 
 impl<'i> Keyword<'i> for DarkmatterSchemaKeyword {
     fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-        self.options.judge(instance).map_err(ValidationError::custom)
+        self.options.judge(instance).map_err(|refused| raise(refused.message, KeywordFault::Declaration(refused.fault)))
     }
 
     fn is_valid(&self, instance: &'i Value) -> bool {

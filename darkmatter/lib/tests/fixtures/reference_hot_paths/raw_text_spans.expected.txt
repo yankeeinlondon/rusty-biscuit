@@ -1,0 +1,122 @@
+records: 10
+[0] id: 0000000000000000:1:6
+    kind: InlineScript
+    target: Inline
+    attributes: {"script_content":"\nconst a = '<img src=\"./script-inert.png\">';\n\n[script link](./script-inert.md)\n\n"}
+    origin.source: Unknown
+    origin.line: 1
+    origin.span: 6..103
+    origin.slice: Some("<script>\nconst a = '<img src=\"./script-inert.png\">';\n\n[script link](./script-inert.md)\n\n</script>")
+    origin.syntax: HtmlScriptTag
+    origin.authored: None
+    origin.section: None
+[1] id: 0000000000000000:6:104
+    kind: Image
+    target: LocalPath { raw: "./after-script.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 6
+    origin.span: 104..134
+    origin.slice: Some("<img src=\"./after-script.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[2] id: 0000000000000000:8:142
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\n\n@import \"./style-inert.css\";\n\n"}
+    origin.source: Unknown
+    origin.line: 8
+    origin.span: 142..189
+    origin.slice: Some("<style>\n\n@import \"./style-inert.css\";\n\n</style>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[3] id: 0000000000000000:10:151
+    kind: CssImport
+    target: LocalPath { raw: "./style-inert.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 10
+    origin.span: 151..178
+    origin.slice: Some("@import \"./style-inert.css\"")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[4] id: 0000000000000000:12:190
+    kind: Hyperlink
+    target: LocalPath { raw: "./after-style.md" }
+    attributes: {"display":"after style"}
+    origin.source: Unknown
+    origin.line: 12
+    origin.span: 190..221
+    origin.slice: Some("[after style](./after-style.md)")
+    origin.syntax: MarkdownLink
+    origin.authored: None
+    origin.section: None
+[5] id: 0000000000000000:16:328
+    kind: Hyperlink
+    target: LocalPath { raw: "./after-textarea.md" }
+    attributes: {"display":""}
+    origin.source: Unknown
+    origin.line: 16
+    origin.span: 328..358
+    origin.slice: Some("<a href=\"./after-textarea.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[6] id: 0000000000000000:18:369
+    kind: Hyperlink
+    target: LocalPath { raw: "./before-title.md" }
+    attributes: {"display":"link before  the opener"}
+    origin.source: Unknown
+    origin.line: 18
+    origin.span: 369..420
+    origin.slice: Some("[link before <title> the opener](./before-title.md)")
+    origin.syntax: MarkdownLink
+    origin.authored: None
+    origin.section: None
+[7] id: 0000000000000000:22:496
+    kind: Image
+    target: LocalPath { raw: "./before-textarea.png" }
+    attributes: {"alt":"image before  opener"}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 496..552
+    origin.slice: Some("![image before <textarea> opener](./before-textarea.png)")
+    origin.syntax: MarkdownImage
+    origin.authored: None
+    origin.section: None
+[8] id: 0000000000000000:22:553
+    kind: Image
+    target: LocalPath { raw: "./textarea-inert-2.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 553..587
+    origin.slice: Some("<img src=\"./textarea-inert-2.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[9] id: 0000000000000000:22:600
+    kind: Hyperlink
+    target: LocalPath { raw: "./after-textarea-2.md" }
+    attributes: {"display":"after"}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 600..630
+    origin.slice: Some("[after](./after-textarea-2.md)")
+    origin.syntax: MarkdownLink
+    origin.authored: None
+    origin.section: None
+links: 3
+[0] Link { kind: File, display: "after style", link_to: "./after-style.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[1] Link { kind: File, display: "link before  the opener", link_to: "./before-title.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[2] Link { kind: File, display: "after", link_to: "./after-textarea-2.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+image_references: 1
+[0] ImageRef { alt: "image before  opener", src: Some("./before-textarea.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+inline_html_links: 1
+[0] Link { kind: File, display: "after", link_to: "./after-textarea.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+inline_html_image_references: 2
+[0] ImageRef { alt: "", src: Some("./after-script.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[1] ImageRef { alt: "", src: Some("./textarea-inert-2.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }

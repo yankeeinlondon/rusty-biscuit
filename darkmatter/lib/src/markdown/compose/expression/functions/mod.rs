@@ -31,6 +31,7 @@ use simplified_schema::numeric::{self, NumberTextError};
 use crate::markdown::schemas::DarkmatterSchemas;
 
 mod agentic_cli;
+pub(crate) mod blast_radius;
 pub(in crate::markdown::compose) mod agentic_cli_generated;
 mod cicd;
 mod collections;
@@ -54,17 +55,18 @@ mod terminal;
 pub mod test_hooks;
 
 use super::host;
+pub(crate) use super::fault::{FunctionFailure, FunctionFault, FunctionRule};
 use super::call_binding::{self, BoundCall, CallBindingError, FunctionRegistration, RegistrationError};
 use super::catalog::{FunctionCatalog, expression_function_catalog};
 
 /// A handler that computes from bound arguments alone.
-pub(crate) type PureFn = fn(&BoundCall<'_>) -> Result<Value, String>;
+pub(crate) type PureFn = fn(&BoundCall<'_>) -> Result<Value, FunctionFailure>;
 /// A handler that also reads the document resolution context.
 pub(crate) type ContextFn = fn(&BoundCall<'_>, &ResolutionContext) -> Result<Value, ExpressionError>;
 /// A handler that reads the request's captured clock reading, and nothing
 /// else outside its arguments. Without a resolution context it reads the
 /// clock once for the call.
-pub(crate) type ClockFn = fn(&BoundCall<'_>, &ClockReading) -> Result<Value, String>;
+pub(crate) type ClockFn = fn(&BoundCall<'_>, &ClockReading) -> Result<Value, FunctionFailure>;
 /// A function's own reading of a binding failure: the domain error the
 /// failed call means (`load_data`'s scalar contract is
 /// `dm.data.not_a_container`, not a generic type error), or `None` to keep
@@ -297,6 +299,7 @@ const BINDING_GROUPS: &[&[FunctionBinding]] = &[
     dates::BINDINGS,
     git::BINDINGS,
     repository::BINDINGS,
+    blast_radius::BINDINGS,
     network::BINDINGS,
     pull_requests::BINDINGS,
     cicd::BINDINGS,
@@ -719,21 +722,36 @@ pub fn is_empty(value: &Value) -> bool {
 /// or a declared type the accessor reads). `Err` only when a handler and its
 /// catalog signature disagree, so a defect surfaces as a domain error rather
 /// than a panic.
-fn bound<T>(value: Option<T>, name: &str, index: usize) -> Result<T, String> {
-    value.ok_or_else(|| format!("{name}() argument {} did not bind to the type its handler reads", index + 1))
+fn bound<T>(value: Option<T>, name: &str, index: usize) -> Result<T, FunctionFailure> {
+    value.ok_or_else(|| {
+        FunctionFailure::new(
+            format!("{name}() argument {} did not bind to the type its handler reads", index + 1),
+            FunctionFault::unbound(index + 1),
+        )
+    })
+}
+
+/// [`json_number`] as a handler's result.
+fn finite(value: f64) -> Result<Value, FunctionFailure> {
+    json_number(value).map_err(|message| FunctionFailure::new(message, FunctionFault::new(FunctionRule::NotFinite)))
 }
 
 /// The numeric value of a bound `numberlike` (delivered as sent: a number,
 /// or numeric text) or of a selected `number` fallback. Text goes through
 /// the one canonical numeric-text parser the engine uses, so `number()` and
 /// `round()` agree with binding on every spelling.
-fn numberlike_value(value: &Value, name: &str) -> Result<f64, String> {
+fn numberlike_value(value: &Value, name: &str) -> Result<f64, FunctionFailure> {
     let admitted = match value {
         Value::Number(number) => numeric::admit_json_number(number).map_err(NumberTextError::Admission),
         Value::String(text) => numeric::admit_number_text(text),
         _ => Err(NumberTextError::NotANumber),
     };
-    admitted.map_err(|reason| format!("{name}() received a value that is not numeric ({reason}): {value}"))
+    admitted.map_err(|reason| {
+        FunctionFailure::new(
+            format!("{name}() received a value that is not numeric ({reason}): {value}"),
+            FunctionFault::new(FunctionRule::NotNumeric).with("value", scalar_string(value)),
+        )
+    })
 }
 
 
@@ -847,12 +865,40 @@ pub(crate) fn canonical_function_name(name: &str) -> Option<&'static str> {
     find_binding(name).map(|entry| entry.binding.canonical)
 }
 
+/// Whether `name`'s first parameter is a file the call opens, probes, or
+/// links, so a bound value's selected entry, not its spelling, is the
+/// operand. Path-shape and string functions (`dirname`, `basename`, `join`)
+/// work on the spelling.
+pub(crate) fn takes_file_operand(name: &str) -> bool {
+    matches!(
+        canonical_function_name(name),
+        Some(
+            "absolute"
+                | "relative"
+                | "file_exists"
+                | "frontmatter"
+                | "try_frontmatter"
+                | "markdown_title"
+                | "markdown_body_empty"
+                | "validate_schema"
+                | "load_data"
+                | "link"
+                | "code_link"
+        )
+    )
+}
+
 /// Whether a call to `name` reads only through the editor observation's
-/// guarded paths (`editor_reads`), so the editor may run it: `load_data` and
-/// `file_exists`, whose local and remote reads ask the gate before probing
-/// and answer a URL from the transport cache alone.
+/// guarded paths, so the editor may run it: `load_data` and `file_exists`,
+/// whose local and remote reads ask the gate before probing and answer a URL
+/// from the transport cache alone (`editor_reads`), and the symbol queries,
+/// which admit every listing and file through the gate and answer from the
+/// stored symbol index alone, never analyzing.
 pub(crate) fn is_editor_guarded_reader(name: &str) -> bool {
-    matches!(canonical_function_name(name), Some("load_data" | "file_exists"))
+    matches!(
+        canonical_function_name(name),
+        Some("load_data" | "file_exists" | "get_symbols" | "find_symbol" | "get_public_symbols")
+    )
 }
 
 /// Whether `canonical` is a registered function with an overload that takes
@@ -894,6 +940,37 @@ pub(crate) fn slot_class(name: &str) -> Option<SlotClass> {
         return Some(SlotClass::Pure);
     }
     find_binding(&name).and_then(|entry| entry.binding.slot_class)
+}
+
+/// The slot class of the built-in `name` names (lowercased, canonical or
+/// alias), from the registry alone. Unlike [`slot_class`], a thread's test
+/// function or a host function sharing the name is not consulted, so a
+/// caller admitting only built-ins never mistakes one for a pure built-in.
+/// `None` when no built-in is registered under `name`.
+pub(crate) fn builtin_slot_class(name: &str) -> Option<SlotClass> {
+    find_binding(name).and_then(|entry| entry.binding.slot_class)
+}
+
+/// Whether the built-in `name` names (canonical or alias, from the registry
+/// alone, as [`builtin_slot_class`]) returns only its arguments' shape (a
+/// count, a type test, key names), never a member value, so an argument it
+/// inspects is never printed through it.
+pub(crate) fn reveals_only_argument_shape(name: &str) -> bool {
+    matches!(
+        find_binding(name).map(|entry| entry.binding.canonical),
+        Some("length" | "is_empty" | "is_null" | "is_array" | "is_object" | "has_key" | "keys")
+    )
+}
+
+/// Whether a call to `name` dispatches to a thread's test function or a host
+/// function rather than to a built-in.
+pub(crate) fn dispatches_outside_builtins(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    #[cfg(any(test, feature = "effects-instrumentation"))]
+    if test_hooks::lookup(&name).is_some() {
+        return true;
+    }
+    host::lookup(&name).is_some()
 }
 
 /// Every built-in registered [`SlotClass::InputReading`], for tests that
@@ -1002,6 +1079,19 @@ pub(crate) fn call_function(
     args: &[Value],
     ctx: Option<&ResolutionContext>,
 ) -> Option<Result<Value, ExpressionError>> {
+    call_function_with_caller(name, args, ctx, None)
+}
+
+/// [`call_function`] from an evaluation whose visible values `caller`
+/// answers: `load_data` renders a list it reads with them as the list's
+/// outer values (every other function ignores `caller`). Without one, a
+/// list renders with no document values.
+pub(crate) fn call_function_with_caller(
+    name: &str,
+    args: &[Value],
+    ctx: Option<&ResolutionContext>,
+    caller: Option<&dyn super::EvaluationLookup>,
+) -> Option<Result<Value, ExpressionError>> {
     let name = name.to_ascii_lowercase();
     #[cfg(any(test, feature = "effects-instrumentation"))]
     if let Some(function) = test_hooks::lookup(&name) {
@@ -1014,7 +1104,7 @@ pub(crate) fn call_function(
     if let Some(reason) = passive_refusal(entry.binding.slot_class, entry.binding.canonical, ctx) {
         return Some(Err(ExpressionError::Unavailable(Box::new(reason))));
     }
-    let answer = call_entry(entry, &name, args, ctx);
+    let answer = call_entry(entry, &name, args, ctx, caller);
     // A schema slot's cached resolution must be re-checked against what a
     // captured or volatile call answered (`schemas::slots::dependencies`).
     crate::markdown::schemas::slots::dependencies::note_call(
@@ -1027,10 +1117,32 @@ pub(crate) fn call_function(
     Some(answer)
 }
 
+/// [`call_function`] for a host that evaluated the arguments itself (a
+/// lifecycle action's operands): `operand` is the file bound to the first
+/// argument, which a file-operand function ([`takes_file_operand`]) reads
+/// through [`ResolutionContext::active_file_value`] instead of looking its
+/// text up again. Any other function ignores it.
+pub(crate) fn call_function_with_operand(
+    name: &str,
+    args: &[Value],
+    operand: Option<crate::markdown::compose::FileValue>,
+    ctx: Option<&ResolutionContext>,
+) -> Option<Result<Value, ExpressionError>> {
+    match (operand, ctx) {
+        (Some(file), Some(ctx)) if takes_file_operand(name) => {
+            let mut selected = ctx.clone();
+            selected.active_file_value = Some(file);
+            call_function_with_caller(name, args, Some(&selected), None)
+        }
+        _ => call_function_with_caller(name, args, ctx, None),
+    }
+}
+
 /// Why a dry run does not call `canonical`, whose slot class is `class`: a
 /// function never allowed in a slot has an effect (a login shell, an ICMP
-/// probe, a provider API), except nested composition, which composes under
-/// the same passive session. `None` outside a dry run.
+/// probe, a provider API, a repository-wide Git comparison), except nested
+/// composition, which composes under the same passive session. `None`
+/// outside a dry run.
 fn passive_refusal(
     class: Option<SlotClass>,
     canonical: &str,
@@ -1047,6 +1159,7 @@ fn passive_refusal(
             DeferralReason::ShellProbe { function }
         }
         "ping" | "ping_under" => DeferralReason::NetworkProbe { function },
+        blast_radius::BLAST_RADIUS => DeferralReason::RepositoryComparison { function },
         _ => DeferralReason::ProviderQuery { function },
     })
 }
@@ -1054,32 +1167,36 @@ fn passive_refusal(
 /// Calls a host function through the same steps as a built-in pure handler:
 /// bind, count the entry, compute, check the return.
 fn call_host(entry: &host::HostEntry, name: &str, args: &[Value]) -> Result<Value, ExpressionError> {
-    let failure = |message: String| ExpressionError::Other {
-        function: name.to_string(),
-        message,
-    };
+    let failure = |message: String, fault: FunctionFault| ExpressionError::failed(name, message, fault);
     let (registration, handler) = match entry.state() {
         host::FunctionState::Complete {
             registration,
             handler: Some(handler),
         } => (registration, handler),
         host::FunctionState::Complete { handler: None, .. } => {
-            return Err(failure(format!(
-                "host function {}() requires the host runtime",
-                entry.canonical()
-            )));
+            return Err(failure(
+                format!("host function {}() requires the host runtime", entry.canonical()),
+                FunctionFault::new(FunctionRule::HostRuntimeRequired),
+            ));
         }
         host::FunctionState::Incomplete { reason } => {
-            return Err(failure(format!(
-                "host function {}() requires the host runtime, and its analysis is incomplete: {reason}",
-                entry.canonical()
-            )));
+            return Err(failure(
+                format!(
+                    "host function {}() requires the host runtime, and its analysis is incomplete: {reason}",
+                    entry.canonical()
+                ),
+                FunctionFault::new(FunctionRule::HostRuntimeRequired).with("analysis_incomplete", true),
+            ));
         }
     };
     let call = registration.bind_call(args).map_err(call_error)?;
     #[cfg(any(test, feature = "effects-instrumentation"))]
     test_hooks::record_entry(entry.canonical());
-    let value = handler(&call).map_err(failure)?;
+    // The host's own words, quoted under a name that says whose they are.
+    let value = handler(&call).map_err(|message| {
+        let fault = FunctionFault::new(FunctionRule::HostFailed).with("host_error", message.clone());
+        failure(message, fault)
+    })?;
     registration.check_return(&call, &value).map_err(call_error)?;
     Ok(value)
 }
@@ -1089,20 +1206,29 @@ fn call_entry(
     name: &str,
     args: &[Value],
     ctx: Option<&ResolutionContext>,
+    caller: Option<&dyn super::EvaluationLookup>,
 ) -> Result<Value, ExpressionError> {
     let canonical = entry.binding.canonical;
+    // `load_data` alone reads the calling values, for a list it renders.
+    let invoke = |handler: ContextFn, call: &BoundCall<'_>, context: &ResolutionContext| match caller {
+        Some(caller) if canonical == super::data::load::FUNCTION => {
+            super::data::load::load_data_with_caller(call, context, Some(caller))
+        }
+        _ => handler(call, context),
+    };
     // Supplied values cannot stand in for unevaluated operands or a callback
     // body, so this is a broken call contract, never a handler failure that
     // a lenient surface could demote or `try` could recover.
     let Some(handler) = entry.binding.handler else {
-        return Err(ExpressionError::ContractViolation {
-            function: canonical.to_string(),
-            message: if entry.binding.evaluation == EvaluationMode::Lazy {
+        return Err(ExpressionError::violated(
+            canonical,
+            if entry.binding.evaluation == EvaluationMode::Lazy {
                 format!("{canonical}() evaluates its arguments lazily and is called only by the evaluator")
             } else {
                 format!("{canonical}() requires evaluator-owned callback evaluation")
             },
-        });
+            FunctionFault::new(FunctionRule::InternalDefect).with("defect", "evaluator_only"),
+        ));
     };
     let context = match handler {
         FunctionHandler::Context(_) => match ctx {
@@ -1110,12 +1236,11 @@ fn call_entry(
             // An opt-out or test lookup with no document surface; recoverable,
             // so it does not read as an unknown symbol.
             None => {
-                return Err(ExpressionError::Other {
-                    function: name.to_string(),
-                    message: format!(
-                        "Filesystem function '{name}' requires a document resolution context, which is unavailable here"
-                    ),
-                });
+                return Err(ExpressionError::failed(
+                    name,
+                    format!("Filesystem function '{name}' requires a document resolution context, which is unavailable here"),
+                    FunctionFault::new(FunctionRule::ContextRequired),
+                ));
             }
         },
         FunctionHandler::Pure(_) | FunctionHandler::Clock(_) => None,
@@ -1126,17 +1251,14 @@ fn call_entry(
     })?;
     #[cfg(any(test, feature = "effects-instrumentation"))]
     test_hooks::record_entry(canonical);
-    let domain = |message: String| ExpressionError::Other {
-        function: name.to_string(),
-        message,
-    };
+    let domain = |failure: FunctionFailure| ExpressionError::failed(name, failure.message, failure.fault);
     // A slot's gate sees every input the call observed before its result
     // can reach the slot; the read sites have already asked before reading.
     if let (Some(context), FunctionHandler::Context(handler)) = (context, handler)
         && context.slot_gate.is_some()
         && entry.binding.reads.is_some()
     {
-        let (value, observed) = super::data::runtime::capture_observations(|| handler(&call, context));
+        let (value, observed) = super::data::runtime::capture_observations(|| invoke(handler, &call, context));
         context.authorize_slot_observations(canonical, &observed)?;
         let value = value?;
         registration.check_return(&call, &value).map_err(call_error)?;
@@ -1148,7 +1270,7 @@ fn call_entry(
             let reading = ctx.map_or_else(ClockReading::now, |context| context.observations.clock().reading());
             handler(&call, &reading).map_err(domain)?
         }
-        (FunctionHandler::Context(handler), Some(context)) => handler(&call, context)?,
+        (FunctionHandler::Context(handler), Some(context)) => invoke(handler, &call, context)?,
         (FunctionHandler::Context(_), None) => {
             unreachable!("a context handler without a context returned above")
         }
@@ -1747,8 +1869,18 @@ mod tests {
             }
         }
 
-        const TRANSFORMS: [&str; 10] = [
+        #[test]
+        fn dasherize_is_the_list_id_token() {
+            assert_eq!(one("dasherize", "iTerm2"), "iterm2");
+            assert_eq!(one("dasherize", "GNOME Terminal"), "gnome-terminal");
+            assert_eq!(one("dasherize", "  Ünïcode -- Näme! "), "ünïcode-näme");
+            assert_eq!(one("dasherize", "---"), "state");
+            assert_eq!(one("dasherize", ""), "state");
+        }
+
+        const TRANSFORMS: [&str; 11] = [
             "lower",
+            "dasherize",
             "upper",
             "capitalize",
             "kebab_case",
@@ -2341,7 +2473,7 @@ mod registration_tests {
         // call never runs the recovery rule.
         let error = call_function("try", &[Value::Null, serde_json::json!(7)], None).expect("registered").unwrap_err();
         assert!(
-            matches!(&error, ExpressionError::ContractViolation { function, message }
+            matches!(&error, ExpressionError::ContractViolation { function, message, .. }
                 if function == "try" && message.contains("evaluates its arguments lazily")),
             "{error:?}"
         );
@@ -2362,7 +2494,7 @@ mod registration_tests {
         for (name, args, explanation) in cases {
             let error = call_function(name, &args, None).expect("registered").unwrap_err();
             assert!(
-                matches!(&error, ExpressionError::ContractViolation { function, message }
+                matches!(&error, ExpressionError::ContractViolation { function, message, .. }
                     if function == name && message.contains(explanation)),
                 "{name}: {error:?}"
             );
@@ -2409,14 +2541,14 @@ mod registration_tests {
             assert_eq!(reads(name), Some(content), "{name}");
         }
         assert_eq!(reads("file_exists"), Some(ReadFact { kind: ReadKind::Probe, remote: true }));
-        for name in ["find_files", "find_first_index", "find_last_index"] {
+        for name in ["find_files", "find_first_index", "find_last_index", "get_symbols", "find_symbol", "get_public_symbols"] {
             assert_eq!(reads(name), Some(ReadFact { kind: ReadKind::Listing, remote: false }), "{name}");
         }
         for name in ["absolute", "relative", "basename", "join", "link", "has_skill", "has_local_skill"] {
             assert_eq!(reads(name), Some(ReadFact { kind: ReadKind::Probe, remote: false }), "{name}");
         }
         let input_reading = bindings().filter(|binding| binding.slot_class == Some(SlotClass::InputReading)).count();
-        assert_eq!(input_reading, 28, "the S4 input-reading set");
+        assert_eq!(input_reading, 31, "the S4 input-reading set");
     }
 
     /// A pure or clock handler reads nothing outside its arguments: no live

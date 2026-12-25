@@ -40,6 +40,9 @@ enum Dry {
     /// Exit 2 with an error of this code, and exactly these checks `not
     /// checked` as known only at launch.
     Refused(&'static str, &'static [&'static str]),
+    /// Exit 2 with errors of exactly these codes, in order, and no `not
+    /// checked` row as known only at launch.
+    RefusedWith(&'static [&'static str]),
 }
 
 /// One side of a row: the dry run's conclusion and the real run's exit code
@@ -68,7 +71,7 @@ fn append(target: &str, lines: &[&str]) -> String {
 /// `child.md`.
 fn sequence_with_child(init: &str, child: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", format!("---\nagent: goose\n{init}sequence:\n  - name: child\n    prompt: child.md\n---\n")),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{init}sequence:\n  - name: child\n    prompt: child.md\n")),
         ("child.md", child.to_string()),
     ]
 }
@@ -108,7 +111,7 @@ fn graph(field: &'static str, lines: &'static [&'static str]) -> impl Fn(&str) -
             field => format!("sequence:\n  - name: t\n    {field}: {file}\n"),
         };
         vec![
-            ("seq.md", format!("---\nagent: goose\n{}{list}---\n", append(writes, lines))),
+            ("seq.yaml", format!("kind: sequence\nagent: goose\n{}{list}", append(writes, lines))),
             ("p.md", "Do it.\n".to_string()),
         ]
     }
@@ -210,7 +213,7 @@ fn existing_reader(child: &'static str, file: &'static str, action: &'static str
 fn appended_root_list(target: &str) -> Vec<(&'static str, String)> {
     let writes = if target == GENERATED { "list.yaml" } else { "other.yaml" };
     vec![
-        ("seq.md", format!("---\nagent: goose\n{}sequence: list.yaml\n---\n", append(writes, &["- name: two", "  prompt: missing.md"]))),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{}sequence: list.yaml\n", append(writes, &["- name: two", "  prompt: missing.md"]))),
         ("list.yaml", "- name: one\n  prompt: p.md\n".to_string()),
         ("p.md", "Do it.\n".to_string()),
     ]
@@ -300,6 +303,19 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
             assert_eq!(errors, [*expected], "{rows:#?}");
             unchecked(checks);
         }
+        Dry::RefusedWith(expected) => {
+            assert_eq!(code, Some(2), "{rows:#?}");
+            assert_eq!(errors, *expected, "{rows:#?}");
+            // One cause, one row: no second row under the generic reference
+            // failure or the catch-all code, at any severity.
+            for generic in ["dm.reference.failure", "composition.failed", "internal/bug"] {
+                assert!(
+                    expected.contains(&generic) || !rows.iter().any(|(code, _, _)| code == generic),
+                    "a second row for one cause: {rows:#?}"
+                );
+            }
+            unchecked(&[]);
+        }
     }
 }
 
@@ -335,11 +351,12 @@ macro_rules! initialized {
     )*};
 }
 
-const SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
+const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
+const MARKDOWN_SEQUENCE: [&str; 2] = ["sequence", "seq.md"];
 const COMPOSE: [&str; 2] = ["compose", "doc.md"];
 const INLINE_COMPOSE: [&str; 2] = ["inline-compose", "doc.md"];
-const MISSING_INCLUSION: &str = "dm.reference.missing_transclusion";
-const MISSING_DOCUMENT: &str = "dm.reference.missing_document";
+const MISSING_INCLUSION: &str = "transclude/missing-file";
+const MISSING_DOCUMENT: &str = "sequence/missing-file";
 
 fn reads(dry: Dry) -> Side {
     Side { dry, real: 0, launched: 1 }
@@ -353,7 +370,7 @@ initialized! {
     // R3-F3.1
     a_direct_compose_inclusion_of_an_initialized_file_is_not_checked: direct_compose, COMPOSE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
-    a_root_body_inclusion_of_an_initialized_file_is_not_checked: root_body, SEQUENCE,
+    a_root_body_inclusion_of_an_initialized_file_is_not_checked: root_body, MARKDOWN_SEQUENCE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
     // R3-F3.2: the real run reads the file, launches, and then stops at
     // the inline artifact's completion check, which the fake provider
@@ -386,28 +403,28 @@ initialized! {
     // R3-F3.6: the schema is not prepared, so the composition it judges is
     // not checked either.
     an_initialized_schema_file_leaves_the_schema_and_preview_unchecked: reader(SCHEMA_CHILD, "gen/schema.yaml", SCHEMA_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["schema", "preview"])), unrelated: refuses("composition.schema_load");
+        generated: reads(Dry::Unchecked(&["schema", "preview"])), unrelated: refuses("schema/missing-file");
     an_initialized_data_file_leaves_its_interpolation_unchecked: reader(DATA_CHILD, "gen/data.json", DATA_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["interpolation"])), unrelated: refuses("dm.expression.evaluation_failure");
+        generated: reads(Dry::Unchecked(&["interpolation"])), unrelated: refuses("transclude/missing-file");
     an_initialized_flag_file_leaves_the_block_condition_unchecked: reader(EXISTS_CHILD, "gen/flag.md", FLAG_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("dm.compose.empty_body");
+        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("body/empty");
     // R4-F3.2: `try_frontmatter` keeps the deferral instead of reading
     // `ok: false`; an ordinary miss is still `ok: false`, an empty body.
     an_initialized_document_leaves_a_try_frontmatter_condition_unchecked: reader(TRY_FRONTMATTER_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("dm.compose.empty_body");
+        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("body/empty");
     a_direct_compose_initialized_document_leaves_a_try_frontmatter_condition_unchecked: direct_try_frontmatter, COMPOSE,
-        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("dm.compose.empty_body");
+        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("body/empty");
     // R4-F3.3: the direct reader refuses an ordinary miss; the lazy `try`
     // recovers it into its fallback.
     an_initialized_document_leaves_a_frontmatter_condition_unchecked: reader(FRONTMATTER_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("dm.expression.evaluation_failure");
+        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("transclude/missing-file");
     an_initialized_document_leaves_a_lazy_try_condition_unchecked: reader(LAZY_TRY_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("dm.compose.empty_body");
+        generated: reads(Dry::Unchecked(&["`::block` condition"])), unrelated: refuses("body/empty");
 }
 
 const BLOCK: &[&str] = &["`::block` condition"];
-const EVALUATION: &str = "dm.expression.evaluation_failure";
-const EMPTY_BODY: &str = "dm.compose.empty_body";
+const MISSING_READ: &str = "transclude/missing-file";
+const EMPTY_BODY: &str = "body/empty";
 
 // R4-F1.1–.7: a destination spelled `{{ target }}` resolves to the same file
 // as the literal one, so each reader keeps the literal verdict, and an
@@ -416,7 +433,7 @@ initialized! {
     // R4-F1.1
     a_templated_direct_compose_inclusion_is_not_checked: templated(direct_compose), COMPOSE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
-    a_templated_root_body_inclusion_is_not_checked: templated(root_body), SEQUENCE,
+    a_templated_root_body_inclusion_is_not_checked: templated(root_body), MARKDOWN_SEQUENCE,
         generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
     a_templated_inline_compose_inclusion_is_not_checked: templated(inline_compose), INLINE_COMPOSE,
         generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: refuses(MISSING_INCLUSION);
@@ -448,24 +465,24 @@ initialized! {
         generated: reads(Dry::Unchecked(&["tasks"])), unrelated: refuses(MISSING_DOCUMENT);
     // R4-F1.4
     a_templated_schema_file_leaves_the_schema_and_preview_unchecked: templated(reader(SCHEMA_CHILD, "gen/schema.yaml", SCHEMA_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["schema", "preview"])), unrelated: refuses("composition.schema_load");
+        generated: reads(Dry::Unchecked(&["schema", "preview"])), unrelated: refuses("schema/missing-file");
     // R4-F1.5
     a_templated_data_file_leaves_its_interpolation_unchecked: templated(reader(DATA_CHILD, "gen/data.json", DATA_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(&["interpolation"])), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(&["interpolation"])), unrelated: refuses(MISSING_READ);
     a_templated_frontmatter_read_is_not_checked: templated(reader(FRONTMATTER_CHILD, "gen/facts.md", FACTS_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     an_initialized_title_read_is_not_checked: reader(TITLE_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     a_templated_title_read_is_not_checked: templated(reader(TITLE_CHILD, "gen/facts.md", FACTS_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     an_initialized_body_empty_read_is_not_checked: reader(BODY_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     a_templated_body_empty_read_is_not_checked: templated(reader(BODY_CHILD, "gen/facts.md", FACTS_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     an_initialized_validated_document_is_not_checked: reader(VALID_CHILD, "gen/facts.md", FACTS_FILE), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     a_templated_validated_document_is_not_checked: templated(reader(VALID_CHILD, "gen/facts.md", FACTS_FILE)), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(MISSING_READ);
     // R4-F1.6
     a_templated_flag_file_leaves_the_block_condition_unchecked: templated(reader(EXISTS_CHILD, "gen/flag.md", FLAG_FILE)), SEQUENCE,
         generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EMPTY_BODY);
@@ -477,10 +494,10 @@ initialized! {
     // import, is the initialized file.
     an_initialized_schema_read_by_validate_schema_is_not_checked:
         reader_beside(PAGE_CHILD, "gen/schema.yaml", SCHEMA_FILE, &[("page.md", PAGE)]), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses("schema/missing-file");
     an_initialized_named_type_import_read_by_validate_schema_is_not_checked:
         reader_beside(PAGE_CHILD, "gen/types.yaml", TYPES_FILE, &[("page.md", PAGE), ("gen/schema.yaml", IMPORTING_SCHEMA)]), SEQUENCE,
-        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses(EVALUATION);
+        generated: reads(Dry::Unchecked(BLOCK)), unrelated: refuses("schema/missing-file");
     // R4-F1.8: an append to an existing blank file changes what the reader
     // finds; an unrelated append leaves the empty-body verdict.
     an_appended_line_leaves_a_data_condition_unchecked: existing_reader(ROWS_CHILD, "gen/rows.jsonl", "append_line"), SEQUENCE,
@@ -531,7 +548,7 @@ not_initialized! {
     }, SEQUENCE,
         Side { dry: Dry::Refused(MISSING_INCLUSION, &[]), real: 1, launched: 0 };
     an_earlier_tasks_initializer_does_not_create_the_file_before_preflight: |target: &str| vec![
-        ("seq.md", "---\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: child\n    prompt: child.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: writer\n    prompt: writer.md\n  - name: child\n    prompt: child.md\n".to_string()),
         ("writer.md", format!("---\n{}---\n\nWrite.\n", ensure(target))),
         ("child.md", INCLUDES.to_string()),
     ], SEQUENCE,
@@ -573,7 +590,7 @@ macro_rules! existing {
 existing! {
     an_existing_initialized_inclusion_is_checked_as_it_is: referenced(INCLUDES), ("gen/notes.md", "Notes.\n".to_string());
     an_existing_initialized_prompt_file_is_checked_as_it_is: |_: &str| vec![
-        ("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: t\n    prompt: gen.md\n---\n", ensure("gen.md"))),
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{}sequence:\n  - name: t\n    prompt: gen.md\n", ensure("gen.md"))),
     ], ("gen.md", "Generated prompt.\n".to_string());
     // R4-F1.6: an append changes what the file holds, never whether it
     // exists.
@@ -602,6 +619,57 @@ fn a_templated_initializer_outside_the_mutation_root_creates_nothing() {
     run_side("init-files-outside-templated", &files, &SEQUENCE, &refuses(MISSING_INCLUSION));
 }
 
+/// A root `initialize` creating `./{target}` as a call scalar: its string
+/// literal is the destination the mapping writes as plain text.
+fn ensure_call(target: &str) -> String {
+    format!("initialize:\n  - \"ensure_file('./{target}')\"\n")
+}
+
+/// A root `initialize` creating the file its own `target` value names,
+/// as a call whose operand is computed.
+fn ensure_computed_call(target: &str) -> String {
+    format!("target: ./{target}\ninitialize:\n  - \"ensure_file(target)\"\n")
+}
+
+const READS_DOT: &str = "Read:\n\n::file ./gen/notes.md\n";
+
+initialized! {
+    lifecycle_call_form_a_direct_compose_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| vec![("doc.md", format!("---\nagent: goose\n{}---\n\n{READS_DOT}", ensure_call(target)))], COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_root_body_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| vec![("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_DOT}", ensure_call(target)))],
+        MARKDOWN_SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_referenced_prompts_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| sequence_with_child(&ensure_call(target), READS_DOT), SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_computed_call_destination_is_resolved_like_a_template:
+        |target: &str| sequence_with_child(&ensure_computed_call(target), READS_DOT), SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+}
+
+/// The dry run of a call in `initialize` reports exactly what the dry run of
+/// its mapping reports, and writes no file.
+#[test]
+fn lifecycle_call_form_a_dry_run_reports_a_call_like_its_mapping_and_creates_nothing() {
+    let report = |name: &str, initialize: &str| {
+        let fixture = staged(name, &[("doc.md", format!("---\nagent: goose\n{initialize}---\n\n{READS_DOT}"))]);
+        let (code, envelope) = dry_run(&fixture, &COMPOSE);
+        assert!(!fixture.cwd().join("gen/notes.md").exists(), "a dry run creates no file");
+        let rows: Vec<(Value, Value, Value)> = envelope["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["code"].clone(), row["severity"].clone(), row["message"].clone()))
+            .collect();
+        (code, rows)
+    };
+    let mapping = report("init-files-call-parity-mapping", "initialize:\n  - ensure_file: ./gen/notes.md\n");
+    let call = report("init-files-call-parity-call", &ensure_call(GENERATED));
+    assert_eq!(call, mapping);
+}
+
 /// An initializer target outside the mutation root (the launch folder,
 /// outside any repository) is one the effect refuses: the real
 /// `initialize` fails before any read, so the file is never created, and
@@ -623,7 +691,121 @@ outside_root! {
     a_direct_compose_initializer_outside_the_mutation_root_creates_nothing:
         [("doc.md", format!("---\nagent: goose\n{}---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], COMPOSE;
     a_root_body_initializer_outside_the_mutation_root_creates_nothing:
-        [("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], SEQUENCE;
+        [("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_OUTSIDE}", ensure(OUTSIDE)))], MARKDOWN_SEQUENCE;
     a_sequence_initializer_outside_the_mutation_root_creates_nothing_for_a_prompt:
         sequence_with_child(&ensure(OUTSIDE), READS_OUTSIDE), SEQUENCE;
+}
+
+/// R4-F1.15a: a root `initialize` ensuring `target` holds an H2.
+fn ensure_heading(target: &str) -> String {
+    format!("initialize:\n  - ensure_file: [{target}, \"## New\"]\n")
+}
+
+/// A compose of `body` whose own `initialize` ensures `target` with an H2,
+/// beside an existing `fallback.md`.
+fn toc_compose(body: &'static str) -> impl Fn(&str) -> Vec<(&'static str, String)> {
+    move |target| {
+        vec![
+            ("doc.md", format!("---\nagent: goose\n{}---\n\nRead:\n\n{body}", ensure_heading(target))),
+            ("fallback.md", "## Old\n".to_string()),
+        ]
+    }
+}
+
+fn toc_inline_compose(target: &str) -> Vec<(&'static str, String)> {
+    let prompt = "prompt: \"Read:\\n\\n::toc-linking ./gen/notes.md\\n\"\n";
+    vec![("doc.md", format!("---\nagent: goose\n{}{prompt}---\n", ensure_heading(target)))]
+}
+
+fn toc_inline_chain(target: &str) -> Vec<(&'static str, String)> {
+    let prompt = "prompt: \"Read:\\n\\n::toc-linking \\\"./gen/notes.md | ./gone.md\\\"\\n\"\n";
+    vec![("doc.md", format!("---\nagent: goose\n{}{prompt}---\n", ensure_heading(target)))]
+}
+
+fn toc_root_body(target: &str) -> Vec<(&'static str, String)> {
+    vec![("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\nRead:\n\n{TOC}", ensure_heading(target)))]
+}
+
+/// A compose whose body is only `body`, over an existing blank
+/// `gen/blank.md` and a `gen/listed/` folder holding no Markdown file; its
+/// own `initialize` writes `file` with `action` (or, unrelated, writes
+/// `elsewhere/new.md`).
+fn blank_body(body: &'static str, action: &'static str, file: &'static str) -> impl Fn(&str) -> Vec<(&'static str, String)> {
+    move |target| {
+        let writes = if target == GENERATED { file } else { "elsewhere/new.md" };
+        vec![
+            ("doc.md", format!("---\nagent: goose\ninitialize:\n  - {action}: [{writes}, '## New']\n---\n\n{body}")),
+            ("gen/blank.md", String::new()),
+            ("gen/listed/notes.txt", String::new()),
+        ]
+    }
+}
+
+const TOC: &str = "::toc-linking ./gen/notes.md\n";
+const TOC_CHAIN: &str = "::toc-linking \"./gen/notes.md | ./fallback.md\"\n";
+const TOC_OPTIONAL: &str = "::toc-linking \"./gen/notes.md | false\"\n";
+const TOC_MISSING_CHAIN: &str = "::toc-linking \"./gen/notes.md | ./gone.md\"\n";
+const TOC_MALFORMED: &str = "::toc-linking ./gen/notes.md level=h9\n";
+/// A real missing `::toc-linking` target: the reference check's row alone.
+/// Approval discovery's own `TocLinkingError::Unresolved` is the same cause
+/// at the chain's first alternative, so it contributes no second row.
+const MISSING_TOC: Side = Side { dry: Dry::RefusedWith(&[MISSING_INCLUSION]), real: 1, launched: 0 };
+const MALFORMED_TOC: Side = Side { dry: Dry::RefusedWith(&["directive/invalid-option"]), real: 1, launched: 0 };
+
+// R4-F1.15a: approval discovery, the reference check, and the preview all
+// leave a `::toc-linking` primary the root initializer creates to launch;
+// an unrelated creation keeps the missing target, the existing fallback,
+// and a trailing `false`'s suppression.
+initialized! {
+    a_direct_compose_toc_target_the_initializer_creates_is_not_checked: toc_compose(TOC), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    an_inline_compose_toc_target_the_initializer_creates_is_not_checked: toc_inline_compose, INLINE_COMPOSE,
+        generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: MISSING_TOC;
+    a_root_body_toc_target_the_initializer_creates_is_not_checked: toc_root_body, MARKDOWN_SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    a_toc_chain_selects_its_created_primary_at_launch_or_its_fallback: toc_compose(TOC_CHAIN), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: reads(Dry::Proven);
+    an_optional_toc_chain_selects_its_created_primary_at_launch_or_nothing: toc_compose(TOC_OPTIONAL), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: reads(Dry::Proven);
+    // A chain whose fallback is missing too is one missing reference.
+    a_toc_chain_with_a_missing_fallback_is_one_missing_reference: toc_compose(TOC_MISSING_CHAIN), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: MISSING_TOC;
+    // A malformed directive is proven whatever the initializer creates.
+    a_malformed_toc_directive_stays_an_error_beside_a_created_target: toc_compose(TOC_MALFORMED), COMPOSE,
+        generated: MALFORMED_TOC, unrelated: MALFORMED_TOC;
+    an_inline_toc_chain_with_a_missing_fallback_is_one_missing_reference: toc_inline_chain, INLINE_COMPOSE,
+        generated: Side { dry: Dry::Unchecked(&["transclusion"]), real: 1, launched: 1 }, unrelated: MISSING_TOC;
+    // R4-F1.15b: an appended H2 gives the blank target headings; an
+    // unrelated write leaves the body empty.
+    an_appended_toc_target_leaves_the_body_verdict_to_launch: blank_body("::toc-linking ./gen/blank.md\n", "append_line", "gen/blank.md"), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(EMPTY_BODY);
+    // R4-F1.15c: a created listed file extends the listing; one outside it
+    // leaves the listing empty.
+    a_file_listing_the_initializer_extends_is_not_checked: blank_body("::file-links ./gen/listed/*.md\n", "ensure_file", "gen/listed/new.md"), COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(EMPTY_BODY);
+}
+
+/// R6-F5: a frontmatter verb rewrites an existing file; its deferral names
+/// a change to the file's contents, never an append.
+#[test]
+fn a_frontmatter_rewrite_is_reported_as_a_change_not_an_append() {
+    let files = [
+        (
+            "doc.md",
+            "---\nagent: goose\ninitialize:\n  - set_frontmatter: [gen/facts.md, ready, true]\n---\n\n::block when=\"frontmatter('gen/facts.md').ready\"\nRead.\n::end-block\n".to_string(),
+        ),
+        ("gen/facts.md", "---\nready: false\n---\nFacts.\n".to_string()),
+    ];
+    let fixture = staged("init-files-frontmatter-rewrite-reason", &files);
+    let (code, envelope) = dry_run(&fixture, &COMPOSE);
+    assert_dry(code, &envelope, &Dry::Unchecked(BLOCK));
+    let message = envelope["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["message"].as_str())
+        .find(|message| message.contains("known only at launch"))
+        .unwrap();
+    assert!(message.contains("whose contents the run changes before this point"), "{message}");
+    assert!(!message.contains("append"), "{message}");
 }

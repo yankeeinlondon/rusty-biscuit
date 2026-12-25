@@ -4,13 +4,12 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use darkmatter::markdown::compose::expression::functions::ReadKind;
 use darkmatter::markdown::compose::shell_expansion::{
-    ShellApprovalDecision, ShellApprovalHandler, ShellApprovalRequest, ShellExpansionError,
+    PolicyIoTarget, ShellApprovalDecision, ShellApprovalHandler, ShellApprovalRequest, ShellExpansionError,
 };
 use darkmatter::markdown::schemas::slots::grants::{
     Grant, GrantDecision, GrantScope, GrantTarget, SlotGrantDecision, SlotGrantRequest,
 };
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::path::PathBuf;
 
 /// CLI approval handler that prompts the user interactively on stderr.
 ///
@@ -95,14 +94,10 @@ fn ask_slot_read<R: BufRead, W: Write>(
     if request.choices.is_empty() {
         return Ok(Some(SlotGrantDecision::Unanswered));
     }
-    let io_error = |source| ShellExpansionError::PolicyIo {
-        path: request.schema.clone().unwrap_or_else(|| PathBuf::from("<stdin>")),
-        source,
-    };
     loop {
-        write_slot_prompt(output, request).map_err(io_error)?;
+        write_slot_prompt(output, request).map_err(prompt_write_error)?;
         let mut answer = String::new();
-        if input.read_line(&mut answer).map_err(io_error)? == 0 {
+        if input.read_line(&mut answer).map_err(prompt_read_error)? == 0 {
             return Ok(None);
         }
         let picked = answer
@@ -119,7 +114,7 @@ fn ask_slot_read<R: BufRead, W: Write>(
                     request.choices.len()
                 ))
                 .render_optimistic(None);
-                writeln!(output, "  {err_msg}").map_err(io_error)?;
+                writeln!(output, "  {err_msg}").map_err(prompt_write_error)?;
             }
         }
     }
@@ -309,8 +304,7 @@ fn prefix_programs(request: &ShellApprovalRequest) -> Vec<&str> {
 ///
 /// ## Errors
 ///
-/// `PolicyIo` (naming the terminal) when reading the answer or writing the
-/// prompt fails.
+/// `PolicyIo` identifies the answer input or prompt output stream.
 #[allow(clippy::result_large_err)]
 pub fn approve_with_io<R: BufRead, W: Write>(
     request: &ShellApprovalRequest,
@@ -323,13 +317,11 @@ pub fn approve_with_io<R: BufRead, W: Write>(
         darkmatter::markdown::compose::ComposeSource::Unknown => "<stdin>".to_string(),
     };
     let choices = Choice::offered(request);
-    let io_error = |source| ShellExpansionError::PolicyIo { path: PathBuf::from(PROMPT_STREAM), source };
-
     loop {
-        write_prompt(output, request, &source_desc, &choices)?;
+        write_prompt(output, request, &source_desc, &choices).map_err(prompt_write_error)?;
 
         let mut answer = String::new();
-        if input.read_line(&mut answer).map_err(io_error)? == 0 {
+        if input.read_line(&mut answer).map_err(prompt_read_error)? == 0 {
             // No answer will ever come; refusing is the only safe reading.
             return Ok(ShellApprovalDecision::Deny);
         }
@@ -348,24 +340,19 @@ pub fn approve_with_io<R: BufRead, W: Write>(
                     choices.len()
                 ))
                 .render_optimistic(None);
-                writeln!(output, "  {err_msg}").map_err(io_error)?;
+                writeln!(output, "  {err_msg}").map_err(prompt_write_error)?;
             }
         }
     }
 }
 
-#[allow(clippy::result_large_err)]
 fn write_prompt<W: Write>(
     output: &mut W,
     request: &ShellApprovalRequest,
     source_desc: &str,
     choices: &[Choice],
-) -> Result<(), ShellExpansionError> {
-    let w = |output: &mut W, args: std::fmt::Arguments| -> Result<(), ShellExpansionError> {
-        output
-            .write_fmt(args)
-            .map_err(|source| ShellExpansionError::PolicyIo { path: PathBuf::from(PROMPT_STREAM), source })
-    };
+) -> io::Result<()> {
+    let w = |output: &mut W, args: std::fmt::Arguments| output.write_fmt(args);
     // Padded before styling so the values line up.
     let label = |text: &str| Prose::new(format!("<dim>{text:<9}</dim>")).render_optimistic(None);
     let command = |text: &str| {
@@ -435,13 +422,16 @@ fn write_prompt<W: Write>(
     let prompt_arrow = Prose::new("<bold>></bold>").render_optimistic(None);
     w(output, format_args!("  {prompt_arrow} "))?;
 
-    output
-        .flush()
-        .map_err(|source| ShellExpansionError::PolicyIo { path: PathBuf::from(PROMPT_STREAM), source })
+    output.flush()
 }
 
-/// What a prompt I/O failure names instead of a file.
-const PROMPT_STREAM: &str = "<terminal>";
+fn prompt_read_error(source: io::Error) -> ShellExpansionError {
+    ShellExpansionError::PolicyIo { target: PolicyIoTarget::ApprovalInput, source }
+}
+
+fn prompt_write_error(source: io::Error) -> ShellExpansionError {
+    ShellExpansionError::PolicyIo { target: PolicyIoTarget::ApprovalOutput, source }
+}
 
 /// Escape text so it renders exactly as written inside Prose markup; code
 /// spans it marks with backticks stay literal.
@@ -467,6 +457,73 @@ mod tests {
     };
     use std::io::Cursor;
     use std::path::PathBuf;
+
+    struct BrokenInput;
+
+    impl io::Read for BrokenInput {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("answer read failed"))
+        }
+    }
+
+    struct BrokenOutput(&'static str);
+
+    impl Write for BrokenOutput {
+        fn write(&mut self, content: &[u8]) -> io::Result<usize> {
+            if self.0 == "write" || (self.0 == "retry" && content.windows(14).any(|s| s == b"Invalid choice")) {
+                Err(io::Error::other("prompt write failed"))
+            } else {
+                Ok(content.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.0 == "flush" {
+                Err(io::Error::other("prompt flush failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn approval_failure_facts(error: ShellExpansionError) -> (String, serde_json::Value, bool) {
+        let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error);
+        let event = records[0].user_event().unwrap();
+        assert!(!event.message().contains("could not be prepared"), "{event:?}");
+        let facts = event.facts();
+        (
+            facts.classification.as_str().to_owned(),
+            facts.detail().clone(),
+            facts.location.is_some(),
+        )
+    }
+
+    fn assert_approval_stream_failures(failures: impl IntoIterator<Item = (ShellExpansionError, &'static str, &'static str, &'static str)>) {
+        let mut wrong = Vec::new();
+        for (error, stream, operation, os_error) in failures {
+            let (code, detail, has_location) = approval_failure_facts(error);
+            let expected_code = if operation == "read" { "system/file/not-readable" } else { "system/file/not-writable" };
+            if code != expected_code || detail["operation"] != operation || detail["stream"] != stream
+                || detail.get("path").is_some() || has_location || detail["reason"] != "policy_io" || detail["os_error"] != os_error
+            {
+                wrong.push(format!("expected {expected_code} {operation} {stream}, got {code} {detail}, location={has_location}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn shell_prompt_io_names_its_failed_standard_stream() {
+        let request = request();
+        let read_error = approve_with_io(&request, &mut io::BufReader::new(BrokenInput), &mut Vec::new()).unwrap_err();
+        let failures = [
+            (read_error, "stdin", "read", "answer read failed"),
+            (approve_with_io(&request, &mut Cursor::new(b"1\n"), &mut BrokenOutput("write")).unwrap_err(), "stderr", "write", "prompt write failed"),
+            (approve_with_io(&request, &mut Cursor::new(b"1\n"), &mut BrokenOutput("flush")).unwrap_err(), "stderr", "write", "prompt flush failed"),
+            (approve_with_io(&request, &mut Cursor::new(b"0\n1\n"), &mut BrokenOutput("retry")).unwrap_err(), "stderr", "write", "prompt write failed"),
+        ];
+        assert_approval_stream_failures(failures);
+    }
 
     fn request() -> ShellApprovalRequest {
         use darkmatter::markdown::compose::ShellCommandOrigin;
@@ -854,6 +911,19 @@ mod tests {
             let mut output = Vec::new();
             let decisions = approve_slot_reads_with_io(requests, &mut input, &mut output).unwrap();
             (decisions, strip_ansi(&String::from_utf8(output).unwrap()))
+        }
+
+        #[test]
+        fn slot_prompt_io_never_blames_the_schema_file() {
+            let request = [file_request()];
+            let read_error = approve_slot_reads_with_io(&request, &mut io::BufReader::new(BrokenInput), &mut Vec::new()).unwrap_err();
+            let failures = [
+                (read_error, "stdin", "read", "answer read failed"),
+                (approve_slot_reads_with_io(&request, &mut Cursor::new(b"1\n"), &mut BrokenOutput("write")).unwrap_err(), "stderr", "write", "prompt write failed"),
+                (approve_slot_reads_with_io(&request, &mut Cursor::new(b"1\n"), &mut BrokenOutput("flush")).unwrap_err(), "stderr", "write", "prompt flush failed"),
+                (approve_slot_reads_with_io(&request, &mut Cursor::new(b"0\n1\n"), &mut BrokenOutput("retry")).unwrap_err(), "stderr", "write", "prompt write failed"),
+            ];
+            assert_approval_stream_failures(failures);
         }
 
         #[test]

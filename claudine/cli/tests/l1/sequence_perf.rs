@@ -250,8 +250,8 @@ fn sequence_perf_initialized_step_composition_nests_under_its_step() {
         "---\nprompt: |\n  Update the body.\n\n  ::shell sleep 0.1\ninitialize:\n  - {stdout: initialized}\n---\n# Body\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
-    fs::write(&md_file, "---\nsequence:\n  - name: one\n    prompt: step.md\n---\nSequence\n").unwrap();
+    let md_file = fixture.cwd().join("seq.yaml");
+    fs::write(&md_file, "kind: sequence\nsequence:\n  - name: one\n    prompt: step.md\n").unwrap();
     common::InlineAgentStub::new(&step_file)
         .body("Replacement body\n")
         .install(fixture.bin_dir(), "goose");

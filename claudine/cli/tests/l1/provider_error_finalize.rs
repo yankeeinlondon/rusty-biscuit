@@ -85,8 +85,10 @@ Research remains invalid.
         "finalize must not mutate the machine-readable findings report"
     );
     let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
+    let unwrapped = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains("(lifecycle/failed)"), "an authored error retains its lifecycle classification: {stderr}");
     assert!(
-        stderr.contains("deterministic gate did not reach a clean outcome"),
+        unwrapped.contains("deterministic gate did not reach a clean outcome"),
         "the command failure should retain the authored finalize reason: {stderr}"
     );
 }

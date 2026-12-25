@@ -36,14 +36,14 @@ fn shipped_baseline() -> darkmatter::markdown::schemas::EffectiveSchema {
 #[test]
 fn shipped_base_schema_declares_schema_semantics_and_precise_raw_json_wording() {
     let source = fs::read_to_string(
-        biscuit_test_harness::manifest_dir!().join("../schemas/partials/fm.yaml"),
+        biscuit_test_harness::manifest_dir!().join("../registration/partials/fm.yaml"),
     )
     .expect("real shipped base-schema artifact");
     let declaration = source
         .lines()
         .find(|line| line.trim_start().starts_with("\"$schema\":"))
         .expect("$schema property declaration");
-    assert!(declaration.contains("\"schema ->"), "declaration was: {declaration}");
+    assert!(declaration.contains("\"schema(isolated) ->"), "declaration was: {declaration}");
     assert!(
         declaration.contains("Raw JSON Schema is supported through referenced files"),
         "description must keep raw JSON Schema on the referenced-file boundary: {declaration}"

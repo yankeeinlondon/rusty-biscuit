@@ -16,7 +16,10 @@ use darkmatter::findings::reference::{
 use darkmatter::findings::{Diagnostic, MISSING_DOCUMENT_CODE};
 use tempfile::TempDir;
 
-const PROMPT: DocumentConstruct<'static> = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None };
+const PROMPT: DocumentConstruct<'static> = DocumentConstruct {
+    host: darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" },
+    launch_dir: None,
+};
 
 fn write(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -65,7 +68,7 @@ fn check(raw: &str, context: &FileResolutionContext, memo: &mut ListingMemo) -> 
 
 fn missing(outcome: DocumentCheck<String>) -> Diagnostic {
     match outcome {
-        DocumentCheck::Missing(finding) => *finding,
+        DocumentCheck::Missing(finding) => finding.identified_by_reference(),
         other => panic!("expected a missing document, got {other:?}"),
     }
 }
@@ -234,7 +237,7 @@ fn a_literal_glob_miss_carries_the_resolver_glob_hint() {
     let expected = ResolutionFailure::NoMatch.glob_hint("./*.md");
     assert!(expected.is_some());
     match check("./*.md", &context, &mut ListingMemo::new()) {
-        DocumentCheck::Missing(finding) => assert_eq!(finding.hint.as_deref(), expected),
+        DocumentCheck::Missing(finding) => assert_eq!(finding.record().hint.as_deref(), expected),
         // Windows refuses `*` in a file name, so the probe is an I/O failure there.
         DocumentCheck::Failed(_) if cfg!(windows) => {}
         other => panic!("expected a missing document, got {other:?}"),

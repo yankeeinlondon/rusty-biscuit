@@ -59,8 +59,8 @@ fn compose_frontmatter_interactive_rejects_step_timeout() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("interactive mode (from frontmatter)")
-            && plain.contains("--step-timeout"),
+        plain.contains("interactive: from `interactive`")
+            && plain.contains("`--step-timeout` cannot apply to an interactive session"),
         "conflict must name the frontmatter source and the --step-timeout flag; stderr:\n{plain}"
     );
     assert!(
@@ -94,7 +94,7 @@ fn compose_frontmatter_interactive_rejects_frontmatter_timeout() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("interactive mode (from frontmatter)") && plain.contains("--timeout"),
+        plain.contains("interactive: from `interactive`") && plain.contains("`--timeout` cannot apply to an interactive session"),
         "conflict must name the frontmatter source and the wall-clock timeout; stderr:\n{plain}"
     );
     assert!(

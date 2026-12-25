@@ -687,3 +687,188 @@ mod ambient_repository {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 }
+
+/// A host's extension of `current` through the real pipeline: the catalog
+/// selected with `with_global_catalog` admits its members on every surface
+/// and in a transcluded child, and only the provider answers them.
+mod extended_current {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::markdown::compose::context::current::test_support::{ScriptedRefresh, pid_catalog};
+
+    fn extended(provider: Arc<ScriptedRefresh>) -> ComposeOptions {
+        options(provider).with_global_catalog(pid_catalog())
+    }
+
+    /// A misspelled extension member and the removed nesting fail under the
+    /// code the editor reports for them, in a body span and in a `when=`
+    /// condition alike, and the message names the host's additions beside
+    /// the `ctx` variables and keeps the no-nesting hint.
+    #[test]
+    fn an_unknown_member_fails_under_its_own_code_on_every_surface() {
+        use crate::markdown::compose::expression::UNKNOWN_CURRENT_MEMBER_CODE;
+        use crate::markdown::compose::report_diagnostics::error_diagnostics;
+
+        for path in ["current.claudine_pidd", "current.ctx.cwd"] {
+            for document in [
+                format!("{{{{ {path} }}}}\n"),
+                format!("::block when=\"{path} == null\"\nx\n::end-block\n"),
+            ] {
+                let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+                let error = compose_error(&document, extended(provider));
+
+                let message = error.to_string();
+                assert!(
+                    message.contains(&format!(
+                        "`{path}` is not a member of the reserved `current` root: `current` holds the `ctx` \
+                         variables by name, plus any members the selected host adds, so there is no \
+                         `current.ctx.*` or `current.env.*` nesting"
+                    )),
+                    "{document}: {message}"
+                );
+                let codes: Vec<String> = error_diagnostics(&error).into_iter().map(|record| record.code).collect();
+                assert_eq!(codes, [UNKNOWN_CURRENT_MEMBER_CODE], "{document}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_surface_reads_an_extension_member_from_the_provider() {
+        let provider = ScriptedRefresh::new([
+            ("claudine_pid", serde_json::json!(4242)),
+            ("agent_pid", serde_json::Value::Null),
+        ]);
+        let (composed, report) = compose(
+            "---\npid: '{{ current.claudine_pid }}'\n---\n\
+             body {{ current.claudine_pid }} child=[{{ current.agent_pid }}]\n\
+             ::block when=\"current.agent_pid == null\"\nno child yet\n::end-block\n",
+            extended(provider.clone()),
+        );
+
+        assert_eq!(composed.frontmatter().as_map().get("pid"), Some(&serde_json::json!(4242)));
+        assert!(composed.content().contains("body 4242 child=[]"), "{}", composed.content());
+        assert!(composed.content().contains("no child yet"), "{}", composed.content());
+        assert!(report.warnings.is_empty(), "an observed null is no partial capture: {:?}", report.warnings);
+        assert!(provider.calls().iter().all(|key| key == "claudine_pid" || key == "agent_pid"), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn without_the_catalog_an_extension_member_is_an_unknown_path() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let error = compose_error("{{ current.claudine_pid }}\n", options(provider.clone()));
+        assert!(error.to_string().contains("current.claudine_pid"), "{error}");
+        assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn bare_current_names_the_extension_members_and_observes_nothing() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let (composed, _) = compose("{{ keys(current) }}\n", extended(provider.clone()));
+        assert!(composed.content().contains("claudine_pid") && composed.content().contains("agent_pid"), "{}", composed.content());
+        assert!(provider.calls().is_empty(), "{:?}", provider.calls());
+    }
+
+    #[test]
+    fn a_transcluded_child_reads_under_the_selected_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "root\n\n::file child.md\n";
+        std::fs::write(dir.path().join("root.md"), root).unwrap();
+        std::fs::write(dir.path().join("child.md"), "child {{ current.claudine_pid }}\n").unwrap();
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+
+        let (composed, report) = compose(root, extended(provider).with_source_file(dir.path().join("root.md")));
+
+        assert!(composed.content().contains("child 4242"), "{}", composed.content());
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    /// The call check types the selected catalog's members, so a number
+    /// passed where no conversion applies is refused before the provider is
+    /// asked; a numeric use is accepted.
+    #[test]
+    fn the_call_check_rejects_a_misused_member_before_any_read() {
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let error = compose_error("{{ keys(current.claudine_pid) }}\n", extended(provider.clone()));
+        let rejected = error.rejected_call().expect("a call-check rejection");
+        assert_eq!(rejected.function, "keys", "{error}");
+        assert!(provider.calls().is_empty(), "rejected before evaluation: {:?}", provider.calls());
+
+        let (composed, _) = compose("{{ min(current.claudine_pid, 5) }}\n", extended(provider));
+        assert_eq!(composed.content().trim(), "5");
+    }
+
+    /// The evaluator's half of the selector boundary the checker types: the
+    /// dotted path, parenthesized or not, reads the live member, while a
+    /// member or bracket step on bare `current` reads the key listing's
+    /// `null` placeholder without asking the provider, for a built-in
+    /// member as for an extension member.
+    #[test]
+    fn only_the_dotted_path_reads_a_live_member() {
+        let provider = ScriptedRefresh::new([
+            ("claudine_pid", serde_json::json!(4242)),
+            ("branch", serde_json::json!("live-branch")),
+        ]);
+        let (composed, report) = compose(
+            "dotted={{ current.claudine_pid }} paren={{ (current.claudine_pid) }} \
+             bracket=[{{ current['claudine_pid'] }}] base=[{{ (current).claudine_pid }}] \
+             branch={{ current.branch }} branch_bracket=[{{ current['branch'] }}] \
+             unknown=[{{ current['nope'] }}]\n",
+            extended(provider.clone()),
+        );
+        assert_eq!(
+            composed.content().trim(),
+            "dotted=4242 paren=4242 bracket=[] base=[] branch=live-branch branch_bracket=[] unknown=[]",
+        );
+        assert!(report.warnings.is_empty(), "a placeholder read is no partial capture: {:?}", report.warnings);
+        let mut calls = provider.calls();
+        calls.sort();
+        assert_eq!(calls, ["branch", "claudine_pid", "claudine_pid"], "only the dotted reads observe");
+    }
+
+    /// The same boundary in frontmatter and in a transcluded child.
+    #[test]
+    fn frontmatter_and_a_child_read_the_placeholder_through_a_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = "---\ndotted: '{{ current.claudine_pid }}'\nbracket: '{{ current[\"claudine_pid\"] }}'\n---\n::file child.md\n";
+        std::fs::write(dir.path().join("root.md"), root).unwrap();
+        std::fs::write(
+            dir.path().join("child.md"),
+            "child dotted={{ current.claudine_pid }} base=[{{ (current).claudine_pid }}]\n",
+        )
+        .unwrap();
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let (composed, _) = compose(root, extended(provider).with_source_file(dir.path().join("root.md")));
+        let frontmatter = composed.frontmatter().as_map();
+        assert_eq!(frontmatter.get("dotted"), Some(&serde_json::json!(4242)));
+        assert_eq!(frontmatter.get("bracket"), Some(&serde_json::Value::Null));
+        assert!(composed.content().contains("child dotted=4242 base=[]"), "{}", composed.content());
+    }
+
+    /// The placeholder's `null` is what the call check sees, so a numeric
+    /// call on it is refused before anything is read, as its evaluation
+    /// would fail.
+    #[test]
+    fn the_call_check_types_a_placeholder_read_as_null() {
+        for call in ["min(current['claudine_pid'], 5)", "min((current).claudine_pid, 5)"] {
+            let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+            let error = compose_error(&format!("{{{{ {call} }}}}\n"), extended(provider.clone()));
+            let rejected = error.rejected_call().unwrap_or_else(|| panic!("{call}: {error}"));
+            assert_eq!(rejected.function, "min", "{error}");
+            assert!(provider.calls().is_empty(), "{call}: {:?}", provider.calls());
+        }
+        let provider = ScriptedRefresh::new([("claudine_pid", serde_json::json!(4242))]);
+        let (composed, _) = compose("[{{ keys(current['claudine_pid']) }}]\n", extended(provider));
+        assert_eq!(composed.content().trim(), "[[]]", "keys of the placeholder null lists nothing");
+    }
+
+    #[test]
+    fn the_selected_catalog_is_the_options_catalog() {
+        let options = ComposeOptions::new();
+        assert!(options.global_catalog().is_none());
+        let options = options.with_global_catalog(pid_catalog());
+        let catalog = options.global_catalog().expect("the selected catalog");
+        assert!(catalog.current_member("claudine_pid").is_some());
+        assert!(options.clone().global_catalog().is_some(), "a clone keeps the selection");
+    }
+}

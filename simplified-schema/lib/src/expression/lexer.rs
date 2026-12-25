@@ -174,6 +174,115 @@ impl fmt::Display for ComparisonOp {
     }
 }
 
+/// Which syntax rule an expression broke. [`token`](Self::token) is the
+/// `failure` fact of an `expression/malformed` event, whose template words the
+/// explanation; adding a rule means adding its token to that template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxRule {
+    /// A token other than the one the grammar needs at this point.
+    UnexpectedToken,
+    /// The expression stops where the grammar needs more.
+    UnexpectedEnd,
+    /// A character no token starts with.
+    UnexpectedCharacter,
+    /// A single `|` where only `||` exists.
+    BarePipe,
+    /// A single `=` where only `==` and `=>` exist.
+    BareEquals,
+    /// A quoted string with no closing quote.
+    UnterminatedString,
+    /// A numeric literal the number grammar refuses.
+    InvalidNumber,
+    /// `items.0` in place of `items[0]`.
+    NumericDotAccess,
+    /// `...` inside an array literal.
+    ArraySpread,
+    /// A comma before a closing `]` or `}`.
+    TrailingComma,
+    /// An object literal that writes one key twice.
+    DuplicateObjectKey,
+    /// A callback parameter that is not one identifier or a field list.
+    CallbackParameter,
+    /// A `{}` field pattern naming no field.
+    EmptyFieldPattern,
+    /// A field pattern using an alias, rest, default, dotted name, or
+    /// trailing comma.
+    UnsupportedPattern,
+    /// A field pattern that names one field twice.
+    DuplicatePatternField,
+}
+
+impl SyntaxRule {
+    /// The rule's snake_case event token.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::UnexpectedToken => "unexpected_token",
+            Self::UnexpectedEnd => "unexpected_end",
+            Self::UnexpectedCharacter => "unexpected_character",
+            Self::BarePipe => "bare_pipe",
+            Self::BareEquals => "bare_equals",
+            Self::UnterminatedString => "unterminated_string",
+            Self::InvalidNumber => "invalid_number",
+            Self::NumericDotAccess => "numeric_dot_access",
+            Self::ArraySpread => "array_spread",
+            Self::TrailingComma => "trailing_comma",
+            Self::DuplicateObjectKey => "duplicate_object_key",
+            Self::CallbackParameter => "callback_parameter",
+            Self::EmptyFieldPattern => "empty_field_pattern",
+            Self::UnsupportedPattern => "unsupported_pattern",
+            Self::DuplicatePatternField => "duplicate_pattern_field",
+        }
+    }
+}
+
+/// The typed form of a syntax error: the rule and what the grammar needed
+/// and met. The error's `message` stays the native wording; an event sends
+/// these facts instead of it. Boxed so the errors that carry one stay small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxFailure(Box<SyntaxFacts>);
+
+impl std::ops::Deref for SyntaxFailure {
+    type Target = SyntaxFacts;
+    fn deref(&self) -> &SyntaxFacts { &self.0 }
+}
+
+impl std::ops::DerefMut for SyntaxFailure {
+    fn deref_mut(&mut self) -> &mut SyntaxFacts { &mut self.0 }
+}
+
+/// The rule and operands of a [`SyntaxFailure`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxFacts {
+    /// The rule that was broken.
+    pub rule: SyntaxRule,
+    /// What the grammar needed here, as the parser names it (`')'`,
+    /// `expression`).
+    pub expected: Option<String>,
+    /// The token, character, literal, or name the rule refused, as written.
+    pub found: Option<String>,
+    /// Whether the failure concerns inline callback syntax or placement.
+    pub invalid_callback: bool,
+}
+
+impl SyntaxFailure {
+    /// A failure with no operands.
+    pub fn of(rule: SyntaxRule) -> Self {
+        Self(Box::new(SyntaxFacts { rule, expected: None, found: None, invalid_callback: false }))
+    }
+
+    /// The same failure naming what it refused.
+    pub fn found(mut self, found: impl Into<String>) -> Self {
+        self.found = Some(found.into());
+        self
+    }
+
+    /// The same failure naming what the grammar needed.
+    pub fn expected(mut self, expected: impl Into<String>) -> Self {
+        self.expected = Some(expected.into());
+        self
+    }
+}
+
 /// Error that can occur during lexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexerError {
@@ -182,6 +291,9 @@ pub struct LexerError {
 
     /// Byte position in the input where the error occurred.
     pub position: usize,
+
+    /// The rule the input broke and its operands.
+    pub failure: SyntaxFailure,
 }
 
 impl fmt::Display for LexerError {
@@ -194,10 +306,11 @@ impl std::error::Error for LexerError {}
 
 impl LexerError {
     /// Creates a new lexer error.
-    fn new(message: impl Into<String>, position: usize) -> Self {
+    fn new(message: impl Into<String>, position: usize, failure: SyntaxFailure) -> Self {
         Self {
             message: message.into(),
             position,
+            failure,
         }
     }
 }
@@ -261,7 +374,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     Ok(Token::Pipe)
                 } else {
-                    Err(LexerError::new("Unexpected '|'. Use '||'.", start_pos))
+                    Err(LexerError::new("Unexpected '|'. Use '||'.", start_pos, SyntaxFailure::of(SyntaxRule::BarePipe)))
                 }
             }
             '&' => {
@@ -270,7 +383,7 @@ impl<'a> Lexer<'a> {
                     self.advance();
                     Ok(Token::AndAnd)
                 } else {
-                    Err(LexerError::new("Unexpected character: '&'", start_pos))
+                    Err(LexerError::new("Unexpected character: '&'", start_pos, SyntaxFailure::of(SyntaxRule::UnexpectedCharacter).found("&")))
                 }
             }
             '?' => {
@@ -358,6 +471,7 @@ impl<'a> Lexer<'a> {
                     Err(LexerError::new(
                         "Expected '=' after '=' for equality operator",
                         start_pos,
+                        SyntaxFailure::of(SyntaxRule::BareEquals),
                     ))
                 }
             }
@@ -393,6 +507,7 @@ impl<'a> Lexer<'a> {
             _ => Err(LexerError::new(
                 format!("Unexpected character: '{}'", ch),
                 start_pos,
+                SyntaxFailure::of(SyntaxRule::UnexpectedCharacter).found(ch),
             )),
         }
     }
@@ -459,7 +574,7 @@ impl<'a> Lexer<'a> {
         loop {
             match self.current_char() {
                 None => {
-                    return Err(LexerError::new("Unterminated string literal", start_pos));
+                    return Err(LexerError::new("Unterminated string literal", start_pos, SyntaxFailure::of(SyntaxRule::UnterminatedString)));
                 }
                 Some(ch) if ch == quote => {
                     self.advance(); // Skip closing quote
@@ -498,6 +613,7 @@ impl<'a> Lexer<'a> {
                             return Err(LexerError::new(
                                 "Unterminated string after escape",
                                 self.pos,
+                                SyntaxFailure::of(SyntaxRule::UnterminatedString),
                             ));
                         }
                     }
@@ -552,9 +668,10 @@ impl<'a> Lexer<'a> {
             Err(crate::numeric::NumberTextError::Admission(reason)) => Err(LexerError::new(
                 format!("Invalid number: '{value}' {reason}"),
                 start_pos,
+                SyntaxFailure::of(SyntaxRule::InvalidNumber).found(value.clone()),
             )),
             Err(crate::numeric::NumberTextError::NotANumber) => {
-                Err(LexerError::new(format!("Invalid number: '{}'", value), start_pos))
+                Err(LexerError::new(format!("Invalid number: '{}'", value), start_pos, SyntaxFailure::of(SyntaxRule::InvalidNumber).found(value.clone())))
             }
         }
     }
@@ -1392,7 +1509,7 @@ mod tests {
 
         #[test]
         fn error_display() {
-            let err = LexerError::new("Test error", 5);
+            let err = LexerError::new("Test error", 5, SyntaxFailure::of(SyntaxRule::UnexpectedToken));
             assert_eq!(err.to_string(), "Test error at position 5");
         }
     }

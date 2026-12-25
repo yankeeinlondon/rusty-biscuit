@@ -115,7 +115,16 @@ fn the_shipped_registrations_are_sound_and_feed_the_suite_registry() {
     assert_eq!(entry.str_of("owner"), Some("repo-deps"));
     assert_eq!(
         entry.strings_of("triggers"),
-        Some(owned(&["ci-planner/lib/src/maintenance/sweep.rs", "scripts/sweep-tests.sh", "scripts/sweep.sh"]))
+        Some(owned(&[
+            "ci-planner/lib/src/maintenance/sweep.rs",
+            "scripts/sweep-host.sh",
+            "scripts/sweep-report.py",
+            "scripts/sweep-schedule.py",
+            "scripts/sweep-tests.sh",
+            "scripts/sweep.sh",
+            "scripts/sweep_scope.py",
+            "scripts/test-sweep.py",
+        ]))
     );
     let inputs = entry.strings_of("inputs").expect("inputs");
     assert!(inputs.windows(2).all(|pair| pair[0] < pair[1]), "sorted and unique: {inputs:?}");
@@ -133,22 +142,13 @@ fn the_shipped_registrations_are_sound_and_feed_the_suite_registry() {
     assert_eq!(
         l1.strings_of("cases"),
         Some(owned(&[
-            "configuration_invalid_floor",
-            "configuration_overrides",
-            "incremental_at_budget",
-            "incremental_empty",
-            "incremental_one_kind",
-            "incremental_over_budget",
-            "incremental_per_target",
-            "orphan_cdpath_relative_root",
-            "orphan_cdpath_relative_target",
-            "other_passes_preserve_artifacts",
-            "space_above_floor",
-            "space_at_floor",
-            "space_below_floor",
-            "space_empty",
-            "space_malformed",
-            "space_query_failed",
+            "estimate",
+            "fingerprint_search",
+            "launcher",
+            "mirror_parent",
+            "preflight",
+            "remote_quoting",
+            "worktree_list_shape",
         ]))
     );
 }

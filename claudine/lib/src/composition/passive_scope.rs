@@ -1,5 +1,4 @@
-//! The dry run's passive session, held for one thread while a sequence check
-//! reads the tree.
+//! A passive session held for one thread while a sequence walk reads the tree.
 //!
 //! A sequence check ([`check_sequence_tree`](super::check_sequence_tree))
 //! reaches expression evaluation through many evaluators that build their own
@@ -19,8 +18,10 @@
 //! pass of the check, and [`read_local_source`] serves its bytes to the
 //! check's other readers.
 //!
-//! The scope is per thread: the check walk runs on one thread and spawns
-//! none. A real run never enters it.
+//! The scope is per thread and the check walk spawns none. The strict live
+//! graph runs without a passive scope. Its error-path lookahead enters one
+//! while confirming registrations that might settle earlier write-back
+//! conflicts.
 
 use std::cell::RefCell;
 
@@ -51,15 +52,13 @@ pub(crate) fn enter(session: PassiveSession) -> PassiveScope {
     PassiveScope { previous, _shared_reads: shared_reads }
 }
 
-/// The session this thread holds, when a check is reading.
+/// The session this thread holds for passive reads.
 pub(crate) fn current() -> Option<PassiveSession> {
     ACTIVE.with(|active| active.borrow().clone())
 }
 
-/// The bytes of the local file at `path`, as a check reads a source: through
-/// the observation of local files in force on this thread (a dry run's,
-/// shared by its passes), else with one open. A real run holds none, so it
-/// reads the file as it is now.
+/// The bytes of the local file at `path`: through the observation of local
+/// files in force on this thread during a passive walk, else with one open.
 ///
 /// ## Errors
 ///

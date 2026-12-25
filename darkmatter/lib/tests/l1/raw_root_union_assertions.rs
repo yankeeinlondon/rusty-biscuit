@@ -196,7 +196,7 @@ fn caller_file_resolves_from_its_origin_when_root_properties_convert_beside_any_
     assert_eq!(frontmatter["count"], json!(3));
     assert_eq!(
         frontmatter["doc"],
-        json!(PathBuf::from_iter(notes.components()).to_string_lossy()),
+        json!(biscuit_file::faithful_path_text(&notes).unwrap()),
         "the caller's `doc` resolves from its own origin"
     );
 }
@@ -343,7 +343,7 @@ fn caller_file_beside_a_union_restricting_unevaluated_properties_composes_from_i
     assert_eq!(frontmatter["count"], json!(3));
     assert_eq!(
         frontmatter["doc"],
-        json!(PathBuf::from_iter(notes.components()).to_string_lossy()),
+        json!(biscuit_file::faithful_path_text(&notes).unwrap()),
         "the caller's `doc` resolves from its own origin"
     );
 }

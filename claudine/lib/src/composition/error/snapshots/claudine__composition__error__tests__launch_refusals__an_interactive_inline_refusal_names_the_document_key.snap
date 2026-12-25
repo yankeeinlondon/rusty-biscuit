@@ -1,0 +1,13 @@
+---
+source: claudine/lib/src/composition/error/tests.rs
+expression: block
+---
+⤫ CompositionError: Goose cannot run an interactive inline composition
+┃ 
+┃ inline-compose in interactive mode (from frontmatter) is not supported
+┃ for Goose; the provider cannot capture the final assistant message
+┃ 
+┃ interactive: from `interactive` at prompts/review.md:3:1
+┃ 
+┃ run it non-interactively (`--no-interactive`, or `interactive: false`),
+┃ or choose another provider

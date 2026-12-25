@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use tree_hugger::package::manifest::{
-    CargoBuildScript, CargoEdition, CargoManifest, ExportCondition, ExportTarget, ManifestError, ManifestFacts, NodeExports, NodeManifest,
+    CargoBuildScript, CargoEdition, CargoManifest, CargoTargetKind, ExportCondition, ExportTarget, ManifestError, ManifestFacts, NodeExports, NodeManifest,
     PackageBoundary, RustEdition, classify_manifest, classify_package_root, load_cargo_manifest, load_node_manifest,
 };
 
@@ -291,6 +291,147 @@ cells! { CARGO_CELLS, cargo:
     cargo_document_unrelated_fields: "[dependencies]" => "[features]\nextra = []\n\n[package.metadata.x]\nanything = { nested = [1, \"two\"] }\n\n[dependencies]", |r| assert!(r.is_ok());
 }
 
+// ─── Cargo target settings ──────────────────────────────────────────────
+
+/// A usable manifest whose targets write every target setting the loader
+/// models, so each cell below is one edit away from a loadable package.
+const CARGO_TARGETS: &str = r#"[package]
+name = "sample-targets"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["rlib"]
+proc-macro = false
+required-features = ["extra"]
+
+[[bin]]
+name = "tool"
+path = "src/bin/tool.rs"
+test = true
+harness = true
+required-features = ["cli", "extra"]
+
+[[test]]
+name = "it"
+harness = false
+
+[[example]]
+name = "demo"
+
+[[bench]]
+name = "speed"
+
+[features]
+cli = []
+extra = []
+"#;
+
+fn targets(from: &str, to: &str) -> Result<CargoManifest, ManifestError> {
+    load_cargo_manifest(Path::new("Cargo.toml"), edited(CARGO_TARGETS, from, to).as_bytes())
+}
+
+/// (validator or wiring field, cases) the target-setting cells must cover.
+/// `test`, `harness` and `proc_macro` share `flag`, whose full matrix the
+/// `autolib` cells walk; `required_features` walks the string-array
+/// validator that `crate_type` shares.
+const TARGET_MATRIX: &[(&str, &[&str])] = &[
+    ("defaults", &["control"]),
+    ("test", &["positive", "absent", "invalid"]),
+    ("harness", &["positive", "invalid"]),
+    ("proc_macro", &["positive", "invalid"]),
+    ("required_features", &["control", "absent", "wrong_type", "wrong_one_element", "wrong_every_element", "empty",
+        "empty_element", "library"]),
+    ("crate_type", &["positive", "invalid", "precedence", "mixed", "duplicate", "empty"]),
+];
+
+cells! { TARGET_CELLS, targets:
+    targets_defaults_control: "" => "", |r| {
+        let manifest = r.unwrap();
+        let lib = manifest.lib.unwrap();
+        assert_eq!((lib.kind, lib.test, lib.harness, lib.proc_macro), (CargoTargetKind::Lib, true, true, false));
+        let bin = &manifest.bins.unwrap()[0];
+        assert_eq!((bin.kind, bin.test, bin.harness), (CargoTargetKind::Bin, true, true));
+        let test = &manifest.tests.unwrap()[0];
+        assert_eq!((test.kind, test.test, test.harness), (CargoTargetKind::Test, true, false));
+        assert!(test.required_features.is_empty());
+        let example = &manifest.examples.unwrap()[0];
+        assert_eq!((example.kind, example.test, example.harness), (CargoTargetKind::Example, false, true));
+        let bench = &manifest.benches.unwrap()[0];
+        assert_eq!((bench.kind, bench.test, bench.harness), (CargoTargetKind::Bench, false, true));
+        assert!(!example.proc_macro && !bench.proc_macro && bench.required_features.is_empty());
+    };
+    targets_test_positive: "test = true" => "test = false", |r| assert!(!r.unwrap().bins.unwrap()[0].test);
+    targets_test_absent: "test = true\n" => "", |r| assert!(r.unwrap().bins.unwrap()[0].test, "a bin is tested by default");
+    targets_test_invalid: "test = true" => "test = \"yes\"", |r| invalid_at(r, "/bin/0/test");
+    targets_harness_positive: "harness = false" => "harness = true", |r| assert!(r.unwrap().tests.unwrap()[0].harness);
+    targets_harness_invalid: "harness = false" => "harness = 0", |r| invalid_at(r, "/test/0/harness");
+    targets_proc_macro_positive: "crate-type = [\"rlib\"]\nproc-macro = false" => "proc-macro = true", |r| {
+        let lib = r.unwrap().lib.unwrap();
+        assert_eq!((lib.kind, lib.proc_macro), (CargoTargetKind::ProcMacro, true));
+    };
+    targets_proc_macro_invalid: "proc-macro = false" => "proc-macro = []", |r| invalid_at(r, "/lib/proc-macro");
+    targets_required_features_control: "" => "", |r| {
+        let bin = &r.unwrap().bins.unwrap()[0];
+        assert_eq!(bin.required_features, ["cli", "extra"], "written order");
+        assert_eq!(bin.effective_required_features(), ["cli", "extra"]);
+    };
+    targets_required_features_absent: "required-features = [\"cli\", \"extra\"]\n" => "", |r| {
+        assert!(r.unwrap().bins.unwrap()[0].required_features.is_empty());
+    };
+    targets_required_features_wrong_type: "[\"cli\", \"extra\"]" => "\"cli\"", |r| invalid_at(r, "/bin/0/required-features");
+    targets_required_features_wrong_one_element: "[\"cli\", \"extra\"]" => "[\"cli\", 7]", |r| invalid_at(r, "/bin/0/required-features/1");
+    targets_required_features_wrong_every_element: "[\"cli\", \"extra\"]" => "[1, false]", |r| invalid_at(r, "/bin/0/required-features/0");
+    targets_required_features_empty: "[\"cli\", \"extra\"]" => "[]", |r| {
+        let bin = &r.unwrap().bins.unwrap()[0];
+        assert!(bin.required_features.is_empty() && bin.effective_required_features().is_empty());
+    };
+    targets_required_features_empty_element: "[\"cli\", \"extra\"]" => "[\"\", \"extra\"]", |r| {
+        assert_eq!(r.unwrap().bins.unwrap()[0].required_features, ["", "extra"], "an empty string is a literal requirement");
+    };
+    targets_required_features_library: "[\"extra\"]" => "[\"extra\", 1]", |r| invalid_at(r, "/lib/required-features/1");
+    targets_crate_type_positive: "[\"rlib\"]" => "[\"proc-macro\"]", |r| {
+        let lib = r.unwrap().lib.unwrap();
+        assert_eq!((lib.kind, lib.proc_macro), (CargoTargetKind::ProcMacro, false), "crate-type decides the kind");
+    };
+    targets_crate_type_invalid: "[\"rlib\"]" => "\"rlib\"", |r| invalid_at(r, "/lib/crate-type");
+    targets_crate_type_precedence: "proc-macro = false" => "proc-macro = true", |r| {
+        let lib = r.unwrap().lib.unwrap();
+        assert_eq!((lib.kind, lib.proc_macro), (CargoTargetKind::Lib, true), "an explicit crate-type wins over proc-macro");
+    };
+    targets_crate_type_mixed: "[\"rlib\"]" => "[\"proc-macro\", \"rlib\"]", |r| invalid_at(r, "/lib/crate-type");
+    targets_crate_type_duplicate: "[\"rlib\"]" => "[\"proc-macro\", \"proc-macro\"]", |r| {
+        assert_eq!(r.unwrap().lib.unwrap().kind, CargoTargetKind::ProcMacro);
+    };
+    targets_crate_type_empty: "[\"rlib\"]" => "[]", |r| assert_eq!(r.unwrap().lib.unwrap().kind, CargoTargetKind::Lib);
+}
+
+/// Cargo ignores a library's `required-features`: the authored list is
+/// kept, but none is required to build it.
+#[test]
+fn manifest_library_required_features_are_kept_but_not_effective() {
+    let lib = targets("", "").unwrap().lib.unwrap();
+    assert_eq!(lib.required_features, ["extra"]);
+    assert!(lib.effective_required_features().is_empty());
+}
+
+#[test]
+fn manifest_target_kinds_sort_and_spell_as_nextest_does() {
+    let mut kinds = [
+        CargoTargetKind::Bench,
+        CargoTargetKind::Example,
+        CargoTargetKind::Test,
+        CargoTargetKind::Bin,
+        CargoTargetKind::ProcMacro,
+        CargoTargetKind::Lib,
+    ];
+    kinds.sort();
+    let spelled: Vec<_> = kinds.iter().map(|kind| kind.as_str()).collect();
+    assert_eq!(spelled, ["lib", "proc-macro", "bin", "test", "example", "bench"]);
+    let wire: Vec<_> = kinds.iter().map(|kind| serde_json::to_value(kind).unwrap()).collect();
+    assert_eq!(wire, spelled.iter().map(|kind| serde_json::json!(kind)).collect::<Vec<_>>());
+}
+
 fn unsupported_build(result: Result<CargoManifest, ManifestError>) {
     let CargoBuildScript::Unsupported(limit) = result.unwrap().package.unwrap().build else {
         panic!("multiple build scripts must be limited");
@@ -411,6 +552,11 @@ fn cell_names(cells: &[&str]) -> Vec<String> {
 #[test]
 fn manifest_cargo_cells_cover_the_matrix_exactly() {
     assert_eq!(cell_names(CARGO_CELLS), matrix_names("cargo", CARGO_MATRIX));
+}
+
+#[test]
+fn manifest_target_cells_cover_the_matrix_exactly() {
+    assert_eq!(cell_names(TARGET_CELLS), matrix_names("targets", TARGET_MATRIX));
 }
 
 #[test]

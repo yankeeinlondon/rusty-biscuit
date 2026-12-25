@@ -48,9 +48,8 @@
 //!
 //! ## Capture caveats honored here
 //!
-//! - **tmux collapses SGR.** No assertion compares raw bytes. Color checks go
-//!   through [`bar_color`], which extracts the `38;2;R;G;B` triple painting the
-//!   bar and compares *triples*, not escape sequences.
+//! - **tmux collapses SGR.** [`bar_color`] reads the active foreground at the
+//!   gutter as an indexed or RGB color, so attribution checks compare colors.
 //! - **`capture()` sees the visible pane only, never scrollback.** Every
 //!   fixture is sized so its whole run fits in the pane, and each run starts
 //!   from a cleared pane.
@@ -80,7 +79,7 @@ use common::{TestWorkspace, augmented_path, clear_no_color, write, write_executa
 /// own task's bar", and two tasks with distinct palette entries is the smallest
 /// fixture that can fail it.
 const PARALLEL_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -90,9 +89,6 @@ sequence:
           shell: \"printf 'fetched\\n'\"
         - name: render-page
           shell: \"printf 'rendered\\n'\"
----
-
-Body.
 ";
 
 /// Two concurrent shell tasks that alternate *delayed* stdout and stderr.
@@ -108,7 +104,7 @@ Body.
 /// sink entirely — `Stdio::inherit()` put it on the terminal with no bar, no
 /// label, and no coordination with a sibling's writes.
 const INTERLEAVED_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -118,9 +114,6 @@ sequence:
           shell: \"printf 'alpha-out\\n'; sleep 1.2; printf 'alpha-err\\n' >&2\"
         - name: emit-two
           shell: \"sleep 0.6; printf 'beta-err\\n' >&2; sleep 1.2; printf 'beta-out\\n'\"
----
-
-Body.
 ";
 
 /// A serial shell task followed by a parallel group, each emitting a body line long
@@ -130,7 +123,7 @@ Body.
 /// bar and under a colored one must fold at the same column and keep the same
 /// two-column gutter on every continuation line.
 const MIXED_WIDTH_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: ser-task
     shell: \"printf 'alpha bravo charlie delta echo foxtrot golf hotel india juliett\\n'\"
@@ -140,9 +133,6 @@ sequence:
       tasks:
         - name: par-task
           shell: \"printf 'alpha bravo charlie delta echo foxtrot golf hotel india juliett\\n'\"
----
-
-Body.
 ";
 
 /// A dynamic source that resolves to nothing — the ratified graceful no-op.
@@ -162,7 +152,7 @@ Work on {{seq}}.
 /// protocol, the semantic parser, and the stdout/stderr merge. Those are the
 /// hops that can strip attribution, and only a prompt fixture walks them.
 const PARALLEL_PROMPT_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -172,19 +162,16 @@ sequence:
           prompt: one.md
         - name: task-two
           prompt: two.md
----
-
-Body.
 ";
 
 /// A parallel group whose prompt documents both hand off through `proxy`.
 ///
-/// The first target fails schema validation before provider launch. The second
+/// The first target refuses from `initialize`, before provider launch. The second
 /// target succeeds, and the later reader proves that the tolerant group settled
 /// before the sequence continued and that declaration-ordered state merge
 /// remained sequence-owned across both handoffs.
 const PARALLEL_PROXY_FAILURE_DOC: &str = "\
----
+kind: sequence
 shared: initial
 sequence:
   - name: proxy-group
@@ -204,15 +191,12 @@ sequence:
             - { name: route-success, prompt: two.md }
   - name: verify-merge
     prompt: reader.md
----
-
-Body.
 ";
 
 /// A single prompt task whose provider holds a partial Markdown block, then
 /// stays alive well past the idle-flush window.
 const IDLE_FLUSH_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -220,9 +204,6 @@ sequence:
       tasks:
         - name: slow-task
           prompt: one.md
----
-
-Body.
 ";
 
 /// Scripted `claude` stream-json emitting one assistant block, one reasoning
@@ -247,11 +228,18 @@ exit 0
 /// happen in the same scheduler slice. The spacing makes the provider's
 /// observable reasoning → body → tool order unambiguous at the real-terminal
 /// merge boundary exercised by MM-S10.
+///
+/// It also answers with the `relay-…` word of the prompt it was given, when
+/// there is one, so the pane shows a value the launched document read.
 const CLAUDE_ORDERED_STREAM_STUB: &str = r#"#!/bin/sh
+relay=$(sed -n 's/.*\(relay-[a-z-]*\).*/\1/p' | head -n 1)
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-ordered","model":"stub-model"}'
 printf '%s\n' '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"weighing-options"}}'
 sleep 0.3
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"body-payload"}]}}'
+if [ -n "$relay" ]; then
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"target-read %s"}]}}\n' "$relay"
+fi
 sleep 0.3
 printf '%s\n' '{"type":"tool_use","name":"Bash","input":{"command":"stub-tool-call"}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
@@ -310,6 +298,19 @@ const IDLE_STALL_POLLS: u32 = 600;
 /// releasing the stub anyway.
 const IDLE_FLUSH_OBSERVE: Duration = Duration::from_secs(25);
 
+/// The shell approvals [`stage`] saves in the staged home, covering every
+/// `shell:` task of the fixture documents above: a pane is a terminal, so an
+/// unapproved task would prompt instead of running.
+///
+/// The single `printf` tasks are approved by program: their argument holds
+/// the newline the YAML decodes, and an `exact` rule carrying it does not
+/// cover them. The `;` scripts are approved as their decoded bytes.
+const SHELL_RULES: [&str; 3] = [
+    "prefix printf",
+    "exact printf 'alpha-out\n'; sleep 1.2; printf 'alpha-err\n' >&2",
+    "exact sleep 0.6; printf 'beta-err\n' >&2; sleep 1.2; printf 'beta-out\n'",
+];
+
 struct Staged {
     workspace: TestWorkspace,
     bin_dir: PathBuf,
@@ -318,11 +319,15 @@ struct Staged {
     provider_flag: &'static str,
 }
 
-/// Stage a workspace holding `doc_body` at `seq.md` plus a `goose` stub.
+/// Stage a workspace holding `doc_body` plus a `goose` stub.
+///
+/// A `kind: sequence` body is a YAML sequence and is written to `seq.yaml`:
+/// only a YAML sequence may give its rows actions. Anything else is a Markdown
+/// sequence document at `seq.md`, whose rows are states.
 ///
 /// `.claudine/config.yaml` is written because a pane is a real TTY: without an
 /// existing config the first-run onboarding wizard takes the terminal and the
-/// sequence never runs.
+/// sequence never runs. `.darkmatter.yaml` saves [`SHELL_RULES`].
 fn stage(name: &str, doc_body: &str) -> Staged {
     let workspace = TestWorkspace::named(name);
     let root = workspace.path().to_path_buf();
@@ -335,7 +340,17 @@ fn stage(name: &str, doc_body: &str) -> Staged {
     );
 
     write(&root.join(".claudine/config.yaml"), "{}");
-    let doc = root.join("seq.md");
+    // The commands hold newlines, which `write_shell_permissions` would read
+    // as rule separators.
+    let rules: Vec<String> = SHELL_RULES
+        .iter()
+        .map(|rule| serde_json::to_string(rule).unwrap())
+        .collect();
+    write(
+        &root.join(".darkmatter.yaml"),
+        &format!("permissions:\n  shell-commands: [{}]\n", rules.join(", ")),
+    );
+    let doc = root.join(if doc_body.starts_with("kind: sequence") { "seq.yaml" } else { "seq.md" });
     write(&doc, doc_body);
 
     Staged {
@@ -415,7 +430,7 @@ fn wait_for_exit_marker(harness: &mut TmuxHarness, deadline: Duration) -> Captur
     }
 }
 
-/// Run `claudine sequence --goose --yolo <doc>` in a pane of `cols`x`rows` and
+/// Run `claudine sequence --goose <doc>` in a pane of `cols`x`rows` and
 /// capture the finished frame.
 ///
 /// `extra_env` is the capability lever each test pulls; everything else is held
@@ -464,7 +479,7 @@ fn launch_in_pane(
     let _ = biscuit_test_harness::wait_for_prompt(harness);
 
     let cmd = format!(
-        "{claudine} sequence {} --yolo {}; echo {EXIT_MARKER}$?",
+        "{claudine} sequence {} {}; echo {EXIT_MARKER}$?",
         staged.provider_flag,
         staged.doc.display()
     );
@@ -482,17 +497,83 @@ fn finish_in_pane(harness: &mut TmuxHarness, deadline: Duration) -> Capture {
     capture
 }
 
-/// The `R;G;B` triple of the truecolor foreground painting this line's bar.
-///
-/// tmux re-emits SGR in its own form, so the *sequence* is not stable across
-/// captures — the color triple is. Returns `None` for a line whose bar is not
-/// colored, which is the whole assertion under `NO_COLOR`.
-fn bar_color(line: &str) -> Option<String> {
-    let bar = line.find('│')?;
-    let open = line[..bar].rfind("\u{1b}[38;2;")?;
-    let start = open + "\u{1b}[38;2;".len();
-    let end = start + line[start..].find('m')?;
-    Some(line[start..end].to_string())
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum BarColor {
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+/// The foreground tmux's semicolon-form SGR leaves active at the gutter.
+fn bar_color(line: &str) -> Option<BarColor> {
+    let (before_bar, _) = line.split_once('│')?;
+    let mut foreground = None;
+    for sequence in before_bar.split("\x1b[").skip(1) {
+        let Some(end) = sequence.find(|ch| ('@'..='~').contains(&ch)) else { continue };
+        if sequence.as_bytes()[end] != b'm' {
+            continue;
+        }
+        let mut params = sequence[..end].split(';');
+        while let Some(param) = params.next() {
+            match param {
+                "" | "0" | "39" => foreground = None,
+                "38" | "48" | "58" => {
+                    let mode = params.next();
+                    let mut channel = || params.next().and_then(|value| value.parse::<u8>().ok());
+                    let color = match mode {
+                        Some("5") => channel().map(BarColor::Indexed),
+                        Some("2") => match (channel(), channel(), channel()) {
+                            (Some(red), Some(green), Some(blue)) => Some(BarColor::Rgb(red, green, blue)),
+                            _ => None,
+                        },
+                        _ => break,
+                    };
+                    if param == "38" && color.is_some() {
+                        foreground = color;
+                    }
+                }
+                _ => match param.parse::<u8>() {
+                    Ok(code @ 30..=37) => foreground = Some(BarColor::Indexed(code - 30)),
+                    Ok(code @ 90..=97) => foreground = Some(BarColor::Indexed(code - 90 + 8)),
+                    _ => {}
+                },
+            }
+        }
+    }
+    foreground
+}
+
+#[test]
+fn level2_gutter_color_follows_foreground_changes_in_tmux() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+
+    let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
+    // `│` is typed as octal escapes: macOS bash 3.2 garbles typed multibyte input
+    // outside a UTF-8 locale.
+    harness.send_text(concat!(
+        "printf '\\033[1;38;5;45m\\342\\224\\202indexed\\033[0m\\n",
+        "\\033[38;2;3;4;5m\\342\\224\\202rgb\\033[0m\\n",
+        "\\033[38;5;45mprefix\\033[39m\\342\\224\\202default\\033[0m\\n",
+        "\\033[38;2;3;4;5mprefix\\033[0m\\342\\224\\202reset\\n",
+        "\\033[38;5;45;48;2;39;0;0m\\342\\224\\202background\\033[0m\\n",
+        "\\033[48;5;45m\\342\\224\\202background-only\\033[0m\\n",
+        "\\033[31m\\342\\224\\202basic\\033[0m\\n\\033[93m\\342\\224\\202bright\\033[0m\\n'; echo claudine_rc:$?\n",
+    ).as_bytes()).expect("paint sample gutters");
+    let capture = wait_for_exit_marker(&mut harness, Duration::from_secs(10));
+    assert_eq!(capture.exit_code, 0);
+    for (visible, expected) in [
+        ("│indexed", Some(BarColor::Indexed(45))),
+        ("│rgb", Some(BarColor::Rgb(3, 4, 5))),
+        ("prefix│default", None),
+        ("prefix│reset", None),
+        ("│background", Some(BarColor::Indexed(45))),
+        ("│background-only", None),
+        ("│basic", Some(BarColor::Indexed(1))),
+        ("│bright", Some(BarColor::Indexed(11))),
+    ] {
+        let line = capture.frame.raw.lines().find(|line| strip_ansi(line) == visible)
+            .unwrap_or_else(|| panic!("missing `{visible}` in pane: {:?}", capture.frame.raw));
+        assert_eq!(bar_color(line), expected, "foreground at {line:?}");
+    }
 }
 
 /// The column `needle` starts at, counting characters rather than bytes.
@@ -569,6 +650,14 @@ const INTERLEAVED_OWNERS: [(&str, &str); 4] = [
     ("beta-out", "emit-two"),
 ];
 
+// A cold harness can force optimistic color into the pane. Pin the actual
+// capability inputs for the indexed attribution fixtures on warm panes too.
+const INDEXED_COLOR_ENV: &[(&str, &str)] = &[
+    ("TERM", "xterm-256color"),
+    ("COLORTERM", ""),
+    ("FORCE_COLOR", "0"),
+];
+
 /// The single pane line carrying `marker`, asserting it is carried exactly once
 /// and shares that line with no other marker.
 ///
@@ -607,11 +696,25 @@ fn sole_line_with<'a>(lines: &[&'a str], marker: &str) -> &'a str {
 #[test]
 #[serial(level2_terminal)]
 fn level2_interleaved_shell_streams_arrive_live_and_attributed_in_tmux() {
+    assert_interleaved_shell_attribution(&[
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("FORCE_COLOR", "0"),
+    ], true);
+}
+
+#[test]
+#[serial(level2_terminal)]
+fn level2_interleaved_shell_streams_keep_indexed_attribution_in_tmux() {
+    assert_interleaved_shell_attribution(INDEXED_COLOR_ENV, false);
+}
+
+fn assert_interleaved_shell_attribution(env: &[(&str, &str)], rgb: bool) {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-interleaved", INTERLEAVED_DOC);
-    let capture = run_in_pane(&mut harness, &staged, 100, 50, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 100, 50, env);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -648,6 +751,12 @@ fn level2_interleaved_shell_streams_arrive_live_and_attributed_in_tmux() {
             .unwrap_or_else(|| panic!("no header for `{task}`.\nregion:\n{lines:#?}"));
         let header_color = bar_color(header)
             .unwrap_or_else(|| panic!("header for `{task}` drew no colored bar: {header:?}"));
+        let expected_depth = if rgb {
+            matches!(header_color, BarColor::Rgb(..))
+        } else {
+            matches!(header_color, BarColor::Indexed(16..=255))
+        };
+        assert!(expected_depth, "header for `{task}` drew an unexpected color: {header:?}");
         let line = sole_line_with(&lines, marker);
         let line_color = bar_color(line)
             .unwrap_or_else(|| panic!("`{marker}` reached the pane with no bar: {line:?}"));
@@ -744,7 +853,7 @@ fn level2_parallel_task_bodies_carry_their_own_bar_color_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-color", PARALLEL_DOC);
-    let capture = run_in_pane(&mut harness, &staged, 100, 50, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 100, 50, INDEXED_COLOR_ENV);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -812,7 +921,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
     );
     // A tall pane, because `capture()` has no scrollback and a prompt run
     // renders two system-prompt panels on top of the task stream.
-    let capture = run_in_pane(&mut harness, &staged, 110, 130, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 110, 130, INDEXED_COLOR_ENV);
 
     assert_eq!(
         capture.exit_code, 0,
@@ -846,7 +955,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
         ("provider reasoning (status)", "weighing-options"),
         ("provider tool status (status)", "stub-tool-call"),
     ] {
-        let painted: Vec<String> = lines
+        let painted: Vec<BarColor> = lines
             .iter()
             .filter(|line| line.contains(marker))
             .map(|line| {
@@ -855,7 +964,7 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
                 })
             })
             .collect();
-        let mut distinct: Vec<String> = painted.clone();
+        let mut distinct = painted.clone();
         distinct.sort();
         distinct.dedup();
         let mut expected = header_colors.clone();
@@ -887,7 +996,9 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
 /// Provider stdout and stderr markers from the surviving task remain on its
 /// attributed stream, and status markers retain their order after the terminal
 /// merges both channels. Assistant Markdown may flush after a later status
-/// event, so no unsupported cross-channel total order is asserted.
+/// event, so no unsupported cross-channel total order is asserted. The value
+/// the surviving router authors reaches its target, whose provider answers
+/// with it on that task's stream.
 #[test]
 #[serial(level2_terminal)]
 fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
@@ -906,22 +1017,22 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     );
     write(
         &root.join("two.md"),
-        "---\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
+        "---\nhanded: from-second-router\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
     );
     write(
         &root.join("failed-target.md"),
-        "---\n$schema:\n  count: 'number(required)'\n---\n\nThis target must not launch.\n",
+        "---\ninitialize:\n  - {error: 'the target refuses to run'}\n---\n\nThis target must not launch.\n",
     );
     write(
         &root.join("success-target.md"),
-        "---\ntitle: successful proxied target\n---\n\nSuccessful target.\n",
+        "---\ntitle: successful proxied target\n---\n\nSuccessful target reads relay-{{ handed }}.\n",
     );
     write(
         &root.join("reader.md"),
         "---\nstart:\n  info: 'shared is {{ shared }}'\n---\n\nRead merged state.\n",
     );
 
-    let capture = run_in_pane(&mut harness, &staged, 120, 160, &[]);
+    let capture = run_in_pane(&mut harness, &staged, 120, 160, INDEXED_COLOR_ENV);
     assert_eq!(
         capture.exit_code, 0,
         "the tolerant group must continue after the failed proxied target.\nplain:\n{}",
@@ -948,7 +1059,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
         plain.matches("body-payload").count(),
         2,
         "only the surviving proxy target and the post-group reader may launch; \
-         the schema-invalid target must not.\nregion:\n{plain}"
+         the refused target must not.\nregion:\n{plain}"
     );
 
     let raw_lines = framed_region_raw(&capture.frame.raw, PREFLIGHT_DONE_MARKER);
@@ -960,12 +1071,13 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     let marker_position = |marker: &str| {
         raw_lines
             .iter()
-            .position(|line| line.contains(marker) && bar_color(line).as_deref() == Some(&survivor_bar))
+            .position(|line| line.contains(marker) && bar_color(line) == Some(survivor_bar))
             .unwrap_or_else(|| panic!("`{marker}` missing from the surviving task's stream"))
     };
     let reasoning = marker_position("weighing-options");
     let _body = marker_position("body-payload");
     let tool = marker_position("stub-tool-call");
+    let _inherited = marker_position("target-read relay-from-second-router");
     assert!(
         reasoning < tool,
         "the terminal must preserve order within the surviving provider's status \
@@ -999,12 +1111,13 @@ fn level2_prompt_idle_flush_keeps_the_task_bar_in_tmux() {
         IDLE_FLUSH_DOC,
         &claude_idle_stub(),
     );
+    let env = [INDEXED_COLOR_ENV, &[("CLAUDINE_IDLE_FLUSH_INTERVAL", IDLE_FLUSH_INTERVAL)]].concat();
     launch_in_pane(
         &mut harness,
         &staged,
         110,
         130,
-        &[("CLAUDINE_IDLE_FLUSH_INTERVAL", IDLE_FLUSH_INTERVAL)],
+        &env,
     );
     // Hold the provider until the block is visible: while it stalls, only the
     // idle flush can put the block in the pane. Release it either way, so a
@@ -1290,7 +1403,20 @@ fn level2_zero_step_sequence_renders_a_styled_notice_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-zerostep", ZERO_STEP_DOC);
-    let capture = run_in_pane(&mut harness, &staged, COLS, 50, &[]);
+    // The capability is stated, and forcing switched off, so the styling is
+    // what detection gives a terminal of that capability on a cold pane and a
+    // warm one alike.
+    let capture = run_in_pane(
+        &mut harness,
+        &staged,
+        COLS,
+        50,
+        &[
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("FORCE_COLOR", "0"),
+        ],
+    );
 
     assert_eq!(
         capture.exit_code, 0,
@@ -1317,7 +1443,7 @@ fn level2_zero_step_sequence_renders_a_styled_notice_in_tmux() {
 /// One prompt task, framed by a colored bar, whose provider answers in
 /// Markdown long enough to need folding in a narrow pane.
 const MARKDOWN_PROMPT_DOC: &str = "\
----
+kind: sequence
 sequence:
   - name: alpha
     group:
@@ -1325,9 +1451,6 @@ sequence:
       tasks:
         - name: md-task
           prompt: one.md
----
-
-Body.
 ";
 
 /// A single paragraph of distinct words, several times wider than the pane.

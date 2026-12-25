@@ -173,10 +173,10 @@ fn test_get_no_frontmatter_returns_empty_string() {
 /// Regression: malformed frontmatter (a quoted scalar followed by trailing
 /// unquoted text) used to be silently treated as "no frontmatter", so
 /// `md get phases` returned `""` even when the file clearly defined `phases`.
-/// The fix surfaces a `MarkdownError::FrontmatterParse` with the offending
-/// YAML line in the rendered StatusBlock.
+/// The fix surfaces a `MarkdownError::FrontmatterParse`, whose log entry shows
+/// the offending YAML line with a caret at the failure.
 #[test]
-fn test_get_malformed_frontmatter_renders_status_block_with_offending_line() {
+fn test_get_malformed_frontmatter_shows_its_entry_with_the_offending_line() {
     let fixture = CliProcessFixture::named(
         "get-set-rm-test-get-malformed-frontmatter-renders-status-block-with-offending-line",
     );
@@ -193,17 +193,13 @@ fn test_get_malformed_frontmatter_renders_status_block_with_offending_line() {
 
     assert!(!output.status.success(), "expected a failure exit status");
 
-    // The offending YAML line is syntax-highlighted, so its characters are
-    // interleaved with SGR escapes in the raw stderr; strip ANSI before
-    // asserting on the visible text.
-    let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("MarkdownError"), "stderr: {stderr}");
+    let raw = String::from_utf8_lossy(&output.stderr);
+    assert!(!raw.contains('\x1b'), "`--output plain` keeps stderr plain: {raw:?}");
+    let stderr = strip_ansi_codes(&raw);
+    assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "stderr: {stderr}");
+    assert_eq!(stderr.matches("■ ").count(), 1, "one entry. stderr: {stderr}");
     assert!(
-        stderr.contains("frontmatter parse failed"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("'@' magic lookup emits results"),
+        stderr.contains("┃ ▶   - id: '@' magic lookup emits results\n┃               ^"),
         "offending line must be shown. stderr: {stderr}"
     );
 }
@@ -245,8 +241,8 @@ fn test_get_malformed_frontmatter_reports_the_failure_in_the_default_json_payloa
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
     assert_eq!(report["outcome"], "failure", "{report:#}");
     assert_eq!(report["value"], serde_json::Value::Null, "{report:#}");
-    assert_eq!(report["diagnostics"][0]["code"], "dm.frontmatter.yaml_parse", "{report:#}");
-    assert_eq!(report["diagnostics"][0]["source"]["line"], 4, "{report:#}");
+    assert_eq!(report["diagnostics"][0]["code"], "frontmatter/malformed", "{report:#}");
+    assert!(report["diagnostics"][0].get("location").is_none(), "stdin has no document file to claim: {report:#}");
 }
 
 #[test]
@@ -879,7 +875,7 @@ mod set_paths {
         assert_eq!(get_json(&fixture, "items"), json!([{ "name": "a" }, { "name": "z" }]));
 
         let stderr = assert_refused(&fixture, &["set", "doc.md", "items.2.name", "x", "--save"], 1);
-        assert!(stderr.contains("items.2") && stderr.contains("2 element"), "{stderr}");
+        assert!(stderr.contains("items.2") && stderr.contains("holds 2 item(s)"), "{stderr}");
         assert_refused(&fixture, &["set", "doc.md", "items.01.name", "x", "--save"], 1);
         assert_refused(&fixture, &["set", "doc.md", "items.1234567890123456789012345678901234567890", "x", "--save"], 1);
     }
@@ -1040,8 +1036,8 @@ mod set_values {
         assert_eq!(report["document"], serde_json::Value::Null);
         assert_eq!(report["saved"], false);
         assert_eq!(report["property"], "count");
-        assert!(report["diagnostics"][0]["code"].as_str().unwrap().starts_with("dm.schema."), "{report:#}");
-        assert_eq!(report["diagnostics"][0]["source"]["line"], serde_json::Value::Null, "never the old on-disk scalar: {report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "parameters/invalid-type", "{report:#}");
+        assert_eq!(report["diagnostics"][0]["location"]["line"], serde_json::Value::Null, "never the old on-disk scalar: {report:#}");
         assert_eq!(read_document(&fixture), TYPED);
     }
 
@@ -1075,6 +1071,25 @@ mod set_validation {
         let fixture = with_document("validation-rejected", REQUIRED);
         let stderr = assert_refused(&fixture, &["set", "doc.md", "count", "abc", "--save"], 1);
         assert!(stderr.contains("count"), "{stderr}");
+    }
+
+    /// The refused edit is a typed fact of the event, worded by its
+    /// template, in the terminal entry and the data output alike.
+    #[test]
+    fn a_refused_edit_names_its_path_as_a_fact() {
+        let fixture = with_document("validation-rejected-fact", REQUIRED);
+        let stderr = assert_refused(&fixture, &["set", "doc.md", "count", "abc", "--save"], 1);
+        let shown = crate::common::unwrapped(&stderr);
+        assert!(shown.contains("(parameters/invalid-type)") && shown.contains("`count` was not set, and the file is unchanged."), "{shown}");
+        let (code, stdout, stderr) = run_md(&fixture, &["set", "doc.md", "count", "abc", "--save", "--output", "json"]);
+        assert_eq!(code, Some(1), "{stdout}{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        let record = report["diagnostics"].as_array().and_then(|records| records.iter().find(|record| record["code"] == "parameters/invalid-type"))
+            .unwrap_or_else(|| panic!("{report:#}"));
+        assert_eq!(record["detail"]["edit_path"], "count", "{record:#}");
+        assert_eq!(record["detail"]["property"], "/count", "{record:#}");
+        let producers = ["darkmatter.validation_detail", "darkmatter_cli.frontmatter_edit_refusal"];
+        darkmatter::user_events::producer_contracts::check_record(&producers, record).unwrap_or_else(|mismatch| panic!("{mismatch}"));
     }
 
     #[test]
@@ -1209,7 +1224,7 @@ mod set_validation {
         let (code, stdout, stderr) = run_md(&fixture, &["set", "doc.md", "other", "1", "--output", "json"]);
         assert_eq!(code, Some(0), "{stdout}{stderr}");
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["diagnostics"][0]["code"], "dm.schema.invalid_trigger", "{report:#}");
+        assert_eq!(report["diagnostics"][0]["code"], "schema/malformed", "{report:#}");
     }
 }
 
@@ -1276,7 +1291,7 @@ mod rm_paths {
     fn an_index_out_of_range_or_a_scalar_parent_is_an_error() {
         let fixture = nested_document("paths-rm-range");
         let stderr = assert_refused(&fixture, &["rm", "doc.md", "items.9"], 1);
-        assert!(stderr.contains("items.9") && stderr.contains("2 element"), "{stderr}");
+        assert!(stderr.contains("items.9") && stderr.contains("holds 2 item(s)"), "{stderr}");
         assert_refused(&fixture, &["rm", "doc.md", "items.01"], 1);
         let stderr = assert_refused(&fixture, &["rm", "doc.md", "author.name"], 1);
         assert!(stderr.contains("author"), "{stderr}");
@@ -1607,7 +1622,7 @@ mod set_declared_values {
             let document = "---\n$schema: ./schema.json\n---\n";
             let fixture = with_undeclared_required(document);
             let code = refusal_code(&fixture, &["set", "doc.md", "by_ref", "not-a-number", "--save"]);
-            assert_eq!(code, json!("dm.schema.type_mismatch"));
+            assert_eq!(code, json!("parameters/invalid-type"));
             assert_eq!(std::fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), document);
         }
 
@@ -1637,7 +1652,7 @@ mod set_declared_values {
             fixture.write_file("cwd/schema.json", SCHEMA);
             fixture.write_file("cwd/doc.md", RAW_DOCUMENT);
             let code = refusal_code(&fixture, &["set", "doc.md", "all_of", r#""5""#]);
-            assert_eq!(code, json!("dm.schema.type_mismatch"));
+            assert_eq!(code, json!("parameters/invalid-type"));
 
             fixture.write_file("cwd/authored.md", "---\n$schema: ./schema.json\nabsent: x\nall_of: \"5\"\n---\n");
             let authored = fixture.command().args(["schema", "validate", "authored.md"]).output().unwrap();
@@ -1728,7 +1743,7 @@ mod set_declared_values {
             fixture.write_file("cwd/schema.json", CONSTRAINED);
             fixture.write_file("cwd/doc.md", "---\n$schema: ./schema.json\n---\n");
             let code = refusal_code(&fixture, &["set", "doc.md", "version", "abc"]);
-            assert_eq!(code, json!("dm.schema.constraint"));
+            assert_eq!(code, json!("parameters/invalid-value"));
         }
     }
 }

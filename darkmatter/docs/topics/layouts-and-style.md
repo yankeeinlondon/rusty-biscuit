@@ -572,7 +572,7 @@ written:
 | --- | --- |
 | the document's `style:` | a warning; the key is ignored |
 | a `--style` file | a warning naming the file and line; the key is ignored and the rest of the file applies |
-| a setter | an error (`dm.schema.unknown_key`, exit 1) |
+| a setter | an error (`parameters/unknown`, exit 1) |
 
 A file is lenient because it may be shared between tools or versions; a
 setter is something you just typed, so a typo stops the run. A member a
@@ -598,7 +598,7 @@ file's old `left-margin` get no suggestion, because `margin` and
 Other `--style` file rules:
 
 - A file that sets nothing once unknown keys and nulls are removed, such as
-  `{}`, fails (`dm.style.empty_file`). An inline `style='{}'` is a valid no-op.
+  `{}`, fails (`style/empty`). An inline `style='{}'` is a valid no-op.
 - Files are local only: a URL, `--style -` (standard input holds the
   Markdown), and an inline value such as `--style '{ margin: 4 }'` are refused.
   The last one points you at the setter `style='{ margin: 4 }'`.

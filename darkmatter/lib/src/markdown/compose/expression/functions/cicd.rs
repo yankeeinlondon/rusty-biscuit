@@ -5,6 +5,7 @@ use sniff::remote::{CiCdJob, CiCdJobQuery, CiCdJobReference, GitProvider, QueryV
 use super::escape::{collapse_and_escape, markdown_destination};
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext};
 use crate::markdown::compose::expression::{ExpressionError, ProviderFailureKind};
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 pub(super) const BINDINGS: &[FunctionBinding] = &[
     FunctionBinding::context("cicd", &[], cicd_fn).slot(SlotClass::Rejected),
@@ -18,7 +19,7 @@ fn cicd_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Result<Value, E
         let job = if id.starts_with("http://") || id.starts_with("https://") {
             let (resolved, reference) =
                 sniff::remote::FocusedProviderClient::job_reference_from_url(&id)
-                    .map_err(|error| other("cicd", error.to_string()))?;
+                    .map_err(|error| other("cicd", error.to_string(), query_fault(&error)))?;
             super::provider::run("cicd", async move {
                 let client = super::provider::connect(resolved, policy).await?;
                 client.get_cicd_job(&reference).await
@@ -157,7 +158,7 @@ fn parse_query(
     let mut object = object.clone();
     let remote = super::provider::authored_remote("cicd_list", object.remove("remote"))?;
     let authored: AuthoredCiCdJobQuery = serde_json::from_value(Value::Object(object))
-        .map_err(|error| other("cicd_list", format!("invalid query: {error}")))?;
+        .map_err(|error| other("cicd_list", format!("invalid query: {error}"), query_fault(&error)))?;
     let descending =
         super::provider::authored_direction("cicd_list", authored.direction.as_deref(), None)?;
     let query = CiCdJobQuery {
@@ -180,7 +181,7 @@ fn parse_query(
     };
     query
         .validate_canonical()
-        .map_err(|error| other("cicd_list", error.to_string()))?;
+        .map_err(|error| other("cicd_list", error.to_string(), query_fault(&error)))?;
     Ok((remote, query))
 }
 
@@ -209,9 +210,13 @@ fn identifier(value: Option<&Value>) -> Result<String, ExpressionError> {
         _ => None,
     }
     .filter(|id| !id.is_empty() && id != "0")
-    .ok_or_else(|| other("cicd", "identifier must be a positive integer or provider-native string"))
+    .ok_or_else(|| other("cicd", "identifier must be a positive integer or provider-native string", FunctionFault::new(FunctionRule::InvalidIdentifier).with("identifier_form", "provider_native")))
 }
-fn other(function: &str, message: impl Into<String>) -> ExpressionError { ExpressionError::Other { function: function.to_string(), message: message.into() } }
+/// A refused provider query, with the provider client's own words quoted.
+fn query_fault(error: &impl std::fmt::Display) -> FunctionFault {
+    FunctionFault::new(FunctionRule::InvalidQuery).with("provider_error", error.to_string())
+}
+fn other(function: &str, message: impl Into<String>, fault: FunctionFault) -> ExpressionError { ExpressionError::failed(function, message, fault) }
 
 /// A genuine provider 404: the addressed job does not exist.
 fn not_found(function: &str, message: impl Into<String>) -> ExpressionError {

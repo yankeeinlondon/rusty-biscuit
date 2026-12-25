@@ -1,29 +1,21 @@
-//! No value route writes a sequence declaration at execution time: a prompt
-//! task's `with:` naming `$state` or `template` fails before the provider
-//! runs, and a runtime `set` batch naming one is refused whole, so none of
-//! its other writes publish.
+//! Preflight refuses a prompt task's `with:` that names a sequence
+//! declaration. Runtime `set` refuses such a batch before publishing any
+//! of its writes.
 
 use super::*;
 
 #[test]
 fn a_with_key_naming_a_declaration_fails_before_the_provider_runs() {
-    for key in ["$state", "template", "template.desc"] {
+    for key in ["$state", "template", "template.desc", "default-values"] {
         let dir = TempDir::new().unwrap();
         write_source(dir.path(), "review.md", &[("title", json!("Review"))], "Review.\n");
         let source = one_step_source(dir.path(), json!({ "name": "alpha", "prompt": "review.md", "with": { key: {} } }));
-        let fixture = Fixture::build(dir, &source).unwrap();
-        let recorder = Recorder::default();
-        let shell = FakeTaskShell::default();
-        let prompt = FakePrompt::succeeding("never");
-        let mut wiring = Wiring::new(&recorder, &shell);
-        wiring.prompt = &prompt;
-
-        let outcome = fixture.execute(&wiring);
-
-        assert_eq!(outcome.status, TaskStatus::Failed, "{key}");
-        let message = failure_message(&outcome);
-        assert!(message.contains(&format!("`with.{key}` in")), "{key}: {message}");
-        assert!(prompt.requests.lock().unwrap().is_empty(), "{key}: the provider never ran");
+        let Err(error) = Fixture::build(dir, &source) else { panic!("preflight accepted `with.{key}`") };
+        let CompositionError::SequenceTaskWithReserved { key: offending, site, .. } = error else {
+            panic!("unexpected refusal for `with.{key}`: {error:?}");
+        };
+        assert_eq!(offending, key);
+        assert_eq!(site.property.as_deref(), Some(format!("sequence[0].with.{key}").as_str()));
     }
 }
 

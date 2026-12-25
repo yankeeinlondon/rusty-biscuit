@@ -1,0 +1,70 @@
+{
+  "user-block-default": {
+    "block_file": null,
+    "file-read": [
+      "./*.csv",
+      "./*.json",
+      "./*.json5",
+      "./*.md",
+      "./*.text",
+      "./*.toml",
+      "./*.tsv",
+      "./*.txt",
+      "./*.yaml",
+      "./*.yml"
+    ],
+    "shell-commands": [],
+    "network": "deny"
+  },
+  "user-entry-defaults": {
+    "block_file": null,
+    "file-read": [
+      "./*.csv",
+      "./*.json",
+      "./*.json5",
+      "./*.md",
+      "./*.text",
+      "./*.toml",
+      "./*.tsv",
+      "./*.txt",
+      "./*.yaml",
+      "./*.yml"
+    ],
+    "shell-commands": [],
+    "network": "deny"
+  },
+  "repository-block-default": {
+    "block_file": null,
+    "file-read": [
+      "&**/*.csv",
+      "&**/*.json",
+      "&**/*.json5",
+      "&**/*.md",
+      "&**/*.text",
+      "&**/*.toml",
+      "&**/*.tsv",
+      "&**/*.txt",
+      "&**/*.yaml",
+      "&**/*.yml"
+    ],
+    "shell-commands": [],
+    "network": "deny"
+  },
+  "repository-entry-defaults": {
+    "block_file": null,
+    "file-read": [
+      "&**/*.csv",
+      "&**/*.json",
+      "&**/*.json5",
+      "&**/*.md",
+      "&**/*.text",
+      "&**/*.toml",
+      "&**/*.tsv",
+      "&**/*.txt",
+      "&**/*.yaml",
+      "&**/*.yml"
+    ],
+    "shell-commands": [],
+    "network": "deny"
+  }
+}

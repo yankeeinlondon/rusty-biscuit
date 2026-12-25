@@ -37,7 +37,7 @@ Everything after the first `--` is passed to the provider unchanged.
 
 | Switch | Effect |
 |---|---|
-| `-y, --yolo` | provider-specific auto-approve. `CLAUDINE_YOLO=1` does the same |
+| `-y, --yolo` | request the provider's own permission bypass; approves no Claudine shell command. `CLAUDINE_YOLO=true` does the same |
 | `-i, --interactive` | interactive, even with a prompt (the prompt becomes the first turn) |
 | `--edit` | write the prompt in `$VISUAL`/`$EDITOR`; an empty buffer quits. `--edit -i` makes it the first interactive turn |
 | `-m, --model <M>` | model override |
@@ -95,21 +95,25 @@ They take every wrapper switch above, plus:
 
 | Switch | Effect |
 |---|---|
-| `--provider <P>` or `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen` | choose the provider (beats frontmatter `agent`) |
+| `--provider <P>` or `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen` | set `agent` for the Markdown invocation, or set `default-values.agent` for a data sequence |
+| `--model <MODEL>` | define the model for every document a Markdown invocation reaches (it outranks a task's or handoff's `with.model`), or set `default-values.model` for a data sequence |
 | `--exclude <P>` | remove a provider from automatic selection (repeatable) |
 | `--no-interactive` | force non-interactive |
 | `--set '<JSON5 object>'` | override frontmatter (once; setters beat it) |
-| `--dry-run` | check the document and print each composed prompt to stdout, with every problem found on stderr. Runs nothing (no provider, command, lifecycle event, question, or write); exits `2` on any error or warning, else `0` |
-| `--json` | with `--dry-run`, print one JSON report (`file`, `outcome`, `diagnostics`, `summary`) on stdout instead |
+| `--dry-run` | check the document and print each composed prompt to stdout, with findings on stderr. Runs no provider, command, or lifecycle event and writes nothing. A missing `required; eager` input is `parameters/missing`; a required, non-`eager` property is graded by its completion check (`output/required-property`, see [composition.md](composition.md#when-a-deferred-value-arrives)). Exits `2` for errors, `1` for warnings alone, and `0` for an informational or clean report |
+| `--json` | with `--dry-run`, print one JSON report (`file`, `outcome`, `diagnostics`, `summary`, `models`) on stdout |
 | `--max-iterations <N>` | loop cap override |
 | `--on-rate-limit pause\|abort\|continue` | rate-limit policy for loops (`abort` exits 75) |
 
 - **Arguments.**
-  - The first bare word that isn't a setter is the file. It must come
-    before any provider switch.
+  - The first positional argument that isn't a setter names the file.
+    Claudine flags can appear before or after it, before the first `--`.
   - Later bare words become `argv`, an array of strings.
   - Setters are `key=value`. The value is parsed as JSON5 (`count=3` is a
     number) and falls back to a string. A setter beats `--set`.
+  - A provider flag plus an `agent` setter, or `--model` plus a
+    `model` setter, exits 2 with `command/invalid-value`. Setters
+    passed with `--set` count too.
   - Everything after `--` goes to the agent untouched.
 - **File references.** `./x.md`, a bare `x.md` (the launch folder, then the
   repository root), `&x.md` (repository root; quote it in the shell), `^x.md`,
@@ -119,6 +123,17 @@ They take every wrapper switch above, plus:
     providers' `skills` folders, then `~/.claudine/prompts`, `~`, and
     `~/.claudine`.
   - So `claudine compose @commit.md` picks the closest `prompts/commit.md`.
+
+Document errors and warnings from these three commands use coded entries on
+stderr in real and dry runs: `■ Error: <Title> (<code>)` or
+`■ Warning: <Title> (<code>)`, followed by the message (the explanation and
+the fix together), evidence, and location. The authored lines of the
+problem appear under their location when the message shows them. `--plain` and `NO_COLOR`
+keep the layout without styling. Provider runtime failures, usage errors,
+and approval prompts keep their own presentation. `--dry-run --json` keeps
+its one JSON report on stdout and empty stderr; excerpts are terminal display
+only, so a record's `message` is prose without source lines. Lifecycle `when:` selectors use typed `err.code`, which can differ
+from a terminal report's code; see [composition.md](composition.md#document-diagnostics).
 
 ## Steering and the dashboard
 
@@ -144,7 +159,7 @@ They take every wrapper switch above, plus:
 | `claudine mcp …` | MCP catalog ([config.md](config.md#mcp)) |
 | `claudine providers [--describe]` | provider capability matrix |
 | `claudine logs [today\|week\|sessions\|tools\|errors\|trends\|session <id>…] [--json]` | query the logs in `~/.claudine/logs/` |
-| `claudine context [--values\|--expressions\|--side-effects]` | the `ctx.*` variables (with current values), the expression functions, and the side-effect verbs available to documents |
+| `claudine context [--values\|--expressions\|--side-effects]` | the `ctx.*` variables (with current values), the expression functions, and the side-effect verbs available to documents; the `ctx.*` reports show one table per category (Invocation, Document, Date and Time, Repository, File Changes, Languages, Documents, Operating System, Hardware, Network, Agent), empty ones omitted |
 | `claudine errors [--json]` | every diagnostic code, and what it means |
 | `claudine doctor [--fix] [--json]` | check the whole setup in one run; see below |
 
@@ -169,8 +184,9 @@ Reports never show configuration values or permission contents.
 - `--json` prints one array of `{id, severity, summary, detail, fixable}`
   objects; branch on `id`, `severity`, and `fixable`, not on the wording.
 - `--fix` repairs only two rows: `registration` (republishes Claudine's
-  format 3 schema bundle under `~/.claudine/registrations/darkmatter/` —
-  upgrading an older format 1 or format 2 installation in place, writing
+  schema bundle under `~/.claudine/registrations/darkmatter/` in the
+  installed format, 3 or 4 — upgrading an older format 1 or format 2
+  installation in place to format 3, writing
   `manifest.yaml` last, and restoring missing or modified members including
   any derived `expression-facts` companion — writes the `register` entry in
   an existing `~/.darkmatter.yaml` and drops any entry still naming the
@@ -193,11 +209,77 @@ Reports never show configuration values or permission contents.
 claudine doctor --json | jq -r '.[] | select(.severity == "error") | .id'
 ```
 
+## Change analysis: `claudine blast-radius`
+
+`claudine blast-radius` compares the working tree of the Git checkout you
+run it in with a base and reports what the change can affect. It starts no
+build and runs no test, and it needs no Claudine configuration.
+
+```bash
+claudine blast-radius                      # this branch's work, against the default branch
+claudine blast-radius --base head --json   # uncommitted changes, as one version 1 JSON report
+claudine blast-radius select-tests         # exact test filters for the current build
+```
+
+| Option | Meaning |
+|---|---|
+| `--base BASE` | `default` (the default: merge base with `origin/HEAD`'s target), `head` (uncommitted only), `upstream`, or any local ref or commit; nothing is fetched |
+| `--depth N` | reference steps to follow toward tests (default `2`, at least `1`) |
+| `--document-root DIR` (repeatable) / `--no-documents` | which folders to scan for documents that may need an edit; `./x` is relative to where you ran it, `x` to the checkout root |
+| `--json` | the report as JSON (the same data Darkmatter's `blast_radius()` returns) |
+
+- **Read it in three brackets.** Bracket 1 is the tests the changed
+  declarations reach in their own packages, nearest first. Bracket 2 runs
+  each changed package in full, says whether its shared interface changed,
+  and adds focused runs (`changed_input`) of tests elsewhere that read a
+  changed file. Bracket 3 lists the packages that depend on a changed
+  interface; it is skipped when the interface did not change.
+  Where no runnable test was found for a dependent, its `needs_review` entry
+  lists the code that uses the interface (`uses` in `--json`).
+- **Not everything is decided for you.** A `needs_review` entry, a test
+  shown as `not runnable`, a `name_only` lead, and any coverage line other
+  than `outside repository` need a person. Coverage says which scopes each
+  stage searched; an empty list means "nothing found" only for a searched
+  scope.
+- **Each filter is data.** Run it from the launch directory the report
+  names, as one argument: `just test-slice '<filter>'`.
+- **`select-tests` prints a slice plan.** It lists the bracket 1 tests in
+  the current build once per launch directory (`just test-slice …
+  --list-json`), counts them once against one budget for the whole change
+  (`BISCUIT_SLICE_MAX_TESTS`, default `200`), and prints JSON. Tests are
+  taken nearest first until the budget is full, so a parameterized test or a
+  whole binary can be partly selected. The plan has
+  `areas[].filters[]` with `filter` and `expect_count`, plus `overflow`
+  (left out by the budget; bracket 2 covers them), `absent_selectors`, and
+  `unavailable`. Run each filter with
+  `just test-slice '<filter>' --expect-count=<expect_count>` and select again
+  after an edit, rather than reuse an old plan.
+- Exit status: `0` for a report or plan (including limited coverage and
+  findings), `1` when no report could be made (a registered code such as
+  `blast-radius/invalid-base` or `blast-radius/no-checkout` on stderr), `2`
+  for a usage error or an unusable `BISCUIT_SLICE_MAX_TESTS`.
+
+A document can name the code it describes, so the report lists it when that
+code changes. Any Markdown document may carry the list; writing it never
+makes the document Claudine's, and the editor suggests the public names of
+the document's package, following source edits in the background:
+
+```yaml
+blast-radius:
+    - UserEvent                                          # a name in this document's package area
+    - darkmatter/lib/src/user_events/record.rs#UserEvent # one declaration in one file
+    - ./examples.md                                      # a path beside this document
+```
+
+Every entry is checked on every run; a bad one is a finding such as
+`blast-radius/missing-symbol` at its line. Canonical page:
+`claudine/docs/topics/blast-radius.md`.
+
 ## Environment variables you may set
 
 | Variable | Effect |
 |---|---|
-| `CLAUDINE_YOLO` | same as `--yolo` |
+| `CLAUDINE_YOLO` | same as `--yolo`: provider permission bypass only |
 | `CLAUDINE_TIMEOUT`, `CLAUDINE_STEP_TIMEOUT` (default 30m; `0s` off), `CLAUDINE_KILL_GRACE` (10s) | timeouts. Precedence: CLI flag > frontmatter > env > default |
 | `CLAUDINE_MAX_ITERATIONS` | loop cap (below `--max-iterations`, above `loop.max`) |
 | `CLAUDINE_AUTO_STEER` | `off` disables automatic steering |

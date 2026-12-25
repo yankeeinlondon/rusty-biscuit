@@ -23,8 +23,9 @@ use std::fmt;
 mod ingress;
 
 pub use ingress::reject_non_finite_json5;
+pub(crate) use ingress::admit_yaml_numbers;
 pub use ingress::{
-    JsonNumberError, admit_json5_text_numbers, admit_json_text_numbers, is_yaml_admission_error, load_admitted_yaml,
+    JsonNumberError, admit_json5_text_numbers, admit_json_text_numbers, is_yaml_admission_error, load_admitted_yaml, yaml_number_refusal,
 };
 
 /// Why a written or supplied number cannot become a number of this model.
@@ -36,6 +37,18 @@ pub enum NumericAdmissionError {
     NotFinite,
     /// A non-zero value that would round to `0`.
     Underflow,
+}
+
+impl NumericAdmissionError {
+    /// The refusal as a token for a typed fact.
+    #[must_use]
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Inexact => "number_inexact",
+            Self::NotFinite => "number_not_finite",
+            Self::Underflow => "number_underflow",
+        }
+    }
 }
 
 impl fmt::Display for NumericAdmissionError {

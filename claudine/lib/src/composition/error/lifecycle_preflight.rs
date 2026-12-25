@@ -5,7 +5,8 @@
 //! Claudine's catalog, renderer, and tests stay keyed on the
 //! `CompositionError` variants, so each [`PreflightError`] variant converts to
 //! the same-named variant field by field, with the same `Display` and the same
-//! `source` chain.
+//! `source` chain. A refused `shell` call is the lifecycle authoring error it
+//! carries, reported as [`CompositionError::LifecycleCall`].
 
 use darkmatter::lifecycle::preflight::PreflightError;
 
@@ -19,6 +20,7 @@ impl From<PreflightError> for CompositionError {
             }
             PreflightError::PreFlightStateBuildFailed { source } => Self::PreFlightStateBuildFailed { source },
             PreflightError::ResolutionContext(source) => Self::ResolutionContext(source),
+            PreflightError::LifecycleCall(error) => Self::from(*error),
         }
     }
 }
@@ -66,9 +68,35 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_shell_call_converts_to_the_lifecycle_call_it_carries() {
+        use darkmatter::lifecycle::error::{LifecycleCallFailure, LifecycleCallFailureKind, LifecycleError};
+        let failure = LifecycleCallFailure {
+            source_path: PathBuf::from("docs/prompt.md"),
+            property: "start[0]".to_string(),
+            event: "start".to_string(),
+            authored: "shell(5)".to_string(),
+            kind: LifecycleCallFailureKind::ArgumentType {
+                verb: "shell".to_string(),
+                signature: "shell(command: string)".to_string(),
+                index: 0,
+                parameter: "command".to_string(),
+                expected: "string".to_string(),
+                actual: "number".to_string(),
+            },
+            span: Some(6..7),
+        };
+        let error = PreflightError::LifecycleCall(Box::new(LifecycleError::Call(Box::new(failure.clone()))));
+
+        let CompositionError::LifecycleCall(converted) = CompositionError::from(error) else {
+            panic!("expected the lifecycle call");
+        };
+        assert_eq!(*converted, failure);
+    }
+
+    #[test]
     fn every_preflight_error_converts_to_its_same_named_twin_with_the_same_display_and_source() {
         let variants = every_variant();
-        assert_eq!(variants.len(), 3, "one case per `PreflightError` variant");
+        assert_eq!(variants.len(), 3, "one case per `PreflightError` variant but `LifecycleCall`, tested above");
         for (error, is_twin) in variants {
             let expected = error.to_string();
             let expected_source = error.source().map(ToString::to_string);

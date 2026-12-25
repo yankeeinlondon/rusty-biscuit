@@ -13,6 +13,8 @@ use std::path::PathBuf;
 #[error("{message}")]
 pub(crate) struct UnrecoveredLifecycleDowngrade {
     pub(crate) message: String,
+    #[source]
+    pub(crate) error: claudine::composition::CompositionError,
 }
 
 /// The root source a document loop composes its later ordinary passes from,
@@ -42,6 +44,11 @@ pub(crate) struct LoopPassPreparation {
     pub(crate) context: darkmatter::markdown::compose::ComposeContext,
     pub(crate) frontmatter: serde_json::Map<String, serde_json::Value>,
     pub(crate) document_epoch: Option<claudine::invocation_context::DocumentEpoch>,
+    /// The pass's last attempt: the gate and condition read its child as
+    /// `current.agent_pid`.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
+    /// The same materialization as the sender of the gate's calls.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,31 +73,24 @@ pub(crate) struct HarnessPromptState {
     /// The original file reference string (for reporting).
     pub(crate) original_ref: String,
     pub(crate) base_prompt: Option<String>,
-    /// The evaluated `proxy.with` mapping for this document — immutable,
-    /// pre-schema, and never written to disk — anchored at the source document
-    /// that authored it.
+    /// This document as the sender of its lifecycle calls, as its latest
+    /// canonical read left it and without the values a `retry.with` layered
+    /// over one attempt.
     ///
-    /// Merged into the target's *authored* frontmatter at every read of it, so
-    /// it participates in frontmatter interpolation, selection hints,
-    /// `initialize` conditions, schema validation, lifecycle parsing, loop
-    /// configuration, and the body alike. Pre-schema is what makes a refresh
-    /// deterministic: schema coercion and invalid-optional drops shape the
-    /// prepared effective frontmatter, and if they could write back here, each
-    /// refresh would reapply a different overlay than the one the source
-    /// authored.
-    ///
-    /// Empty for a directly invoked document. Replaced wholesale — never merged
-    /// — when this document proxies on.
-    pub(crate) overlay: claudine::composition::AnchoredOverlay,
+    /// Retained across reads so a retried attempt's read can restore the keys
+    /// its retry overlay replaced: a document a `proxy` or `prep` reaches
+    /// inherits the document's own state, never the attempt's. `None` until
+    /// the first read, and again once the run is repointed at a proxy target.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
     /// The evaluated `retry.with` mapping of the retry that is re-entering this
     /// document — in memory only, never written to disk.
     ///
-    /// Layered key-wise over [`Self::overlay`] (the retry wins a shared key)
-    /// for the reads of exactly one retried attempt, then consumed by that
+    /// Layered over the inputs this document was called with (the retry wins
+    /// a shared key) for the reads of exactly one retried attempt, then consumed by that
     /// attempt's canonical materialization. Set by the retry dispatch (`None`
     /// for a retry without `with`) and cleared by a resume and by proxy
     /// adoption, so a later retry or resume never sees it.
-    pub(crate) pending_retry_overlay: Option<indexmap::IndexMap<String, serde_json::Value>>,
+    pub(crate) pending_retry_overlay: Option<claudine::composition::RetryOverlay>,
     pub(crate) prompt_tail: Vec<String>,
     /// The caller's input layers, reapplied at every canonical preparation of
     /// this document. Sourced from
@@ -153,6 +153,13 @@ pub(crate) struct HarnessPromptState {
     /// attempt, or the recovery attempt that replaced it). `None` until one is
     /// installed, and for passthrough.
     pub(crate) pass_preparation: Option<LoopPassPreparation>,
+    /// The cell of the attempt this document is preparing or running: what
+    /// `current.agent_pid` reads in its composition and events.
+    ///
+    /// Each materialization clones the handle, so the outgoing attempt's
+    /// cleanup keeps reading its own child. Replaced by a new, empty cell at
+    /// every re-entry (retry, resume, proxy adoption); never cleared in place.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
 }
 
 impl HarnessPromptState {
@@ -225,6 +232,10 @@ pub(crate) struct MaterializedHarnessPrompt {
     /// runs. `None` only for the passthrough seed and the synthesized empty
     /// prompt, neither of which has a document lifecycle.
     pub(crate) lifecycle: Option<claudine::composition::LifecycleConfig>,
+    /// The document as the sender of the `proxy` and `prep` calls this
+    /// materialization's events make. `None` for the passthrough seed and the
+    /// synthesized empty prompt, which have no document lifecycle.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
     /// Shared cross-event live document frontmatter for the current attempt.
     ///
     /// Seeded from `frontmatter` when the prompt is materialized and threaded
@@ -259,9 +270,36 @@ pub(crate) struct MaterializedHarnessPrompt {
     /// this field so retry and resume select the same servers a direct
     /// invocation of the composed document selects (review-11 finding 3).
     pub(crate) mcp_body_tags: Vec<String>,
+    /// The cell of the attempt this materialization was made for, taken from
+    /// [`HarnessPromptState::attempt_pid`] when it was made. Its events read
+    /// `current.agent_pid` here; the attempt's spawn publishes into it.
+    pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
 }
 
 impl MaterializedHarnessPrompt {
+    /// The request a `proxy` one of this materialization's events returned
+    /// makes of the coordinator, capturing the target's inputs from the
+    /// document's state as it stands now: before the source is reset.
+    pub(crate) fn proxy_request(
+        &self,
+        source_path: &std::path::Path,
+        target: claudine::composition::lifecycle::executor::ProxyTarget,
+        with: &indexmap::IndexMap<String, serde_json::Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
+        location: claudine::composition::ActionLocation,
+        chain: Vec<PathBuf>,
+    ) -> claudine::composition::EvaluatedProxyRequest {
+        claudine::composition::lifecycle::executor::CallCapture {
+            sender: self.sender.as_ref(),
+            frontmatter: &self.frontmatter_view,
+            live_frontmatter: Some(&self.live_frontmatter),
+            runtime_state: Some(&self.runtime_state),
+            file_resolution_context: &self.file_resolution_context,
+            source_path,
+        }
+        .proxy_request(target, with, with_files, location, chain)
+    }
+
     /// The sorted, deduped MCP tag set of a composed body.
     ///
     /// Single-sources the normalization the invocation pipeline applies when it
@@ -288,8 +326,10 @@ impl MaterializedHarnessPrompt {
 
     pub(crate) fn live_cell_from(
         frontmatter: &serde_json::Value,
+        files: &darkmatter::markdown::compose::FileValueBindings,
     ) -> std::sync::Mutex<darkmatter::markdown::compose::SharedFrontmatter> {
-        std::sync::Mutex::new(frontmatter.as_object().cloned().unwrap_or_default().into())
+        let view: darkmatter::markdown::compose::SharedFrontmatter = frontmatter.as_object().cloned().unwrap_or_default().into();
+        std::sync::Mutex::new(view.with_bindings(files.clone()))
     }
 }
 

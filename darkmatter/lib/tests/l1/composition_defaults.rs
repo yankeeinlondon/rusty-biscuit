@@ -170,6 +170,69 @@ fn a_nested_default_fills_a_present_parent_only() {
     assert!(!absent.frontmatter().as_map().contains_key("server"), "{:?}", absent.frontmatter().as_map());
 }
 
+/// A frontmatter template resolved in interpolation pass 1 reads a default:
+/// every default is in place before any reader, not only after the schema
+/// stage.
+mod first_pass_readers {
+    use super::*;
+
+    #[track_caller]
+    fn value<'m>(composed: &'m Markdown, key: &str) -> &'m Value {
+        composed.frontmatter().as_map().get(key).unwrap_or_else(|| panic!("no {key}: {:?}", composed.frontmatter().as_map()))
+    }
+
+    #[test]
+    fn a_first_pass_template_reads_a_string_default_and_the_body_sees_both() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\ny: \"{{ x }}\"\n---\n{{ x }}/{{ y }}\n");
+
+        assert_eq!(value(&composed, "y"), &json!("hello"));
+        assert!(composed.content().contains("hello/hello"), "{}", composed.content());
+    }
+
+    #[test]
+    fn a_first_pass_template_reads_a_default_inside_a_list_item() {
+        let dir = TempDir::new().unwrap();
+        let document = "---\n$schema:\n  items: \"{ name: string, kind: string(default(plain)) }[]\"\nitems:\n  - name: a\n  - name: b\n    kind: fancy\nfirst: \"{{ items[0].kind }}\"\nsecond: \"{{ items[1].kind }}\"\n---\nBody\n";
+
+        let composed = compose(dir.path(), document);
+
+        assert_eq!(value(&composed, "first"), &json!("plain"));
+        assert_eq!(value(&composed, "second"), &json!("fancy"));
+    }
+
+    #[test]
+    fn a_default_under_a_key_an_expression_produces_is_read_by_a_later_key() {
+        let dir = TempDir::new().unwrap();
+        let document = "---\n$schema:\n  server: \"{ name: string, port: number(default(80)) }\"\nserver: \"{{ { name: 'web' } }}\"\nport: \"{{ server.port }}\"\n---\nBody\n";
+
+        let composed = compose(dir.path(), document);
+
+        assert_eq!(value(&composed, "server"), &json!({ "name": "web", "port": 80 }));
+        assert_eq!(value(&composed, "port"), &json!(80));
+    }
+
+    #[test]
+    fn a_written_value_wins_over_the_default_for_a_first_pass_reader() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\nx: written\ny: \"{{ x }}\"\n---\nBody\n");
+
+        assert_eq!(value(&composed, "y"), &json!("written"));
+    }
+
+    #[test]
+    fn a_written_null_takes_the_default_for_a_first_pass_reader() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\nx: null\ny: \"{{ x }}\"\n---\nBody\n");
+
+        assert_eq!(value(&composed, "x"), &json!("hello"));
+        assert_eq!(value(&composed, "y"), &json!("hello"));
+    }
+}
+
 /// Composes `content` as `doc.md` in `dir` under the Darkmatter baseline.
 fn compose_with_baseline(dir: &Path, content: &str) -> Markdown {
     try_compose_at(dir, "doc.md", content, ComposeOptions::with_darkmatter_baseline_schema)
@@ -658,15 +721,86 @@ mod eager_file_defaults {
         write(dir.path(), "schemas/doc-schema.yaml", "$schema:\n  holder: Holder@../types/types.yaml\n");
         let path = write(dir.path(), "doc.md", "---\n$schema: ./schemas/doc-schema.yaml\nholder: {}\n---\nBody\n");
 
-        let report = DarkmatterSchemas::new(context_at(dir.path())).validate(&markdown_at(&path)).expect("schema prepares");
+        let markdown = markdown_at(&path);
+        let schemas = DarkmatterSchemas::new(context_at(dir.path()));
+
+        let report = schemas.validate(&markdown).expect("schema prepares");
+        let effective = schemas.effective_for(&markdown).expect("schema prepares").expect("a schema applies");
 
         let [problem] = report.problems.as_slice() else { panic!("one problem expected, got {:?}", report.problems) };
         assert_eq!(problem.path, "/holder/target");
         assert_eq!((problem.line, problem.column), (None, None), "no authored text holds a default");
         let default = problem.default.as_ref().expect("the problem names its default");
-        // `holder` is optional, so it lowers to a null-or-object union.
-        assert_eq!(default.pointer, "/properties/holder/anyOf/1/properties/target/default");
+        // A structured named type is stored once as a definition, so its
+        // default's pointer lies in the definition table.
+        assert!(default.pointer.starts_with("/$defs/"), "{}", default.pointer);
+        assert_default_keyword(&effective, &default.pointer);
         assert_eq!(declaring_file(default), types, "the type file declares it, not the importing schema file");
+    }
+
+    /// `pointer` names a `default` keyword of `effective`'s JSON Schema, and
+    /// that keyword holds the fixture's default.
+    #[track_caller]
+    fn assert_default_keyword(effective: &EffectiveSchema, pointer: &str) {
+        let (owner, keyword) = pointer.rsplit_once('/').expect("a keyword pointer");
+        assert_eq!(keyword, "default", "{pointer}");
+        let owner = effective.json_schema.pointer(owner).unwrap_or_else(|| panic!("{owner} is in {}", effective.json_schema));
+        assert_eq!(owner.get("default"), Some(&json!("./note.md")), "{pointer} in {}", effective.json_schema);
+    }
+
+    /// Two written holders import one stored type and share its default's
+    /// pointer; each is repaired on its own line, in instance order.
+    #[test]
+    fn two_holders_of_one_imported_type_are_each_repaired() {
+        let dir = TempDir::new().unwrap();
+        let types = canonical(&write(dir.path(), "types/types.yaml", IMPORTED_TYPES));
+        let document = "---\n$schema:\n  first: Holder@./types/types.yaml\n  second: Holder@./types/types.yaml\nfirst: {}\nsecond: {}\n---\nBody\n";
+        let path = write(dir.path(), "doc.md", document);
+        let markdown = markdown_at(&path);
+        let effective = DarkmatterSchemas::new(context_at(dir.path()))
+            .effective_for(&markdown)
+            .expect("schema prepares")
+            .expect("a schema applies");
+
+        let failure = try_compose(dir.path(), document).expect_err("note.md does not exist");
+
+        let problems = schema_problems(&failure);
+        let paths: Vec<&str> = problems.iter().map(|problem| problem.path.as_str()).collect();
+        assert_eq!(paths, ["/first/target", "/second/target"]);
+        for problem in problems {
+            assert_eq!((problem.line, problem.column), (None, None), "no authored text holds a default");
+        }
+        let defaults: Vec<&AppliedDefault> =
+            problems.iter().map(|problem| problem.default.as_ref().expect("the problem names its default")).collect();
+        let pointer = defaults[0].pointer.as_str();
+        assert!(pointer.starts_with("/$defs/"), "{pointer}");
+        assert_eq!(defaults[1].pointer, pointer, "both holders use the one stored type");
+        assert_default_keyword(&effective, pointer);
+        for default in &defaults {
+            assert_eq!(declaring_file(default), types);
+        }
+        let types_file = defaults[0].origin.as_ref().and_then(|origin| origin.file()).expect("a schema file is named");
+        let repair = |path: &str| {
+            format!(
+                "Repair the schema default at schema location `{pointer}` in `{}`, or set `{path}` in the frontmatter so the default is not used.",
+                types_file.display()
+            )
+        };
+        let remedy = failure.error.remedy();
+        let lines: Vec<&str> = remedy.as_fix().expect("a fix").lines().collect();
+        assert_eq!(lines, [repair("first.target"), repair("second.target")]);
+        let diagnostics = error_diagnostics(&failure.error);
+        let records: Vec<(&str, &str)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let source = diagnostic.source.as_ref().expect("the document is named");
+                assert_eq!((source.line, source.column), (None, None), "no authored position is invented");
+                let origin = diagnostic.schema_default.as_ref().expect("the record names the default");
+                assert_eq!(origin.schema_file.as_deref().map(canonical), Some(types.clone()));
+                (origin.path.as_str(), origin.schema_location.as_str())
+            })
+            .collect();
+        assert_eq!(records, [("first.target", pointer), ("second.target", pointer)]);
     }
 
     /// The trigger cannot match in the first validation pass, where `stage`

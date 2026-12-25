@@ -8,6 +8,7 @@ $schema:
             namespace-schema,
             expression-schema,
             mutation-schema,
+            list,
             sequence,
             task,
             index,

@@ -1,9 +1,10 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 149
 expression: out
 ---
 ⤫ TransclusionError: recursion limit hit
 ┃ 
 ┃ Transclusion depth exceeded the limit of 8.
 ┃ 
-┃ Increase max_depth in frontmatter or simplify the document tree.
+┃ Increase max_depth in frontmatter, or include fewer levels of documents.

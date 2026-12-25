@@ -119,9 +119,12 @@ fn grant(decision: GrantDecision, path: &Path) -> Grant {
     Grant { decision, target: GrantTarget::File(path.to_path_buf()), scope: GrantScope::Once }
 }
 
+/// The effective schema of `owner`, with the root `$defs` entries it refers
+/// to opened in place: `Person` is a structured named type, so the schema
+/// stores it once and `owner` holds a `$ref` to it.
 fn owner_schema(schemas: &DarkmatterSchemas, markdown: &Markdown) -> Result<Value, SchemaError> {
     let effective = schemas.effective_for(markdown)?.expect("a schema");
-    Ok(effective.json_schema["properties"]["owner"].clone())
+    Ok(crate::slot_support::open_refs(&effective.json_schema, &effective.json_schema["properties"]["owner"]))
 }
 
 fn codes(error: &SchemaError, document: &Path) -> Vec<String> {

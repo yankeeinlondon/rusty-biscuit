@@ -313,21 +313,15 @@ fn control_action_terminates_remaining_items() {
 fn err_global_visible_in_failure_stack_when() {
     let config = parse_lifecycle_config(
         &json!({
-            "failure": [{ "when": "err.variant == 'Io'", "then": [{ "stderr": "saw io error" }] }],
+            "failure": [{ "when": "err.code == 'system/file/not-readable'", "then": [{ "stderr": "saw io error" }] }],
         }),
         Path::new("t.md"),
     )
     .unwrap();
     let fm = map(json!({}));
-    let err = LifecycleErrorInfo {
-        kind: "ClaudineError",
-        variant: "Io".to_string(),
-        msg: "disk full".to_string(),
-        snapshot: None,
-        property: None,
-        reason: crate::composition::LifecycleEvaluationReason::Expression,
-        cause: None,
-    };
+    let err = LifecycleErrorInfo::from_claudine_error(&crate::error::ClaudineError::Io(
+        std::io::Error::other("disk full"),
+    ));
     let (_dir, engine) = temp_engine();
     let shell = MockShell::new(0);
     let recorder = Recorder::default();

@@ -310,6 +310,13 @@ impl Shape {
                 None => fields.push((name, shape)),
             }
         }
+        Shape::object_with(fields, open)
+    }
+
+    /// The type of an object whose members have the given types, in order:
+    /// closed, or, when `open`, admitting any other key as `unknown`
+    /// (`<string>: unknown`), so no other member is provably undeclared.
+    pub(crate) fn object_with(fields: Vec<(String, Shape)>, open: bool) -> Shape {
         if !open {
             return Shape::object_of(fields);
         }

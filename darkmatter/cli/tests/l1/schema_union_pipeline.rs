@@ -358,10 +358,15 @@ fn compose_rewrites_an_eager_file_union_item_and_keeps_lazy_items() {
 
     let (stdout, frontmatter) = compose(&process, &doc);
 
-    assert_eq!(frontmatter["assets"], json!(["area/a.md", 3]), "{stdout}");
+    // A `.git` marker is no checkout Git can open, so the launch has none and
+    // the selected file shows its absolute path, spelled through the path the
+    // document was addressed by (macOS's `/var` is not respelled `/private/var`).
+    let selected = process.cwd().join("area").join("a.md");
+    let selected = biscuit_file::faithful_path_text(&selected).expect("faithful text");
+    assert_eq!(frontmatter["assets"], json!([selected, 3]), "{stdout}");
     assert_eq!(frontmatter["lazy"], json!(["./area/a.md"]), "{stdout}");
     assert!(
-        stdout.contains(" asset=area/a.md lazy=./area/a.md"),
+        stdout.contains(&format!(" asset={selected} lazy=./area/a.md")),
         "{stdout}"
     );
 }

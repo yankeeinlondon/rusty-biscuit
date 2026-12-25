@@ -1,9 +1,10 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 290
 expression: out
 ---
 ⤫ TransclusionError: URL parse failure
 ┃ 
 ┃ relative URL without a base
 ┃ 
-┃ Verify the URL scheme and format (e.g., https://example.com).
+┃ Correct the URL's scheme and format (for example, https://example.com).

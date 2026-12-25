@@ -1,0 +1,11 @@
+# Claudine's extension of Darkmatter's reserved `current` root: the process
+# IDs a lifecycle expression reads at event time. Darkmatter supplies the
+# built-in members (the shared context type); this file declares only the
+# members Claudine adds. Hand-maintained; see claudine/docs/topics/schemas.md.
+kind: namespace-schema
+namespace: current
+extend: true
+description: "Claudine's additions to `current`: the wrapper's and the attempt's provider process IDs."
+$schema:
+    claudine_pid: "number(integer; min(1); required) -> The Claudine process running the workflow."
+    agent_pid: "number(integer; min(1)) | null -> The immediate provider child for this attempt, after a successful spawn."

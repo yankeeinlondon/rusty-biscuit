@@ -163,8 +163,8 @@ fn sequence_document() -> String {
             format!(
                 "        - name: {name}\n\
                  \x20         timeout: 300s\n\
-                 \x20         shell: \"trap '' INT; (trap '' INT; while :; do sleep 1; done) & \
-                 echo $! > {name}.desc.pid; echo $$ > {name}.pid; while :; do sleep 1; done\"\n"
+                 \x20         shell: \"{}\"\n",
+                task_command(name),
             )
         })
         .collect();
@@ -183,6 +183,27 @@ fn sequence_document() -> String {
          \n\
          Body.\n"
     )
+}
+
+/// One parallel task's command: it ignores `SIGINT`, leaves a descendant that
+/// does too, publishes both pids, and loops.
+fn task_command(name: &str) -> String {
+    format!(
+        "trap '' INT; (trap '' INT; while :; do sleep 1; done) & \
+         echo $! > {name}.desc.pid; echo $$ > {name}.pid; while :; do sleep 1; done"
+    )
+}
+
+/// An exact approval for every `shell` step of [`sequence_document`], saved in
+/// the fixture home: the pane is a terminal, so an unapproved step would
+/// prompt instead of running.
+fn shell_rules() -> String {
+    let mut rules: String = TASKS
+        .iter()
+        .map(|name| format!("exact {}\n", task_command(name)))
+        .collect();
+    rules.push_str("exact printf 'ran\\n' > later-step-ran.txt\n");
+    rules
 }
 
 /// Blocks until `path` holds a parsable pid, or the deadline passes.
@@ -220,6 +241,7 @@ fn level3_sequence_ctrl_c_fans_out_to_parallel_children() {
     let path_dir = workspace.path().join("bin");
     fs::create_dir_all(&path_dir).unwrap();
     common::wrap::seed_minimal_config(workspace.path());
+    common::write_shell_permissions(workspace.path(), &shell_rules());
     write_fake_goose(&path_dir.join("goose"));
 
     let md_file = workspace.path().join("seq.md");
@@ -263,7 +285,7 @@ fn level3_sequence_ctrl_c_fans_out_to_parallel_children() {
     let sentinel = format!("L3SEQ_{}", SEQ.fetch_add(1, Ordering::Relaxed));
     let claudine = common::claudine_bin();
     let cmd = format!(
-        "{claudine} sequence --goose --yolo {md} ; echo {sentinel}rc=$?",
+        "{claudine} sequence --goose {md} ; echo {sentinel}rc=$?",
         md = md_file.display(),
     );
     harness

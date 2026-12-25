@@ -176,7 +176,7 @@ const ALLOWED: &[Allowed] = &[
     allowed(
         Primitive::Unguarded,
         "darkmatter/lib/src/lifecycle/validate.rs",
-        "lifecycle_call_checks",
+        "lifecycle_call_checks_with_event_types",
         1,
         "each lifecycle event's call check starts from its declarations alone; `walk_stack_scoped` adds its guards",
     ),

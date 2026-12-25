@@ -23,16 +23,16 @@
     "hover": {
       "contents": {
         "kind": "markdown",
-        "value": "**`phase`**\n\nType: **number**\n\nRequired\n\nDefault: _1_\n\n\n\nthe phase of the plan to start with"
+        "value": "**Expression**\n\n`file_exists(plan) ? frontmatter(plan, \"start_phase\") || frontmatter(plan, \"phase\") || 1 : null`\n\n**`file_exists(value: unknown | null) -> boolean | error`**\n\nReturns true when the file exists, locally or as a fetched remote URL. The argument is inspected, never converted, so null, a number, a boolean, an array, or an object is false, and so is text that is not a well-formed file reference (`\"\"`, `https://`), which is never looked up. A resolution failure (a tree escape or a missing home, vault, or repository anchor), a probe failure, or a failed remote fetch is an error."
       },
       "range": {
         "start": {
           "line": 16,
-          "character": 0
+          "character": 8
         },
         "end": {
           "line": 16,
-          "character": 5
+          "character": 108
         }
       }
     }

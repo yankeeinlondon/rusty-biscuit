@@ -248,17 +248,13 @@ pub(crate) fn rust_module_attribute(attribute: Node<'_>, source: &str) -> (RustM
 fn conditional_module_attributes(arguments: Node<'_>, source: &str) -> (RustModulePath, bool) {
     let mut path = RustModulePath::Conventional;
     let mut cfg = false;
-    let mut cursor = arguments.walk();
-    let mut tokens = arguments.children(&mut cursor)
-        .skip_while(|token| token.kind() != ",")
-        .skip(1)
-        .filter(|token| !matches!(token.kind(), "line_comment" | "block_comment"))
-        .peekable();
-    while let Some(name) = tokens.next() {
+    for tokens in rust_cfg_attr_payload(arguments) {
+        let mut tokens = tokens.into_iter().peekable();
+        let Some(name) = tokens.next() else { continue };
         match rust_attribute_name(name, source).as_ref() {
             "path" => {
                 let literal = tokens.next_if(|token| token.kind() == "=")
-                    .and_then(|_| tokens.next_if(|token| token.kind() != ","))
+                    .and_then(|_| tokens.next())
                     .and_then(|value| module_path_literal(value, source));
                 let nested = literal.map_or(RustModulePath::Limited, |path| RustModulePath::Conditional {
                     paths: vec![path],
@@ -276,14 +272,61 @@ fn conditional_module_attributes(arguments: Node<'_>, source: &str) -> (RustModu
                 }
             }
             "allow" | "deny" | "expect" | "forbid" | "warn" | "doc" | "deprecated" |
-            "inline" | "cold" | "must_use" | "track_caller" | ")" => {}
+            "inline" | "cold" | "must_use" | "track_caller" => {}
             _ => cfg = true,
-        }
-        if tokens.by_ref().find(|token| token.kind() == ",").is_none() {
-            break;
         }
     }
     (path, cfg)
+}
+
+/// The attributes a `cfg_attr(predicate, a, b(…), c = …)` token tree
+/// applies when its predicate holds, each as its top-level tokens in written
+/// order (comments skipped, a nested token tree as one token). A trailing
+/// comma adds no attribute.
+pub(crate) fn rust_cfg_attr_payload<'tree>(arguments: Node<'tree>) -> Vec<Vec<Node<'tree>>> {
+    let mut cursor = arguments.walk();
+    let mut children: Vec<Node<'tree>> = arguments.children(&mut cursor).collect();
+    if children.last().is_some_and(|last| matches!(last.kind(), ")" | "]" | "}")) {
+        children.pop();
+    }
+    let mut attributes = Vec::new();
+    let mut current = Vec::new();
+    for token in children.into_iter().skip_while(|token| token.kind() != ",").skip(1) {
+        match token.kind() {
+            "line_comment" | "block_comment" => {}
+            "," => attributes.push(std::mem::take(&mut current)),
+            _ => current.push(token),
+        }
+    }
+    attributes.push(current);
+    attributes.retain(|tokens| !tokens.is_empty());
+    attributes
+}
+
+/// The path tokens of a Rust attribute (`tokio`, `::`, `test`), comments
+/// skipped and each identifier keyed as [`name_identity`] keys Rust names,
+/// so `r#test` and `test` read alike.
+///
+/// [`name_identity`]: crate::analysis::name_identity
+pub(crate) fn rust_attribute_path_tokens<'s>(path: &[Node<'_>], source: &'s str) -> Vec<std::borrow::Cow<'s, str>> {
+    fn push<'s>(node: Node<'_>, source: &'s str, tokens: &mut Vec<std::borrow::Cow<'s, str>>) {
+        if is_comment(node) {
+            return;
+        }
+        if node.child_count() == 0 {
+            tokens.push(rust_attribute_name(node, source));
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            push(child, source, tokens);
+        }
+    }
+    let mut tokens = Vec::new();
+    for node in path {
+        push(*node, source, &mut tokens);
+    }
+    tokens
 }
 
 fn module_path_literal(value: Node<'_>, source: &str) -> Option<String> {
@@ -666,7 +709,7 @@ mod tests {
     type Expected = Vec<(&'static str, Option<Vec<&'static str>>, Option<&'static str>)>;
 
     fn parse(language: ProgrammingLanguage, file_name: &str, source: &str) -> tree_sitter::Tree {
-        let (grammar, _) = language.grammar_for_path(Path::new(file_name));
+        let (grammar, _) = language.grammar_for_path(Path::new(file_name)).expect("grammar compiled in");
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&grammar).expect("grammar");
         parser.parse(source, None).expect("parse")

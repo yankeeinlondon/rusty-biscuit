@@ -112,7 +112,7 @@ fn transcluded_child_under_a_declined_path_becomes_a_visible_notice() {
 }
 
 /// The downgrade above is a policy, not a loss: `fail_fast` still surfaces the
-/// child's `MarkdownError::Transform` at the root boundary, naming the path.
+/// child's typed `MarkdownError::NonPortableLink` at the root boundary.
 ///
 /// Without this, nothing distinguishes "the engine chose to keep composing" from
 /// "the error was discarded on the way out", and the two have very different
@@ -126,11 +126,11 @@ fn fail_fast_surfaces_the_declined_child_link_as_an_error() {
     let err = compose_fail_fast(&root)
         .expect_err("fail_fast must not downgrade the child's failure to a warning");
 
-    assert!(
-        matches!(&err, MarkdownError::Transform(message)
-            if message.contains("sibling.md") && message.contains(DECLINED_DIR)),
-        "expected the child's link-resolution failure, got: {err:?}"
-    );
+    let MarkdownError::NonPortableLink { reference, resolved } = err else {
+        panic!("expected the child's link-resolution failure, got: {err:?}");
+    };
+    assert_eq!(reference, "sibling.md");
+    assert_eq!(resolved, verbatim_parent.join(DECLINED_DIR).join("sibling.md"));
 
     let _ = fs::remove_dir_all(verbatim_parent.join(DECLINED_DIR));
 }

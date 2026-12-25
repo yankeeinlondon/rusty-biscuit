@@ -8231,7 +8231,7 @@ fn commented_imports_are_never_referenced_symbols() {
 fn languages_without_import_syntax_capture_no_imports() {
     use tree_hugger::queries::{GrammarRef, QueryKind, query_for};
     for language in ProgrammingLanguage::all() {
-        let grammar = language.tree_sitter_language();
+        let grammar = language.tree_sitter_language().expect("grammar compiled in");
         let grammar_ref = GrammarRef { language, grammar: &grammar, id: language.query_name() };
         let query = query_for(grammar_ref, QueryKind::Imports).expect("imports query compiles");
         let captures_imports = query.capture_names().contains(&"local.definition.import");

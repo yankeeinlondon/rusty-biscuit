@@ -94,7 +94,7 @@ These are the render options; `md` with no subcommand takes the same ones.
 - `--output <terminal|plain|markdown|markdown-plus|html|browser|json|json5|yaml|toml>`: What to print (default: `terminal`). See [Output Behavior](#output-behavior).
 - `--show`: Write output to a temp file and open it with the system default app. See [Opening the Output](#opening-the-output).
 - `--indent <#>`: Enforce a nested-list indentation step of 2, 4, or 8 spaces per level. Default: 4. For an eight-space step, cleanup uses CommonMark-valid marker padding on parent items when needed to preserve the same list tree.
-- `--deny <ID>`: make the selected diagnostics blocking (repeatable): `style`, `dm.style.unknown_key`, `dm.style.deprecated`, a `dm.link.*` code, or `all`. See [Policy Flags](./policy.md#diagnostics---deny).
+- `--deny <ID>`: make the selected diagnostics blocking (repeatable): `style`, `style/unknown`, `style/deprecated`, `link/deprecated`, `link/malformed`, or `all`. See [Policy Flags](./policy.md#diagnostics-deny).
 - `--mermaid`: in terminal output, render Mermaid diagrams in automatic mode: an
   image where the terminal shows images, otherwise a text drawing when the
   diagram has one and it fits, otherwise the highlighted code block (see
@@ -179,7 +179,7 @@ md render -- style.draft=old.md                  # a file: nothing after `--` is
   `style='{ margin: 1, margin: 2 }' style='{ margin: 3 }'` succeeds; only the
   surviving value must be valid.
 - **Two spellings of one field** fail rather than depend on order:
-  `style.ml=2 style.page.margin-left=3` is a `dm.style.conflict` error. A
+  `style.ml=2 style.page.margin-left=3` is a `style/conflict` error. A
   short form beside a more specific key is fine; the specific key wins, so
   `style.margin=2 style.ml=6` gives a left margin of 6 and 2 elsewhere.
 
@@ -266,10 +266,10 @@ every code).
 
 | Problem | In a setter | In a `--style` file | In the document's `style:` |
 |---|---|---|---|
-| an unknown key (`magin`, `table.border.glow`) | error, `dm.schema.unknown_key`, suggesting the nearest valid key (``did you mean `style.margin`?``) | left out with a `dm.style.unknown_key` warning | `dm.style.unknown_key` warning |
-| a wrong value (`max-width: abc`) | error, `dm.schema.*` | error, `dm.schema.*` | error in an output that builds a page; `markdown` and data outputs do not read it |
-| a `style=` value that is not a mapping (`style='{ margin: '`, `style=4`, `style=null`) | error, `dm.schema.type_mismatch`, naming `style` | — | — |
-| nothing left once unknown keys and nulls are removed | — | error, `dm.style.empty_file` | — |
+| an unknown key (`magin`, `table.border.glow`) | error, `parameters/unknown`, suggesting the nearest valid key (``did you mean `style.margin`?``) | left out with a `style/unknown` warning | `style/unknown` warning |
+| a wrong value (`max-width: abc`) | error, `parameters/invalid-value` | error, `parameters/invalid-value` | `style/invalid-value` in an output that builds a page; `markdown` and data outputs do not read it |
+| a `style=` value that is not a mapping (`style='{ margin: '`, `style=4`, `style=null`) | error, `parameters/invalid-type`, naming `style` | — | — |
+| nothing left once unknown keys and nulls are removed | — | error, `style/empty` | — |
 | a file that is missing, unreadable, malformed, or not a mapping | — | error, naming the file | — |
 
 A rejected style still reports every warning found before it: the schema
@@ -280,21 +280,42 @@ prints no page; a data output lists them in `diagnostics` beside the error.
 When `--deny <code>` blocks one warning, that warning becomes the error and
 the others stay warnings.
 
+On stderr each one is a [log entry](../errors/README.md#log-entries), in the
+order found:
+
+```text
+$ md render notes.md --style missing.yaml --output plain   # line 3 of notes.md is `  magin: 4`, under `style:`
+■ Warning: Unknown Style Key: style.magin (style/unknown)
+┃ `style.magin` is not a style key, so its value is ignored. Correct its spelling, or remove it.
+┃
+┃ notes.md:3:3
+■ Error: Missing File for Parameter: missing.yaml (parameters/missing-file)
+┃ No file exists at `missing.yaml`. Pass the path of an existing file.
+┃
+┃ Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
+┃
+┃ The value comes from the caller.
+┃
+┃ failure: no-match
+```
+
+A data output lists the same records:
+
 ```text
 $ md render notes.md --style missing.yaml --output yaml   # line 3 of notes.md is `  magin: 4`, under `style:`
 outcome: failure
 diagnostics:
-- code: dm.style.unknown_key
+- code: style/unknown
   severity: warning
   message: unknown style key `style.magin`
   source: { file: notes.md, line: 3, column: 3 }   # abridged
-- code: dm.input.read_failure
+- code: parameters/missing-file
   severity: error
   message: 'Failed to load file: "missing.yaml"'
 ```
 
 `--deny style` turns the warnings in that table into errors: see
-[Policy Flags](./policy.md#diagnostics---deny). A setter is judged by the
+[Policy Flags](./policy.md#diagnostics-deny). A setter is judged by the
 document's effective schema, so a document whose schema opens `style` with a
 pattern key (`"<string>": unknown`) accepts setters it declares; an admitted
 key that Darkmatter does not render is accepted and has no effect.
@@ -337,7 +358,7 @@ it (absolute, `&`, `^`, or `@` paths), when the source has relative assets.
 
 With no file and a terminal on stdin there is nothing to read. Both spellings
 write the root help to stderr and exit with code 1; a data output instead
-prints its one failure value (`dm.input.read_failure`) and leaves stderr
+prints its one failure value (the typed cause classification) and leaves stderr
 empty. A redirected stdin, even an empty one, is read as the document.
 
 ### Environment
@@ -443,8 +464,8 @@ pipe. A script that wants Markdown asks for it by name.
 | `terminal` (default), `plain`, `markdown`, `markdown-plus`, `html` | the rendered document | style and link-title warnings |
 | `json`, `json5`, `yaml`, `toml` | one [envelope](./data-contracts.md#md-compose-and-md-render) | nothing |
 
-Warnings about unknown or deprecated `style:` keys (`dm.style.unknown_key`,
-`dm.style.deprecated`) and link titles are written to stderr in a formatted output
+Warnings about unknown or deprecated `style:` keys (`style/unknown`,
+`style/deprecated`) and link titles are written to stderr in a formatted output
 and appear in `diagnostics` in a data output. `--deny style` makes both block, and
 `--deny <code>` makes just that one block, for every output. `--output markdown`
 builds no page, so it does not otherwise report the `style:` warnings. `md render` runs no reference check,

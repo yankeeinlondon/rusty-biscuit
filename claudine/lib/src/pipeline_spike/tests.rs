@@ -96,6 +96,9 @@ mod prediction {
                 step_frontmatter: &step,
                 step_authored: &empty,
                 caller_setters: &empty,
+                caller_tiers: None,
+                inherited: &empty,
+                inherited_sources: None,
                 sequence_path: Path::new("/spike/seq.md"),
             };
             let measured = measure(9, || {

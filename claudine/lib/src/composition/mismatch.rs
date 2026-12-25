@@ -20,11 +20,8 @@ use super::types::ResolvedCompositionSource;
 /// Detection reads authored frontmatter only; command-line property overrides
 /// never participate.
 pub fn is_inline_sequence_mismatch(source: &ResolvedCompositionSource) -> bool {
-    let fm = source.markdown.frontmatter();
-    let map = fm.as_map();
-    let prompt_non_null = matches!(map.get("prompt"), Some(v) if !v.is_null());
-    let sequence_non_null = matches!(map.get("sequence"), Some(v) if !v.is_null());
-    prompt_non_null && sequence_non_null
+    super::classify_document(&source.resolved_path, Some(source.markdown.frontmatter()))
+        == Some(super::DocumentClass::InlineSequence)
 }
 
 /// Capture the authored frontmatter YAML interior verbatim, to spec

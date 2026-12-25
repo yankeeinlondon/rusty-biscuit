@@ -18,6 +18,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             source_file,
             unknown_field,
             expected_fields,
+            ..
         } => {
             let file_link = render_file_link(source_file);
 
@@ -173,6 +174,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             path,
             removed,
             replacement,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -184,9 +186,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("CompositionError", "removed grammar"))
                 .body(body)
-                .hint(
-                    "See the sequence and lifecycle documentation for the current grammar.",
-                )
+                .hint(super::provider::remedy_markup(&err.remedy().unwrap_or_else(|| replacement.clone())))
         }
         CompositionError::LifecycleCallRejected {
             source_path,
@@ -213,6 +213,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             source_path,
             property,
             message,
+            ..
         }
         | CompositionError::LifecycleWhenExpressionInvalid {
             source_path,
@@ -266,7 +267,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             property,
             action,
             message,
-            source: _,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -606,12 +607,12 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
         }
         CompositionError::LifecycleResumeIncompatible {
             source_path,
-            facets,
+            changed,
         } => {
             let file_link = render_file_link(source_path);
-            let rendered_facets = facets
+            let rendered_facets = changed
                 .iter()
-                .map(|facet| format!("<cyan>`{facet}`</cyan>"))
+                .map(|change| format!("<cyan>`{}`</cyan>", change.property.label()))
                 .collect::<Vec<_>>()
                 .join(", ");
             let body = format!(
@@ -619,7 +620,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                  session, but a canonical refresh changed launch propert{plural} the \
                  provider fixed when the session opened: {rendered_facets}.\n\nResuming \
                  would mix the live session with a different launch plan.",
-                plural = if facets.len() == 1 { "y" } else { "ies" },
+                plural = if changed.len() == 1 { "y" } else { "ies" },
             );
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -633,11 +634,33 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                      the changed propert(ies) stable across the resume.",
                 )
         }
+        CompositionError::LifecycleResumeSettingUnsupported {
+            source_path,
+            provider,
+            settings,
+        } => {
+            let file_link = render_file_link(source_path);
+            let rendered = settings
+                .iter()
+                .map(|setting| format!("<cyan>`{setting}`</cyan>"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let body = format!(
+                "A lifecycle <cyan>`resume`</cyan> in {file_link} would continue a \
+                 <cyan>`{provider}`</cyan> session, but the provider cannot keep these launch \
+                 settings on resume: {rendered}."
+            );
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "resume cannot keep launch settings"))
+                .body(body)
+                .hint("Use `retry` instead of `resume` to open a new session with the original settings.")
+        }
         CompositionError::LifecycleProxyTargetBootstrapFailed {
             target_path,
             source_path,
             property,
             reason,
+            ..
         } => {
             let source_link = render_file_link(source_path);
             let target_link = render_file_link(target_path);
@@ -662,6 +685,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             property,
             verb,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -675,30 +699,17 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                 ))
                 .body(body)
         }
-        CompositionError::LifecycleShortFormRemoved {
-            source_path,
-            property,
-            raw,
-            rewrite,
-        } => {
-            let file_link = render_file_link(source_path);
+        CompositionError::LifecycleCall(failure) => {
+            let file_link = render_file_link(&failure.source_path);
             let body = format!(
-                "Short-form lifecycle action <cyan>{}</cyan> in <cyan>`{property}`</cyan> \
-                 in {file_link} has been removed.\n\n\
-                 <b>Rewrite to positional form:</b> <cyan>{}</cyan>",
-                code_span(raw),
-                code_span(rewrite)
+                "Lifecycle action <cyan>{}</cyan> in <cyan>`{}`</cyan> in {file_link} {}.",
+                code_span(failure.authored.trim()),
+                failure.property,
+                failure.kind
             );
             StatusBlock::new(StatusState::Error)
-                .error_header(ErrorHeader::new(
-                    "CompositionError",
-                    "short-form action removed",
-                ))
+                .error_header(ErrorHeader::new("CompositionError", "invalid lifecycle call"))
                 .body(body)
-                .hint(
-                    "Use short form (`verb: value`) or long form (`verb: { param: value }`). \
-                     `verb(args)` is no longer accepted.",
-                )
         }
         CompositionError::LifecycleActionPlacement {
             source_path,
@@ -784,6 +795,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             property,
             action,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -796,6 +808,22 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                     "invalid lifecycle action arguments",
                 ))
                 .body(body)
+        }
+        CompositionError::LifecycleInvalidDuration {
+            source_path,
+            property,
+            event,
+            source,
+        } => {
+            let file_link = render_file_link(source_path);
+            let body = format!(
+                "The delay at <cyan>`{property}`</cyan> in the <cyan>`{event}`</cyan> event in \
+                 {file_link} is not a usable duration: {source}."
+            );
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "invalid recovery delay"))
+                .body(body)
+                .hint("Write a positive number with a unit, such as `30s`, `2 min`, or `1 hour`.")
         }
         CompositionError::LifecycleErrNotAvailable {
             source_path,

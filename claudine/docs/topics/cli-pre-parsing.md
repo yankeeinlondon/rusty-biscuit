@@ -15,7 +15,6 @@ the layer maintainable as the CLI surface grows.
 - Pre-parser implementation: [`claudine/cli/src/argv/mod.rs`](../../cli/src/argv/mod.rs)
 - Pre-parser wiring: [`claudine/cli/src/main.rs`](../../cli/src/main.rs)
 - Clap surface: [`claudine/cli/src/args.rs`](../../cli/src/args.rs)
-- Feature spec: `claudine/features/_completed/2026-04-17-cli-pre-processing/spec.md`
 - Rule-by-rule reference: [argv-normalization.md](./argv-normalization.md)
 
 ## Pipeline overview
@@ -135,6 +134,13 @@ guarantee and the full corner-case matrix — see
 [argv-normalization.md](./argv-normalization.md). That document is the
 authoritative rule reference and is kept in lockstep with the
 `argv.rs` tests.
+
+After the syntactic rewrites, Claudine parses flags and setters before
+applying either. Selection flags define caller values for Markdown
+and replace the matching root `default-values` entries for data
+sequences. For example, `sequence jobs.yaml --model opus` supplies a
+fallback. Adding `model=sonnet` to that invocation is
+`command/invalid-value`. See [argv normalization](./argv-normalization.md#rule-1--provider-boolean--provider-slug).
 
 ### Pass-through guarantees
 
@@ -432,5 +438,3 @@ greedy-positional + `--help` interaction).
   [`claudine/cli/tests/l1/wrap_direct_argv.rs`](../../cli/tests/l1/wrap_direct_argv.rs)
   ensure the wrapper lenient pass continues to accept unknown tokens
   after any pre-parser change.
-
-Reference: `claudine/features/_completed/2026-04-17-cli-pre-processing/spec.md`.

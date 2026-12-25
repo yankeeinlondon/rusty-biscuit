@@ -62,7 +62,7 @@ fn run(fixture: &CliProcessFixture, json: bool) -> (Option<i32>, String, String)
 /// `text` with each run of whitespace as one space, so a wrapped row reads as
 /// one line.
 fn prose(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::common::without_excerpts(text).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ")
 }
 
 fn missing_documents(envelope: &Value) -> Vec<&Value> {
@@ -70,7 +70,8 @@ fn missing_documents(envelope: &Value) -> Vec<&Value> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == "dm.reference.missing_document")
+        .filter(|diagnostic| diagnostic["code"] == "sequence/missing-file")
+        .map(|diagnostic| &diagnostic["detail"])
         .collect()
 }
 
@@ -85,6 +86,8 @@ fn backslashed(value: &Value, pointer: String, found: &mut Vec<String>) {
         }
         Value::Object(map) => {
             for (key, item) in map {
+                // Classified messages are Markdown, whose escapes are not path separators.
+                if key == "message" && map.contains_key("type") { continue; }
                 backslashed(item, format!("{pointer}/{key}"), found);
             }
         }
@@ -98,12 +101,12 @@ fn positions(envelope: &Value) -> Vec<(String, u64, u64)> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|diagnostic| diagnostic["source"]["line"].is_u64())
+        .filter(|diagnostic| diagnostic["location"]["line"].is_u64())
         .map(|diagnostic| {
             (
                 diagnostic["code"].as_str().unwrap().to_string(),
-                diagnostic["source"]["line"].as_u64().unwrap(),
-                diagnostic["source"]["column"].as_u64().unwrap(),
+                diagnostic["location"]["line"].as_u64().unwrap(),
+                diagnostic["location"]["column"].as_u64().unwrap(),
             )
         })
         .collect()
@@ -132,8 +135,8 @@ fn the_human_report_shows_nested_relative_paths_with_forward_slashes() {
     for expected in [
         "Dry run of renderers/_fleet.yaml",
         "resolved to renderers/parts/_frontmatter.md (relative to renderers/_fleet.yaml)",
-        "at renderers/_fleet.yaml:12:15",
-        "hint: create renderers/parts/_frontmatter.md before a real run",
+        "renderers/_fleet.yaml:12:15",
+        "Create the document before a real run",
     ] {
         assert!(report.contains(expected), "missing `{expected}` in:\n{stderr}");
     }
@@ -191,6 +194,6 @@ fn json_paths_are_portable_magic_roots_keep_their_order_and_crlf_keeps_positions
     assert_eq!(crlf_status, Some(2), "stderr:\n{crlf_stderr}");
     let crlf: Value = serde_json::from_str(&crlf_stdout).unwrap();
     let located = positions(&envelope);
-    assert!(located.contains(&("dm.reference.missing_document".to_string(), 12, 15)), "{located:?}");
+    assert!(located.contains(&("sequence/missing-file".to_string(), 12, 15)), "{located:?}");
     assert_eq!(positions(&crlf), located, "CRLF:\n{crlf:#}");
 }

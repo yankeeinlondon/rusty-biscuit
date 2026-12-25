@@ -157,6 +157,16 @@ impl ReferenceSyntax {
         }
     }
 
+    /// The section a `prologue:`/`epilogue:` value is; `None` for every
+    /// other form.
+    pub fn section_key(self) -> Option<crate::findings::SectionKey> {
+        match self {
+            Self::FrontmatterPrologue => Some(crate::findings::SectionKey::Prologue),
+            Self::FrontmatterEpilogue => Some(crate::findings::SectionKey::Epilogue),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if this syntax kind represents a transclusion that can
     /// be expanded into a nested `FileTree` subtree.
     ///
@@ -254,7 +264,68 @@ pub struct AuthoredReferenceLocation {
     /// reference's first character, so this location names that construct
     /// rather than the reference.
     pub inserted: bool,
+    /// The line `span` starts on, as the locator read it. Never serialized
+    /// and not part of the location's equality.
+    #[serde(skip)]
+    pub line_text: AuthoredLine,
 }
+
+/// The text of one authored line and the byte in it a location starts at,
+/// copied from the loaded file when the location was proven: what a terminal
+/// shows under the location. Never serialized; every value is equal to every
+/// other, so it never tells two locations apart.
+#[derive(Debug, Clone, Default)]
+pub struct AuthoredLine {
+    line: Option<(String, usize)>,
+    /// The loaded file the line was copied from, shared with its locator.
+    source: Option<std::sync::Arc<str>>,
+}
+
+impl AuthoredLine {
+    /// `text`, without its line ending, with the location at byte `caret`.
+    pub fn new(text: impl Into<String>, caret: usize) -> Self {
+        Self { line: Some((text.into(), caret)), source: None }
+    }
+
+    /// This line retaining `source`, the whole loaded file its locator read
+    /// it from, so a report can show the lines around it.
+    #[must_use]
+    pub fn retaining(mut self, source: &std::sync::Arc<str>) -> Self {
+        self.source = Some(std::sync::Arc::clone(source));
+        self
+    }
+
+    /// The line's text and the location's byte in it, when captured.
+    pub fn get(&self) -> Option<(&str, usize)> {
+        self.line.as_ref().map(|(text, caret)| (text.as_str(), *caret))
+    }
+}
+
+impl AuthoredReferenceLocation {
+    /// The authored line of this location in `file`, with the loaded file
+    /// around it when its locator retained that. `None` when no line was
+    /// captured, and for an inserted location, which names the construct
+    /// that wrote the reference.
+    pub fn excerpt(&self, file: Option<PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
+        if self.inserted {
+            return None;
+        }
+        let (text, caret) = self.line_text.get()?;
+        let excerpt = crate::markdown::compose::expression::DiagnosticExcerpt::of_line(file, text, self.line, Some(self.column), Some(caret));
+        Some(match &self.line_text.source {
+            Some(source) => excerpt.retaining(source, self.span.clone()),
+            None => excerpt,
+        })
+    }
+}
+
+impl PartialEq for AuthoredLine {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AuthoredLine {}
 
 /// Records where a reference was found.
 ///
@@ -428,14 +499,50 @@ pub struct ReferenceInsertionContext {
 }
 
 /// One step of the inclusion path that reached a reported reference.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ReferenceTrailStep {
     /// The including document.
     pub file: ComposeSource,
     /// The authored line of its including directive, when the document has
     /// authored positions.
     pub line: Option<usize>,
+    /// The byte offset of the authored inclusion opener, when known.
+    /// The published trail remains a file and line.
+    #[serde(skip)]
+    pub authored_offset: Option<usize>,
+    /// The section key whose value made the inclusion, when it is a
+    /// `prologue:`/`epilogue:` value; with `authored_offset`, the slot a
+    /// finding's identity names ([`Self::slot`]). Not serialized.
+    #[serde(skip)]
+    pub section: Option<crate::findings::SectionKey>,
 }
+
+impl ReferenceTrailStep {
+    /// The inclusion's slot in [`Self::file`]: its authored offset, else its
+    /// section key, else unplaced.
+    pub fn slot(&self) -> crate::findings::Slot {
+        use crate::findings::Slot;
+        match (self.authored_offset, self.section) {
+            (Some(offset), _) => Slot::Authored(offset),
+            (None, Some(section)) => Slot::Section(section),
+            (None, None) => Slot::Unplaced,
+        }
+    }
+
+    /// The step as one enclosing slot of a finding's identity.
+    pub fn enclosing_slot(&self) -> crate::findings::EnclosingSlot {
+        crate::findings::EnclosingSlot { file: self.file.clone(), slot: self.slot() }
+    }
+}
+
+impl PartialEq for ReferenceTrailStep {
+    fn eq(&self, other: &Self) -> bool {
+        // Grouping and legacy projections compare the published trail.
+        self.file == other.file && self.line == other.line
+    }
+}
+
+impl Eq for ReferenceTrailStep {}
 
 /// One inclusion of a document in a reference-graph traversal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

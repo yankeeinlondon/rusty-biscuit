@@ -67,9 +67,9 @@ use self::actions::{
     CommunicationAction, CommunicationChannel, EditAction, ExpressionFunctionAction, IgnoredAction, LifecycleAction,
     LifecycleActionKind, LifecycleControlAction, LifecycleNode, LifecyclePath, RetryBackoff, RuntimeSet,
     RuntimeSetError, ShellAction, SideEffectAction, WithOverlay, WithOverlayError, all_lifecycle_verbs,
-    expression_function_signature, is_known_lifecycle_verb, rewrite_to_positional, side_effect_signature,
+    expression_function_signature, is_known_lifecycle_verb, side_effect_signature,
 };
-use self::error::{ActionExprError, LifecycleError, SpanParseError};
+use self::error::{ActionExprError, LifecycleError, ShellValueError, SpanParseError};
 
 mod action_shape;
 pub mod actions;
@@ -89,6 +89,7 @@ mod operands;
 mod parse;
 pub mod policy;
 pub mod preflight;
+pub mod prompt_completion;
 pub mod registry;
 pub mod run;
 pub mod run_guard;
@@ -96,15 +97,18 @@ pub mod runtime;
 pub mod schema_projection;
 pub mod services;
 pub mod shell_template;
+pub mod shape_rule;
+use shape_rule::{RemovedRule, ShapeFault, ShapeRule};
 mod source_map;
 mod validate;
 
 use action_shape::*;
 #[doc(hidden)]
-pub use action_shape::{action_value_to_expr, closest_spelling};
+pub use action_shape::{action_value_to_expr, closest_spelling, did_you_mean_verb};
+pub use action_shape::{ParserVerbShape, PositionalParameter, call_signatures, parser_verb_shape};
 pub(crate) use action_shape::{edit_flag_problem, edit_target_problem};
 pub use authored_order::AuthoredOrder;
-pub use created_files::{CreatedFile, created_files, file_change};
+pub use created_files::{CreatedFile, created_files, file_change, writes_unknown_files};
 pub use context::{LifecycleCause, LifecycleErrorInfo, LifecycleEvaluationReason, LifecycleTiming};
 pub use effects::{LifecycleEffects, dispatch_communication, render_prose_line, render_status_line};
 pub use envelope::{
@@ -124,18 +128,23 @@ pub use parse::{
     scan_removed_validation_keys,
 };
 #[doc(hidden)]
-pub use parse::{action_type, runs_a_shell, with_mapping_shape};
+pub use parse::{CallScalar, CallScalarError, action_type, parse_call_scalar, runs_a_shell, scalar_action, with_mapping_shape};
 pub(crate) use parse::{ActionMapPosition, AuthoredSource, placement_rule};
+pub(crate) use action_shape::inspect_call_registration;
 #[doc(hidden)]
 pub use source_map::{AuthoredValue, LifecycleSourceMap};
 pub use source_map::AuthoredSegment;
 #[doc(hidden)]
-pub use validate::{Surface, event_surfaces, walk_stack, walk_stack_scoped};
 pub use validate::{
-    LifecycleSurfaceCalls, collect_lifecycle_shell_commands, collect_lifecycle_shell_commands_for,
-    lifecycle_call_checks, reject_incompatible_calls, validate_no_nested_spans_in_literals,
+    CallOperand, Surface, classify_outer_verb_rejection, event_surfaces, preflight_shell_locations, walk_stack,
+    walk_stack_scoped,
+};
+pub use validate::{
+    LifecycleSurfaceCalls, collect_lifecycle_shell_calls_for, collect_lifecycle_shell_commands, collect_lifecycle_shell_commands_for,
+    lifecycle_call_checks, lifecycle_call_checks_with_event_types, reject_incompatible_calls, reject_incompatible_calls_at, LifecycleCallSite, validate_no_nested_spans_in_literals,
     validate_no_nested_spans_in_literals_in,
 };
+pub(crate) use validate::every_rejected_call;
 
 /// Complete lifecycle configuration for a document.
 ///

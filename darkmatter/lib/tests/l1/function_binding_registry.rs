@@ -363,6 +363,8 @@ registry_rows! {
         converts(ok("capitalize(true)", json!("True"))));
     kebab_case => row(ok(r#"kebab_case("Hello World")"#, json!("hello-world")), rejects_type("kebab_case([])"),
         converts(ok("kebab_case(2026)", json!("2026"))));
+    dasherize => row(ok(r#"dasherize("iTerm2 (Beta)")"#, json!("iterm2-beta")), rejects_type("dasherize([])"),
+        converts(ok("dasherize(2026)", json!("2026"))));
     snake_case => row(ok(r#"snake_case("Hello World")"#, json!("hello_world")), rejects_type("snake_case([])"),
         converts(ok("snake_case(2026)", json!("2026"))));
     camel_case => row(ok(r#"camel_case("hello world")"#, json!("helloWorld")), rejects_type("camel_case([])"),
@@ -464,6 +466,18 @@ registry_rows! {
     // No captured repository root: a bound count reads no history.
     recent_commits => row(ok("recent_commits(3)", json!([])), rejects_type("recent_commits(0)"),
         converts(ok(r#"recent_commits("3")"#, json!([]))));
+
+    // ── Blast radius (an unborn repository and no captured package scope) ──
+    // The comparison fails before any report; a symbol query outside every
+    // package and area matches nothing.
+    blast_radius => row(domain(r#"blast_radius({base: "head"})"#), rejects_type("blast_radius({depth: 0})"),
+        converts(domain("blast_radius({base: 1})")));
+    get_symbols => row(ok(r#"get_symbols("*")"#, json!([])), rejects_arity("get_symbols()"),
+        converts(ok("get_symbols(1)", json!([]))));
+    find_symbol => row(ok(r#"find_symbol("*")"#, Value::Null), rejects_arity("find_symbol()"),
+        converts(ok("find_symbol(1)", Value::Null)));
+    get_public_symbols => row(ok("get_public_symbols()", json!([])), rejects_arity("get_public_symbols(1)"),
+        unchanged("the function takes no parameters, so nothing is converted", vec![ok("get_public_symbols()", json!([]))]));
 
     // ── Providers (no remote: the handler fails before any request) ────────
     // `0` fails the number option but converts to the text `"0"`, which
@@ -636,6 +650,15 @@ fn no_handler_local_coercion_helpers_remain() {
         (
             "agentic_cli_generated.rs",
             include_str!("../../src/markdown/compose/expression/functions/agentic_cli_generated.rs"),
+        ),
+        ("blast_radius.rs", include_str!("../../src/markdown/compose/expression/functions/blast_radius.rs")),
+        (
+            "blast_radius_publication_tests.rs",
+            include_str!("../../src/markdown/compose/expression/functions/blast_radius_publication_tests.rs"),
+        ),
+        (
+            "blast_radius_tests.rs",
+            include_str!("../../src/markdown/compose/expression/functions/blast_radius_tests.rs"),
         ),
         ("cicd.rs", include_str!("../../src/markdown/compose/expression/functions/cicd.rs")),
         ("collections.rs", include_str!("../../src/markdown/compose/expression/functions/collections.rs")),

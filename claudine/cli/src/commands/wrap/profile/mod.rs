@@ -12,6 +12,7 @@ use claudine::system_prompt::PreparedSystemPrompt;
 use color_eyre::eyre::{Result, bail};
 
 use super::exec::control::StdioControl;
+pub(crate) use super::resume::ResumeSettings;
 
 // The native-output and positional test suites (`tests/*.rs`) reconstruct the
 // catalog matching logic and reach these enums through `use super::super::*`.
@@ -339,18 +340,6 @@ pub(crate) trait WrapperProfile: Send + Sync {
         Ok(())
     }
 
-    /// The model the provider would run on its own when no explicit model is
-    /// given, read from the provider's configuration.
-    ///
-    /// Consulted by the shared model stage only for providers whose catalog
-    /// sets `model_required_in_non_tty`. The discovered value is then delivered
-    /// through [`WrapperProfile::apply_model`] like any other source: it is read
-    /// in Claudine's environment, and the child's may not be the same one.
-    /// Default: `None` (no discoverable default).
-    fn configured_default_model(&self) -> Option<ConfiguredModel> {
-        None
-    }
-
     // -- Universal --model flag ----------------------------------------------
 
     /// Map the universal `--model <value>` to provider-specific flags/env.
@@ -566,6 +555,16 @@ pub(crate) trait WrapperProfile: Send + Sync {
         )
     }
 
+    /// Every option this profile's producers inject into a fresh launch, with
+    /// its arity and what the resume command does with it.
+    ///
+    /// Required: an injected option missing here is read as a switch and
+    /// dropped on resume, which is how a resumed session silently lost its
+    /// permission bypass. Settings delivered through the child environment
+    /// or a native config overlay need no entry; the resumed launch receives
+    /// the same environment. See [`ResumeSettings`].
+    fn resume_settings(&self) -> ResumeSettings;
+
     // -- Structured stream support -------------------------------------------
 
     /// Apply internal structured stream flags to child args.
@@ -590,14 +589,6 @@ pub(crate) trait WrapperProfile: Send + Sync {
     /// Default: `None` (the prompt is an ordinary stdin seed).
     fn stdio_control(&self, _args: &[String], _cwd: &Path) -> Option<std::sync::Arc<dyn StdioControl>> {
         None
-    }
-
-    /// Whether Claudine can recover a final assistant body after an
-    /// interactive session ends for inline composition closure.
-    ///
-    /// Default: reads the central catalog.
-    fn supports_interactive_inline_closure(&self) -> bool {
-        provider_info(self.provider()).supports_interactive_inline_closure
     }
 
     // -- Prompt argv conventions --------------------------------------------
@@ -751,4 +742,5 @@ mod tests {
     mod overlay_strategy;
     mod pi_managed;
     mod positional;
+    mod sandbox;
 }

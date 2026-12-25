@@ -33,6 +33,19 @@ use tempfile::TempDir;
 use test_toolkit::{Backend, Level, require_level};
 
 const WAIT: Duration = Duration::from_secs(20);
+
+/// Every lifecycle command the documents here run, saved as the fixture home's
+/// shell approvals: the pane is a terminal, so an unapproved command would
+/// prompt instead of running.
+const SHELL_RULES: &str = "exact ./step.sh\n\
+    exact ./outer.sh\n\
+    exact ./inner.sh\n\
+    exact echo later >> events.log\n\
+    exact echo cancelled >> events.log\n\
+    exact echo success >> events.log\n\
+    exact echo failure >> events.log\n\
+    exact echo blocked >> events.log\n\
+    exact echo finalize >> events.log\n";
 const TYPED: &str = "typed-into-the-command";
 
 /// Every PID file a scenario may write, killed on drop so a failed assertion
@@ -63,7 +76,8 @@ impl Drop for Reaper {
 /// A pane running an interactive `sh` whose home and working directory are a
 /// fresh workspace holding `doc.md` and the given scripts, and whose `PATH`
 /// starts with a `bin` holding `claudine` and a fake `goose` that records its
-/// process group and the terminal's foreground group in `provider.fg`.
+/// process group and the terminal's foreground group in `provider.fg`. The
+/// home approves [`SHELL_RULES`].
 struct Pane {
     harness: TmuxHarness,
     _reaper: Reaper,
@@ -78,6 +92,7 @@ impl Pane {
         let bin = cwd.join("bin");
         std::fs::create_dir_all(&bin).expect("create bin");
         seed_minimal_config(cwd);
+        common::write_shell_permissions(cwd, SHELL_RULES);
         std::fs::write(cwd.join("doc.md"), document).expect("write the document");
         for (name, body) in scripts {
             write_executable(&cwd.join(name), body);
@@ -295,7 +310,7 @@ fn assert_interrupted_run(pane: &mut Pane, transcript: &str) {
 fn level2_lifecycle_foreground_handoff_typed_ctrl_c_reaches_the_command_and_cancels_the_run() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let mut pane = Pane::open(INTERRUPTED_DOCUMENT, &[("step.sh", interruptible_step().as_str())]);
-    pane.start_compose("--yolo", "");
+    pane.start_compose("", "");
     pane.wait_for_file("waiting");
     pane.type_line(TYPED);
     pane.wait_for_file("ready");
@@ -312,7 +327,7 @@ fn level2_lifecycle_foreground_handoff_typed_ctrl_c_reaches_the_command_and_canc
 fn level2_lifecycle_foreground_handoff_sigint_to_claudine_cancels_the_foreground_command() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let mut pane = Pane::open(INTERRUPTED_DOCUMENT, &[("step.sh", interruptible_step().as_str())]);
-    pane.start_compose("--yolo", "");
+    pane.start_compose("", "");
     pane.wait_for_file("waiting");
     pane.type_line(TYPED);
     pane.wait_for_file("ready");
@@ -340,7 +355,7 @@ blocked:\n  - shell: \"echo blocked >> events.log\"\nfinalize:\n  - shell: \"ech
 /// returns the pane once the shell has its terminal back.
 fn run_completing_step(code: i32) -> (Pane, String) {
     let mut pane = Pane::open(COMPLETING_DOCUMENT, &[("step.sh", completing_step(code).as_str())]);
-    pane.start_compose("--yolo", "");
+    pane.start_compose("", "");
     pane.wait_for_file("waiting");
     pane.type_line(TYPED);
     let transcript = pane.wait_for_pane("backhome");
@@ -384,7 +399,7 @@ fn level2_lifecycle_foreground_handoff_a_nested_claudine_hands_the_foreground_do
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let outer_step = "#!/bin/sh\n\
         ps -o pgid= -o tpgid= -p $$ > outer-before.fg\n\
-        claudine compose --goose --yolo inner.md\n\
+        claudine compose --goose inner.md\n\
         echo $? > inner.status\n\
         ps -o pgid= -o tpgid= -p $$ > outer-after.fg\n";
     let inner_step = format!("#!/bin/sh\n{READ_TYPED_LINE}");
@@ -397,7 +412,7 @@ fn level2_lifecycle_foreground_handoff_a_nested_claudine_hands_the_foreground_do
         "---\ntitle: inner\nstart:\n  - shell: \"./inner.sh\"\n---\nInner.\n",
     )
     .expect("write the inner document");
-    pane.start_compose("--yolo", "");
+    pane.start_compose("", "");
     pane.wait_for_file("waiting");
     pane.type_line(TYPED);
     let transcript = pane.wait_for_pane("backhome");
@@ -427,8 +442,8 @@ fn level2_lifecycle_foreground_handoff_a_structured_command_reads_the_typed_line
         &[],
     );
     write_executable(&pane.cwd().join("bin/reader"), &reader);
-    // A shape approval alone, so the command runs as a filled native chain
-    // rather than through the system shell.
+    // A shape approval alone, replacing `SHELL_RULES`, so the command runs as
+    // a filled native chain rather than through the system shell.
     common::write_shell_permissions(pane.cwd(), "template reader {{ string }}\n");
     pane.start_compose("", "");
     pane.wait_for_file("waiting");
@@ -460,7 +475,7 @@ fn assert_background_run(document: &str, redirect: &str) {
     let has_step = document.contains("./step.sh");
     let scripts: &[(&str, &str)] = if has_step { &[("step.sh", BACKGROUND_STEP)] } else { &[] };
     let mut pane = Pane::open(document, scripts);
-    pane.start_compose("--yolo", &format!("{redirect} & wait %1"));
+    pane.start_compose("", &format!("{redirect} & wait %1"));
     let transcript = pane.wait_for_pane("backhome");
     let log = std::fs::read_to_string(pane.cwd().join("claudine.log")).unwrap_or_default();
     assert_eq!(pane.read("status").trim(), "0", "claudine succeeded:\n{transcript}\n{log}");
@@ -522,7 +537,7 @@ fn level2_lifecycle_foreground_handoff_a_command_reads_dev_tty_when_claudine_std
         "---\ntitle: t\nstart:\n  - shell: \"./step.sh\"\n---\nBody.\n",
         &[("step.sh", step)],
     );
-    pane.start_compose("--yolo", " < /dev/null");
+    pane.start_compose("", " < /dev/null");
     pane.wait_for_file("waiting");
     pane.type_line(TYPED);
     let transcript = pane.wait_for_pane("backhome");

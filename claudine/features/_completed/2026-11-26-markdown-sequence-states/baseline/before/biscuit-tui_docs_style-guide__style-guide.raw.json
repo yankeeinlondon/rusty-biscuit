@@ -1,0 +1,1964 @@
+{
+  "file": "<repo>/biscuit-tui/docs/style-guide/_style-guide.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 9,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "sequence[0].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.directive.parse_failure",
+      "severity": "error",
+      "message": "Page block error: Unterminated ::block starting at line 8",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/_style-guide.md",
+        "line": 8,
+        "column": 1,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": {
+        "start": 469,
+        "end": 470
+      },
+      "iteration_path": [],
+      "hint": "add a matching `::end-block` directive to close the block",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Design Language",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "apisnip",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "apisnip",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "apisnip",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "apisnip",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "apisnip",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mqttui",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mqttui",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mqttui",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mqttui",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "mqttui",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "outside",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "outside",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "outside",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "outside",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "outside",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "pqviewer",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "pqviewer",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "pqviewer",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "pqviewer",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "pqviewer",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "fx",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "fx",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "fx",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "fx",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "fx",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "lazygit",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "lazygit",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "lazygit",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "lazygit",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "lazygit",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "forgit",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "forgit",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "forgit",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "forgit",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "forgit",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "wiper",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "wiper",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "wiper",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "wiper",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "wiper",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "trippy",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "trippy",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "trippy",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "trippy",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "trippy",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 38,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Style Guide",
+          "property": "sequence[10].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Style Guide",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Style Guide",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Style Guide",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Style Guide",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 5,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "boolean_switch",
+          "property": "template.agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: minimax/MiniMax-M3` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "boolean_switch",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "boolean_switch",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "boolean_switch",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "boolean_switch",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: codex` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 52,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_many",
+          "property": "sequence[12].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_many",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_many",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_many",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_many",
+          "property": "sequence[12]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: codex` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 61,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_one",
+          "property": "sequence[13].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_one",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_one",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_one",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "choose_one",
+          "property": "sequence[13]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: codex` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 69,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_area_input",
+          "property": "sequence[14].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_area_input",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_area_input",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_area_input",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_area_input",
+          "property": "sequence[14]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: codex` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 77,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_input",
+          "property": "sequence[15].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_input",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_input",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_input",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "text_input",
+          "property": "sequence[15]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 85,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "input_table",
+          "property": "sequence[16].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "input_table",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "input_table",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "input_table",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "input_table",
+          "property": "sequence[16]"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 93,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "frame_chrome",
+          "property": "sequence[17].agent"
+        }
+      ]
+    },
+    {
+      "code": "composition.selection_key_as_data",
+      "severity": "warning",
+      "message": "`model: ` is step data (read as `seq.model`), not the task's model",
+      "source": {
+        "file": "<repo>/biscuit-tui/docs/style-guide/style-guide.yaml",
+        "line": 4,
+        "column": 5,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "to choose the model, set `model:` in the frontmatter of the document this step composes",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "frame_chrome",
+          "property": "template.model"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "info",
+      "message": "this task has no executable, so it composes the body of biscuit-tui/docs/style-guide/_style-guide.md",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "frame_chrome",
+          "property": "sequence[17]"
+        }
+      ]
+    },
+    {
+      "code": "composition.provider_unresolved",
+      "severity": "error",
+      "message": "no provider for this task; a non-interactive run fails here",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add `agent: <provider>` to _style-guide.md, or run with `--provider <provider>`",
+      "notes": [
+        "1. --provider flag        not given",
+        "2. _style-guide.md agent  not set"
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "frame_chrome",
+          "property": "sequence[17]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: model requirement (no provider)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "frame_chrome",
+          "property": "sequence[17]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 19,
+    "warnings": 36,
+    "info": 36
+  }
+}

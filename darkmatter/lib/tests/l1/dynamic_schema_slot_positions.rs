@@ -130,6 +130,11 @@ fn assert_at(records: &[Diagnostic], code: &str, file: &Path, line: usize, colum
     assert_eq!(records.len(), 1, "{records:#?}");
     let record = &records[0];
     assert_eq!(record.code, code, "{record:#?}");
+    if let Some(event) = record.user_event() {
+        let classification = event.facts().classification.as_str();
+        assert!(darkmatter::user_events::migration::replacement(code).unwrap().classifications.contains(&classification),
+            "{code} must cover {classification}");
+    }
     let source = record.source.as_ref().expect("a source");
     assert_eq!(source.file.as_deref(), Some(file), "{record:#?}");
     assert_eq!((source.line, source.column), (Some(line), Some(column)), "{record:#?}");
@@ -461,8 +466,12 @@ mod cycle {
             &[],
         );
         let file = case.path("docs/a.yaml");
-        assert_at(&case.compose_records(DOC), "dm.schema.slot_cycle", &file, 3, 14, nth_slot(A, 0));
-        assert_at(&case.validate_records(DOC), "dm.schema.slot_cycle", &file, 3, 14, nth_slot(A, 0));
+        for records in [case.compose_records(DOC), case.validate_records(DOC)] {
+            let event = records[0].user_event().unwrap();
+            assert_eq!(event.facts().classification.as_str(), "schema/cycle");
+            assert!(!event.facts().detail()["name"].as_str().unwrap().is_empty());
+            assert_at(&records, "dm.schema.slot_cycle", &file, 3, 14, nth_slot(A, 0));
+        }
     }
 }
 
@@ -541,6 +550,11 @@ mod contract_template {
         let reports = vec![case.compose_records(DOC), case.validate_records(DOC)];
         for records in &reports {
             assert_at(records, code, &case.path(DOC), 3, 12, nth_slot(DOC_TEXT, 0));
+            let event = records[0].user_event().expect("the slot's typed event");
+            let location = event.facts().location.as_ref().expect("the reading slot is the primary location");
+            assert_eq!(location.file, biscuit_file::to_forward_slash_string(&case.path(DOC)));
+            assert_eq!(location.line.unwrap().get(), 3);
+            assert_eq!(location.column.unwrap().get(), 12);
         }
         reports
     }
@@ -571,6 +585,10 @@ mod contract_template {
             let location = records[0].data_location.as_ref().expect("a data location");
             assert!(location.file.ends_with("names.yaml"), "{records:#?}");
             assert_eq!(location.line, Some(2), "{records:#?}");
+            let event = records[0].user_event().expect("the typed data event");
+            assert_eq!(event.facts().location.as_ref().unwrap().file, biscuit_file::to_forward_slash_string(&case.path(DOC)));
+            assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 3);
+            assert_eq!(event.facts().detail()["data_location"]["line"], 2);
         }
     }
 }

@@ -72,6 +72,7 @@ fn loop_iterations_share_one_exact_document_epoch() {
         seed.seed,
         &seed.initialize_frontmatter,
         None,
+        None,
         LoopExecutionOptions::default(),
         &seed.lifecycle,
         &lifecycle_ctx,
@@ -249,7 +250,7 @@ fn a_failed_pass_ends_the_loop_before_its_gate_and_action() {
             Ok(LoopIterationOutput::failure(
                 "failed",
                 9,
-                CompositionError::LoopInvalid {
+                CompositionError::LoopInvalid { fault: crate::composition::Fault::of(crate::composition::LoopRule::ConditionMissing),
                         source_path: "loop.md".into(),
                         property: "loop".into(),
                         message: "iteration failed".into(),

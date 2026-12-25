@@ -42,7 +42,7 @@ fn container(indent: usize) -> String {
 
 /// The sites an inline list can be authored at. Each writes its files under
 /// `dir` with the owner header `owner` and returns the invoked document.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Site {
     /// R1-F3.1: the invoked document's own list (the control).
     Root,
@@ -167,23 +167,52 @@ fn innermost_first_row(plan: &SequencePlan, graph: &PreflightGraph) -> Value {
     row.get("who").cloned().unwrap_or(Value::Null)
 }
 
-#[test]
-fn every_inline_template_reads_its_owners_prepared_values() {
+fn assert_inline_template_owner_values(site: Site) {
     let mut failures = Vec::new();
-    for site in SITES {
-        for (variant, owner) in VARIANTS {
-            for build in [Build::AfterDiscovery, Build::WithInvocation, Build::Plain] {
-                let dir = TempDir::new().unwrap();
-                let path = site.write(dir.path(), owner);
-                match filled_who(&path, dir.path(), build) {
-                    Ok(who) if who == json!("ada") => {}
-                    Ok(who) => failures.push(format!("{site:?} / {variant} / {build:?}: who = {who}")),
-                    Err(error) => failures.push(format!("{site:?} / {variant} / {build:?}: {error}")),
-                }
+    for (variant, owner) in VARIANTS {
+        for build in [Build::AfterDiscovery, Build::WithInvocation, Build::Plain] {
+            let dir = TempDir::new().unwrap();
+            let path = site.write(dir.path(), owner);
+            match filled_who(&path, dir.path(), build) {
+                Ok(who) if who == json!("ada") => {}
+                Ok(who) => failures.push(format!("{site:?} / {variant} / {build:?}: who = {who}")),
+                Err(error) => failures.push(format!("{site:?} / {variant} / {build:?}: {error}")),
             }
         }
     }
     assert!(failures.is_empty(), "{} case(s) did not fill `ada`:\n{}", failures.len(), failures.join("\n"));
+}
+
+mod every_inline_template_reads_its_owners_prepared_values {
+    use super::*;
+
+    macro_rules! owner_site_tests {
+        ($($name:ident => $site:ident),+ $(,)?) => {
+            $(
+                #[test]
+                fn $name() {
+                    assert_inline_template_owner_values(Site::$site);
+                }
+            )+
+
+            #[test]
+            fn every_site_has_a_test() {
+                let _exhaustive = |site| match site {
+                    $(Site::$site => (),)+
+                };
+                assert_eq!([$(Site::$site),+], SITES);
+            }
+        };
+    }
+
+    owner_site_tests! {
+        root => Root,
+        inline_nested => InlineNested,
+        group_leg => GroupLeg,
+        task_file => TaskFile,
+        nested_reference => NestedReference,
+        root_reference => RootReference,
+    }
 }
 
 /// A caller setter and a runtime write layer above the owner's own values,

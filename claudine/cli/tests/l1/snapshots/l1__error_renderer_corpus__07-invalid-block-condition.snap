@@ -1,0 +1,96 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error: Malformed Expression (expression/malformed)             [TIME]
+┃ The expression `name == ` is not valid expression syntax, so it cannot be
+┃ evaluated.
+┃
+┃ The expression is the condition of a `when=` option.
+┃
+┃ The expression ends early, where the parser expected expression. Complete it:
+┃ an operator needs a value after it, and every opening bracket needs its
+┃ closing one.
+┃
+┃ doc.md:5:1
+┃ ▶ ::block when="name == "
+┃   ^
+┃   Hello there.
+┃   ::end-block
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Malformed Expression (expression/malformed)           [TIME]
+  ┃ The expression `name == ` is not valid expression syntax, so it cannot be
+  ┃ evaluated.
+  ┃
+  ┃ The expression is the condition of a `when=` option.
+  ┃
+  ┃ The expression ends early, where the parser expected expression. Complete
+  ┃ it: an operator needs a value after it, and every opening bracket needs its
+  ┃ closing one.
+  ┃
+  ┃ doc.md:5:1
+  ┃ ▶ ::block when="name == "
+  ┃   ^
+  ┃   Hello there.
+  ┃   ::end-block
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "expression/malformed",
+      "type": "expression",
+      "subtype": "malformed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "parse",
+        "syntax": "unexpected_end",
+        "expected": "expression",
+        "expression": "name == ",
+        "via": "condition",
+        "certain": true
+      },
+      "title": "Malformed Expression",
+      "message": "The expression \\`name \\== \\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression is the condition of a `when=` option.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

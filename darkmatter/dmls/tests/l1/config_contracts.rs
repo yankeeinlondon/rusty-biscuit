@@ -68,6 +68,7 @@ impl Probe {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,
@@ -164,8 +165,8 @@ fn start(diagnostic: &Diagnostic) -> (u32, u32) {
 fn each_configuration_path_selects_its_host_and_scope_contract() {
     let probe = Probe::new();
     for (name, definition) in [
-        (USER_DARKMATTER, "`user-config` in darkmatter/schemas/darkmatter-config.yaml"),
-        (REPOSITORY_DARKMATTER, "`repository-config` in darkmatter/schemas/darkmatter-config.yaml"),
+        (USER_DARKMATTER, "`user-config` in darkmatter/registration/darkmatter-config.yaml"),
+        (REPOSITORY_DARKMATTER, "`repository-config` in darkmatter/registration/darkmatter-config.yaml"),
         (USER_CLAUDINE, "`user-config` in claudine/registration/claudine-config.yaml"),
         (REPOSITORY_CLAUDINE, "`repository-config` in claudine/registration/claudine-config.yaml"),
     ] {
@@ -185,6 +186,30 @@ fn the_darkmatter_scopes_differ_in_their_file_read_default_on_hover() {
     assert!(repository.contains("&**/*.txt"), "{repository}");
     let register = probe.hover(USER_DARKMATTER, text, text.find("register").unwrap() + 2);
     assert!(register.contains("Host registration manifests to load"), "the setting's doc: {register}");
+}
+
+/// The control for the editor's compatibility hover: the configuration
+/// contract's `permissions` object hovers as an inline object, with its
+/// presence and default, as it did before every named object was stored.
+#[test]
+fn a_repository_permissions_object_hovers_inline_with_its_presence_and_default() {
+    let probe = Probe::new();
+    let text = "permissions: {}\n";
+    let body = probe.hover(REPOSITORY_DARKMATTER, text, 2);
+    assert!(body.starts_with("**`permissions`**\n\nType: **object**\n\nRequired\n\nDefault: _{"), "{body}");
+    assert!(body.contains("\"network\":\"deny\""), "{body}");
+}
+
+/// A Claudine setting whose named object the contract uses once hovers
+/// inline, as it did before every named object was stored.
+#[test]
+fn a_claudine_single_use_settings_object_hovers_inline() {
+    let probe = Probe::new();
+    let text = "messenger:\n    active_config: x\n";
+    assert_eq!(
+        probe.hover(USER_CLAUDINE, text, 2),
+        "**`messenger`**\n\nType: **object**\n\n\n\nNamed messaging routes and the active one."
+    );
 }
 
 #[test]
@@ -321,7 +346,7 @@ fn latest_schema_codes(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<String> {
         .unwrap_or_default()
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
-        .filter(|code| code.starts_with("dm.schema."))
+        .filter(|code| crate::common::matches_event_prefix(code, "dm.schema."))
         .map(str::to_string)
         .collect()
 }
@@ -359,7 +384,7 @@ fn a_new_claudine_configuration_is_served_through_a_session_without_any_registra
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri(&document), "version": 2 }, "contentChanges": [{ "text": text }] }),
     );
-    assert_eq!(latest_schema_codes(&mut fixture, &uri(&document)), ["dm.schema.type_mismatch"]);
+    assert_eq!(latest_schema_codes(&mut fixture, &uri(&document)), ["parameters/invalid-type"]);
     let response = fixture.request(
         "textDocument/hover",
         json!({ "textDocument": { "uri": uri(&document) }, "position": { "line": 0, "character": 2 } }),

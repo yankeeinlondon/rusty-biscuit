@@ -215,8 +215,8 @@ The reviewed policy grants two Codex cases, both for the
 | `app-server-turn-start` (`start_idle_turn`) | idle | `codex-app-server-idle-01571` |
 
 The records come from the production session and adapter run against the
-installed Codex 0.157.1 with a scripted local model
-(`features/2026-09-08-steering/verification/codex-macos-0.157.1.json`). Codex's
+installed Codex 0.157.1 with a scripted local model. See the
+[macOS verification capture](claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json). Codex's
 `turn/steer` names the running turn as `expectedTurnId` and refuses anything
 else, which is the target guard Pi lacks, so no block applies.
 

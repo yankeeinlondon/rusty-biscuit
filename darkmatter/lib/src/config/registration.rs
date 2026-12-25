@@ -49,13 +49,15 @@
 #![allow(clippy::result_large_err)]
 
 pub mod bundle;
-mod locate;
+pub(crate) mod locate;
 pub mod manifest;
+
+pub use manifest::{MarkdownSequenceStates, SequenceDetailField, SequenceDetailType};
 pub mod merge;
 pub mod namespaces;
 mod selection;
 
-pub use selection::{HostSelection, RegisteredHosts, Selected, select};
+pub use selection::{AdditiveMember, HostSelection, RegisteredHosts, Selected, registered_prompt_mode, select};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -64,7 +66,7 @@ use std::sync::{Arc, OnceLock};
 use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, PathIdentity, canonicalize_simplified};
 use serde_json::json;
 use simplified_schema::SchemaRoot;
-use simplified_schema::member_envelope::{MemberKind, admit_member_text};
+use simplified_schema::member_envelope::{AdmittedMember, LIST_RENDERING_KEY, ListRendering, MemberKind, admit_member_text_in};
 use simplified_schema::resolve::bundle::{self as resolve_bundle, BundleSources};
 use simplified_schema::triggers::assemble::{ResolvedPayload, resolve_registered_trigger_payload};
 use simplified_schema::triggers::{
@@ -78,7 +80,7 @@ use super::load::{ConfigSnapshot, Registration, SourcePosition, line_column};
 use crate::lifecycle::host_profile::{self, HostLifecycleProfile};
 use crate::markdown::compose::expression::host::FactsArtifact;
 use crate::markdown::compose::expression::catalog::{builtin_name_related, embedded_catalog_source};
-use crate::markdown::compose::expression::host::artifact::{FactsNameSite, analysis_only_sited};
+use crate::markdown::compose::expression::host::artifact::{FactsNameSite, ReasonSite, analysis_only_sited};
 use crate::markdown::compose::expression::{
     Availability, BindingView, HostFunctionCatalog, HostFunctions, HostGlobals, RuntimeBinding, ScopeId, Severity,
     UnavailabilityReason, is_reserved_namespace,
@@ -111,6 +113,8 @@ pub const HOST_RUNTIME_ONLY_CODE: &str = "dm.host.runtime_only";
 /// [`Severity::Warning`], located in the file where the problem is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationDiagnostic {
+    /// Classified occurrence, retained independently of the compatibility fields.
+    pub event: crate::user_events::catalog::EventAttachment,
     /// [`HOST_REGISTRATION_CODE`] or [`HOST_IDENTIFY_TOO_BROAD_CODE`].
     pub code: &'static str,
     #[allow(missing_docs)]
@@ -200,11 +204,21 @@ pub struct RegisteredTrigger {
     /// names no host file. Diagnostics and inspection name it.
     pub location: PathBuf,
     /// Its conditions as admitted against the names `md` owns: every
-    /// matching alternative requires a key no `md` document has.
-    pub identifying: IdentifyingTrigger,
+    /// matching alternative requires a key no `md` document has. `None` for
+    /// an additive member (`registration-mode: additive`), which never
+    /// identifies its host and so is not held to that rule.
+    pub identifying: Option<IdentifyingTrigger>,
 }
 
 impl RegisteredTrigger {
+    /// Whether the member is additive (`registration-mode: additive`): it
+    /// types the keys its payload declares beneath whichever host the
+    /// document belongs to, and never selects a host.
+    #[must_use]
+    pub fn is_additive(&self) -> bool {
+        self.trigger.envelope.registration_mode == simplified_schema::triggers::RegistrationMode::Additive
+    }
+
     /// The installed trigger file.
     ///
     /// ## Panics
@@ -239,6 +253,19 @@ pub struct HostFunctionSet {
     pub functions: HostFunctions,
 }
 
+/// A registered YAML kind whose documents are lists: a format 4
+/// `kind: yaml-schema` member's verified `list-rendering`, and the one kind
+/// that member claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredList {
+    /// The definition that declares it, as the YAML kind index names it.
+    pub source: RegisteredSource,
+    /// The one YAML kind the definition claims.
+    pub kind: String,
+    /// Where the kind keeps its rows and how the host classifies row keys.
+    pub rendering: Arc<ListRendering>,
+}
+
 /// A registered host: everything its manifest names, loaded together.
 /// Immutable once published; share it with `Arc`.
 #[derive(Debug)]
@@ -249,7 +276,11 @@ pub struct RegisteredHostProfile {
     entries: Vec<Registration>,
     snapshot: Arc<VerifiedSnapshot>,
     triggers: Vec<RegisteredTrigger>,
-    kinds: Vec<RegisteredDefinition>,
+    /// Set when the profile is built, except by [`load_embedded_deferred`],
+    /// which leaves it to the first lookup.
+    kinds: OnceLock<DeferredKinds>,
+    /// `Some` for a profile of [`load_embedded_deferred`].
+    deferred: Option<Deferred>,
     libraries: Vec<String>,
     catalog: PreparedCatalog,
     lifecycle_path: PathBuf,
@@ -259,6 +290,39 @@ pub struct RegisteredHostProfile {
     /// The checked host layer of each matched set seen so far: the profile
     /// is one revision, so the sorted matched indices are the whole key.
     checked: std::sync::Mutex<Vec<(Vec<usize>, CheckedResult)>>,
+}
+
+/// A profile's prepared `kind: yaml-schema` members, in bundle-path order.
+#[derive(Debug, Default)]
+struct YamlKinds {
+    definitions: Vec<RegisteredDefinition>,
+    lists: Vec<RegisteredList>,
+}
+
+/// The YAML kinds of a profile, with the refusal of each member that did
+/// not prepare. A profile prepared eagerly exists only when `refused` is
+/// empty.
+#[derive(Debug, Default)]
+struct DeferredKinds {
+    kinds: YamlKinds,
+    /// Bundle path of the refused member, and its located refusal.
+    refused: Vec<(String, bundle::SnapshotRefusal)>,
+}
+
+/// What [`load_embedded_deferred`] left unprepared.
+struct Deferred {
+    sources: BundleSources,
+    /// The `kind: yaml-schema` members by bundle path, in that order, each
+    /// with its admitted `list-rendering`.
+    yaml: Vec<(String, Option<ListRendering>)>,
+    /// [`RegisteredHostProfile::deferred_refusals`], once asked.
+    refusals: OnceLock<Vec<bundle::SnapshotRefusal>>,
+}
+
+impl std::fmt::Debug for Deferred {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Deferred").field("yaml", &self.yaml).field("refusals", &self.refusals).finish_non_exhaustive()
+    }
 }
 
 /// A memoized [`merge::check`] outcome.
@@ -331,9 +395,57 @@ impl RegisteredHostProfile {
 
     /// The `files` that are `kind: yaml-schema` definitions, prepared, in
     /// bundle-path order.
+    ///
+    /// ## Panics
+    ///
+    /// For a profile of [`load_embedded_deferred`], when a definition does
+    /// not prepare: the host vouched for a bundle the eager loader refuses.
     #[must_use]
     pub fn yaml_kinds(&self) -> &[RegisteredDefinition] {
-        &self.kinds
+        &self.prepared_kinds().definitions
+    }
+
+    /// The [`Self::yaml_kinds`] whose member declares `list-rendering`
+    /// (format 4), in bundle-path order.
+    ///
+    /// ## Panics
+    ///
+    /// As [`Self::yaml_kinds`].
+    #[must_use]
+    pub fn list_kinds(&self) -> &[RegisteredList] {
+        &self.prepared_kinds().lists
+    }
+
+    fn deferred_kinds(&self) -> &DeferredKinds {
+        self.kinds.get_or_init(|| match &self.deferred {
+            Some(deferred) => prepare_deferred_kinds(&self.snapshot, deferred),
+            None => unreachable!("a profile that defers nothing has its YAML kinds"),
+        })
+    }
+
+    fn prepared_kinds(&self) -> &YamlKinds {
+        let prepared = self.deferred_kinds();
+        assert!(
+            prepared.refused.is_empty(),
+            "host `{}` loaded its embedded registration with `load_embedded_deferred`, but a YAML kind does not prepare: {:#?}",
+            self.host,
+            prepared.refused,
+        );
+        &prepared.kinds
+    }
+
+    /// Every refusal of the preparation [`load_embedded_deferred`] put off,
+    /// run now and once: each `kind: yaml-schema` member that does not
+    /// prepare, and each member's declared type that does not resolve. Empty
+    /// for a profile that defers nothing, and for a deferred one exactly
+    /// when [`load_embedded`] loads the same snapshot.
+    ///
+    /// A caller that publishes, lists, or reports on the bundle as a whole
+    /// asks this before trusting the profile.
+    #[must_use]
+    pub fn deferred_refusals(&self) -> &[bundle::SnapshotRefusal] {
+        let Some(deferred) = &self.deferred else { return &[] };
+        deferred.refusals.get_or_init(|| deferred_refusals(&self.snapshot, deferred, self.deferred_kinds()))
     }
 
     /// The bundle-relative paths of the `files` that are types-only
@@ -401,6 +513,11 @@ impl RegisteredHostProfile {
         &self.candidates
     }
 
+    /// The host's verified Markdown sequence state contract.
+    pub fn markdown_sequence_states(&self) -> Option<&MarkdownSequenceStates> {
+        self.snapshot.markdown_sequence_states()
+    }
+
     /// The content revision ([`VerifiedSnapshot::revision`]): the same for
     /// two installs of one release wherever they are, and independent of the
     /// order of `files`; any member byte changes it.
@@ -466,6 +583,7 @@ impl RegisteredHostProfile {
             [rest @ .., last] => format!("only its {} and {last} events", rest.join(", ")),
         };
         RegistrationDiagnostic {
+            event: Default::default(),
             code: HOST_FOREIGN_DOCUMENT_CODE,
             severity: Severity::Info,
             message: format!(
@@ -501,6 +619,44 @@ pub struct LoadedRegistrations {
     /// path a member's reference resolved to): what a watcher observes so
     /// the creation or repair of any of them loads the host.
     pub watches: Vec<PathBuf>,
+}
+
+impl LoadedRegistrations {
+    /// These registrations prepared again from the verified snapshots their
+    /// profiles hold, reading no manifest and no member: a second view of
+    /// one load (an editor's compatibility projection, prepared inside
+    /// [`with_legacy_sharing`](simplified_schema::resolve::presentation::with_legacy_sharing))
+    /// describes the same release, with the same dependencies and
+    /// candidates, whatever was published since the load. Refused entries
+    /// keep their findings and watches. A profile whose snapshot no longer
+    /// prepares in the current mode keeps its first preparation.
+    ///
+    /// `context` and `owned` are the ones the load was given.
+    #[must_use]
+    pub fn reprepared(&self, context: &FileResolutionContext, owned: &BTreeSet<String>) -> Self {
+        let profiles = self
+            .profiles
+            .iter()
+            .map(|profile| {
+                let snapshot = VerifiedSnapshot::clone(&profile.snapshot);
+                let again = match snapshot.embedded_bundle() {
+                    Some(_) => {
+                        let context = embedded_context(&snapshot);
+                        profile_of(snapshot, &context, owned)
+                    }
+                    None => profile_of(snapshot, context, owned),
+                };
+                match again {
+                    Ok(mut again) => {
+                        again.entries.clone_from(&profile.entries);
+                        Arc::new(again)
+                    }
+                    Err(_) => Arc::clone(profile),
+                }
+            })
+            .collect();
+        Self { profiles, diagnostics: self.diagnostics.clone(), watches: self.watches.clone() }
+    }
 }
 
 /// Loads every valid `register` entry of `snapshot` (user entries first,
@@ -645,18 +801,25 @@ impl HostClaim {
                     .filter(|other| !Arc::ptr_eq(other, claim))
                     .map(|other| format!("`{}`", other.manifest.path.display()))
                     .collect();
+                let manifests = claims
+                    .iter()
+                    .filter(|other| !Arc::ptr_eq(other, claim))
+                    .map(|other| biscuit_file::to_forward_slash_string(&other.manifest.path))
+                    .collect();
                 let refusal = Refusal {
+                    event: Default::default(),
                     code: HOST_REGISTRATION_CODE,
                     file: claim.manifest.path.clone(),
                     at: claim.snapshot.host_position().cloned(),
                     member: None,
                     related: Vec::new(),
+                    reason: RegistrationReason::HostConflict { host: host.clone(), manifests },
                     message: format!(
                         "claims host `{host}`, which {} also claims with different content; neither's triggers apply to Markdown documents, while each one's YAML kinds stay available and a kind both define differently cannot be selected",
                         others.join(", ")
                     ),
                 };
-                Some(refusal.into_diagnostic(entry))
+                Some(refusal.classified("integration/conflict").into_diagnostic(entry))
             })
             .collect()
     }
@@ -691,15 +854,469 @@ pub fn agreement(profiles: &[Arc<RegisteredHostProfile>]) -> Vec<HostClaim> {
 
 /// Why one entry was refused, before it is attached to the entry.
 struct Refusal {
+    event: crate::user_events::catalog::EventAttachment,
     code: &'static str,
     file: PathBuf,
     at: Option<SourcePosition>,
     member: Option<String>,
+    /// The native wording, kept on [`RegistrationDiagnostic::message`].
     message: String,
+    /// The typed facts a classified event carries instead of `message`.
+    reason: RegistrationReason,
     related: Vec<RegistrationRelated>,
 }
 
+/// Which registration check refused a host, with the facts that identify
+/// what it refused. A classified `integration/*` event sends
+/// [`Self::token`] as `detail.reason` and [`Self::facts`] beside it; its
+/// template writes the explanation, so no native sentence reaches the event.
+/// One function a catalog declares but its facts artifact does not complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncompleteFunction {
+    #[allow(missing_docs)]
+    pub name: String,
+    /// The class of repair, as a snake_case token: the artifact as a whole
+    /// (`artifact_absent`, `artifact_unreadable`, `artifact_malformed`,
+    /// `unknown_format_version`, `stale_catalog`), this function's entry
+    /// (`missing_entry`, `invalid_entry`), or `name_conflict`.
+    pub cause: &'static str,
+    /// The JSON pointer of the refused value in the artifact, when the
+    /// reader judged one.
+    pub pointer: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[allow(missing_docs)]
+pub enum RegistrationReason {
+    /// The `register` entry is not a file reference.
+    NotAFileReference,
+    /// The `register` entry names a URL; registration fetches nothing.
+    RemoteReference,
+    /// The `register` entry cannot be resolved.
+    UnresolvableReference,
+    /// The manifest the entry names does not exist.
+    ManifestMissing,
+    /// The manifest cannot be read; the operating system's message is quoted.
+    ManifestUnreadable { os_error: String },
+    /// An embedded bundle's name is not one plain path segment.
+    InvalidBundleName { bundle: String },
+    /// The manifest is not UTF-8 text.
+    ManifestNotUtf8,
+    /// The YAML parser refused the manifest; its own message is quoted.
+    ManifestYamlSyntax { parser_message: Option<String> },
+    /// The manifest is empty.
+    ManifestEmpty,
+    /// The manifest is not a mapping.
+    ManifestNotAMapping,
+    /// The manifest writes a field its format does not declare.
+    UnknownManifestField { field: String },
+    /// The manifest lacks a required field.
+    MissingManifestField { field: String },
+    /// The manifest schema refused a value; `refusal` is what the validator
+    /// said about it.
+    ManifestContract { refusal: crate::user_events::document_schema::ValidatorRefusal },
+    /// The manifest schema could not judge the manifest.
+    ManifestUnjudged,
+    /// A member uses a name the bundle reserves for its manifest.
+    ReservedMemberName { value: String },
+    /// The manifest declares a format this reader does not load.
+    UnsupportedFormat { version: i128 },
+    /// The manifest does not read as a host manifest; the deserializer's
+    /// message is quoted.
+    NotAHostManifest { parser_message: String },
+    /// `markdown-sequence-states` needs format 4.
+    SequenceStatesNeedFormat4,
+    /// A format 2 manifest is malformed.
+    MalformedPreviousFormat,
+    /// A member has no `digests` entry.
+    MissingDigest { value: String },
+    /// The manifest has no `lifecycle`.
+    MissingLifecycle,
+    /// An expression catalog's file name does not end in `.yaml` or `.yml`.
+    CatalogExtension { value: String },
+    /// `digests` lacks a catalog's facts companion.
+    MissingCompanionDigest { value: String, companion: String },
+    /// Another entry already names a catalog's facts companion.
+    CompanionAlreadyNamed { value: String, companion: String, other: String },
+    /// A `digests` key names no member.
+    StrayDigest { value: String },
+    /// Two entries name one bundle file.
+    DuplicateMember { value: String, other: String },
+    /// Two member paths differ only in letter case.
+    CaseCollision { value: String, other: String },
+    /// A member path is not a portable relative path inside the bundle.
+    InvalidMemberPath { value: String },
+    /// A member is missing from the bundle.
+    MemberMissing { value: String },
+    /// A member's bytes do not match its digest.
+    DigestMismatch { value: String, expected_digest: String, actual_digest: String },
+    /// A member is reached through a symbolic link or junction.
+    LinkedMember { value: String, link: String },
+    /// A member cannot be inspected or read; the operating system's message
+    /// is quoted.
+    MemberUnreadable { value: String, os_error: String },
+    /// The bundle's verified bytes cannot serve its members.
+    BundleUnavailable,
+    /// The snapshot was handed to the loader for the other kind of bundle.
+    WrongLoader,
+    /// A member is not UTF-8 text.
+    MemberNotUtf8,
+    /// The YAML parser refused a member; its own message is quoted.
+    MemberYamlSyntax { parser_message: Option<String> },
+    /// A member's envelope (`kind`, `name`, `format`) is refused at `field`
+    /// (`.`-joined below a top-level key; `None` for the whole document),
+    /// which `absent` says is missing rather than written wrong.
+    MemberEnvelope { field: Option<String>, absent: bool },
+    /// A YAML kind definition does not load.
+    YamlKindInvalid,
+    /// A `list-rendering` definition claims other than one kind.
+    ListRenderingKinds { kinds: Vec<String> },
+    /// `rows-property` names a property the definition does not declare.
+    RowsPropertyUndeclared { rows_property: String },
+    /// `rows-property` names a property that is not a list.
+    RowsPropertyNotList { rows_property: String },
+    /// A types-only library is invalid.
+    /// As [`Self::CatalogInvalid`], for a types-only library.
+    LibraryInvalid { cause: String, parser_message: Option<String>, grammar: Option<Box<simplified_schema::GrammarFault>> },
+    /// A types-only library is not a schema document.
+    NotASchemaDocument,
+    /// A types-only library declares `$schema`.
+    LibraryDeclaresSchema,
+    /// A types-only library has no `types`.
+    LibraryWithoutTypes,
+    /// A namespace file is not a bundle member.
+    NotABundleMember { value: String },
+    /// A namespace file is not a namespace schema.
+    NotANamespaceSchema,
+    /// A namespace schema is invalid.
+    /// `failure` says which part of the namespace schema is refused
+    /// (`envelope`, `unresolved_schema`, `not_one_object`); `cause` and
+    /// `parser_message`, and `grammar` are as [`Self::CatalogInvalid`], when
+    /// a schema refusal is behind it. `category` is the typed namespace
+    /// category failure behind an `envelope` refusal, with every site it
+    /// involves; its `schema/*` event replaces this reason's.
+    NamespaceInvalid {
+        failure: &'static str,
+        cause: Option<String>,
+        parser_message: Option<String>,
+        grammar: Option<Box<simplified_schema::GrammarFault>>,
+        category: Option<Box<simplified_schema::NamespaceCategoryError>>,
+    },
+    /// A namespace name is not a valid root.
+    NamespaceNameInvalid { namespace: String },
+    /// A namespace name is reserved (`null`, a Darkmatter global).
+    NamespaceReserved { namespace: String },
+    /// Two files declare one namespace.
+    NamespaceDuplicate { namespace: String },
+    /// `extend: true` is written on a namespace other than `current`.
+    ExtendNotCurrent { namespace: String },
+    /// `current` is extended by more than one file.
+    CurrentExtendedTwice,
+    /// Two extensions of `current` declare one member.
+    CurrentMemberRepeated { member_name: String },
+    /// An extension of `current` spreads or extends instead of naming members.
+    ExtensionNotByName,
+    /// An extension of `current` declares a pattern key.
+    ExtensionPatternKey { member_name: String },
+    /// An extension of `current` redeclares a built-in member.
+    BuiltinMemberRedeclared { member_name: String },
+    /// An expression catalog has no verified facts companion.
+    NoVerifiedCompanion { value: String },
+    /// A declared type does not resolve inside the bundle.
+    DeclaredTypeUnresolved,
+    /// A member is not a schema trigger.
+    NotASchemaTrigger,
+    /// A trigger's envelope is invalid.
+    TriggerInvalid,
+    /// A trigger's payload does not load.
+    TriggerPayloadInvalid,
+    /// An identifying trigger could match a document `md` owns.
+    IdentifyTooBroad,
+    /// An additive trigger's payload declares a key `md` owns.
+    AdditiveOwnedKey { key: String },
+    /// The lifecycle artifact does not load.
+    LifecycleArtifactInvalid,
+    /// The lifecycle artifact binds a root nothing declares.
+    LifecycleRootUndeclared { root: String },
+    /// The lifecycle artifact records another host.
+    LifecycleHostMismatch { host: String, recorded: String },
+    /// An expression catalog does not load. `cause` is the reason token of
+    /// the schema refusal behind it; `parser_message` quotes the YAML
+    /// parser when that is what refused the text, and `grammar` is the type
+    /// grammar's verdict when a type string is what failed.
+    CatalogInvalid {
+        cause: String,
+        parser_message: Option<String>,
+        grammar: Option<Box<simplified_schema::GrammarFault>>,
+        /// The callable rule the catalog broke, when that is what refused it.
+        catalog: Option<Box<simplified_schema::CatalogFault>>,
+    },
+    /// An expression catalog's facts companion does not load.
+    FactsInvalid,
+    /// Functions of a catalog are incomplete.
+    FunctionsIncomplete { functions: Vec<IncompleteFunction> },
+    /// Two catalogs claim one function name.
+    FunctionNameConflict { function: String },
+    /// Two files declare one `name`.
+    DuplicateName { declared_name: String },
+    /// Two manifests claim one host with different content.
+    HostConflict { host: String, manifests: Vec<String> },
+    /// Several hosts identify one document.
+    AmbiguousHosts { hosts: Vec<String> },
+    /// The refusal of a file another member imports.
+    Imported { importer: String, reason: Box<RegistrationReason> },
+}
+
+impl RegistrationReason {
+    /// The snake_case token naming the check, sent as `detail.reason`.
+    #[must_use]
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::NotAFileReference => "not_a_file_reference",
+            Self::RemoteReference => "remote_reference",
+            Self::UnresolvableReference => "unresolvable_reference",
+            Self::ManifestMissing => "manifest_missing",
+            Self::ManifestUnreadable { .. } => "manifest_unreadable",
+            Self::InvalidBundleName { .. } => "invalid_bundle_name",
+            Self::ManifestNotUtf8 => "manifest_not_utf8",
+            Self::ManifestYamlSyntax { .. } => "manifest_yaml_syntax",
+            Self::ManifestEmpty => "manifest_empty",
+            Self::ManifestNotAMapping => "manifest_not_a_mapping",
+            Self::UnknownManifestField { .. } => "unknown_manifest_field",
+            Self::MissingManifestField { .. } => "missing_manifest_field",
+            Self::ManifestContract { .. } => "manifest_contract",
+            Self::ManifestUnjudged => "manifest_unjudged",
+            Self::ReservedMemberName { .. } => "reserved_member_name",
+            Self::UnsupportedFormat { .. } => "unsupported_format",
+            Self::NotAHostManifest { .. } => "not_a_host_manifest",
+            Self::SequenceStatesNeedFormat4 => "sequence_states_need_format_4",
+            Self::MalformedPreviousFormat => "malformed_previous_format",
+            Self::MissingDigest { .. } => "missing_digest",
+            Self::MissingLifecycle => "missing_lifecycle",
+            Self::CatalogExtension { .. } => "catalog_extension",
+            Self::MissingCompanionDigest { .. } => "missing_companion_digest",
+            Self::CompanionAlreadyNamed { .. } => "companion_already_named",
+            Self::StrayDigest { .. } => "stray_digest",
+            Self::DuplicateMember { .. } => "duplicate_member",
+            Self::CaseCollision { .. } => "case_collision",
+            Self::InvalidMemberPath { .. } => "invalid_member_path",
+            Self::MemberMissing { .. } => "member_missing",
+            Self::DigestMismatch { .. } => "digest_mismatch",
+            Self::LinkedMember { .. } => "linked_member",
+            Self::MemberUnreadable { .. } => "member_unreadable",
+            Self::BundleUnavailable => "bundle_unavailable",
+            Self::WrongLoader => "wrong_loader",
+            Self::MemberNotUtf8 => "member_not_utf8",
+            Self::MemberYamlSyntax { .. } => "member_yaml_syntax",
+            Self::MemberEnvelope { .. } => "member_envelope",
+            Self::YamlKindInvalid => "yaml_kind_invalid",
+            Self::ListRenderingKinds { .. } => "list_rendering_kinds",
+            Self::RowsPropertyUndeclared { .. } => "rows_property_undeclared",
+            Self::RowsPropertyNotList { .. } => "rows_property_not_list",
+            Self::LibraryInvalid { .. } => "library_invalid",
+            Self::NotASchemaDocument => "not_a_schema_document",
+            Self::LibraryDeclaresSchema => "library_declares_schema",
+            Self::LibraryWithoutTypes => "library_without_types",
+            Self::NotABundleMember { .. } => "not_a_bundle_member",
+            Self::NotANamespaceSchema => "not_a_namespace_schema",
+            Self::NamespaceInvalid { .. } => "namespace_invalid",
+            Self::NamespaceNameInvalid { .. } => "namespace_name_invalid",
+            Self::NamespaceReserved { .. } => "namespace_reserved",
+            Self::NamespaceDuplicate { .. } => "namespace_duplicate",
+            Self::ExtendNotCurrent { .. } => "extend_not_current",
+            Self::CurrentExtendedTwice => "current_extended_twice",
+            Self::CurrentMemberRepeated { .. } => "current_member_repeated",
+            Self::ExtensionNotByName => "extension_not_by_name",
+            Self::ExtensionPatternKey { .. } => "extension_pattern_key",
+            Self::BuiltinMemberRedeclared { .. } => "builtin_member_redeclared",
+            Self::NoVerifiedCompanion { .. } => "no_verified_companion",
+            Self::DeclaredTypeUnresolved => "declared_type_unresolved",
+            Self::NotASchemaTrigger => "not_a_schema_trigger",
+            Self::TriggerInvalid => "trigger_invalid",
+            Self::TriggerPayloadInvalid => "trigger_payload_invalid",
+            Self::IdentifyTooBroad => "identify_too_broad",
+            Self::AdditiveOwnedKey { .. } => "additive_owned_key",
+            Self::LifecycleArtifactInvalid => "lifecycle_artifact_invalid",
+            Self::LifecycleRootUndeclared { .. } => "lifecycle_root_undeclared",
+            Self::LifecycleHostMismatch { .. } => "lifecycle_host_mismatch",
+            Self::CatalogInvalid { .. } => "catalog_invalid",
+            Self::FactsInvalid => "facts_invalid",
+            Self::FunctionsIncomplete { .. } => "functions_incomplete",
+            Self::FunctionNameConflict { .. } => "function_name_conflict",
+            Self::DuplicateName { .. } => "duplicate_name",
+            Self::HostConflict { .. } => "host_conflict",
+            Self::AmbiguousHosts { .. } => "ambiguous_hosts",
+            Self::Imported { reason, .. } => reason.token(),
+        }
+    }
+
+    /// The typed operands beside the token, by detail field name.
+    #[must_use]
+    pub fn facts(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut facts = serde_json::Map::new();
+        let mut put = |name: &str, value: serde_json::Value| { facts.insert(name.to_string(), value); };
+        match self {
+            Self::ManifestUnreadable { os_error } => put("os_error", json!(os_error)),
+            Self::InvalidBundleName { bundle } => put("bundle", json!(bundle)),
+            Self::NotAHostManifest { parser_message } => put("parser_message", json!(parser_message)),
+            Self::ManifestYamlSyntax { parser_message } | Self::MemberYamlSyntax { parser_message } => {
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+            }
+            Self::UnknownManifestField { field } | Self::MissingManifestField { field } => put("field", json!(field)),
+            Self::ManifestContract { refusal } => {
+                let (field, value) = refusal.fact();
+                put(field, value);
+            }
+            Self::UnsupportedFormat { version } => put("version", json!(version)),
+            Self::MissingDigest { value }
+            | Self::CatalogExtension { value }
+            | Self::StrayDigest { value }
+            | Self::InvalidMemberPath { value }
+            | Self::MemberMissing { value }
+            | Self::NotABundleMember { value }
+            | Self::ReservedMemberName { value }
+            | Self::NoVerifiedCompanion { value } => put("value", json!(value)),
+            Self::MissingCompanionDigest { value, companion } => {
+                put("value", json!(value));
+                put("companion", json!(companion));
+            }
+            Self::CompanionAlreadyNamed { value, companion, other } => {
+                put("value", json!(value));
+                put("companion", json!(companion));
+                put("other", json!(other));
+            }
+            Self::DuplicateMember { value, other } | Self::CaseCollision { value, other } => {
+                put("value", json!(value));
+                put("other", json!(other));
+            }
+            Self::DigestMismatch { value, expected_digest, actual_digest } => {
+                put("value", json!(value));
+                put("expected_digest", json!(expected_digest));
+                put("actual_digest", json!(actual_digest));
+            }
+            Self::LinkedMember { value, link } => {
+                put("value", json!(value));
+                put("link", json!(link));
+            }
+            Self::MemberUnreadable { value, os_error } => {
+                put("value", json!(value));
+                put("os_error", json!(os_error));
+            }
+            Self::ListRenderingKinds { kinds } => put("kinds", json!(kinds)),
+            Self::RowsPropertyUndeclared { rows_property } | Self::RowsPropertyNotList { rows_property } => {
+                put("rows_property", json!(rows_property));
+            }
+            Self::NamespaceNameInvalid { namespace }
+            | Self::NamespaceReserved { namespace }
+            | Self::NamespaceDuplicate { namespace }
+            | Self::ExtendNotCurrent { namespace } => put("namespace", json!(namespace)),
+            Self::CurrentMemberRepeated { member_name }
+            | Self::ExtensionPatternKey { member_name }
+            | Self::BuiltinMemberRedeclared { member_name } => put("member_name", json!(member_name)),
+            Self::LifecycleRootUndeclared { root } => put("root", json!(root)),
+            Self::AdditiveOwnedKey { key } => put("owned_key", json!(key)),
+            Self::LifecycleHostMismatch { host, recorded } => {
+                put("host", json!(host));
+                put("recorded", json!(recorded));
+            }
+            Self::MemberEnvelope { field, absent } => {
+                if let Some(field) = field { put("field", json!(field)); }
+                put("absent", json!(absent));
+            }
+            Self::CatalogInvalid { cause, parser_message, grammar, catalog } => {
+                put("cause", json!(cause));
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+                if let Some(catalog) = catalog {
+                    put("catalog", json!(catalog.rule.token()));
+                    if let Some(name) = &catalog.name { put("callable", json!(name)); }
+                    if let Some(other) = &catalog.other { put("callable_other", json!(other)); }
+                }
+            }
+            Self::LibraryInvalid { cause, parser_message, grammar } => {
+                put("cause", json!(cause));
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+            }
+            Self::NamespaceInvalid { failure, cause, parser_message, grammar, .. } => {
+                put("failure", json!(failure));
+                if let Some(cause) = cause { put("cause", json!(cause)); }
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+            }
+            Self::FunctionsIncomplete { functions } => put(
+                "functions",
+                functions
+                    .iter()
+                    .map(|function| {
+                        let mut entry = json!({"name": function.name, "cause": function.cause});
+                        if let Some(pointer) = &function.pointer { entry["pointer"] = json!(pointer); }
+                        entry
+                    })
+                    .collect(),
+            ),
+            Self::FunctionNameConflict { function } => put("function", json!(function)),
+            Self::DuplicateName { declared_name } => put("declared_name", json!(declared_name)),
+            Self::HostConflict { host, manifests } => {
+                put("host", json!(host));
+                put("manifests", json!(manifests));
+            }
+            Self::AmbiguousHosts { hosts } => put("hosts", json!(hosts)),
+            Self::Imported { importer, reason } => {
+                let mut inner = reason.facts();
+                inner.insert("importer".into(), json!(importer));
+                return inner;
+            }
+            _ => {}
+        }
+        facts
+    }
+}
+
 impl Refusal {
+    fn classified(mut self, code: &str) -> Self {
+        let mut record = crate::findings::Diagnostic::projected(self.code, Severity::Warning, self.message.clone(), None);
+        record.source = Some(crate::findings::DiagnosticSource {
+            file: Some(self.file.clone()), line: self.at.as_ref().map(|at| at.line),
+            column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
+        });
+        // A `schema/*` template still reads the native wording; the
+        // `integration/*` and `system/*` templates own their explanation.
+        let mut detail = if code.starts_with("integration/") || code.starts_with("system/") {
+            let mut detail = serde_json::Value::Object(self.reason.facts());
+            detail["reason"] = self.reason.token().into();
+            detail
+        } else {
+            json!({"reason": self.message})
+        };
+        if let Some(member) = &self.member { detail["property"] = member.clone().into(); }
+        crate::user_events::document::attach(&mut record, code, detail, true);
+        self.event = record.event;
+        self
+    }
+
+    fn with_error(mut self, error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut records = crate::markdown::compose::report_diagnostics::error_diagnostics(error);
+        if let Some(record) = records.iter_mut().find(|record| record.event.occurrence().is_some()) {
+            record.source = Some(crate::findings::DiagnosticSource {
+                file: Some(self.file.clone()), line: self.at.as_ref().map(|at| at.line),
+                column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
+            });
+            record.severity = Severity::Warning;
+            record.related = self.related.iter().map(|related| crate::findings::DiagnosticRelated {
+                message: related.message.clone(),
+                source: crate::findings::DiagnosticSource {
+                    file: Some(related.file.clone()), line: related.line, column: related.column, section: None, inserted: false,
+                },
+            }).collect();
+            crate::user_events::document::refresh(record);
+            self.event = record.event.occurrence().expect("a classified schema refusal")
+                .with_severity(crate::user_events::EventSeverity::Warn).into();
+        }
+        self
+    }
+
     fn into_diagnostic(self, entry: &Registration) -> RegistrationDiagnostic {
         Labeled { refusal: self, label: None }.into_diagnostic(entry)
     }
@@ -714,23 +1331,43 @@ struct Labeled {
 
 impl Labeled {
     fn into_diagnostic(self, entry: &Registration) -> RegistrationDiagnostic {
-        let Self { refusal, label } = self;
+        let Self { mut refusal, label } = self;
+        if refusal.event.occurrence().is_none() {
+            let code = if refusal.code == HOST_IDENTIFY_TOO_BROAD_CODE { "integration/always-true" } else { "integration/malformed" };
+            refusal = refusal.classified(code);
+        }
         let member = match (&refusal.member, &label) {
             (Some(member), Some(label)) => format!(" at `{member}` (`{label}`)"),
             (Some(member), None) => format!(" at `{member}`"),
             (None, _) => String::new(),
         };
+        let message = format!(
+            "host registration `{}` (entry {} of `register` in `{}`) is not loaded{member}: {}",
+            entry.reference, entry.index + 1, entry.declared_in.display(), refusal.message,
+        );
+        // The entry's identity joins the facts the refusal captured; the
+        // composed `message` stays on the compatibility field, and a field
+        // the selected template does not declare is never sent.
+        if let Some(occurrence) = refusal.event.occurrence() {
+            let code = occurrence.facts().classification.as_str();
+            // A fact the producer already sent keeps its own meaning (a
+            // schema refusal's `reference` names its example file).
+            let open = |field: &str| crate::user_events::document::declares_detail(code, field)
+                && occurrence.facts().detail().get(field).is_none();
+            let mut fields = serde_json::Map::new();
+            if open("reference") { fields.insert("reference".into(), entry.reference.clone().into()); }
+            if let Some(label) = &label && open("name") { fields.insert("name".into(), label.clone().into()); }
+            if let Some(member) = &refusal.member && open("property") { fields.insert("property".into(), member.clone().into()); }
+            if let RegistrationReason::Imported { importer, .. } = &refusal.reason && open("importer") {
+                fields.insert("importer".into(), importer.clone().into());
+            }
+            refusal.event = occurrence.with_detail_fields(fields).into();
+        }
         RegistrationDiagnostic {
+            event: refusal.event,
             code: refusal.code,
             severity: Severity::Warning,
-            message: format!(
-                "host registration `{}` (entry {} of `register` in `{}`) is not loaded{member}: {}",
-                entry.reference,
-                // `index` is the list offset; a person counts from 1.
-                entry.index + 1,
-                entry.declared_in.display(),
-                refusal.message
-            ),
+            message,
             file: refusal.file,
             line: refusal.at.as_ref().map(|at| at.line),
             column: refusal.at.as_ref().map(|at| at.column),
@@ -750,16 +1387,26 @@ fn anchored_at(context: &FileResolutionContext, file: &Path) -> FileResolutionCo
 
 /// The canonical path of the manifest `entry` names.
 fn locate_manifest(entry: &Registration, context: &FileResolutionContext) -> Result<PathBuf, Refusal> {
-    let refuse = |message: String| Refusal {
+    let refuse = |reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: entry.declared_in.clone(),
         at: entry.at.clone(),
         member: None,
         message,
+        reason,
         related: Vec::new(),
     };
-    let path = resolve_local(&entry.reference, &anchored_at(context, &entry.declared_in)).map_err(refuse)?;
-    canonicalize_simplified(&path).map_err(|error| refuse(format!("the manifest `{}` cannot be resolved: {error}", path.display())))
+    let path = resolve_local_typed(&entry.reference, &anchored_at(context, &entry.declared_in))
+        .map_err(|(reason, message, code)| refuse(reason, message).classified(code))?;
+    canonicalize_simplified(&path).map_err(|error| {
+        let (code, reason) = if error.kind() == std::io::ErrorKind::NotFound {
+            ("integration/missing-file", RegistrationReason::ManifestMissing)
+        } else {
+            ("system/file/not-readable", RegistrationReason::ManifestUnreadable { os_error: error.to_string() })
+        };
+        refuse(reason, format!("the manifest `{}` cannot be resolved: {error}", path.display())).classified(code)
+    })
 }
 
 /// The identity of the existing manifest the `register` entry `reference`
@@ -840,14 +1487,32 @@ pub(crate) fn location_identity(path: &Path) -> PathIdentity {
 
 /// The existing local file `reference` names in `context`.
 fn resolve_local(reference: &str, context: &FileResolutionContext) -> Result<PathBuf, String> {
-    let parsed = FileReference::new(reference).map_err(|error| format!("`{reference}` is not a file reference: {error}"))?;
+    resolve_local_typed(reference, context).map_err(|(_, message, _)| message)
+}
+
+/// Why `reference` names no existing local file: the typed reason, its
+/// native wording, and the classification it selects.
+type ReferenceRefusal = (RegistrationReason, String, &'static str);
+
+fn resolve_local_typed(reference: &str, context: &FileResolutionContext) -> Result<PathBuf, ReferenceRefusal> {
+    let parsed = FileReference::new(reference).map_err(|error| {
+        (RegistrationReason::NotAFileReference, format!("`{reference}` is not a file reference: {error}"), "integration/malformed")
+    })?;
     if parsed.class().kind == FileReferenceKind::Url {
-        return Err(format!("`{reference}` is remote; registration reads only local files and fetches nothing"));
+        return Err((
+            RegistrationReason::RemoteReference,
+            format!("`{reference}` is remote; registration reads only local files and fetches nothing"),
+            "integration/malformed",
+        ));
     }
     match parsed.resolve_in_context(context) {
         Ok(Some(path)) => Ok(path),
-        Ok(None) => Err(format!("`{reference}` names no existing file")),
-        Err(error) => Err(format!("`{reference}` cannot be resolved: {error}")),
+        Ok(None) => Err((RegistrationReason::ManifestMissing, format!("`{reference}` names no existing file"), "integration/missing-file")),
+        Err(error) => Err((
+            RegistrationReason::UnresolvableReference,
+            format!("`{reference}` cannot be resolved: {error}"),
+            "integration/malformed",
+        )),
     }
 }
 
@@ -886,11 +1551,13 @@ fn load_manifest(path: &Path, context: &FileResolutionContext, owned: &BTreeSet<
         let mut watches = refusal.candidates.clone();
         watches.extend(refusal.dependencies.iter().map(|dependency| dependency.path.clone()));
         let refusal = Refusal {
+            event: refusal.event.clone(),
             code: refusal.code,
             at: refusal.position(),
             file: refusal.file,
             member: refusal.member,
             message: refusal.message,
+            reason: refusal.reason,
             related: Vec::new(),
         };
         Refused::one(refusal, dedup(watches))
@@ -925,11 +1592,13 @@ pub fn load_verified(
     };
     if snapshot.embedded_bundle().is_some() {
         let refusal = Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: None,
             member: None,
             message: "the snapshot is embedded; load it with `load_embedded`".to_string(),
+            reason: RegistrationReason::WrongLoader,
             related: Vec::new(),
         };
         return Err(vec![as_refusal(Labeled { refusal, label: None })]);
@@ -961,24 +1630,74 @@ pub fn load_embedded(
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
 ) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
-    let as_refusal = |Labeled { refusal, label }: Labeled| bundle::SnapshotRefusal {
-        label,
-        ..bundle::SnapshotRefusal::of(refusal, None, Vec::new(), Vec::new())
-    };
+    embedded_profile(snapshot, owned, prepared, Checks::Eager)
+}
+
+/// [`load_embedded`] for a bundle the host compiled in and whose eager load
+/// its own build or tests prove: the work that only confirms that proof is
+/// left out of the load, so a process that never asks for it never pays.
+///
+/// Two things are put off. Each `kind: yaml-schema` member is prepared at
+/// the first lookup of the profile's YAML kinds
+/// ([`RegisteredHostProfile::yaml_kinds`], [`RegisteredHostProfile::list_kinds`],
+/// and the [`RegisteredHosts`] index over them), all together. The check of
+/// every member's declared types, which prepares nothing a document uses,
+/// runs only in [`RegisteredHostProfile::deferred_refusals`]. Everything
+/// else, triggers, the global catalog, its `catalog_hash`, the lifecycle
+/// profile, and the function catalogs, is prepared and refused here exactly
+/// as by [`load_embedded`], so host selection and trigger matching do not
+/// differ.
+///
+/// The host must hold [`RegisteredHostProfile::deferred_refusals`] empty for
+/// the snapshot (a test of the compiled bundle), and asks it again wherever
+/// it reports on the bundle as a whole. An installed bundle has no such
+/// proof and is always loaded eagerly.
+///
+/// ## Errors
+///
+/// As [`load_embedded`], for everything not put off.
+pub fn load_embedded_deferred(
+    snapshot: VerifiedSnapshot,
+    owned: &BTreeSet<String>,
+    prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
+    embedded_profile(snapshot, owned, prepared, Checks::Deferred)
+}
+
+/// Whether a load prepares everything, or leaves what
+/// [`load_embedded_deferred`] names for later.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    Eager,
+    Deferred,
+}
+
+fn snapshot_refusal(Labeled { refusal, label }: Labeled) -> bundle::SnapshotRefusal {
+    bundle::SnapshotRefusal { label, ..bundle::SnapshotRefusal::of(refusal, None, Vec::new(), Vec::new()) }
+}
+
+fn embedded_profile(
+    snapshot: VerifiedSnapshot,
+    owned: &BTreeSet<String>,
+    prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
+) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
     if snapshot.embedded_bundle().is_none() {
         let refusal = Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: None,
             member: None,
             message: "the snapshot was read from disk; load it through its `register` entry".to_string(),
+            reason: RegistrationReason::WrongLoader,
             related: Vec::new(),
         };
-        return Err(vec![as_refusal(Labeled { refusal, label: None })]);
+        return Err(vec![snapshot_refusal(Labeled { refusal, label: None })]);
     }
     let context = embedded_context(&snapshot);
-    profile_with(snapshot, &context, owned, prepared)
-        .map_err(|refused| refused.refusals.into_iter().map(as_refusal).collect())
+    profile_with(snapshot, &context, owned, prepared, checks)
+        .map_err(|refused| refused.refusals.into_iter().map(snapshot_refusal).collect())
 }
 
 /// The context an embedded bundle prepares in: detached at its virtual
@@ -1005,7 +1724,8 @@ pub fn prepare_embedded_payload(
     let name = snapshot.embedded_bundle().ok_or_else(|| "the snapshot is not embedded".to_string())?;
     let member = snapshot.files().iter().find(|member| member.path == path).ok_or_else(|| format!("`{path}` is not a member"))?;
     let text = member_text(snapshot, member).ok_or_else(|| format!("`{path}` is not UTF-8 text"))?;
-    if !matches!(member_kind(text, &member.location).map_err(|refusal| refusal.message)?, MemberKind::Trigger) {
+    let admitted = member_kind(text, &member.location, snapshot.format_version()).map_err(|refusal| refusal.message)?;
+    if !matches!(admitted.kind, MemberKind::Trigger) {
         return Ok(None);
     }
     let sources = BundleSources::embedded(name, snapshot.bytes().clone()).map_err(|error| error.to_string())?.with_revision(snapshot.revision());
@@ -1022,7 +1742,7 @@ pub fn prepare_embedded_payload(
 
 /// The profile of `snapshot`, prepared in `context`.
 fn profile_of(snapshot: VerifiedSnapshot, context: &FileResolutionContext, owned: &BTreeSet<String>) -> Result<RegisteredHostProfile, Refused> {
-    profile_with(snapshot, context, owned, &|_| None)
+    profile_with(snapshot, context, owned, &|_| None, Checks::Eager)
 }
 
 fn profile_with(
@@ -1030,11 +1750,12 @@ fn profile_with(
     context: &FileResolutionContext,
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
 ) -> Result<RegisteredHostProfile, Refused> {
     let manifest_hash = snapshot.manifest_hash().to_string();
     let path = snapshot.manifest().to_path_buf();
     let snapshot = Arc::new(snapshot);
-    let members = prepare_members(&snapshot, context, owned, prepared);
+    let members = prepare_members(&snapshot, context, owned, prepared, checks);
     let mut candidates: Vec<PathBuf> = snapshot.candidates().to_vec();
     candidates.extend(members.missing.iter().cloned());
     let candidates = dedup(candidates);
@@ -1042,9 +1763,13 @@ fn profile_with(
         let refusals = members.refusals.into_iter().map(|refusal| related(&snapshot, refusal)).collect();
         return Err(Refused { refusals, watches: candidates });
     }
-    let Members { triggers, kinds, libraries, catalog, lifecycle, functions, .. } = members;
+    let Members { triggers, kinds, lists, deferred, libraries, catalog, lifecycle, functions, .. } = members;
     let (Some(catalog), Some((lifecycle_path, lifecycle))) = (catalog, lifecycle) else {
         unreachable!("a preparation without refusals has a catalog and a lifecycle profile");
+    };
+    let kinds = match &deferred {
+        Some(_) => OnceLock::new(),
+        None => OnceLock::from(DeferredKinds { kinds: YamlKinds { definitions: kinds, lists }, refused: Vec::new() }),
     };
     Ok(RegisteredHostProfile {
         host: snapshot.host().to_string(),
@@ -1053,6 +1778,7 @@ fn profile_with(
         entries: Vec::new(),
         triggers,
         kinds,
+        deferred,
         libraries,
         catalog,
         lifecycle_path,
@@ -1080,6 +1806,9 @@ fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 struct Members {
     triggers: Vec<RegisteredTrigger>,
     kinds: Vec<RegisteredDefinition>,
+    lists: Vec<RegisteredList>,
+    /// Under [`Checks::Deferred`], what was left for later.
+    deferred: Option<Deferred>,
     libraries: Vec<String>,
     catalog: Option<PreparedCatalog>,
     lifecycle: Option<(PathBuf, HostLifecycleProfile)>,
@@ -1099,12 +1828,15 @@ struct Label {
 }
 
 /// Classifies and prepares every member of `snapshot` from its verified
-/// bytes alone.
+/// bytes alone. Under [`Checks::Deferred`] the `kind: yaml-schema` members
+/// are only recorded ([`prepare_deferred_kinds`]) and no declared type is
+/// checked ([`deferred_refusals`]).
 fn prepare_members(
     snapshot: &VerifiedSnapshot,
     context: &FileResolutionContext,
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
 ) -> Members {
     let mut members = Members::default();
     let embedded = snapshot.embedded_bundle();
@@ -1116,16 +1848,20 @@ fn prepare_members(
         Ok(sources) => sources.with_revision(snapshot.revision()),
         Err(error) => {
             members.refusals.push(Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: snapshot.manifest().to_path_buf(),
                 at: None,
                 member: None,
                 message: error.to_string(),
+                reason: RegistrationReason::BundleUnavailable,
                 related: Vec::new(),
             });
             return members;
         }
     };
+    let eager = checks == Checks::Eager;
+    let mut deferred_yaml: Vec<(String, Option<ListRendering>)> = Vec::new();
     let mut namespaces: Vec<&str> = Vec::new();
     // Set when a member that is or might be a namespace was refused: the
     // catalog would lack it, so no lifecycle artifact is checked against it.
@@ -1136,89 +1872,82 @@ fn prepare_members(
     let mut files: Vec<&BundleMember> = snapshot.files().iter().collect();
     files.sort_by(|left, right| left.path.cmp(&right.path));
     for member in files {
-        let refuse = |at: Option<SourcePosition>, message: String| Refusal {
+        let refuse = |at: Option<SourcePosition>, reason: RegistrationReason, message: String| Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: member.location.clone(),
             at,
             member: Some(member.field.clone()),
             message,
+            reason,
             related: Vec::new(),
         };
         let Some(text) = member_text(snapshot, member) else {
             // Reported at its manifest entry ([`related`]). Its kind is
             // unknown, so it might have been a namespace.
             catalog_incomplete = true;
-            members.refusals.push(refuse(None, "the file is not UTF-8 text".to_string()));
+            members.refusals.push(refuse(None, RegistrationReason::MemberNotUtf8, "the file is not UTF-8 text".to_string()));
             continue;
         };
         let anchor = anchored_at(context, &member.location);
-        match member_kind(text, &member.location) {
-            Ok(MemberKind::Trigger) => {
+        match member_kind(text, &member.location, snapshot.format_version()).map(|admitted| (admitted.kind, admitted.list_rendering)) {
+            Ok((MemberKind::Trigger, _)) => {
                 let (loaded, reads) = resolve_bundle::with(&sources, || {
                     load_trigger(member, &anchor, context, owned, embedded, prepared, &texts)
                 });
                 members.missing.extend(reads.missing);
-                match loaded.and_then(|trigger| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| trigger)) {
-                    Ok(trigger) => {
-                        if let Some(name) = &trigger.trigger.envelope.name {
-                            labels.push(label(name, member, text));
-                        }
-                        members.triggers.push(trigger);
+                // A trigger refused for its own problem still declares the
+                // `name` its envelope wrote, so it takes part in the label
+                // check; only an envelope that does not parse declares none.
+                let name = match &loaded {
+                    Ok(trigger) => trigger.trigger.envelope.name.clone(),
+                    Err(_) => parse_trigger_envelope_from_str(text).ok().flatten().and_then(|envelope| envelope.name),
+                };
+                if let Some(name) = &name {
+                    labels.push(label(name, member, text));
+                }
+                let loaded = if eager {
+                    loaded.and_then(|trigger| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| trigger))
+                } else {
+                    loaded
+                };
+                match loaded {
+                    Ok(trigger) => members.triggers.push(trigger),
+                    Err(refusal) => members.refusals.push(refusal),
+                }
+            }
+            Ok((MemberKind::YamlSchema, rendering)) if !eager => deferred_yaml.push((member.path.clone(), rendering)),
+            Ok((MemberKind::YamlSchema, rendering)) => {
+                let (kind, missing) = yaml_kind(snapshot, &sources, member, text, rendering, &anchor, &texts);
+                members.missing.extend(missing);
+                match kind.and_then(|kind| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| kind)) {
+                    Ok((definition, list)) => {
+                        members.kinds.push(definition);
+                        members.lists.extend(list);
                     }
                     Err(refusal) => members.refusals.push(refusal),
                 }
             }
-            Ok(MemberKind::YamlSchema) => {
-                let (prepared, reads) = resolve_bundle::with(&sources, || {
-                    simplified_schema::resolve::prepare_yaml_schema_text(
-                        &member.location,
-                        text,
-                        &[],
-                        &anchor,
-                        crate::markdown::schemas::embedded::SHIPPED_SOURCES,
-                    )
-                });
-                members.missing.extend(reads.missing);
-                let source = RegisteredSource {
-                    host: snapshot.host().to_string(),
-                    path: member.path.clone(),
-                    file: member.location.clone(),
-                };
-                let sameness = format!("{}\0{}", snapshot.revision(), member.path);
-                match prepared.and_then(|resolved| RegisteredDefinition::new(source, text, resolved, sameness)) {
-                    Ok(definition) => match declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) {
-                        Ok(()) => members.kinds.push(definition),
-                        Err(refusal) => members.refusals.push(refusal),
-                    },
-                    Err(error) => {
-                        let site = locate::schema_error(&error, &member.location, &texts);
-                        members.refusals.push(Refusal {
-                            file: site.file,
-                            at: site.at,
-                            ..refuse(None, format!("the YAML kind definition does not load: {error}"))
-                        });
-                    }
-                }
-            }
-            Ok(MemberKind::Namespace) => namespaces.push(member.path.as_str()),
-            Ok(MemberKind::ExpressionSchema) => catalogs.push(member),
-            Ok(MemberKind::Library) => match library(text, &member.location) {
+            Ok((MemberKind::Namespace, _)) => namespaces.push(member.path.as_str()),
+            Ok((MemberKind::ExpressionSchema, _)) => catalogs.push(member),
+            Ok((MemberKind::Library, _)) => match library(text, &member.location) {
                 Ok(name) => {
                     if let Some(name) = name {
                         labels.push(label(&name, member, text));
                     }
-                    match declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) {
+                    let checked = if eager { declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) } else { Ok(()) };
+                    match checked {
                         Ok(()) => members.libraries.push(member.path.clone()),
                         Err(refusal) => members.refusals.push(refusal),
                     }
                 }
-                Err((at, message)) => members.refusals.push(refuse(at, message)),
+                Err((at, reason, message)) => members.refusals.push(refuse(at, reason, message)),
             },
             Err(refusal) => {
                 // A member refused before its kind was known (not YAML, no
                 // or an unknown `kind`) might have been a namespace.
                 catalog_incomplete |= refusal.kind.is_none_or(|kind| kind == MemberKind::Namespace);
-                members.refusals.push(refuse(refusal.at, refusal.message));
+                members.refusals.push(refuse(refusal.at, refusal.reason, refusal.message));
             }
         }
     }
@@ -1231,7 +1960,7 @@ fn prepare_members(
             // prepared, and before the catalog or the lifecycle artifact
             // checked against it is used.
             let refused = members.refusals.len();
-            for member in snapshot.files().iter().filter(|member| namespaces.contains(&member.path.as_str())) {
+            for member in snapshot.files().iter().filter(|member| eager && namespaces.contains(&member.path.as_str())) {
                 let text = member_text(snapshot, member).unwrap_or_default();
                 let anchor = anchored_at(context, &member.location);
                 if let Err(refusal) = declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) {
@@ -1242,13 +1971,31 @@ fn prepare_members(
                 members.catalog = Some(catalog);
             }
         }
-        Err(refusals) => members.refusals.extend(refusals.into_iter().map(|refusal| Refusal {
-            code: HOST_REGISTRATION_CODE,
-            member: snapshot.files().iter().find(|member| member.path == refusal.path).map(|member| member.field.clone()),
-            file: refusal.location,
-            at: refusal.at,
-            message: refusal.message,
-            related: Vec::new(),
+        Err(refusals) => members.refusals.extend(refusals.into_iter().map(|refusal| {
+            // A namespace category failure keeps its typed `schema/*` event
+            // and the sites it involves beside its own.
+            let category = match &refusal.reason {
+                RegistrationReason::NamespaceInvalid { category: Some(category), .. } => Some(category.clone()),
+                _ => None,
+            };
+            let related = category.iter().flat_map(|category| &category.related).map(|site| {
+                let located = locate::category_site(site);
+                registration_mark(site.related_note(), located.file, located.at)
+            });
+            let refusal = Refusal {
+                event: Default::default(),
+                code: HOST_REGISTRATION_CODE,
+                member: snapshot.files().iter().find(|member| member.path == refusal.path).map(|member| member.field.clone()),
+                file: refusal.location,
+                at: refusal.at,
+                message: refusal.message,
+                reason: refusal.reason,
+                related: related.collect(),
+            };
+            match category {
+                Some(category) => refusal.with_error(&simplified_schema::SchemaError::NamespaceCategory(category)),
+                None => refusal,
+            }
         })),
     }
     if let Some(catalog) = &members.catalog {
@@ -1262,23 +2009,137 @@ fn prepare_members(
         let Some(pair) = snapshot.companions().iter().find(|pair| pair.catalog.path == catalog.path) else {
             // The snapshot derives a companion for every catalog it classified.
             members.refusals.push(Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: snapshot.manifest().to_path_buf(),
                 at: catalog.at.clone(),
                 member: Some(catalog.field.clone()),
                 message: format!("`{}` has no verified facts companion", catalog.reference),
+                reason: RegistrationReason::NoVerifiedCompanion { value: catalog.reference.clone() },
                 related: Vec::new(),
             });
             continue;
         };
         match load_functions(snapshot, pair) {
             Ok(set) => sets.push((set, pair)),
-            Err(refusal) => members.refusals.push(refusal),
+            Err((refusal, set)) => {
+                members.refusals.push(refusal);
+                // An incomplete catalog still claims the names it declares.
+                sets.extend(set.map(|set| (set, pair)));
+            }
         }
     }
     members.refusals.extend(name_collisions(snapshot, &sets));
     members.functions = sets.into_iter().map(|(set, _)| set).collect();
+    if !eager {
+        members.deferred = Some(Deferred { sources, yaml: deferred_yaml, refusals: OnceLock::new() });
+    }
     members
+}
+
+/// A prepared `kind: yaml-schema` member, and its list kind when it
+/// declares `list-rendering`.
+type PreparedYamlKind = (RegisteredDefinition, Option<RegisteredList>);
+
+/// The `kind: yaml-schema` member `member` (its verified `text`, its
+/// admitted `rendering`) prepared inside `sources`, with its list kind when
+/// it declares one, and the unlisted locations its references resolved to.
+fn yaml_kind(
+    snapshot: &VerifiedSnapshot,
+    sources: &BundleSources,
+    member: &BundleMember,
+    text: &str,
+    rendering: Option<ListRendering>,
+    anchor: &FileResolutionContext,
+    texts: &locate::Texts<'_>,
+) -> (Result<PreparedYamlKind, Refusal>, Vec<PathBuf>) {
+    let refuse = |at: Option<SourcePosition>, reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
+        code: HOST_REGISTRATION_CODE,
+        file: member.location.clone(),
+        at,
+        member: Some(member.field.clone()),
+        message,
+        reason,
+        related: Vec::new(),
+    };
+    let (prepared, reads) = resolve_bundle::with(sources, || prepare_yaml_kind(&member.location, text, rendering.is_some(), anchor));
+    let source = RegisteredSource { host: snapshot.host().to_string(), path: member.path.clone(), file: member.location.clone() };
+    let sameness = format!("{}\0{}", snapshot.revision(), member.path);
+    let kind = match prepared.and_then(|resolved| RegisteredDefinition::new(source.clone(), text, resolved, sameness)) {
+        Ok(definition) => rendering
+            .map(|rendering| list_kind(&definition, source, rendering))
+            .transpose()
+            .map_err(|(segments, reason, message)| refuse(locate::field(text, &member.location, &segments), reason, message))
+            .map(|list| (definition, list)),
+        Err(error) => {
+            let site = locate::schema_error(&error, &member.location, texts);
+            Err(Refusal {
+                file: site.file,
+                at: site.at,
+                ..refuse(None, RegistrationReason::YamlKindInvalid, format!("the YAML kind definition does not load: {error}"))
+            }
+            .with_error(&error))
+        }
+    };
+    (kind, reads.missing)
+}
+
+/// The members [`load_embedded_deferred`] recorded, prepared as
+/// [`prepare_members`] prepares them eagerly.
+fn prepare_deferred_kinds(snapshot: &VerifiedSnapshot, deferred: &Deferred) -> DeferredKinds {
+    let context = embedded_context(snapshot);
+    let texts = |location: &Path| verified_text(snapshot, location);
+    let mut prepared = DeferredKinds::default();
+    for (path, rendering) in &deferred.yaml {
+        let Some(member) = snapshot.files().iter().find(|member| member.path == *path) else { continue };
+        let text = member_text(snapshot, member).unwrap_or_default();
+        let anchor = anchored_at(&context, &member.location);
+        match yaml_kind(snapshot, &deferred.sources, member, text, rendering.clone(), &anchor, &texts).0 {
+            Ok((definition, list)) => {
+                prepared.kinds.definitions.push(definition);
+                prepared.kinds.lists.extend(list);
+            }
+            Err(refusal) => prepared.refused.push((path.clone(), snapshot_refusal(related(snapshot, refusal)))),
+        }
+    }
+    prepared
+}
+
+/// [`RegisteredHostProfile::deferred_refusals`]: `kinds`' refusals and each
+/// declared-type refusal [`prepare_members`] skipped, in its order (members
+/// by bundle path, a namespace's declarations after the others). A member
+/// whose kind did not prepare has its declarations left unchecked, as there.
+fn deferred_refusals(snapshot: &VerifiedSnapshot, deferred: &Deferred, kinds: &DeferredKinds) -> Vec<bundle::SnapshotRefusal> {
+    let context = embedded_context(snapshot);
+    let texts = |location: &Path| verified_text(snapshot, location);
+    let mut files: Vec<&BundleMember> = snapshot.files().iter().collect();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut refusals = Vec::new();
+    let mut namespaces: Vec<&str> = Vec::new();
+    let check = |member: &BundleMember, refusals: &mut Vec<bundle::SnapshotRefusal>| {
+        let text = member_text(snapshot, member).unwrap_or_default();
+        let anchor = anchored_at(&context, &member.location);
+        if let Err(refusal) = declared_types(&deferred.sources, member, text, &anchor, &texts, &mut Vec::new()) {
+            refusals.push(snapshot_refusal(related(snapshot, refusal)));
+        }
+    };
+    for member in files {
+        let Some(text) = member_text(snapshot, member) else { continue };
+        match member_kind(text, &member.location, snapshot.format_version()).map(|admitted| admitted.kind) {
+            Ok(MemberKind::Trigger | MemberKind::Library) => check(member, &mut refusals),
+            Ok(MemberKind::YamlSchema) => match kinds.refused.iter().find(|(path, _)| *path == member.path) {
+                Some((_, refusal)) => refusals.push(refusal.clone()),
+                None => check(member, &mut refusals),
+            },
+            Ok(MemberKind::Namespace) => namespaces.push(member.path.as_str()),
+            Ok(MemberKind::ExpressionSchema) | Err(_) => {}
+        }
+    }
+    for member in snapshot.files().iter().filter(|member| namespaces.contains(&member.path.as_str())) {
+        check(member, &mut refusals);
+    }
+    refusals
 }
 
 /// One name a host's catalogs claim: a canonical name, or an alias its facts
@@ -1355,10 +2216,12 @@ fn name_collisions(snapshot: &VerifiedSnapshot, sets: &[(HostFunctionSet, &Bundl
             continue;
         };
         refusals.push(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: claim.file.clone(),
             at: claim.at.clone(),
             member: Some(claim.pair.catalog.field.clone()),
+            reason: RegistrationReason::FunctionNameConflict { function: claim.folded.clone() },
             message: format!(
                 "the {} claims the name `{}`, which the {} already claims; a host's expression catalogs share one \
                  namespace, compared without letter case",
@@ -1367,7 +2230,7 @@ fn name_collisions(snapshot: &VerifiedSnapshot, sets: &[(HostFunctionSet, &Bundl
                 describe(first)
             ),
             related: vec![registration_mark(format!("the earlier {}", describe(first)), first.file.clone(), first.at.clone())],
-        });
+        }.classified("integration/conflict"));
     }
     refusals
 }
@@ -1393,13 +2256,15 @@ fn declared_types(
     checked.map(drop).map_err(|error| {
         let site = locate::declared_type_error(&error, &member.location, texts);
         Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: site.file,
             at: site.at,
             member: Some(member.field.clone()),
             message: format!("a declared type does not resolve: {error}"),
+            reason: RegistrationReason::DeclaredTypeUnresolved,
             related: Vec::new(),
-        }
+        }.with_error(&error)
     })
 }
 
@@ -1435,9 +2300,11 @@ fn related(snapshot: &VerifiedSnapshot, refusal: Refusal) -> Labeled {
         refusal
     } else {
         let named = member_label(snapshot, importer).unwrap_or_else(|| importer.path.clone());
+        let reason = RegistrationReason::Imported { importer: importer.field.clone(), reason: Box::new(refusal.reason.clone()) };
         Refusal {
             member: Some(failed.field.clone()),
             message: format!("imported by `{}` (`{named}`): {}", importer.field, refusal.message),
+            reason,
             ..refusal
         }
     };
@@ -1463,27 +2330,153 @@ fn member_text<'a>(snapshot: &'a VerifiedSnapshot, member: &BundleMember) -> Opt
 
 /// What a `files` member is, by its own `kind`, once its envelope passed
 /// the structural member admission Claudine's build runs too
-/// ([`simplified_schema::member_envelope`]); refused at the value of the
-/// field it names, or at the document's mapping when that field is absent.
-fn member_kind(text: &str, location: &Path) -> Result<MemberKind, MemberKindRefusal> {
+/// ([`simplified_schema::member_envelope`]) under the bundle's
+/// `format_version`; refused at the value of the field it names, or at the
+/// mapping that lacks it when that field is absent.
+fn member_kind(text: &str, location: &Path, format_version: u64) -> Result<AdmittedMember, MemberKindRefusal> {
     let loaded = simplified_schema::yaml_documents::load_yaml_document(text, location).map_err(|error| MemberKindRefusal {
         kind: None,
         at: locate::schema_error(&error, location, &|path: &Path| (path == location).then_some(text)).at,
+        reason: RegistrationReason::MemberYamlSyntax { parser_message: parser_message(&error) },
         message: format!("the file is not one YAML mapping: {error}"),
     })?;
-    admit_member_text(text).map(|admitted| admitted.kind).map_err(|refusal| {
-        let segments = match refusal.field {
-            Some(_) if refusal.absent => Some(Vec::new()),
-            Some(field) => Some(vec![field]),
-            None => None,
+    admit_member_text_in(text, format_version).map_err(|refusal| {
+        let reason = RegistrationReason::MemberEnvelope {
+            field: refusal.field.as_ref().map(|field| std::iter::once(field).chain(&refusal.below).cloned().collect::<Vec<_>>().join(".")),
+            absent: refusal.absent,
         };
+        let segments = refusal.field.map(|field| {
+            let mut segments = vec![field];
+            segments.extend(refusal.below);
+            if refusal.absent {
+                segments.pop();
+            }
+            segments
+        });
         let at = segments.and_then(|segments| {
             loaded
                 .byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))
                 .map(|range| line_column(text, range.start))
         });
-        MemberKindRefusal { kind: refusal.kind, at, message: refusal.message }
+        MemberKindRefusal { kind: refusal.kind, at, reason, message: refusal.message }
     })
+}
+
+/// The `kind: yaml-schema` member `text`, prepared. A member declaring
+/// `list-rendering` (admitted by [`member_kind`]) is judged against the
+/// compiled `yaml-schema` definition without that key, which the definition
+/// does not declare.
+fn prepare_yaml_kind(
+    location: &Path,
+    text: &str,
+    list_rendering: bool,
+    anchor: &FileResolutionContext,
+) -> Result<simplified_schema::resolve::ResolvedSchema, simplified_schema::SchemaError> {
+    let shipped = crate::markdown::schemas::embedded::SHIPPED_SOURCES;
+    if !list_rendering {
+        return simplified_schema::resolve::prepare_yaml_schema_text(location, text, &[], anchor, shipped);
+    }
+    let document = simplified_schema::parse_standalone_schema_document_setting_aside(text, location, &[LIST_RENDERING_KEY])?
+        .ok_or_else(|| simplified_schema::SchemaError::NotASchemaDocument {
+            path: location.to_path_buf(),
+            reason: simplified_schema::NotSchemaReason::NoSchemaProperty,
+            site: None,
+        })?;
+    simplified_schema::resolve::prepare_standalone_yaml_schema(document, &[], anchor, shipped)
+}
+
+/// The list kind `definition` declares with `rendering`, once the checks
+/// that need its prepared `$schema` hold: it claims exactly one kind, and
+/// its root declares `rows-property` with a list arm. Else the member
+/// segments to refuse at and why.
+fn list_kind(
+    definition: &RegisteredDefinition,
+    source: RegisteredSource,
+    rendering: ListRendering,
+) -> Result<RegisteredList, (Vec<String>, RegistrationReason, String)> {
+    let at = |segments: &[&str]| segments.iter().map(|segment| (*segment).to_string()).collect::<Vec<_>>();
+    let kinds = definition.definition().kinds();
+    let [kind] = kinds else {
+        let claimed = kinds.iter().map(|kind| format!("`{kind}`")).collect::<Vec<_>>().join(", ");
+        let kinds = kinds.iter().map(ToString::to_string).collect();
+        return Err((
+            at(&[LIST_RENDERING_KEY]),
+            RegistrationReason::ListRenderingKinds { kinds },
+            format!("a definition with `{LIST_RENDERING_KEY}` claims exactly one kind; this one claims {claimed}"),
+        ));
+    };
+    let rows = &rendering.rows_property;
+    let schema = &definition.definition().resolved().json_schema;
+    let declared = property_schemas(schema, schema, rows);
+    if declared.is_empty() {
+        return Err((
+            at(&[LIST_RENDERING_KEY, "rows-property"]),
+            RegistrationReason::RowsPropertyUndeclared { rows_property: rows.clone() },
+            format!("`rows-property` names `{rows}`, which the definition's `$schema` does not declare"),
+        ));
+    }
+    if !declared.iter().any(|property| admits_array(schema, property, 0)) {
+        return Err((
+            at(&[LIST_RENDERING_KEY, "rows-property"]),
+            RegistrationReason::RowsPropertyNotList { rows_property: rows.clone() },
+            format!("`rows-property` names `{rows}`, which the definition's `$schema` does not declare as a list"),
+        ));
+    }
+    Ok(RegisteredList { source, kind: kind.clone(), rendering: Arc::new(rendering) })
+}
+
+/// Every lowered schema `schema` (rooted at `root`) gives its property
+/// `key`: directly, and through each `allOf`/`anyOf`/`oneOf` arm and local
+/// `$ref`.
+fn property_schemas<'a>(root: &'a serde_json::Value, schema: &'a serde_json::Value, key: &str) -> Vec<&'a serde_json::Value> {
+    fn walk<'a>(root: &'a serde_json::Value, schema: &'a serde_json::Value, key: &str, depth: usize, found: &mut Vec<&'a serde_json::Value>) {
+        if depth > 32 {
+            return;
+        }
+        let schema = local_target(root, schema).unwrap_or(schema);
+        if let Some(property) = schema.get("properties").and_then(|properties| properties.get(key)) {
+            found.push(property);
+        }
+        for combinator in ["allOf", "anyOf", "oneOf"] {
+            for arm in schema.get(combinator).and_then(serde_json::Value::as_array).into_iter().flatten() {
+                walk(root, arm, key, depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, schema, key, 0, &mut found);
+    found
+}
+
+/// Whether the lowered `schema` (rooted at `root`) admits an array: its
+/// `type` names `array`, or one of its arms or its local `$ref` target does.
+fn admits_array(root: &serde_json::Value, schema: &serde_json::Value, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    if let Some(target) = local_target(root, schema)
+        && admits_array(root, target, depth + 1)
+    {
+        return true;
+    }
+    let typed = match schema.get("type") {
+        Some(serde_json::Value::String(name)) => name == "array",
+        Some(serde_json::Value::Array(names)) => names.iter().any(|name| name == "array"),
+        _ => false,
+    };
+    typed
+        || ["allOf", "anyOf", "oneOf"].iter().any(|combinator| {
+            schema
+                .get(*combinator)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arms| arms.iter().any(|arm| admits_array(root, arm, depth + 1)))
+        })
+}
+
+/// The `#/$defs/<name>` target of `schema`'s `$ref`, when it is one.
+fn local_target<'a>(root: &'a serde_json::Value, schema: &serde_json::Value) -> Option<&'a serde_json::Value> {
+    let name = schema.get("$ref")?.as_str()?.strip_prefix("#/$defs/")?;
+    root.get("$defs")?.get(name)
 }
 
 /// A member [`member_kind`] refused: the kind its `kind` named, when it
@@ -1491,11 +2484,21 @@ fn member_kind(text: &str, location: &Path) -> Result<MemberKind, MemberKindRefu
 struct MemberKindRefusal {
     kind: Option<MemberKind>,
     at: Option<SourcePosition>,
+    reason: RegistrationReason,
     message: String,
 }
 
-/// A refusal's position in the member it is about, and why.
-type LocatedMessage = (Option<SourcePosition>, String);
+/// The YAML parser's own message in `error`; `None` when the refusal is not
+/// the parser's, since this crate's wording of it is never a quotation.
+fn parser_message(error: &simplified_schema::SchemaError) -> Option<String> {
+    match error {
+        simplified_schema::SchemaError::SchemaDocument { parser_message, .. } => parser_message.clone(),
+        _ => None,
+    }
+}
+
+/// A refusal's position in the member it is about, why, and its wording.
+type LocatedMessage = (Option<SourcePosition>, RegistrationReason, String);
 
 /// The display name of the types-only library `text`, once it proved to be
 /// one: `kind: schema` with a non-empty `types` table and no `$schema`; else
@@ -1505,17 +2508,23 @@ fn library(text: &str, location: &Path) -> Result<Option<String>, LocatedMessage
     let document = simplified_schema::parse_standalone_schema_document(text, location)
         .map_err(|error| {
             let site = locate::schema_error(&error, location, &|path: &Path| (path == location).then_some(text));
-            (site.at, format!("the type library is invalid: {error}"))
+            let (cause, parser_message, grammar) = schema_cause(&error);
+            (site.at, RegistrationReason::LibraryInvalid { cause, parser_message, grammar }, format!("the type library is invalid: {error}"))
         })?
-        .ok_or_else(|| (None, "the file is not a schema document".to_string()))?;
+        .ok_or_else(|| (None, RegistrationReason::NotASchemaDocument, "the file is not a schema document".to_string()))?;
     if document.exports_schema {
         return Err((
             at("$schema"),
+            RegistrationReason::LibraryDeclaresSchema,
             "a registered `kind: schema` file is a types-only library; it may not declare `$schema`".to_string(),
         ));
     }
     if document.named_types().is_none_or(|types| types.properties.is_empty() && types.pattern_keys.is_empty()) {
-        return Err((at("types"), "a registered type library must declare a non-empty `types` table".to_string()));
+        return Err((
+            at("types"),
+            RegistrationReason::LibraryWithoutTypes,
+            "a registered type library must declare a non-empty `types` table".to_string(),
+        ));
     }
     Ok(document.name)
 }
@@ -1539,13 +2548,15 @@ fn duplicate_labels(labels: &[Label]) -> Vec<Refusal> {
                 .map(|other| format!("`{}`", other.file.display()))
                 .collect();
             (!others.is_empty()).then(|| Refusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 file: label.file.clone(),
                 at: label.at.clone(),
                 member: Some(label.member.clone()),
                 message: format!("the name `{}` is also declared by {}; names are unique within a registration", label.name, others.join(", ")),
+                reason: RegistrationReason::DuplicateName { declared_name: label.name.clone() },
                 related: Vec::new(),
-            })
+            }.classified("integration/conflict"))
         })
         .collect()
 }
@@ -1553,12 +2564,14 @@ fn duplicate_labels(labels: &[Label]) -> Vec<Refusal> {
 /// The lifecycle artifact, checked against `catalog`.
 fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Result<(PathBuf, HostLifecycleProfile), Refusal> {
     let member = snapshot.lifecycle();
-    let refuse = |message: String| Refusal {
+    let refuse = |reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: member.location.clone(),
         at: None,
         member: Some(member.field.clone()),
         message,
+        reason,
         related: Vec::new(),
     };
     let artifact = match member_text(snapshot, member) {
@@ -1569,7 +2582,7 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
         HostLifecycleProfile::from_artifact_located(Arc::clone(&catalog.catalog), &catalog.hash, &member.location, artifact)
             .map_err(|(message, site)| Refusal {
                 at: member_text(snapshot, member).and_then(|text| locate::artifact(text, site.as_ref())),
-                ..refuse(message)
+                ..refuse(RegistrationReason::LifecycleArtifactInvalid, message)
             })?;
     // The reader checks a root's syntax and reserved names, and `host_globals`
     // only when `global_catalog` attaches the catalog; registration admits a
@@ -1589,16 +2602,18 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
                 member.location.display(),
                 simplified_schema::yaml_documents::pointer_string(&segments)
             ),
-            ..refuse(String::new())
+            ..refuse(RegistrationReason::LifecycleRootUndeclared { root: root.to_string() }, String::new())
         });
     }
     let recorded = lifecycle.registry().host();
     if recorded != snapshot.host() {
         return Err(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: snapshot.manifest().to_path_buf(),
             at: snapshot.host_position().cloned(),
             member: Some("host".to_string()),
+            reason: RegistrationReason::LifecycleHostMismatch { host: snapshot.host().to_string(), recorded: recorded.to_string() },
             message: format!(
                 "the manifest names host `{}`, but its lifecycle artifact `{}` records host `{recorded}`",
                 snapshot.host(),
@@ -1612,22 +2627,30 @@ fn load_lifecycle(snapshot: &VerifiedSnapshot, catalog: &PreparedCatalog) -> Res
 
 /// One expression catalog's analysis-only set, from verified bytes: the
 /// catalog read by the authored catalog reader, its facts from the derived
-/// companion, every function complete.
-fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result<HostFunctionSet, Refusal> {
-    let refuse = |member: &BundleMember, message: String| Refusal {
+/// companion, every function complete. A refusal carries the set when the
+/// catalog and its facts read but a function is incomplete, so its names
+/// still take part in the host's name check.
+fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result<HostFunctionSet, (Refusal, Option<HostFunctionSet>)> {
+    let refuse = |member: &BundleMember, reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: member.location.clone(),
         at: None,
         member: Some(member.field.clone()),
         message,
+        reason,
         related: Vec::new(),
     };
-    let text = member_text(snapshot, &pair.catalog)
-        .ok_or_else(|| refuse(&pair.catalog, "the expression catalog is not UTF-8 text".to_string()))?;
-    let catalog = HostFunctionCatalog::load(text, &pair.catalog.location).map_err(|error| Refusal {
-        at: error.span().map(|span| line_column(text, span.start)),
-        related: error.related().iter().map(|related| catalog_related(snapshot, related)).collect(),
-        ..refuse(&pair.catalog, format!("the expression catalog does not load: {error}"))
+    let text = member_text(snapshot, &pair.catalog).ok_or_else(|| {
+        (refuse(&pair.catalog, RegistrationReason::MemberNotUtf8, "the expression catalog is not UTF-8 text".to_string()), None)
+    })?;
+    let catalog = HostFunctionCatalog::load(text, &pair.catalog.location).map_err(|error| {
+        let refusal = Refusal {
+            at: error.span().map(|span| line_column(text, span.start)),
+            related: error.related().iter().map(|related| catalog_related(snapshot, related)).collect(),
+            ..refuse(&pair.catalog, catalog_invalid(error.schema_error()), format!("the expression catalog does not load: {error}"))
+        };
+        (refusal, None)
     })?;
     let facts = member_text(snapshot, &pair.facts);
     let artifact = match facts {
@@ -1635,11 +2658,29 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         None => FactsArtifact::Unreadable("the file is not UTF-8 text"),
     };
     let (set, sites) = analysis_only_sited(catalog, &pair.facts.location, artifact)
-        .map_err(|error| refuse(&pair.catalog, error.to_string()))?;
-    let incomplete = set.incomplete_functions();
+        .map_err(|error| (refuse(&pair.catalog, RegistrationReason::FactsInvalid, error.to_string()), None))?;
+    let set = HostFunctionSet {
+        bundle_path: pair.catalog.path.clone(),
+        catalog: pair.catalog.location.clone(),
+        facts: pair.facts.location.clone(),
+        functions: set,
+    };
+    let incomplete = set.functions.incomplete_functions();
     if let Some((function, _)) = incomplete.first() {
         let reasons: Vec<String> = incomplete.iter().map(|(name, reason)| format!("`{name}`: {reason}")).collect();
-        let mut refusal = refuse(&pair.facts, format!("its functions are incomplete: {}", reasons.join("; ")));
+        let functions = incomplete
+            .iter()
+            .map(|(name, _)| IncompleteFunction {
+                name: (*name).to_string(),
+                cause: sites.causes.get(*name).map_or("artifact_malformed", |cause| cause.token()),
+                pointer: match sites.failures.get(*name) {
+                    Some(ReasonSite::Field(segments)) => Some(locate::artifact_pointer(segments)),
+                    _ => None,
+                },
+            })
+            .collect();
+        let reason = RegistrationReason::FunctionsIncomplete { functions };
+        let mut refusal = refuse(&pair.facts, reason, format!("its functions are incomplete: {}", reasons.join("; ")));
         if let Some(conflict) = sites.conflict {
             let mark = |site| facts_name_mark(snapshot, pair, text, facts.unwrap_or_default(), site);
             let (file, at, _) = mark(conflict.later);
@@ -1647,17 +2688,46 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
             refusal.file = file;
             refusal.at = at;
             refusal.related.push(registration_mark(message, earlier_file, earlier_at));
+            refusal = refusal.classified("integration/conflict");
         } else {
             refusal.at = facts.and_then(|facts| locate::artifact(facts, sites.failures.get(*function)));
         }
-        return Err(refusal);
+        return Err((refusal, Some(set)));
     }
-    Ok(HostFunctionSet {
-        bundle_path: pair.catalog.path.clone(),
-        catalog: pair.catalog.location.clone(),
-        facts: pair.facts.location.clone(),
-        functions: set,
+    Ok(set)
+}
+
+/// A member's type-grammar verdict as `integration/malformed` declares it:
+/// the schema family's grammar facts, with `name` and `other` renamed because
+/// that template already uses both for the member.
+fn member_grammar_facts(fault: &simplified_schema::GrammarFault) -> impl Iterator<Item = (&'static str, serde_json::Value)> {
+    crate::user_events::document_schema::grammar_facts(fault).into_iter().map(|(name, value)| {
+        (match name { "name" => "grammar_name", "other" => "grammar_other", other => other }, value)
     })
+}
+
+/// The reason token of the typed schema error behind a member's refusal,
+/// the YAML or JSON parser's words when it quotes them, and the type
+/// grammar's verdict when a type string is what failed.
+pub(super) fn schema_cause(
+    error: &simplified_schema::SchemaError,
+) -> (String, Option<String>, Option<Box<simplified_schema::GrammarFault>>) {
+    let facts = crate::user_events::document_schema::schema_facts(error);
+    let text = |name: &str| facts.get(name).and_then(serde_json::Value::as_str).map(str::to_string);
+    (
+        text("reason").unwrap_or_else(|| "schema_document".to_string()),
+        text("parser_message"),
+        error.grammar_fault().cloned().map(Box::new),
+    )
+}
+
+fn catalog_invalid(error: &simplified_schema::SchemaError) -> RegistrationReason {
+    let (cause, parser_message, grammar) = schema_cause(error);
+    let catalog = match error {
+        simplified_schema::SchemaError::CallableCatalog { fault, .. } => Some(fault.clone()),
+        _ => None,
+    };
+    RegistrationReason::CatalogInvalid { cause, parser_message, grammar, catalog }
 }
 
 /// Maps a claim to the bytes that authored it, including a built-in's
@@ -1725,35 +2795,68 @@ fn load_trigger(
 ) -> Result<RegisteredTrigger, Refusal> {
     let path = &member.location;
     let text = texts(path).unwrap_or_default();
-    let refuse = |code: &'static str, at: Option<SourcePosition>, message: String| Refusal {
+    let refuse = |code: &'static str, at: Option<SourcePosition>, reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
         code,
         file: path.clone(),
         at,
         member: Some(member.field.clone()),
         message,
+        reason,
         related: Vec::new(),
     };
     let text: Arc<str> = Arc::from(text);
     let envelope: TriggerEnvelope = match parse_trigger_envelope_from_str(&text) {
         Ok(Some(envelope)) => envelope,
-        Ok(None) => return Err(refuse(HOST_REGISTRATION_CODE, None, "the file is not a schema trigger (`kind: schema-trigger`)".to_string())),
+        Ok(None) => {
+            let message = "the file is not a schema trigger (`kind: schema-trigger`)".to_string();
+            return Err(refuse(HOST_REGISTRATION_CODE, None, RegistrationReason::NotASchemaTrigger, message));
+        }
         Err(error) => {
             let at = locate::schema_error(&error, path, &|location: &Path| (location == path).then_some(&*text)).at;
-            return Err(refuse(HOST_REGISTRATION_CODE, at, format!("the trigger is invalid: {error}")));
+            let message = format!("the trigger is invalid: {error}");
+            return Err(refuse(HOST_REGISTRATION_CODE, at, RegistrationReason::TriggerInvalid, message).with_error(&error));
         }
     };
-    let identifying = admit_identifying_trigger(&envelope.conditions, owned).map_err(|refusal| {
-        let at = simplified_schema::yaml_documents::load_yaml_document(&text, path).ok().and_then(|loaded| {
+    let locate = |segments: &[&str]| {
+        let segments: Vec<String> = segments.iter().map(|segment| (*segment).to_string()).collect();
+        simplified_schema::yaml_documents::load_yaml_document(&text, path).ok().and_then(|loaded| {
             loaded
-                .byte_range(&simplified_schema::yaml_documents::locating_problem(&["match".to_string()]))
+                .byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))
                 .map(|range| line_column(&text, range.start))
-        });
-        refuse(
-            HOST_IDENTIFY_TOO_BROAD_CODE,
-            at,
-            format!("the trigger could match a document `md` owns, so it cannot identify the host: {refusal}"),
-        )
-    })?;
+        })
+    };
+    let identifying = if envelope.registration_mode == simplified_schema::triggers::RegistrationMode::Additive {
+        // An additive layer applies under every host, `md` included, so it
+        // may not retype a key `md` owns: a baseline property, a lifecycle
+        // event, or a global.
+        let owned_key = envelope
+            .payload
+            .as_ref()
+            .and_then(serde_yaml_ng::Value::as_mapping)
+            .into_iter()
+            .flat_map(serde_yaml_ng::Mapping::keys)
+            .filter_map(serde_yaml_ng::Value::as_str)
+            .find(|key| owned.contains(*key));
+        if let Some(key) = owned_key {
+            return Err(refuse(
+                HOST_REGISTRATION_CODE,
+                locate(&["$schema", key]),
+                RegistrationReason::AdditiveOwnedKey { key: key.to_string() },
+                format!("the additive trigger declares `{key}`, which `md` owns; an additive layer may only type keys no host owns"),
+            ));
+        }
+        None
+    } else {
+        Some(admit_identifying_trigger(&envelope.conditions, owned).map_err(|refusal| {
+            refuse(
+                HOST_IDENTIFY_TOO_BROAD_CODE,
+                locate(&["match"]),
+                RegistrationReason::IdentifyTooBroad,
+                format!("the trigger could match a document `md` owns, so it cannot identify the host: {refusal}"),
+            )
+        })?)
+    };
     let mut trigger = LoadedTrigger::from_file(path.clone(), Arc::clone(&text), envelope, context.base_dir().to_path_buf());
     // A registered trigger is its own source: its payload resolves from its
     // file, never through the document's schema roots. It may be a root
@@ -1765,8 +2868,8 @@ fn load_trigger(
                 let site = locate::schema_error(&error, path, texts);
                 Refusal {
                     file: site.file,
-                    ..refuse(HOST_REGISTRATION_CODE, site.at, format!("the trigger's payload does not load: {error}"))
-                }
+                    ..refuse(HOST_REGISTRATION_CODE, site.at, RegistrationReason::TriggerPayloadInvalid, format!("the trigger's payload does not load: {error}"))
+                }.with_error(&error)
             },
         )?,
     };

@@ -93,13 +93,8 @@ pub(super) fn execute_terminal_event(
             // `error` directive keep their effects.
             guard.redesignate_terminal_to_failure();
             // A reasonless `error` gets the same default message as one raised
-            // from `start`, so `err.msg` and the rendered error never go blank.
-            let action_error = LifecycleErrorInfo::from_action_failure(
-                "error",
-                reason
-                    .clone()
-                    .unwrap_or_else(|| format!("lifecycle {event_name} error")),
-            );
+            // from `start`, so `err.message` and the rendered error never go blank.
+            let action_error = LifecycleErrorInfo::from_explicit_error(Some(event_name), reason.as_deref(), format!("lifecycle {event_name} error"));
             let failure_outcome = run_failure_event_for_downgrade(
                 guard,
                 materialized,
@@ -236,7 +231,8 @@ pub(super) fn run_lifecycle_event(
 /// event — see [`run_lifecycle_event`] and [`execute_terminal_event`]. Build
 /// one context per event: the lazy `current` root is served by the
 /// invocation's refresh authority, taken from the materialization's document
-/// epoch, and memoized for this context so every read in the event agrees.
+/// epoch, with the materialization's attempt cell, and memoized for this
+/// context so every read in the event agrees.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_lifecycle_stack_context_for_materialized<'a>(
     signal: LifecycleSignal,
@@ -255,6 +251,7 @@ pub(super) fn build_lifecycle_stack_context_for_materialized<'a>(
 ) -> StackExecutionContext<'a> {
     let base_dir = source_path.parent().or(repo_root);
     StackExecutionContext {
+        sender: materialized.sender.as_ref(),
         seq: None,
         signal,
         scope: None,
@@ -270,11 +267,20 @@ pub(super) fn build_lifecycle_stack_context_for_materialized<'a>(
         runtime_state: Some(&materialized.runtime_state),
         err,
         timing,
-        // One event, one `current` observation per key.
-        current: materialized
-            .document_epoch
-            .as_ref()
-            .map(|epoch| epoch.current_authority().memoized()),
+        // One event, one `current` observation per key. `current.agent_pid`
+        // reads this materialization's own attempt, so a terminal event of an
+        // outgoing attempt keeps its child after a re-entry allocated a new
+        // cell.
+        current: Some(
+            claudine::invocation_context::claudine_current_authority(
+                materialized
+                    .document_epoch
+                    .as_ref()
+                    .map(claudine::invocation_context::DocumentEpoch::invocation),
+                Some(&materialized.attempt_pid),
+            )
+            .memoized(),
+        ),
         group: None,
         loop_values: materialized.loop_values.as_ref(),
         base_dir,

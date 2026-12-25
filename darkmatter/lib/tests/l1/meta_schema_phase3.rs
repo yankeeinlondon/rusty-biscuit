@@ -117,7 +117,7 @@ fn semantic_type_descriptors_are_authoritative() {
             .find(|descriptor| descriptor.keyword == keyword)
             .unwrap_or_else(|| panic!("missing descriptor for {keyword}"));
         let expected: Vec<&str> =
-            options.iter().copied().chain(["not-empty", "default", "required", "generated", "deferred"]).collect();
+            options.iter().copied().chain(["not-empty", "default", "required", "generated", "isolated", "deferred"]).collect();
         assert_eq!(descriptor.accepted_constraints, expected);
         let description = descriptor.description.to_ascii_lowercase();
         for required in ["string", "mapping", "sequence", "parse-only", "dmls"] {

@@ -63,16 +63,18 @@ request when any of these happen:
 
 | Event | What is dropped |
 |---|---|
-| `workspace/didChangeWatchedFiles` names a path | Every entry keyed at an ancestor of the path, plus, for a file inside `.git/`, every entry keyed inside that repository |
-| A save triggers the server-side rescan (clients without a file watcher) and the rescan finds a Markdown file that joined or left the file list, a parsed document whose bytes changed, or a changed package manifest | The same entries as for a watched change at that path |
+| A file that can change which packages a repository has is created, changed, or deleted: a manifest (`Cargo.toml`, `package.json`), a workspace file (`pnpm-workspace.yaml`, `go.work`), or an ignore file (`.gitignore`) | The entry of every repository that contains the file |
+| A file inside `.git/`, or `.git` itself, changes | Every entry keyed at an ancestor of the path, and every entry keyed inside that repository |
 | `workspace/didChangeConfiguration` | Every entry |
 
-DMLS asks watching clients to report Markdown files (the configured
-`include` globs), every YAML file, the files that change the workspace file
-list (`.gitignore`, `.ignore`, and `.dmls.toml`), the package manifests sniff
-detects packages by (`Cargo.toml`, `package.json`, `pyproject.toml`,
-`go.mod`), and `.git/config`. Adding a package changes what
-`^` finds, so the new manifest alone is enough:
+Saving any other file, such as a Markdown document or a schema, drops
+nothing. DMLS learns of these changes from the editor's file watcher, or,
+for an editor without one, by comparing the same files on each save (except
+those in `.git/`, which it does not read). See
+[Invalidation](../../docs/lsp/architecture.md#invalidation).
+
+Adding a package changes what `^` finds, so the new manifest alone is
+enough:
 
 ```text
 repo/pkg/doc.md contains   ::file ^pkg-only.md
@@ -105,8 +107,9 @@ file references are not resolved in this document (MissingContext):
 repository discovery failed at `/work/repo/docs`: …
 ```
 
-Repair the cause and the next watched or rescanned change drops the cached
-failure. The diagnostic clears and the features return.
+Repair the cause, and the change the editor reports in `.git/` drops the
+cached failure: the diagnostic clears and the features return. With an editor
+that has no file watcher, change a DMLS setting or restart the server.
 
 ## Untitled buffers
 
@@ -126,7 +129,12 @@ A `$schema` string is looked up with schema-specific rules, not the ordinary
 `./`-then-repository-root rule above. DMLS uses the same selection code as
 `md schema validate`, with the document's own context and schema roots, so
 the document link, go-to-definition, the value hover, and the validator
-always name the same file.
+always name the same file. They also share one look at the disk: if a closer
+match for `%service.schema.yaml` appears while the document is being
+prepared, the validator, the hover preview, both links, the named-type
+definitions, hovers, and completions of its imports, and the suggestion check
+all keep the file the validator chose, until the next preparation (an edit,
+or the file watcher reporting the new file) selects again.
 
 The same rules apply to a whole YAML document's root `$schema` when its
 `kind` selects no definition (`$schema: ./contract.yaml` in a
@@ -219,9 +227,9 @@ its `data`, so a client never has to parse the message:
 
 | Diagnostic | `data.resolution_failure` |
 |---|---|
-| `dm.links.broken_path` | `NoMatch`, or why the reference could not be planned (for example `MissingContext` for `&` outside a repository) |
-| `dm.transclusion.broken_path` | The class from resolving the target |
-| `dm.schema.invalid_file_reference` | The class from validating the value (`InvalidReference` for bad syntax, `MissingContext` or `Io` when it could not be checked). A well-formed reference to a missing file is not reported in the editor, eager or not; `md` still fails on a missing `file(eager)` target |
+| `link/missing-file` | `NoMatch`, or why the reference could not be planned (for example `MissingContext` for `&` outside a repository) |
+| `transclude/missing-file` | The class from resolving the target |
+| `parameters/malformed-path` or `system/file/not-readable` | The class from validating the value (`InvalidReference` for bad syntax, `MissingContext` or `Io` when it could not be checked). A well-formed reference to a missing file is not reported in the editor, eager or not; `md` still fails on a missing `file(eager)` target |
 | `dm.context.build_failure` | The build failure's class |
 
 The classes are biscuit-file's `ResolutionFailure` variants: `InvalidReference`,
@@ -263,7 +271,7 @@ workspace document (a Markdown file in the workspace file list, or an open
 buffer), it resolves there without touching the disk. Otherwise the graph
 asks the file resolver, so an existing file outside the list is still a
 target. For example, with only `repo/docs/` open, `[t](&target.md)` links to
-`repo/target.md`, go-to-definition opens it, and no `dm.links.broken_path` is
+`repo/target.md`, go-to-definition opens it, and no `link/missing-file` is
 reported. A later candidate that is an open, unsaved buffer counts at its own
 place in the order, as the file would once saved: with `@t.md` planning the
 repository root, a configured `conf/` root, then the home directory, an

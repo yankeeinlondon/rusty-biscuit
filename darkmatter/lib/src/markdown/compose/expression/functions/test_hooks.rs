@@ -119,9 +119,9 @@ pub(super) fn call(function: &TestFunction, name: &str, args: &[Value]) -> Resul
     let registration = &function.registration;
     let call = registration.bind_call(args).map_err(call_error)?;
     record_entry(registration.name());
-    let value = (function.handler)(&call).map_err(|message| ExpressionError::Other {
-        function: name.to_string(),
-        message,
+    let value = (function.handler)(&call).map_err(|message| {
+        let fault = super::FunctionFault::new(super::FunctionRule::HostFailed).with("host_error", message.clone());
+        ExpressionError::failed(name, message, fault)
     })?;
     registration.check_return(&call, &value).map_err(call_error)?;
     Ok(value)

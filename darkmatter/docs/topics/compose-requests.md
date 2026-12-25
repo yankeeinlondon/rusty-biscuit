@@ -105,6 +105,46 @@ let snapshot = RequestSnapshot::new("/work/project")
 extra roots but anchors the request elsewhere, for example at a document that
 lives in another repository.
 
+### Supplying data defaults with a file origin
+
+Use `ComposeOptions::with_data_defaults` when a caller supplies
+fallback frontmatter from another file. Pass `CallerInputRecords` with
+the context of the file that supplies each value. A record fills a
+top-level key left absent or null by the authored document and all
+defined inputs. It precedes the document's schema default. The value
+is used as data, so interpolation-like text inside it stays literal.
+
+For example, a fallback `spec: ./notes.md` authored in
+`flows/checks.yaml` resolves to `flows/notes.md` if the prompt's schema
+types `spec` as a file. If the prompt at `prompts/review.md` authors
+`spec: ./notes.md` itself, it retains its value and reads
+`prompts/notes.md`. If the property is typed as a plain string,
+`./notes.md` stays a string. An included child receives the eligible
+effective value through normal inheritance. The fallback records are
+scoped to the request.
+
+[Frontmatter and recursion](./frontmatter-recursion.md#fallback-values-with_data_defaults)
+has a complete example of the caller record.
+
+### Passing a caller's live state
+
+Use `ComposeOptions::with_inherited_frontmatter` when one document calls
+another and the called document should inherit the caller's values. Pass the
+values and a `ValueSources` map that says which file context wrote each one.
+The called document's own values win, and a gap takes the caller's value as
+data.
+
+For example, a caller in `router/` passes `spec: ./spec.md`. A called
+document in `tasks/` that types `spec` as a file reads `router/spec.md`. If
+it writes its own `spec: ./spec.md`, it reads `tasks/spec.md`.
+
+After composing, `ComposeReport::value_winners()` gives the source of each
+value the document did not write, and `ComposeReport::isolated_keys()` gives
+the keys it never passes on.
+
+[Frontmatter and recursion](./frontmatter-recursion.md#a-callers-live-state-with_inherited_frontmatter)
+describes the merge and the source map.
+
 ### Configuration
 
 Every request holds one configuration snapshot (`request.config_snapshot()`),

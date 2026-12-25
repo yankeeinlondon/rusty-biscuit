@@ -34,7 +34,7 @@ success:
           - message: "🎉  the **Agent Permissions** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Agent Permissions research on **{{seq.name}}** failed to complete!"
-    warn: "The Agent Permissions research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Agent Permissions research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 
 ## Skills

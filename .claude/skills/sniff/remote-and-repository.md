@@ -20,6 +20,14 @@ conflicts, and provider queries.
 `filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES` is the one public list of
 package manifest file names; use it instead of copying the names.
 
+`filesystem::repo::{DISCOVERY_INPUT_FILE_NAMES, DISCOVERY_INPUT_SUFFIXES,
+is_discovery_input, discovery_input_globs, discovery_inputs}`
+(`repo/discovery_inputs.rs`) is the larger set whose change can alter package
+roots or membership: manifests, workspace and build-system markers, and ignore
+files, but no lockfiles. A detector that reads a new marker file must add it
+there; `every_file_detection_reads_membership_from_is_a_discovery_input` checks
+the marker tables.
+
 `RepoInfo.monorepo_standards` lists detected standards with resolved binaries
 and confidence. `RepoInfo.monorepo_layers` lists membership layers. Every layer
 has one authority, optional orchestrators, provenance, a required `lockfile`

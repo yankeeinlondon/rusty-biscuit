@@ -2,9 +2,10 @@
 //! property's file type is reached through a reference.
 //!
 //! Every case composes one prompt in `document/` from a request captured in
-//! `launch/`; both folders hold a different `spec.md`, so a value left
-//! relative would silently select the document's file. Each recursive or
-//! named spelling must project exactly what its direct control projects.
+//! `launch/`; both folders hold a different `spec.md`, so the value must
+//! show the launch file's checkout path, `launch/spec.md`, never the
+//! document's. Each recursive or named spelling must project exactly what its
+//! direct control projects.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,9 +38,9 @@ impl Layout {
         Self { _dir: dir, root, launch }
     }
 
-    /// The launch file's identity, as an eager file projects it.
+    /// The launch file as the run shows it: its path in the launch checkout.
     fn launch_spec(&self) -> Value {
-        json!(self.launch.join("spec.md").to_string_lossy())
+        json!("launch/spec.md")
     }
 
     /// The composed `spec` for a prompt whose `$schema` block is `schema`
@@ -67,13 +68,8 @@ impl Layout {
 
 fn assert_launch_candidate(value: &Value, launch: &Path) {
     let text = value.as_str().unwrap_or_else(|| panic!("a path, got {value}"));
-    let path = Path::new(text);
-    assert!(path.is_absolute(), "{text} is absolute");
-    assert_eq!(
-        biscuit_file::canonicalize_simplified(path).expect("candidate exists"),
-        launch.join("spec.md"),
-        "{text} names the launch file",
-    );
+    assert_eq!(text, "launch/spec.md", "the launch candidate's checkout spelling");
+    assert!(launch.join("spec.md").is_file(), "{text} names the launch file");
 }
 
 const DIRECT_EAGER: &str = "  spec: file(eager)\n";
@@ -168,14 +164,110 @@ fn a_caller_file_through_a_root_union_match_copy_names_the_launch_file() {
         let error = layout.compose(&schema, json!("notes/notes.md")).expect_err("no arm applies");
         // Which arm the verdict reports is closest-arm policy; only the
         // projected identity matters here.
-        // `compose` renders the error with `{:?}`. The `match` verdict names
-        // the path as written, while the `anyOf` verdict quotes the instance
-        // as JSON, so on Windows its separators are escaped twice.
-        let launch_notes = layout.launch.join("notes").join("notes.md").to_string_lossy().into_owned();
+        // A verdict names the entry as the validator judged it: a bound
+        // file's faithful text (`C:/…` on Windows), or a projection's native
+        // text. `compose` renders the error with `{:?}`, and an `anyOf`
+        // verdict quotes the instance as JSON, so a native Windows path's
+        // separators may be escaped twice.
+        let notes = layout.launch.join("notes").join("notes.md");
+        let faithful = biscuit_file::faithful_path_text(&notes).expect("utf-8 path");
+        let launch_notes = notes.to_string_lossy().into_owned();
         let as_written = format!("{launch_notes:?}");
         let as_json = format!("{:?}", serde_json::to_string(&launch_notes).expect("json path"));
         let as_written = as_written.trim_matches('"');
         let as_json = as_json.trim_matches('"').trim_start_matches("\\\"").trim_end_matches("\\\"");
-        assert!(error.contains(as_written) || error.contains(as_json), "{spelling}: {error}");
+        assert!(
+            error.contains(&faithful) || error.contains(as_written) || error.contains(as_json),
+            "{spelling}: {error}"
+        );
+    }
+}
+
+/// Definitions a raw JSON Schema reaches through an anchor (`#md`), a
+/// resource ID, and a pointer whose definition names the anchor.
+fn raw_definitions() -> Value {
+    json!({
+        "md-name": {"$anchor": "md", "pattern": "\\.md$"},
+        "identified": {"$id": "urn:example:md", "pattern": "\\.md$"},
+        "via-anchor": {"$ref": "#md"},
+        "feature": {"$anchor": "feature", "const": "feature"},
+        "feature-resource": {"$id": "urn:example:feature", "const": "feature"},
+        "via-feature": {"$ref": "#feature"},
+    })
+}
+
+impl Layout {
+    /// [`Self::compose`] for a document whose `$schema` names the raw JSON
+    /// Schema `schema`, written beside it, and whose frontmatter adds `extra`.
+    fn compose_raw(&self, schema: &Value, extra: &str, spec: Value) -> Result<Value, String> {
+        let folder = self.root.join("document");
+        std::fs::write(folder.join("raw.schema.json"), schema.to_string()).expect("write schema");
+        let document = folder.join("prompt.md");
+        std::fs::write(&document, format!("---\n$schema: ./raw.schema.json\n{extra}---\nBody\n")).expect("write prompt");
+        let options = ComposeOptions::new()
+            .with_source_file(&document)
+            .with_set_overrides(json!({ "spec": spec }));
+        let snapshot = RequestSnapshot::new(&self.launch).with_home(biscuit_file::home_dir());
+        let request = ComposeRequest::prepare(options, &snapshot).expect("request");
+        let markdown = Markdown::try_from(document.as_path()).expect("read prompt");
+        markdown
+            .compose_with(&request)
+            .map(|(composed, _)| composed.frontmatter().as_map()["spec"].clone())
+            .map_err(|error| format!("{error:?}"))
+    }
+}
+
+/// R1-F1.5: a raw root union whose selected arm reaches its discriminant
+/// through an anchor or resource judges the caller's eager `spec` from the
+/// launch folder, as the direct-pointer control does, instead of failing to
+/// prepare the arm.
+#[test]
+fn a_raw_root_union_arm_reaching_its_tag_by_anchor_or_resource_projects_the_caller_file() {
+    let layout = Layout::new();
+    for reference in ["#/$defs/feature", "#feature", "urn:example:feature", "#/$defs/via-feature"] {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": raw_definitions(),
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "variant": {"$ref": reference},
+                        "spec": {"type": "string", "format": "darkmatter-file"}
+                    },
+                    "required": ["variant"]
+                },
+                {"type": "object", "properties": {"other": {"type": "string"}}, "required": ["other"]}
+            ]
+        });
+        let spec = layout
+            .compose_raw(&schema, "variant: feature\n", json!("spec.md"))
+            .unwrap_or_else(|error| panic!("{reference}: {error}"));
+        assert_eq!(spec, layout.launch_spec(), "{reference}");
+    }
+}
+
+/// R1-F1.6: a property union whose eager arm admits `.md` only through an
+/// anchor or resource selects the eager mode, so the caller's `spec.md` is
+/// the launch folder's file, as with the direct-pointer control.
+#[test]
+fn a_property_union_eager_arm_reached_by_anchor_or_resource_projects_the_launch_file() {
+    let layout = Layout::new();
+    for reference in ["#/$defs/md-name", "#md", "urn:example:md", "#/$defs/via-anchor"] {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": raw_definitions(),
+            "type": "object",
+            "properties": {
+                "spec": {"anyOf": [
+                    {"type": "string", "format": "darkmatter-file", "$ref": reference},
+                    {"type": "string", "format": "darkmatter-file-reference", "pattern": "\\.yaml$"}
+                ]}
+            }
+        });
+        let spec = layout
+            .compose_raw(&schema, "", json!("spec.md"))
+            .unwrap_or_else(|error| panic!("{reference}: {error}"));
+        assert_eq!(spec, layout.launch_spec(), "{reference}");
     }
 }

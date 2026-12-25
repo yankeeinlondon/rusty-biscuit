@@ -28,7 +28,7 @@ use simplified_schema::PropertyPath;
 use simplified_schema::yaml_documents::load_yaml_document;
 
 use super::load::{
-    CONFIG_NOT_SAVED_CODE, ConfigError, ConfigRevision, check_permissions_text, follow_on_disk, observe_file,
+    CONFIG_NOT_SAVED_CODE, ConfigError, ConfigReason, ConfigRevision, TargetFailure, check_permissions_text, follow_on_disk, observe_file,
     read_working_bytes, working_path, working_revision,
 };
 use super::schema::{CONFIG_FILE_NAME, ConfigScope, contract, permissions_contract};
@@ -299,11 +299,11 @@ pub fn observe(context: &FileResolutionContext, scope: ConfigScope) -> Result<Co
                     let (target, block) = match followed {
                         Ok((target, Some(bytes))) => {
                             let block = referenced_block(context, &target, &bytes, scope)
-                                .map_err(|error| reference_error(&path, revision, reference, &target, &error));
+                                .map_err(|error| reference_error(&path, revision, reference, &target, TargetFailure::InvalidBlock, &error));
                             (Some(target), block)
                         }
                         Ok((target, None)) => {
-                            let error = reference_error(&path, revision, reference, &target, "which does not exist");
+                            let error = reference_error(&path, revision, reference, &target, TargetFailure::Missing, "which does not exist");
                             (Some(target), Err(error))
                         }
                         Err(error) => (None, Err(error)),
@@ -349,6 +349,7 @@ pub fn setup_change(observation: &ConfigObservation, permissions: Option<Value>)
                 super::load::ConfigErrorKind::InvalidSetting,
                 &observation.path,
                 ConfigRevision::User,
+                ConfigReason::UneditablePath,
                 error.to_string(),
             ))
         })?;
@@ -508,20 +509,22 @@ pub fn register_manifest(
         ConfigScope::User => ConfigRevision::User,
         ConfigScope::Repository => ConfigRevision::RepositoryWorktree,
     };
-    let invalid = |message: String| {
+    let invalid = |reason: ConfigReason, message: String| {
         InitError::Invalid(ConfigError::unlocated(
             super::load::ConfigErrorKind::InvalidSetting,
             &observation.path,
             revision,
+            reason,
             message,
         ))
     };
-    let wanted = super::registration::manifest_identity(reference, &observation.path, context)
-        .map_err(|why| invalid(format!("cannot register `{reference}`: {why}")))?;
+    let wanted = super::registration::manifest_identity(reference, &observation.path, context).map_err(|why| {
+        invalid(ConfigReason::UnregistrableManifest { value: reference.to_string() }, format!("cannot register `{reference}`: {why}"))
+    })?;
     let register_path = |index: Option<usize>| {
         let mut segments = vec![String::from("register")];
         segments.extend(index.map(|index| index.to_string()));
-        PropertyPath::from_segments(segments).map_err(|error| invalid(error.to_string()))
+        PropertyPath::from_segments(segments).map_err(|error| invalid(ConfigReason::UneditablePath, error.to_string()))
     };
 
     let change = match (&observation.bytes, &observation.authored) {
@@ -540,7 +543,9 @@ pub fn register_manifest(
                     }
                     YamlEdit::Set { path: register_path(Some(entries.len()))?, value: Value::from(reference) }
                 }
-                Some(_) => return Err(invalid(String::from("`register` is not a list, so no host can be registered"))),
+                Some(_) => {
+                    return Err(invalid(ConfigReason::RegisterNotAList, String::from("`register` is not a list, so no host can be registered")));
+                }
             };
             TargetChange::edit(&observation.path, SourceExpectation::Bytes(bytes.clone()), vec![edit])
         }
@@ -548,7 +553,7 @@ pub fn register_manifest(
             let mut edits = Vec::new();
             for (key, default) in top_level_defaults(scope) {
                 let value = if key == "register" { Value::Array(vec![Value::from(reference)]) } else { default };
-                let path = PropertyPath::from_segments([key]).map_err(|error| invalid(error.to_string()))?;
+                let path = PropertyPath::from_segments([key]).map_err(|error| invalid(ConfigReason::UneditablePath, error.to_string()))?;
                 edits.push(YamlEdit::Set { path, value });
             }
             TargetChange::create(&observation.path, String::new(), edits)
@@ -667,7 +672,7 @@ pub fn replace_manifest_change(
         return Err(InitError::Invalid(error.clone()));
     }
     let wanted = super::registration::manifest_identity(reference, &observation.path, context)
-        .map_err(|why| invalid_setting(observation, format!("cannot register `{reference}`: {why}")))?;
+        .map_err(|why| unregistrable(observation, reference, &why))?;
     plan_replacement(observation, context, reference, &wanted, old_path)
 }
 
@@ -698,13 +703,13 @@ pub fn replace_manifest_refusal(
     let wanted = match super::registration::manifest_identity(reference, &observation.path, context) {
         Ok(identity) => identity,
         Err(why) => super::registration::manifest_location_identity(reference, &observation.path, context)
-            .ok_or_else(|| invalid_setting(observation, format!("cannot register `{reference}`: {why}")))?,
+            .ok_or_else(|| unregistrable(observation, reference, &why))?,
     };
     let (change, _) = plan_replacement(observation, context, reference, &wanted, old_path)?;
     Ok(change.and_then(|change| change.edit_refusal()))
 }
 
-fn invalid_setting(observation: &ConfigObservation, message: String) -> InitError {
+fn invalid_setting(observation: &ConfigObservation, reason: ConfigReason, message: String) -> InitError {
     let revision = match observation.scope {
         ConfigScope::User => ConfigRevision::User,
         ConfigScope::Repository => ConfigRevision::RepositoryWorktree,
@@ -713,8 +718,14 @@ fn invalid_setting(observation: &ConfigObservation, message: String) -> InitErro
         super::load::ConfigErrorKind::InvalidSetting,
         &observation.path,
         revision,
+        reason,
         message,
     ))
+}
+
+fn unregistrable(observation: &ConfigObservation, reference: &str, why: &str) -> InitError {
+    let reason = ConfigReason::UnregistrableManifest { value: reference.to_string() };
+    invalid_setting(observation, reason, format!("cannot register `{reference}`: {why}"))
 }
 
 /// [`replace_manifest_change`] once the manifest's identity is `wanted`.
@@ -725,11 +736,11 @@ fn plan_replacement(
     wanted: &biscuit_file::PathIdentity,
     old_path: &Path,
 ) -> Result<(Option<TargetChange>, RegisterReport), InitError> {
-    let invalid = |message: String| invalid_setting(observation, message);
+    let invalid = |reason: ConfigReason, message: String| invalid_setting(observation, reason, message);
     let register_path = |index: Option<usize>| {
         let mut segments = vec![String::from("register")];
         segments.extend(index.map(|index| index.to_string()));
-        PropertyPath::from_segments(segments).map_err(|error| invalid(error.to_string()))
+        PropertyPath::from_segments(segments).map_err(|error| invalid(ConfigReason::UneditablePath, error.to_string()))
     };
     let report = |action: InitAction, replaced: Vec<String>| RegisterReport {
         path: observation.path.clone(),
@@ -741,7 +752,7 @@ fn plan_replacement(
         let mut edits = Vec::new();
         for (key, default) in top_level_defaults(observation.scope) {
             let value = if key == "register" { Value::Array(vec![Value::from(reference)]) } else { default };
-            let path = PropertyPath::from_segments([key]).map_err(|error| invalid(error.to_string()))?;
+            let path = PropertyPath::from_segments([key]).map_err(|error| invalid(ConfigReason::UneditablePath, error.to_string()))?;
             edits.push(YamlEdit::Set { path, value });
         }
         let change = TargetChange::create(&observation.path, String::new(), edits);
@@ -754,7 +765,9 @@ fn plan_replacement(
             return Ok((Some(change), report(InitAction::Updated, Vec::new())));
         }
         Some(Value::Array(entries)) => entries,
-        Some(_) => return Err(invalid(String::from("`register` is not a list, so no host can be registered"))),
+        Some(_) => {
+            return Err(invalid(ConfigReason::RegisterNotAList, String::from("`register` is not a list, so no host can be registered")));
+        }
     };
     let affected: Vec<(usize, &str)> = entries
         .iter()
@@ -819,11 +832,19 @@ fn referenced_block_text(context: &FileResolutionContext, target: &Path, text: &
     loaded.json.get("permissions").cloned().ok_or_else(|| "which has no `permissions` mapping".to_string())
 }
 
-fn reference_error(declared_in: &Path, revision: ConfigRevision, reference: &str, target: &Path, what: &str) -> ConfigError {
+fn reference_error(
+    declared_in: &Path,
+    revision: ConfigRevision,
+    reference: &str,
+    target: &Path,
+    failure: TargetFailure,
+    what: &str,
+) -> ConfigError {
     ConfigError::unlocated(
         super::load::ConfigErrorKind::InvalidReference,
         declared_in,
         revision,
+        ConfigReason::Target { reference: reference.to_string(), failure },
         format!("the `permissions` reference `{reference}` names `{}`, {what}", target.display()),
     )
     .with_reference_target(target)

@@ -115,6 +115,121 @@ fn a_kind_semantic_check_failure_exits_1_as_a_kind_check_record() {
     assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(4), Some(12)));
 }
 
+// ── List documents: structural findings beside the definition ────────────
+
+#[test]
+fn control_a_valid_list_document_validates() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\ntemplate:\n    url: null\nlist:\n    - WezTerm\n    - name: Kitty\n");
+
+    process
+        .command()
+        .args(["schema", "validate"])
+        .arg(&doc)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("is valid based on its definition built-in darkmatter/registration/list.yaml"));
+}
+
+#[test]
+fn a_bad_list_row_exits_1_as_a_coded_located_record() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\nlist:\n    - ada\n    - 5\n");
+
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    assert_eq!(record["valid"], false);
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    assert_eq!(problems[0]["code"], "dm.list.invalid_row");
+    assert_eq!(problems[0]["path"], "/list/1");
+    assert_eq!(problems[0]["kind"], "type");
+    assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(4), Some(7)));
+    assert_eq!(problems[0]["detail"]["row"], 2);
+    assert_eq!(problems[0]["detail"]["reason"], "wrong_type");
+}
+
+/// A malformed inline declaration field, and a bad `$state` union arm, are
+/// each one coded record at the authored place, with no generic problem on
+/// the carrier beside them.
+#[test]
+fn a_malformed_list_declaration_is_one_coded_record_at_the_authored_field() {
+    let process = CliProcessFixture::new();
+    for (text, path, line, column) in [
+        ("kind: list\n$state:\n    name: \"number(min(\"\nlist: []\n", "/$state/name", 3, 11),
+        ("kind: list\n$state: [{name: string}, 12]\nlist: [ada]\n", "/$state/1", 2, 26),
+    ] {
+        let doc = write(&process, "roster.yaml", text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+        let record = json_record(&output);
+        let problems = record["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{text}: {record}");
+        assert_eq!(problems[0]["code"], "dm.list.invalid_declaration");
+        assert_eq!(problems[0]["path"], path);
+        assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(line), Some(column)), "{record}");
+        assert_eq!(problems[0]["detail"]["key"], "$state");
+    }
+}
+
+#[test]
+fn an_unknown_list_root_key_is_reported_once_at_its_key() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "roster.yaml", "kind: list\ncolour: red\nlist: []\n");
+
+    let output = process.command().args(["schema", "validate"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("[dm.list.invalid_root]"), "{stdout}");
+    assert!(stdout.contains("(at line 2, column 1)"), "{stdout}");
+    // The closed definition's own unknown-key problem is the finding's.
+    assert_eq!(stdout.matches("colour").count(), 2, "the bullet's pointer and message name it once each: {stdout}");
+}
+
+/// A format 4 `acme` registration in the fixture home whose `crew` kind is
+/// a list keeping its rows under `members`.
+fn register_crew_list(fixture: &CliProcessFixture) {
+    let crew = "\
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: string[](required)
+list-rendering:
+    rows-property: members
+    execution-keys: []
+    reserved-keys: []
+    execution-only-keys: []
+    reserved-template-keys: []
+";
+    let bundle = crate::host_fixtures::Bundle::acme().with_format(4).with_file("schemas/crew.yaml", crew);
+    for (file, text) in bundle.files_with_manifest() {
+        fixture.write_file(format!("home/.acme/{file}"), &text);
+    }
+    fixture.write_file("home/.darkmatter.yaml", "register:\n  - ./.acme/darkmatter-host.yaml\n");
+}
+
+/// A registered list written with the built-in `list:` rows key: one record
+/// at that key with both edits, and no generic missing-`members` problem.
+#[test]
+fn rows_under_list_in_a_registered_list_kind_are_one_record_at_the_key() {
+    let process = CliProcessFixture::new();
+    register_crew_list(&process);
+    let doc = write(&process, "team.yaml", "kind: crew\nlist: [ada]\n");
+
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    assert_eq!(problems[0]["code"], "dm.list.invalid_root");
+    assert_eq!(problems[0]["path"], "/list");
+    assert_eq!(problems[0]["detail"]["reason"], "wrong_rows_key");
+    assert_eq!((problems[0]["line"].as_u64(), problems[0]["column"].as_u64()), (Some(2), Some(1)), "{record}");
+    let message = problems[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{record}");
+}
+
 // ── Namespace files: checked as a host's registration prepares them ────────
 
 /// Claudine's published `loop` namespace, unedited.
@@ -151,6 +266,35 @@ fn a_namespace_with_a_null_description_or_an_undeclared_type_exits_1_at_the_fiel
         assert_eq!(problems[0]["path"], path, "{record}");
         assert_eq!(problems[0]["line"].as_u64(), Some(line), "{record}");
         assert!(problems[0]["message"].as_str().unwrap().contains(needle), "{record}");
+    }
+}
+
+/// A private type `$schema` never uses is checked too, at its declaration.
+#[test]
+fn a_namespace_with_an_unused_type_that_does_not_resolve_exits_1_at_its_declaration() {
+    let text = |declaration: &str| {
+        format!("kind: namespace-schema\nnamespace: thing\n$schema:\n    item: string\ntypes:\n    unused: {declaration}\n")
+    };
+    let process = CliProcessFixture::new();
+    write(&process, "library.yaml", "kind: schema\ntypes:\n    x: string\n");
+    let validate = |declaration: &str| {
+        let doc = write(&process, "thing.yaml", &text(declaration));
+        process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap()
+    };
+    for declaration in ["strng", "x@./absent.yaml"] {
+        let output = validate(declaration);
+        assert_eq!(output.status.code(), Some(1), "{declaration}: {}", stdout_of(&output));
+        let record = json_record(&output);
+        let problems = record["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{record}");
+        assert_eq!(problems[0]["kind"], "kind_check", "{record}");
+        assert_eq!(problems[0]["path"], "/types/unused", "{record}");
+        assert_eq!(problems[0]["line"], 6, "{record}");
+        assert_eq!(problems[0]["column"], 13, "{record}");
+    }
+    for declaration in ["string", "x@./library.yaml"] {
+        let output = validate(declaration);
+        assert_eq!(output.status.code(), Some(0), "{declaration}: {}", stdout_of(&output));
     }
 }
 
@@ -194,6 +338,38 @@ fn a_failure_inside_a_union_arm_exits_1_at_that_arm() {
     }
 }
 
+/// R1-F1.1: a raw root-union arm whose Boolean property is reached through
+/// an anchor keeps the root's reference scope when it is compiled alone.
+#[test]
+fn a_raw_root_union_arm_reaching_its_target_by_anchor_validates_a_yaml_document() {
+    let process = CliProcessFixture::new();
+    write(
+        &process,
+        "raw.schema.json",
+        r##"{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"flagged": {"$anchor": "flag", "type": "boolean"}, "other": {"type": "string"}},
+            "anyOf": [
+                {"type": "object", "properties": {"variant": {"const": "a"}, "anchored": {"$ref": "#flag"}}, "required": ["variant"]},
+                {"type": "object", "properties": {"variant": {"const": "b"}}, "required": ["variant"]}
+            ]
+        }"##,
+    );
+    let valid = write(&process, "valid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: true\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&valid).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stdout_of(&output));
+
+    let invalid = write(&process, "invalid.yaml", "$schema: ./raw.schema.json\nvariant: a\nanchored: [1]\n");
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&invalid).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    let problems = record["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|problem| problem["path"] == "/anchored" && problem["kind"] == "type"),
+        "{record}"
+    );
+}
+
 #[test]
 fn a_document_naming_a_namespace_as_its_schema_is_still_refused() {
     let process = CliProcessFixture::new();
@@ -208,6 +384,114 @@ fn a_document_naming_a_namespace_as_its_schema_is_still_refused() {
         .code(1)
         .stdout(predicate::str::contains("has a schema definition error"))
         .stdout(predicate::str::contains("namespace-schema"));
+}
+
+/// A namespace with a `categories:` list its own annotation uses.
+const CATEGORIZED_NAMESPACE: &str =
+    "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    total: number(category(Pass))\n";
+
+#[test]
+fn control_a_namespace_whose_annotations_use_its_categories_validates() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "run.yaml", CATEGORIZED_NAMESPACE);
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 0);
+    assert_eq!(report["files"][0]["problems"], serde_json::json!([]), "{report:#}");
+}
+
+/// A non-string entry fails the namespace definition's own type check, at
+/// the entry.
+#[test]
+fn a_namespace_category_entry_that_is_not_a_string_exits_1_at_the_entry() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "run.yaml", &CATEGORIZED_NAMESPACE.replace("    - Pass\n", "    - Pass\n    - 5\n"));
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    assert_eq!(record["file"], doc.to_string_lossy().as_ref(), "{report:#}");
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(5), Some(7)), "{report:#}");
+}
+
+/// A category an imported library annotates but the namespace's list does
+/// not name is reported in the namespace at its list, with the event host
+/// registration sends for it and both sites: the annotation in the library
+/// where the author fixes it, and the list it was checked against.
+#[test]
+fn an_inherited_undeclared_category_exits_1_with_its_event_and_both_sites() {
+    let process = CliProcessFixture::new();
+    let library_text = "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n";
+    let run_text = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    $extends: run@./library.yaml\n";
+    let library = write(&process, "library.yaml", library_text);
+    let doc = write(&process, "run.yaml", run_text);
+
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    assert_eq!(record["file"], doc.to_string_lossy().as_ref(), "{report:#}");
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!(
+        (problem["kind"].as_str(), problem["path"].as_str(), problem["line"].as_u64(), problem["column"].as_u64()),
+        (Some("kind_check"), Some("/categories"), Some(4), Some(5)),
+        "the row stays in the validated document, at its list: {problem:#}"
+    );
+    // The values host registration reports for the same failure
+    // (`host_namespaces::an_inherited_undeclared_category_is_refused_in_the_library_that_wrote_it`).
+    assert_eq!(problem["code"], "schema/unknown", "{problem:#}");
+    let detail = &problem["detail"];
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.run.count")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("run.yaml")), "{detail:#}");
+    let site = |value: &serde_json::Value| {
+        let file = value["file"].as_str().unwrap_or_else(|| panic!("a file: {value:#}"));
+        (std::path::Path::new(file).file_name().map(|name| name.to_string_lossy().into_owned()), value["line"].as_u64(), value["column"].as_u64())
+    };
+    assert_eq!(site(&problem["location"]), (Some("library.yaml".to_string()), Some(4), Some(23)), "at the annotation: {problem:#}");
+    let [related] = problem["related"].as_array().unwrap().as_slice() else { panic!("the namespace's list: {problem:#}") };
+    assert_eq!(site(related), (Some("run.yaml".to_string()), Some(4), Some(5)), "{related:#}");
+    assert_eq!(related["message"], "the namespace's `categories:` list", "{related:#}");
+
+    let plain = catalog_plain(&process, &[doc.to_str().unwrap()], 1);
+    assert!(plain.contains("library.yaml:4:23"), "the annotation: {plain}");
+    assert!(plain.contains("run.yaml:4:5"), "the namespace's list: {plain}");
+
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), library_text);
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), run_text);
+}
+
+/// An annotation Darkmatter's shipped partial wrote is reported at that
+/// partial's repository-relative path with its line and character column,
+/// counted here from the partial's own text; the namespace's list is the
+/// related site.
+#[test]
+fn an_undeclared_category_inherited_from_a_shipped_type_is_located_in_the_shipped_partial() {
+    let partial = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = partial.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + partial[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = partial[..start].rfind('\n').map_or(0, |index| index + 1);
+    let (line, column) = (partial[..start].matches('\n').count() + 1, partial[line_start..start].chars().count() + 1);
+
+    let process = CliProcessFixture::new();
+    let run_text = "kind: namespace-schema\nnamespace: run\ncategories: [Pass]\n$schema:\n    $extends: context@darkmatter:context-variables\n";
+    let doc = write(&process, "run.yaml", run_text);
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!(
+        (problem["code"].as_str(), problem["detail"]["reason"].as_str(), problem["detail"]["property"].as_str()),
+        (Some("schema/unknown"), Some("undeclared_category"), Some("types.context.cwd")),
+        "{problem:#}"
+    );
+    let site = |value: &serde_json::Value| {
+        let file = value["file"].as_str().unwrap_or_else(|| panic!("a file: {value:#}")).replace('\\', "/");
+        (file, value["line"].as_u64(), value["column"].as_u64())
+    };
+    let shipped = "darkmatter/registration/partials/context-variables.yaml".to_string();
+    assert_eq!(site(&problem["location"]), (shipped, Some(line as u64), Some(column as u64)), "{problem:#}");
+    let [related] = problem["related"].as_array().unwrap().as_slice() else { panic!("the namespace's list: {problem:#}") };
+    let (file, line, column) = site(related);
+    assert!(file.ends_with("/run.yaml"), "{related:#}");
+    assert_eq!((line, column), (Some(3), Some(13)), "{related:#}");
 }
 
 /// A checkout copy of the shipped definition `shipped` at its
@@ -692,10 +976,10 @@ fn a_mixed_batch_exits_1_and_keeps_each_failure_kind_in_its_record() {
 
 /// The shared valid host catalog (also DMLS's control).
 const HOST_CATALOG: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.yaml");
-const FUNCTIONS_CATALOG: &str = include_str!("../../../schemas/partials/functions.yaml");
-const MUTATIONS_CATALOG: &str = include_str!("../../../schemas/partials/mutations.yaml");
-const FUNCTIONS_PATH: &str = "darkmatter/schemas/partials/functions.yaml";
-const MUTATIONS_PATH: &str = "darkmatter/schemas/partials/mutations.yaml";
+const FUNCTIONS_CATALOG: &str = include_str!("../../../registration/partials/functions.yaml");
+const MUTATIONS_CATALOG: &str = include_str!("../../../registration/partials/mutations.yaml");
+const FUNCTIONS_PATH: &str = "darkmatter/registration/partials/functions.yaml";
+const MUTATIONS_PATH: &str = "darkmatter/registration/partials/mutations.yaml";
 const CATALOG_CODE: &str = "dm.schema.callable_catalog";
 /// The fixture's one category line, which the sentinel edit extends.
 const CATEGORY_LINE: &str = "    - Project -> Ask about the files and names of the test host's project.";
@@ -730,7 +1014,7 @@ fn catalog_json(process: &CliProcessFixture, args: &[&str], status: i32) -> serd
     let stdout = stdout_of(&output);
     assert_eq!(output.status.code(), Some(status), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-    let contract = simplified_schema::SimplifiedSchema::try_from(include_str!("../../schemas/output/schema-validate.yaml"))
+    let contract = crate::common::output_schema(include_str!("../../schemas/output/schema-validate.yaml"))
         .expect("the output contract parses");
     if let Err(failure) = contract.validate_strict(&report) {
         panic!("{failure:?}\n{report:#}");

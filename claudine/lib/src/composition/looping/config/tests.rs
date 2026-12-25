@@ -223,7 +223,7 @@ fn fail_fast_in_any_shape_is_a_removed_key() {
     for value in [json!(true), json!(false), json!(null), json!("false")] {
         let source = make_source(&[("loop", json!({"while": "true", "fail_fast": value}))]);
         let err = resolve_loop_config(&source).unwrap_err();
-        let CompositionError::RemovedGrammar { path, removed, replacement, source_path } = &err else {
+        let CompositionError::RemovedGrammar { path, removed, replacement, source_path, .. } = &err else {
             panic!("expected RemovedGrammar for {value}, got {err:?}");
         };
         assert_eq!(path, "loop.fail_fast");
@@ -602,7 +602,7 @@ fn loop_error(loop_value: serde_json::Value) -> (CompositionError, ResolvedCompo
 
 /// The `(source_path, property, message)` of a `LoopInvalid`.
 fn invalid_parts(err: &CompositionError) -> (&std::path::Path, &str, &str) {
-    let CompositionError::LoopInvalid { source_path, property, message } = err else {
+    let CompositionError::LoopInvalid { source_path, property, message, .. } = err else {
         panic!("expected LoopInvalid, got {err:?}");
     };
     (source_path, property, message)

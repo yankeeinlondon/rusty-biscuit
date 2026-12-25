@@ -1,0 +1,1840 @@
+# Memory Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/claude.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.claude` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.claude` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/claude.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/claude.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/claude.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/claude.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/codex.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.codex` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.codex` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/codex.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/codex.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/codex.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/codex.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/gemini.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.gemini` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.gemini` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/gemini.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/gemini.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/gemini.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/gemini.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/goose.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/goose.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/goose.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/goose.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/goose.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/kimi.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/kimi.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/kimi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/kimi.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/kimi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/opencode.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.config/opencode` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.config/opencode` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/opencode.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/opencode.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/opencode.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/opencode.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/qwen.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/qwen.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/qwen.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/qwen.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/qwen.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/pi.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.pi` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.pi` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/pi.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/pi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/pi.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/pi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/kilo.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.kilo` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.kilo` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/kilo.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/kilo.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/kilo.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/kilo.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Memory Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Survey the **memory** offering of **Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)** as it exists today. Claudine will
+eventually add its own memory system; before that design process starts, we need a
+structured landscape survey of what each provider ALREADY offers as "memory". This
+topic is **design input** for that future system — it is deliberately **not** wired to
+catalog codegen, and no generated `ProviderInfo` field consumes it.
+
+Prefer provider source code over documentation whenever public source exists; use
+official documentation otherwise. Always distinguish **shipped** behavior from
+**announced/roadmap** behavior — record announced features in the body and in `gaps`,
+never in the structured frontmatter as if they shipped.
+
+**Boundary:** the sibling `system-prompt` topic owns context-file loading — which
+instruction files a provider auto-loads (`CLAUDE.md`, `AGENTS.md`, and friends) and how
+they layer into the effective prompt. The catalog's `memory_files` field belongs to
+that surface and is out of scope here. This topic owns memory as a **persistent
+knowledge store**: what is written back over time, where it lives, who writes it, and
+when it re-enters context. Where the two overlap (a memory file that is also an
+auto-loaded context file), reference the system-prompt research rather than duplicating
+it, and keep this document focused on the store-and-recall semantics.
+
+## What Memory Means
+
+For this research, **memory** means any provider-supported way to persist knowledge
+across turns or sessions and bring it back into model context later. Do not assume all
+providers mean the same thing by memory. A provider may implement one or more of:
+
+- **Model-written auto memory**: the model decides to record facts/preferences during
+  or after a session without the user curating them.
+- **User-curated memory files**: files the user writes or approves that the provider
+  treats as durable memory (distinct from ordinary project instructions).
+- **Session-scoped memory**: state that persists within one session or conversation
+  but not beyond it.
+- **Project-scoped memory**: stores keyed to a repository/project directory.
+- **Semantic or vector memory**: embedding-backed retrieval over past content.
+- **Extension/plugin memory**: memory shipped as an optional extension rather than
+  core behavior (record it, but say so).
+
+Known examples of the kind of thing to find (verify — do not copy blindly): Claude
+Code's auto-memory `MEMORY.md` directories, Codex's `~/.codex/memories_1.sqlite`,
+Goose's memory extension storage, and Qwen's `memory/MEMORY.md`.
+
+The goal is not just "does it have a memory feature?" The goal is to understand the
+mechanism well enough that a future Claudine memory design can learn from it: what is
+stored, in what format, who writes it, when it loads, what the user can control, and
+where the sharp edges are.
+
+## Document Structure
+
+The research deliverable is a prose document a maintainer can learn the provider's
+memory behavior from; frontmatter is distilled from this body afterward, never invented
+separately. Prefer verified paths, observed file contents, exact command/flag names,
+and explicit limitations over broad statements. Write the body of `<repo>/claudine/docs/research/providers/memory/antigravity.md` using
+these sections:
+
+- `## Overview` Section
+    - One or two paragraphs: what the provider ships as memory today, which of the
+      What-Memory-Means patterns apply, and how mature/central the feature is
+- `## Memory Mechanisms` Section
+    - One subsection per distinct mechanism; name it with the provider-native term
+    - For each: what it stores, its scope (global/project/session), and whether it is
+      core behavior or an optional extension
+- `## Storage` Section
+    - Where each store lives on macOS, Linux, and Windows: path, format (sqlite,
+      jsonl, markdown, ...), and scope
+    - Inspect actual stores under `~/.gemini/antigravity-cli` when they exist — observed
+      shapes beat documented ones; "no memory store exists on this host" is a finding
+    - Whether the format is documented/stable or explicitly internal
+- `## Write Model` Section
+    - Who writes memory (model, user, system) and what triggers a write
+    - Whether writes are visible to the user when they happen, and whether they
+      require confirmation
+- `## Load Model` Section
+    - When memory enters context: session start, on demand, retrieval-based
+    - How the provider resolves which store(s) to load (global vs project vs session)
+- `## User Controls` Section
+    - How a user can enable, disable, edit, clear, or inspect memory — flags,
+      commands, settings, or direct file edits
+- `## System Prompt Interaction` Section
+    - How memory content relates to the system prompt and context files; reference
+      the system-prompt topic's research for the loading mechanics instead of
+      re-documenting them
+- `## Limits and Expiry` Section
+    - Size caps, pruning, retention, and how memory interacts with context
+      compaction
+- `## Portability` Section
+    - Whether the store can be exported, shared between machines/users, or migrated
+- `## Shipped vs Announced` Section
+    - Anything announced, experimental, or flag-gated that is not yet default
+      behavior
+- `## Quirks and Gaps` Section
+    - Provider-specific traps and unsafe assumptions; claims that could not be
+      verified belong here as gaps rather than being silently dropped
+- `## Claudine Memory Design Notes` Section
+    - What this provider's approach suggests for a future Claudine-owned memory
+      system — explicitly speculative and non-binding
+- `## Changelog` Section (update runs only)
+    - Summarize what changed since the prior research
+- `## Sources`
+    - add all useful resources you used as Markdown links; cite provider source code
+      and official documentation first
+
+## Task
+
+Follow these steps exactly:
+
+- Perform research on the topic
+
+    > **Evidence requirement:** you have read access to `~/.gemini/antigravity-cli` on this
+    > host. Inspect the *actual* memory stores there — storage paths, file formats,
+    > and what a real store contains — and prefer what you observe over what
+    > documentation claims. Negative probes are evidence too. Unanswered is not the
+    > same as omitted: record `unknown` or a `gaps` entry with a note rather than
+    > dropping a field.
+
+- Write and save the research to `<repo>/claudine/docs/research/providers/memory/antigravity.md`, following the Document Structure above
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/memory/antigravity.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative field contract, and `md schema validate` will enforce it against
+    > everything you write.
+
+- Now capture the facts you documented above into the document's frontmatter:
+    - `created` - set to "2026-12-01"
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `docs` - the best official URL for the provider's memory feature(s); if none
+      exists, omit it and record that in `gaps`
+    - `memory_kinds` - from `## Memory Mechanisms`; one record per distinct mechanism
+      with the provider-native `name`, a `kind` classification, and a `description`
+    - `storage` - from `## Storage`; one record per OS/location with `path`, `format`,
+      and `scope`. Use `os: all` only when the path is verified identical across
+      operating systems
+    - `write_model` - from `## Write Model`; one record per writer with `writer`,
+      a free-form `trigger`, and `user_visible`
+    - `load_model` - from `## Load Model`; a prose `summary` plus `timing` and
+      `scope_resolution` when the provider distinguishes them
+    - `user_controls` - from `## User Controls`; one record per control with
+      `control`, `mechanism`, and `notes`
+    - `system_prompt_interaction` - prose distilled from `## System Prompt
+      Interaction`
+    - `limits_and_expiry` - prose distilled from `## Limits and Expiry`
+    - `portability` - prose distilled from `## Portability`
+    - `claudine_notes` - prose distilled from `## Claudine Memory Design Notes`
+    - `gaps` - from `## Quirks and Gaps`; unverified claims and missing evidence
+    - `changes` - set to `[]`
+    - `requires_claudine_update` - set to true/false based on whether you believe
+      there will be required code changes to **Claudine** based on your research.
+      This topic is design input, not codegen-wired, so `false` is the expected
+      answer unless you found something that breaks Claudine's current wrapper
+      behavior.
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/memory/antigravity.md" has been saved with:
+
+1. all research in the body of the document, following the Document Structure
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/memory/antigravity.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it

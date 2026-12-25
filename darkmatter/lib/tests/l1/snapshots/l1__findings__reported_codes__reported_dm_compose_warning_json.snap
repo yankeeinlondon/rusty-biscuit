@@ -1,18 +1,27 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.compose.warning",
-      "severity": "warning",
-      "message": "a producer reported a warning without a code",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": []
+      "code": "internal/bug",
+      "type": "internal",
+      "subtype": "bug",
+      "severity": "warn",
+      "app": "md",
+      "at": "<at>",
+      "origin": "internal",
+      "disposition": "unrecoverable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "invariant": "unclassified_warning",
+        "operation": "compose",
+        "certain": true
+      },
+      "title": "Internal Error: unclassified_warning",
+      "message": "Darkmatter reached a state it should never reach: its `unclassified_warning` check failed during \\`compose\\`. This is a defect in the tool, not in your document.\n\nReport it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way."
     }
   ],
   "counts": {

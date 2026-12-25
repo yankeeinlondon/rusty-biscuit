@@ -1,0 +1,13 @@
+---
+source: claudine/lib/src/composition/error/tests.rs
+expression: block
+---
+⤫ CompositionError: interactive session given a timeout
+┃ 
+┃ interactive mode (from frontmatter) cannot be used with --step-timeout
+┃ 
+┃ interactive: from `interactive` at prompts/review.md:2:1
+┃ timeout: supplied by the environment variable `CLAUDINE_STEP_TIMEOUT`
+┃ 
+┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
+┃ `interactive: false`)

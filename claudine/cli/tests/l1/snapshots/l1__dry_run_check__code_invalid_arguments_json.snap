@@ -7,20 +7,28 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.invalid_arguments",
+      "code": "command/invalid-value",
+      "type": "command",
+      "subtype": "invalid-value",
       "severity": "error",
-      "message": "no file reference was given",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "name the document to check, such as `claudine sequence plan.md --dry-run`"
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "missing_file",
+        "certain": false
+      },
+      "title": "Invalid Command Argument",
+      "message": "No file was named. Give exactly one file, followed by any `key=value` setters."
     }
   ],
   "summary": {
     "errors": 1,
     "warnings": 0,
     "info": 0
-  }
+  },
+  "models": []
 }

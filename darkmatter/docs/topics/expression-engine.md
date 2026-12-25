@@ -90,7 +90,7 @@ index/key and the underlying typed cause.
 
 ## Extending Expressions with Host Catalogs
 
-Darkmatter declares its built-in expressions in `darkmatter/schemas/partials/functions.yaml` (`kind: expression-schema`) and its signature-backed lifecycle actions in `darkmatter/schemas/partials/mutations.yaml` (`kind: mutation-schema`). A host that embeds Darkmatter can declare its own expression functions in a `kind: expression-schema` catalog, bind their eager Rust handlers with `HostFunctions::builder`, generate the catalog's deterministic `.facts.json` companion (`functions.facts_artifact()`), and publish both through a format 3 [host registration](./host-registration.md).
+Darkmatter declares its built-in expressions in `darkmatter/registration/partials/functions.yaml` (`kind: expression-schema`) and its signature-backed lifecycle actions in `darkmatter/registration/partials/mutations.yaml` (`kind: mutation-schema`). A host that embeds Darkmatter can declare its own expression functions in a `kind: expression-schema` catalog, bind their eager Rust handlers with `HostFunctions::builder`, generate the catalog's deterministic `.facts.json` companion (`functions.facts_artifact()`), and publish both through a format 3 [host registration](./host-registration.md).
 
 The scope boundary is strict:
 

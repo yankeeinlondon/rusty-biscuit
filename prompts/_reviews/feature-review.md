@@ -2,6 +2,7 @@
 $schema:
     spec: file(required;eager;match(**/*spec*.md)) -> the specification file providing the basis for this review's findings
     design: file(match(**/*design*.md)) -> the design file (_optional_) that compliments the spec
+    focus: file(match(**/*review-focus*.md)) -> a brief (_optional_) of what this spec's review should check first; `review-focus.md` beside the spec is found automatically
     iteration: number -> the review's iteration number, found from the review files beside the spec
     review: file -> the review file which will be created based on this prompt's execution
     spec-name: string -> the name of the spec (which is really just the spec's folder name)
@@ -24,10 +25,14 @@ description: |-
 
         In the first review -- but _only_ when a `next-spec` is passed and no human ruling is pending -- the next spec and plan are
         refreshed against what this spec actually built, and the outcome is recorded as `next-spec-refresh` on the review file.
-    
-dir: "{{dirname(spec)}}"
+agent: codex
+model: gpt-6.1-sol
+yolo: true
+dir: "{{dirname(absolute(spec))}}"
 design: |-
     {{ file_exists(dir + '/design.md') ? dir + '/design.md' : null }}
+focus: |-
+    {{ file_exists(dir + '/review-focus.md') ? dir + '/review-focus.md' : null }}
 # The latest review file beside the spec, whatever state it is in.
 last-review: "{{ file_exists(dir + '/review-1.md') ? find_last_index(dir + '/review-1.md') : null }}"
 # A review file without `ready` is an attempt that failed before it finished;
@@ -98,11 +103,20 @@ success:
                 }}
           - effect: sad-trombone
 failure:
-    stderr: |-
-        {{feature-or-fix}} review {{iteration}} for `{{parent_dir(spec)}}` in the {{ctx.area}} package area failed to complete!
-    message: |-
-        💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.msg}})!
-    effect: phase-jump-3
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ review #{{iteration}} of `{{parent_dir(spec)}}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - stderr: |-
+          {{feature-or-fix}} review {{iteration}} for `{{parent_dir(spec)}}` in the {{ctx.area}} package area failed to complete!
+      message: |-
+          💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.message}})!
+      effect: phase-jump-3
 finalize:
     # Read the refresh outcome after the agent writes the review file.
     - when: "!err && next-spec && file_exists(review) && frontmatter(review, 'next-spec-refresh') == 'refreshed'"
@@ -286,6 +300,15 @@ Read the specification and any supplied design document, then review the impleme
 - functionality the spec asks for which is light on test coverage
 - are there any changes which would make the code more ergonomic, more performant, or both?
 
+::block when="focus && file_exists(focus)"
+### Review focus for this spec
+
+The author wrote this brief for the review of this spec. Cover everything in
+it as well as the general review above; it does not narrow the review.
+::end-block
+
+::file "{{focus}}" when="focus && file_exists(focus)"
+
 ## What blocks readiness
 
 A review's job is to find the defects that matter, not to find every defect
@@ -361,15 +384,11 @@ For every high or medium finding:
   a newly found sibling of an earlier finding gets a new ID that names the earlier
   one. For a legacy review without IDs, use its filename plus the finding title
 - classify it in one sentence that names the defect class, not the file
-- state the invariant the finding violates. Where the contract permits,
-  pair a meaning-preserving rewrite with a small input change that must
-  produce a different result. Check both at each relevant decision
 - enumerate every sibling site within the boundary: each parser, reader,
   detector, or projection that handles the same kind of input or makes the
   same kind of decision
-- check each one using those probes. Start from the same real fixture where
-  possible, change only the input needed for each probe, and run the shipped
-  CLI or public API
+- check each one, using the same reproduction you used for the first (copy a
+  real fixture, change one field, run the shipped CLI or public API)
 - report the class as **one finding** with an instance table: child ID
   (`R{{iteration}}-F1.1`, …), site, shape tested, observed result, expected
   result. The repair's finding ledger uses these IDs row for row
@@ -402,9 +421,7 @@ in this directory. If a finding belongs to the same class as an earlier one:
   restores the verified behavior and keeps the earlier finding fixed, not a
   wider version of the earlier repair
 - sweep them all now, within the spec boundary, so this review carries the
-  complete list. Trace the probes through every decision that can accept,
-  reject, or classify the same input. Record the expected and observed results
-  in the instance table
+  complete list
 - set the frontmatter property `recurrence` to `true`; the review loop does not
   stop on it, so the next repair cycle implements exactly the list this review
   carries

@@ -256,7 +256,7 @@ the `composition_prepare` span.
 | # | Step | Notes |
 |---|------|-------|
 | C3.1 | **Decide overlay reasons (`provider_overlay::overlay_reasons`)** [M] | `--repo` → `repo_resources`; `--mcp`/`--use` → `mcp` only for a provider with an MCP verdict (Codex, Gemini, OpenCode inline); repository prompts → `repo_prompt` (Codex). |
-| C3.2 | **Plan the provider overlay** [O-flag] | Inside C3.3. An `Unsupported` verdict stops the launch with `provider.overlay_unsupported`; a build failure with `provider.overlay_failed`. Both are pre-spawn and have no fallback. Home variables are never written. |
+| C3.2 | **Plan the provider overlay** [O-flag] | Inside C3.3. An `Unsupported` verdict stops the launch with `agent/unsupported`; a build failure with `agent/launch-failed`. Both are pre-spawn and have no fallback. Home variables are never written. |
 | C3.3 | **Build child env (`env::build_child_env_with_launch`)** [M] | Uses the pre-computed `LaunchWorkspaceContext` from `request.prep_launch_workspace` (W0). No redundant `resolve_launch_workspace_context` call. |
 | C3.4 | **Apply `--operation` env override** [O-flag] | |
 | C3.5 | **Apply request-level env overrides** [M] | E.g., `FAIL_FAST` from sequence. |

@@ -5,6 +5,9 @@ use super::types::{
     make_reference_id,
 };
 use crate::markdown::compose::ComposeSource;
+use std::borrow::Cow;
+use std::ops::Range;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// Tag configuration for inline reference extraction.
@@ -16,11 +19,14 @@ enum InlineRefKind {
 /// Extract markdown inline references (links or images) in a single pass.
 ///
 /// One that starts inside a raw-text element's body is text, even though
-/// CommonMark parses it; one that starts before the element stays.
+/// CommonMark parses it; one that starts before the element stays. `inert`
+/// holds those bodies when the caller already scanned `content` for HTML;
+/// `None` scans it here, and only if a reference was found.
 fn extract_inline_refs(
     content: &str,
     source: &ComposeSource,
     kind: InlineRefKind,
+    inert: Option<&[Range<usize>]>,
 ) -> Vec<ReferenceRecord> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let parser = Parser::new_ext(content, options);
@@ -132,26 +138,48 @@ fn extract_inline_refs(
     }
 
     if !records.is_empty() {
-        let inert = super::html::inert_ranges(content);
+        let inert = inert.map_or_else(|| Cow::Owned(super::html::inert_ranges(content)), Cow::Borrowed);
         records.retain(|record| !inert.iter().any(|range| range.contains(&record.origin.span.start)));
     }
     records
 }
 
 /// Extract Markdown-native links as [`ReferenceRecord`]s with provenance.
+#[cfg(test)]
 pub(crate) fn extract_markdown_links(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    extract_inline_refs(content, source, InlineRefKind::Link)
+    extract_inline_refs(content, source, InlineRefKind::Link, None)
+}
+
+/// [`extract_markdown_links`] with the [`inert_ranges`](super::html::inert_ranges)
+/// of `content` already known.
+pub(crate) fn extract_markdown_links_with_inert(
+    content: &str,
+    source: &ComposeSource,
+    inert: &[Range<usize>],
+) -> Vec<ReferenceRecord> {
+    extract_inline_refs(content, source, InlineRefKind::Link, Some(inert))
 }
 
 /// Extract Markdown-native images as [`ReferenceRecord`]s with provenance.
+#[cfg(test)]
 pub(crate) fn extract_markdown_images(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    extract_inline_refs(content, source, InlineRefKind::Image)
+    extract_inline_refs(content, source, InlineRefKind::Image, None)
+}
+
+/// [`extract_markdown_images`] with the [`inert_ranges`](super::html::inert_ranges)
+/// of `content` already known.
+pub(crate) fn extract_markdown_images_with_inert(
+    content: &str,
+    source: &ComposeSource,
+    inert: &[Range<usize>],
+) -> Vec<ReferenceRecord> {
+    extract_inline_refs(content, source, InlineRefKind::Image, Some(inert))
 }
 
 /// Line index for converting byte offsets to 1-based line numbers.

@@ -109,7 +109,7 @@ error="…"` record, which the bridge surfaces live as an `unclassified_error`
 `Warning` and records by `ref`. `merge_stderr_state_into_summary` then replaces
 the generic `error_message` with the cause sharing its `ref`, and the JS error
 class (`ProviderModelNotFoundError`) becomes `error_kind`, so lifecycle
-`err.msg`/`err.variant` name the real failure.
+`err.message`/`err.code` name the real failure.
 
 The `ProviderLimit` classification replaces the earlier monolithic `RateLimit`
 variant with a four-kind model that distinguishes **provider capacity** from

@@ -71,6 +71,23 @@
 //! reports a problem in keeps that verdict. A `then`/`else` body no type
 //! reaches (md's baseline stops typing below its third conditional level) is
 //! read as the parser reads a body, so its dictionaries get the same rules.
+//!
+//! The same walk finds every string a stack slot holds: a value the schema
+//! types both as a string and as an action dictionary (a stack root, a list
+//! item, a loop's `gate`). A stack type's string arm admits any text, so a
+//! call is judged by the lifecycle parser's own scalar admission
+//! ([`scalar_action`]): its call shape, verb, operand count, `set`
+//! destination, and literal operand types, then the passive call checks on
+//! its outer verb and the calls inside its operands, with no declared types,
+//! so a computed operand is deferred. A verb is the host's where a type at
+//! the slot declares it by name (or it is a side effect or expression
+//! function), ignored where only an open key admits it (md's unprovided
+//! verbs), and refused otherwise. A string an `enum` at the slot lists (a
+//! bare verb) keeps the schema's own verdict. As for a dictionary, an
+//! event's directive placement and order are left to the parser at
+//! preparation. A `then`/`else` body admits no string, so a call there keeps
+//! the schema's own verdict. The parser's finding replaces the schema's problems on the
+//! same scalar.
 
 use std::collections::{HashMap, HashSet};
 
@@ -79,10 +96,15 @@ use serde_json::{Map, Value};
 use super::simplified::{DARKMATTER_OPERANDS_KEYWORD, OperandForm, operands_verb};
 use super::{JsonPointer, ValidationProblem, ValidationProblemCode, ValidationProblemKind};
 use crate::lifecycle::actions::{is_known_expression_function_verb, is_known_side_effect};
+use crate::lifecycle::actions::{LifecycleActionKind, LifecyclePath};
+use crate::lifecycle::error::LifecycleError;
 use crate::lifecycle::{
-    ActionCall, ActionMapPosition, AuthoredSource, OperandLocation, OperandVerdict, action_call, action_value_to_expr,
-    edit_flag_problem, edit_target_problem, operand_form, placement_rule, template_operands,
-    validate_action_operands_with,
+    ActionCall, ActionMapPosition, AuthoredSource, LifecycleSignal, OperandLocation, OperandVerdict,
+    action_call, action_value_to_expr, edit_flag_problem, edit_target_problem, inspect_call_registration,
+    operand_form, placement_rule, scalar_action, template_operands, validate_action_operands_with,
+};
+use crate::markdown::compose::expression::{
+    ArgumentType, CallCheck, DeclaredTypes, TypeScope, check_call_with_registration, check_expression_calls,
 };
 use simplified_schema::coercion::PathSegment;
 use crate::markdown::compose::expression::call_binding::{CallBindingError, CallErrorKind};
@@ -103,6 +125,18 @@ pub(super) struct BoundOperands {
     malformed: Vec<Malformed>,
     refused_targets: Vec<RefusedTarget>,
     placements: Vec<Placement>,
+    refused_scalars: Vec<RefusedScalar>,
+}
+
+/// A string at a stack slot the lifecycle parser refuses as an action.
+#[derive(Debug)]
+struct RefusedScalar {
+    at: Vec<PathSegment>,
+    /// The lifecycle parser's own message.
+    message: String,
+    /// Whether an operand has the wrong type rather than the call the wrong
+    /// shape.
+    mistyped: bool,
 }
 
 /// Which `no_error` flags of a validated instance its author wrote.
@@ -187,6 +221,8 @@ impl BoundOperands {
             site_index: HashMap::new(),
             actions: Vec::new(),
             action_index: HashMap::new(),
+            slots: Vec::new(),
+            slot_index: HashMap::new(),
         };
         walker.walk(schema, instance, &mut Vec::new(), 0);
         untyped_bodies(instance, &mut walker.actions);
@@ -194,6 +230,11 @@ impl BoundOperands {
             placements: placements(instance, &walker.actions, &walker.sites, origin),
             ..Self::default()
         };
+        for slot in std::mem::take(&mut walker.slots) {
+            if let Some(refused) = walker.refused_scalar(instance, slot) {
+                bound.refused_scalars.push(refused);
+            }
+        }
         for site in walker.sites {
             let Some(value) = value_at(instance, &site.path) else {
                 continue;
@@ -310,6 +351,22 @@ impl BoundOperands {
     /// place of the problems already reported at or below it.
     pub(super) fn report_refused_targets(&self, problems: &mut Vec<ValidationProblem>) {
         for refused in &self.refused_targets {
+            let path = pointer(&refused.at);
+            problems.retain(|problem| !within(&problem_pointer(problem), &path));
+            let (kind, code) = if refused.mistyped {
+                (ValidationProblemKind::Type, ValidationProblemCode::TypeMismatch)
+            } else {
+                (ValidationProblemKind::Invalid, ValidationProblemCode::ConstraintViolation)
+            };
+            problems.push(operand_problem(path, refused.message.clone(), kind, code));
+        }
+    }
+
+    /// Adds the lifecycle parser's problem for each string at a stack slot
+    /// it refuses as an action, in place of the problems already reported at
+    /// or below it, so one scalar gets one finding.
+    pub(super) fn report_refused_scalars(&self, problems: &mut Vec<ValidationProblem>) {
+        for refused in &self.refused_scalars {
             let path = pointer(&refused.at);
             problems.retain(|problem| !within(&problem_pointer(problem), &path));
             let (kind, code) = if refused.mistyped {
@@ -486,6 +543,8 @@ fn operand_problem(
 ) -> ValidationProblem {
     let instance_path = JsonPointer::parse(&path);
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path,
         message,
@@ -502,6 +561,7 @@ fn operand_problem(
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: None,
         default: None,
     }
 }
@@ -609,6 +669,37 @@ struct Walker<'s> {
     actions: Vec<ActionMap>,
     /// The index in `actions` of each recorded path.
     action_index: HashMap<Vec<PathSegment>, usize>,
+    /// Every string the walk met, with what the types judging it declare.
+    slots: Vec<StringSlot<'s>>,
+    /// The index in `slots` of each recorded path.
+    slot_index: HashMap<Vec<PathSegment>, usize>,
+}
+
+/// A string of the instance and what the types judging it declare: it is a
+/// stack slot when one of them admits a string and another is an action
+/// dictionary.
+#[derive(Debug)]
+struct StringSlot<'s> {
+    path: Vec<PathSegment>,
+    /// A type at the slot admits a string.
+    string: bool,
+    /// A type at the slot is an action dictionary (it declares `no_error`
+    /// beside `when`).
+    action: bool,
+    /// A type at the slot is a conditional, so the slot is a list item
+    /// wherever it sits, as only a list item may be one, unless `list`.
+    conditional: bool,
+    /// A type at the slot is a list, so the slot is a stack root, whose
+    /// dictionary arm may also take a conditional's keys.
+    list: bool,
+    /// The verbs the slot's dictionary types declare by name.
+    verbs: HashSet<String>,
+    /// The `patternProperties` patterns of the slot's dictionary types: the
+    /// open keys that admit a verb the host does not provide.
+    patterns: Vec<&'s str>,
+    /// The strings an `enum` at the slot lists (the bare verbs a list item
+    /// takes): the schema's own verdict on those, never the parser's.
+    enumerated: HashSet<&'s str>,
 }
 
 /// An action dictionary of the instance.
@@ -664,6 +755,8 @@ impl<'s> Walker<'s> {
         }
         if instance.is_object() {
             self.note_action_map(map, path);
+        } else if instance.is_string() {
+            self.note_string_slot(map, path);
         }
         for arm in applicators(map) {
             self.walk(arm, instance, path, hops + 1);
@@ -751,6 +844,123 @@ impl<'s> Walker<'s> {
                 });
             }
         }
+    }
+
+    /// Records what `map`, one of the types judging the string at `path`,
+    /// declares there.
+    fn note_string_slot(&mut self, map: &'s Map<String, Value>, path: &[PathSegment]) {
+        let slots = &mut self.slots;
+        let index = *self.slot_index.entry(path.to_vec()).or_insert_with(|| {
+            slots.push(StringSlot {
+                path: path.to_vec(),
+                string: false,
+                action: false,
+                conditional: false,
+                list: false,
+                verbs: HashSet::new(),
+                patterns: Vec::new(),
+                enumerated: HashSet::new(),
+            });
+            slots.len() - 1
+        });
+        let slot = &mut slots[index];
+        let declares = |name: &str| match map.get("type") {
+            Some(Value::String(ty)) => ty == name,
+            Some(Value::Array(types)) => types.iter().any(|ty| ty == name),
+            _ => false,
+        };
+        slot.string |= declares("string");
+        slot.list |= declares("array");
+        if let Some(Value::Array(values)) = map.get("enum") {
+            slot.enumerated.extend(values.iter().filter_map(Value::as_str));
+        }
+        if let Some(properties) = map.get("properties").and_then(Value::as_object) {
+            slot.action |= properties.contains_key("no_error") && properties.contains_key("when");
+            slot.conditional |= properties.contains_key("when") && properties.contains_key("then");
+            slot.verbs.extend(
+                properties.keys().filter(|key| !matches!(key.as_str(), "when" | "then" | "else" | "no_error")).cloned(),
+            );
+        }
+        if let Some(patterns) = map.get("patternProperties").and_then(Value::as_object) {
+            slot.patterns.extend(patterns.keys().map(String::as_str));
+            // md types `then`/`else` with one pattern key.
+            let branches = patterns.keys().any(|pattern| pattern.contains("then"));
+            slot.conditional |= branches && map.get("properties").is_some_and(|properties| properties.get("when").is_some());
+        }
+    }
+
+    /// The lifecycle parser's finding on the string at `slot`, when the slot
+    /// is a stack slot ([`StringSlot`]) and the parser refuses its action.
+    fn refused_scalar(&mut self, instance: &Value, slot: StringSlot<'s>) -> Option<RefusedScalar> {
+        if !slot.string || !slot.action {
+            return None;
+        }
+        let Some(Value::String(raw)) = value_at(instance, &slot.path) else {
+            return None;
+        };
+        // A string the schema lists by name is a bare verb it already
+        // judged, as a schema of another vocabulary (a disk bundle) declares.
+        if slot.enumerated.contains(raw.as_str()) {
+            return None;
+        }
+        let event = slot_event(&slot.path)?;
+        let declared = |verb: &str| {
+            slot.verbs.contains(verb) || is_known_side_effect(verb) || is_known_expression_function_verb(verb)
+        };
+        // The verbs the string can name (a bare verb, a call's name) that an
+        // open key admits.
+        let named = [Some(raw.trim().to_string()), crate::lifecycle::parse_call_scalar(raw).ok().map(|call| call.verb)];
+        let open: HashSet<String> = named
+            .into_iter()
+            .flatten()
+            .filter(|verb| slot.patterns.iter().any(|pattern| self.matches(pattern, verb)))
+            .collect();
+        // A verb no type declares is the host's to ignore where an open key
+        // admits it, as md ignores another host's verbs; a closed profile
+        // refuses it.
+        let ignores = |verb: &str| !declared(verb) && open.contains(verb);
+        let at = lifecycle_path(&slot.path);
+        let item = (slot.conditional && !slot.list) || matches!(slot.path.last(), Some(PathSegment::Index(_)));
+        let refused = |error: &LifecycleError| {
+            let mistyped = matches!(error, LifecycleError::Call(failure)
+                if matches!(failure.kind, crate::lifecycle::error::LifecycleCallFailureKind::ArgumentType { .. }));
+            Some(RefusedScalar { at: slot.path.clone(), message: schema_message(error), mistyped })
+        };
+        let signal = event_signal(event).unwrap_or(LifecycleSignal::Start);
+        let action = match scalar_action(raw, item, &at, signal, event, std::path::Path::new(""), &ignores) {
+            Ok(action) => action,
+            Err(error) => return refused(&error),
+        };
+        if matches!(action.kind, LifecycleActionKind::Ignored(_)) {
+            return None;
+        }
+        // As for a dictionary, the types decide which verbs the slot takes;
+        // an event's directive placement and order are the parser's, at
+        // preparation.
+        let verb = action.call.as_deref().map_or_else(|| raw.trim(), |call| call.verb.as_str());
+        if !declared(verb) {
+            return refused(&LifecycleError::LifecycleActionPlacement {
+                source_path: std::path::PathBuf::new(),
+                property: action.path.to_string(),
+                action: verb.to_string(),
+                event: event.to_string(),
+            });
+        }
+        let call = action.call.as_deref()?;
+        let declared_types = DeclaredTypes::for_schema(None);
+        let scope = TypeScope::unguarded(&declared_types);
+        let outer = inspect_call_registration(&call.verb, |registration| {
+            let types: Vec<ArgumentType> = call.operands.iter().map(|operand| ArgumentType::of(operand, &scope)).collect();
+            let spans = call.operands.iter().map(|operand| operand.span.clone()).collect();
+            check_call_with_registration(registration, &call.verb, &types, call.span.clone(), spans, scope.definitions())
+        });
+        let nested = call.operands.iter().flat_map(|operand| check_expression_calls(operand, &scope));
+        let rejected = outer.into_iter().chain(nested).find(CallCheck::is_rejected)?;
+        Some(RefusedScalar {
+            at: slot.path,
+            message: format!("lifecycle action `{}`: {}", raw.trim(), rejected.rejection_message()),
+            mistyped: true,
+        })
     }
 
     /// The verb and spellings marked on `schema` itself or on the
@@ -856,6 +1066,65 @@ fn failing_operand<'c>(error: &CallBindingError, call: &'c ActionCall) -> Option
         call.locations.get(first)
     } else {
         None
+    }
+}
+
+/// The event whose stack holds the slot at `path`, as authored: the nearest
+/// key above it that is not a list index or a conditional's branch; a loop's
+/// `gate` belongs to its `loop`. `None` for a path with no key.
+fn slot_event(path: &[PathSegment]) -> Option<&str> {
+    let mut keys = path.iter().rev().filter_map(|segment| match segment {
+        PathSegment::Key(key) => Some(key.as_str()),
+        PathSegment::Index(_) => None,
+    });
+    loop {
+        match keys.next()? {
+            "then" | "else" => {}
+            "gate" => return keys.next(),
+            event => return Some(event),
+        }
+    }
+}
+
+/// The event an authored event name spells in either host (md says
+/// `composed` and `failed` where Claudine says `start` and `blocked`), which
+/// the parser builds an action for. `None` for a name neither host gives an
+/// event.
+fn event_signal(event: &str) -> Option<LifecycleSignal> {
+    Some(match event {
+        "initialize" => LifecycleSignal::Initialize,
+        "start" | "composed" => LifecycleSignal::Start,
+        "success" => LifecycleSignal::Success,
+        "blocked" | "failed" => LifecycleSignal::Blocked,
+        "failure" => LifecycleSignal::Failure,
+        "finalize" => LifecycleSignal::Finalize,
+        "cancelled" => LifecycleSignal::Cancelled,
+        "loop" => LifecycleSignal::Loop,
+        _ => return None,
+    })
+}
+
+/// `path` as the lifecycle parser names a property (`sequence[0].failure[1]`).
+fn lifecycle_path(path: &[PathSegment]) -> LifecyclePath {
+    let mut segments = path.iter();
+    let root = match segments.next() {
+        Some(PathSegment::Key(key)) => key.clone(),
+        Some(PathSegment::Index(index)) => index.to_string(),
+        None => String::new(),
+    };
+    segments.fold(LifecyclePath::root(root), |at, segment| match segment {
+        PathSegment::Key(key) => at.field(key.as_str()),
+        PathSegment::Index(index) => at.index(*index),
+    })
+}
+
+/// A lifecycle parser error as a schema problem's message: the error
+/// without the source file, which the problem's location already names.
+fn schema_message(error: &LifecycleError) -> String {
+    let message = error.to_string();
+    match message.rfind(" ()") {
+        Some(at) => format!("{}{}", &message[..at], &message[at + 3..]),
+        None => message,
     }
 }
 

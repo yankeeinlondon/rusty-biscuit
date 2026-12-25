@@ -39,11 +39,31 @@ impl StyleColor {
     }
 }
 
+const EMPTY: &str = "empty color";
+const UNRECOGNIZED: &str = "unrecognized color; expected Tailwind name, hex, or web color name";
+const MALFORMED_OPACITY: &str = "malformed opacity (must be integer 0..=100)";
+const OPACITY_RANGE: &str = "opacity must be in 0..=100";
+const NON_HEX_DIGIT: &str = "non-hex digit";
+const HEX_LENGTH: &str = "hex color must have 3, 6, or 8 digits after `#`";
+
+/// The snake_case token of a refusal [`parse`] returned, for a consumer
+/// that words the refusal itself.
+pub(crate) fn rule_token(reason: &str) -> &'static str {
+    match reason {
+        EMPTY => "empty",
+        MALFORMED_OPACITY => "malformed_opacity",
+        OPACITY_RANGE => "opacity_range",
+        NON_HEX_DIGIT => "non_hex_digit",
+        HEX_LENGTH => "hex_length",
+        _ => "unrecognized",
+    }
+}
+
 /// Parse a color string.
 pub fn parse(raw: &str) -> Result<StyleColor, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("empty color");
+        return Err(EMPTY);
     }
 
     // Hex (handled in Task 8 — stub for now).
@@ -61,7 +81,7 @@ pub fn parse(raw: &str) -> Result<StyleColor, &'static str> {
         return Ok(web);
     }
 
-    Err("unrecognized color; expected Tailwind name, hex, or web color name")
+    Err(UNRECOGNIZED)
 }
 
 /// Parse a Tailwind palette string like `red-500` or `red-500/50`.
@@ -75,9 +95,9 @@ fn parse_tailwind(raw: &str) -> Result<Option<StyleColor>, &'static str> {
         Some((c, op)) => {
             let n: u8 = op
                 .parse()
-                .map_err(|_| "malformed opacity (must be integer 0..=100)")?;
+                .map_err(|_| MALFORMED_OPACITY)?;
             if n > 100 {
-                return Err("opacity must be in 0..=100");
+                return Err(OPACITY_RANGE);
             }
             (c, Some(n))
         }
@@ -413,33 +433,33 @@ fn parse_hex(raw: &str) -> Result<StyleColor, &'static str> {
 
     let hex = raw.trim_start_matches('#');
     if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("non-hex digit");
+        return Err(NON_HEX_DIGIT);
     }
 
     let (r, g, b, a) = match hex.len() {
         3 => {
-            let r = u8::from_str_radix(&hex[0..1], 16).map_err(|_| "non-hex digit")?;
-            let g = u8::from_str_radix(&hex[1..2], 16).map_err(|_| "non-hex digit")?;
-            let b = u8::from_str_radix(&hex[2..3], 16).map_err(|_| "non-hex digit")?;
+            let r = u8::from_str_radix(&hex[0..1], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let g = u8::from_str_radix(&hex[1..2], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let b = u8::from_str_radix(&hex[2..3], 16).map_err(|_| NON_HEX_DIGIT)?;
             (r * 17, g * 17, b * 17, None) // expand nibble (0xF → 0xFF)
         }
         6 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| "non-hex digit")?;
-            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| "non-hex digit")?;
-            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| "non-hex digit")?;
+            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| NON_HEX_DIGIT)?;
             (r, g, b, None)
         }
         8 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| "non-hex digit")?;
-            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| "non-hex digit")?;
-            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| "non-hex digit")?;
-            let a_byte = u8::from_str_radix(&hex[6..8], 16).map_err(|_| "non-hex digit")?;
+            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| NON_HEX_DIGIT)?;
+            let a_byte = u8::from_str_radix(&hex[6..8], 16).map_err(|_| NON_HEX_DIGIT)?;
             // Alpha 0..=255 → opacity 0..=100.
             let opacity = ((a_byte as u32) * 100 / 255) as u8;
             (r, g, b, Some(opacity))
         }
         _ => {
-            return Err("hex color must have 3, 6, or 8 digits after `#`");
+            return Err(HEX_LENGTH);
         }
     };
 

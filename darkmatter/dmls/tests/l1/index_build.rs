@@ -69,12 +69,11 @@ fn open(fixture: &LspFixture<'_>, uri: &str, text: &str) {
     );
 }
 
-/// Opens a document and waits until the server has handled the open (a
-/// request round trip), so its parse falls outside a later count.
+/// Opens a document and waits until the server has published its
+/// diagnostics, so its parses fall outside a later count.
 fn open_settled(fixture: &mut LspFixture<'_>, uri: &str, text: &str) {
     open(fixture, uri, text);
-    let response = fixture.request("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri } }));
-    assert!(response.error.is_none(), "{:?}", response.error);
+    fixture.barrier();
 }
 
 /// `didChangeWatchedFiles` (`kind`: 1 created, 2 changed, 3 deleted).
@@ -362,6 +361,7 @@ fn edits_and_deletes_during_a_build_never_reach_the_ready_index() {
     std::fs::remove_file(&deleted).unwrap();
     watched(&fixture, &[(&edited, 2), (&deleted, 3)]);
     open(&fixture, &uri(&opened), "# Buffer title\n");
+    fixture.barrier();
     fixture.open_index_round_gate();
     fixture.release_index_round();
 
@@ -392,6 +392,7 @@ fn a_file_rename_during_a_build_cannot_leave_a_stale_snapshot() {
     let new = workspace.path().join("new-name.md");
     std::fs::rename(&old, &new).unwrap();
     watched(&fixture, &[(&old, 3), (&new, 1)]);
+    fixture.barrier();
     fixture.open_index_round_gate();
     fixture.release_index_round();
 

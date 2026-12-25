@@ -8,7 +8,7 @@ start:
 success:
     message: "📄 the observability review `{{review-relative}}` in {{area}} has completed [{{ctx.time_military}}]"
 failure:
-    message: "😵 the observability review `{{review-relative}}` failed to complete: {{err.msg}}"
+    message: "😵 the observability review `{{review-relative}}` failed to complete: {{err.message}}"
 ---
 # Rust Observability Review: `tracing` + Metrics Implementation
 

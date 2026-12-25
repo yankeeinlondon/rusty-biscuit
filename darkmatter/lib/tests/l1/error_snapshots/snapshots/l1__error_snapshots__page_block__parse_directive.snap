@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/page_block.rs
+source: darkmatter/lib/tests/l1/error_snapshots/page_block.rs
+assertion_line: 33
 expression: out
 ---
 ⤫ PageBlockError: directive parse failed
@@ -12,4 +13,4 @@ expression: out
 ┃   13 │ line 13
 ┃ ```
 ┃ 
-┃ Opening syntax: ::block when="expr" — close with ::end-block.
+┃ Open the block with ::block when="expr" and close it with ::end-block.

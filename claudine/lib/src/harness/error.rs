@@ -200,8 +200,13 @@ pub enum ShellExecCause {
     Wait(std::io::Error),
 
     /// The command exceeded its timeout and was killed.
-    #[error(transparent)]
-    Timeout(tokio::time::error::Elapsed),
+    #[error("{source}")]
+    Timeout {
+        /// The time limit the command exceeded.
+        limit: std::time::Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
 }
 
 /// All errors that can occur within the harness subsystem.
@@ -222,11 +227,19 @@ pub enum HarnessError {
         source_path: PathBuf,
         raw: String,
         detail: String,
+        /// Where `source_path` wrote the refused value, from a caller that
+        /// held the document's text ([`locate_timeout_refusal`]). `None`
+        /// for a value the document did not write.
+        ///
+        /// [`locate_timeout_refusal`]: crate::harness::locate_timeout_refusal
+        site: Option<std::sync::Arc<darkmatter::user_events::source::CapturedSite>>,
     },
 
     /// A shell command failed during execution.
     #[error("shell command execution failed: {detail}")]
     ShellCommandExecutionFailed {
+        /// The command as approved, for the classified event.
+        command: String,
         detail: String,
         /// Which stage failed, and the typed error it raised.
         #[source]
@@ -237,6 +250,10 @@ pub enum HarnessError {
     /// A shell command was denied by the approval system.
     #[error("shell command denied: {command}")]
     ShellCommandDenied { command: String },
+
+    /// The command required approval and this run had no approver.
+    #[error("shell command denied: {command}")]
+    ShellApprovalUnavailable { command: String },
 
     /// A shell command matched the blacklist.
     #[error("shell command blacklisted: \"{command}\" — {reason}")]
@@ -377,6 +394,7 @@ impl Diagnostic for HarnessError {
             // Shell directives the author wrote in the prompt document.
             HarnessError::ShellCommandExecutionFailed { .. }
             | HarnessError::ShellCommandDenied { .. }
+            | HarnessError::ShellApprovalUnavailable { .. }
             | HarnessError::ShellCommandBlacklisted { .. }
             | HarnessError::ShellAuditParseError { .. } => "composition.shell_expansion",
             // A reference the author wrote could not be resolved. This is an
@@ -427,6 +445,7 @@ impl Diagnostic for HarnessError {
                 json!({ "command": detail })
             }
             HarnessError::ShellCommandDenied { command }
+            | HarnessError::ShellApprovalUnavailable { command }
             | HarnessError::ShellCommandBlacklisted { command, .. } => {
                 json!({ "command": command })
             }
@@ -489,7 +508,7 @@ impl Diagnostic for HarnessError {
 /// The slug is derived from the typed error, never back-derived from the
 /// reference kind. The match is intentionally exhaustive so adding a shared
 /// error variant requires an explicit vocabulary decision here.
-fn file_reference_failure_slug(error: &FileReferenceError) -> &'static str {
+pub(crate) fn file_reference_failure_slug(error: &FileReferenceError) -> &'static str {
     use FileReferenceError as E;
     match error {
         E::InvalidSyntax(_)

@@ -3,15 +3,10 @@
 //! sequence). Such a document must run with `claudine sequence`, not
 //! `inline-compose`.
 //!
-//! Covers the externally observable contract for the inline-compose /
-//! sequence mismatch (spec criteria 1-10, 12, 15). These are **L1** process
-//! tests: `assert_cmd` pipes stderr (never a TTY), so every run exercises the
-//! non-TTY (YAML-withheld) branch. The real-terminal TTY full-diagnostic path
-//! (criteria 11, 13, 14 — verbatim YAML, SGR styling, OSC 8 link) is covered
-//! by the L1 PTY tests in `level1_inline_compose_mismatch_pty.rs`; the plain
-//! readability contract (criterion 16) is covered both here (raw stderr has no
-//! escape byte) and by the L1 render tests in
-//! `claudine/lib/src/composition/error.rs`.
+//! Piped stderr keeps the entry plain, names the `sequence` key and the
+//! `claudine sequence` remedy, and shows the authored `sequence` key marked
+//! between its neighboring frontmatter lines, never the whole block. The
+//! companion L1 PTY module proves styling and the document link.
 
 use std::fs;
 use crate::common;
@@ -22,7 +17,7 @@ use common::write_executable;
 /// The unique marker the mismatch diagnostic always emits, regardless of TTY
 /// state. Negative-path tests assert its **absence** to prove the document
 /// took the ordinary code path instead.
-const MISMATCH_MARKER: &str = "configured as a sequence";
+const MISMATCH_MARKER: &str = "cannot run this document: its `sequence` key makes it an inline sequence";
 
 /// Collapse every run of whitespace (including the diagnostic's word-wrap
 /// newlines and the bordered-block `┃ ` prefixes) to a single space so
@@ -37,7 +32,7 @@ fn normalize_ws(input: &str) -> String {
 
 /// Run `claudine inline-compose <doc>` (no provider, piped stderr) and return
 /// the **raw** stderr bytes plus whether the process failed. Piped stderr is
-/// never a TTY, so this always exercises the non-TTY (YAML-withheld) branch.
+/// never a TTY, so the entry must be plain.
 fn run_inline_compose_raw(
     fixture: &CliProcessFixture,
     md_file: &std::path::Path,
@@ -58,8 +53,8 @@ fn run_inline_compose(fixture: &CliProcessFixture, md_file: &std::path::Path) ->
     (normalize_ws(&String::from_utf8_lossy(&raw)), failed)
 }
 
-/// Assert that `plain` is the mismatch diagnostic: it names `prompt`,
-/// `sequence`, and the `claudine sequence` directive.
+/// Assert that `plain` is the mismatch diagnostic: it names the prompt, the
+/// `sequence` key, and the `claudine sequence` directive.
 fn assert_is_mismatch_diagnostic(plain: &str) {
     assert!(
         plain.contains(MISMATCH_MARKER),
@@ -185,20 +180,19 @@ fn rejects_mapping_prompt_with_sequence() {
 }
 
 // ============================================================================
-// Non-TTY output: YAML withheld (criterion 12)
+// Piped output
 // ============================================================================
 
 #[test]
-fn non_tty_withholds_yaml_but_keeps_guidance() {
-    // Criterion 12: under piped stderr the diagnostic retains the mismatch +
-    // `sections` guidance and omits the authored YAML block entirely (the
-    // frontmatter excerpt is TTY-gated). The unique frontmatter token must not
-    // leak.
+fn piped_entry_marks_the_sequence_key_and_keeps_distant_frontmatter_out() {
+    // The entry shows the `sequence` key and the two lines on each side of
+    // it. Frontmatter further away stays out on either stream, and no
+    // appendix repeats the block.
     let fixture = CliProcessFixture::named("inline-compose-mismatch");
     let md_file = fixture.cwd().join("doc.md");
     fs::write(
         &md_file,
-        "---\n# secret-frontmatter-token\nprompt: Do something\nsequence: []\n---\nbody\n",
+        "---\n# secret-frontmatter-token\ntitle: Plan\nowner: me\nprompt: Do something\nsequence:\n  - name: Hello\nafter: 1\nlater: 2\ntrailing: secret-trailing-token\n---\nbody\n",
     )
     .unwrap();
 
@@ -214,16 +208,28 @@ fn non_tty_withholds_yaml_but_keeps_guidance() {
         String::from_utf8_lossy(&raw)
     );
 
-    let plain = normalize_ws(&String::from_utf8_lossy(&raw));
+    let stderr = String::from_utf8_lossy(&raw);
+    let plain = normalize_ws(&stderr);
     assert_is_mismatch_diagnostic(&plain);
     assert!(
-        plain.contains("sections"),
-        "non-TTY output should keep the `sections` guidance; stderr:\n{plain}"
+        !plain.contains("sections"),
+        "the speculative `sections` advice is gone; stderr:\n{plain}"
     );
-    assert!(
-        !plain.contains("secret-frontmatter-token"),
-        "the authored YAML must not leak under non-TTY; stderr:\n{plain}"
+    let rows: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix('┃'))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end())
+        .collect();
+    let link = rows.iter().position(|row| *row == "doc.md:6").unwrap_or_else(|| panic!("no location link:\n{stderr}"));
+    assert_eq!(
+        rows[link + 1..],
+        ["  owner: me", "  prompt: Do something", "▶ sequence:", "▶   - name: Hello", "  after: 1", "  later: 2"],
+        "the marked key, its value, and two lines on each side, with no caret:\n{stderr}"
     );
+    for distant in ["secret-frontmatter-token", "title: Plan", "secret-trailing-token"] {
+        assert!(!plain.contains(distant), "frontmatter outside the context stays out (`{distant}`):\n{plain}");
+    }
+    assert_eq!(plain.matches("prompt: Do something").count(), 1, "no appendix repeats the block:\n{plain}");
 }
 
 // ============================================================================
@@ -303,7 +309,7 @@ fn malformed_frontmatter_keeps_parse_precedence_not_mismatch() {
     // Positive identity: the existing frontmatter-parse diagnostic must be the
     // one surfaced (criterion 9), not merely the mismatch's absence.
     assert!(
-        plain.contains("frontmatter parse failed"),
+        plain.contains("■ Error:") && plain.contains("(frontmatter/malformed)"),
         "expected the frontmatter-parse diagnostic to be retained; stderr:\n{plain}"
     );
 }

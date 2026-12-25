@@ -114,3 +114,61 @@ pub(crate) fn cwd_probe() -> Option<std::path::PathBuf> {
     }
     Some(executable)
 }
+
+/// The shared `dm.list.*` failure `error` carries with `code`, located at a
+/// sequence list. Panics on any other error.
+pub(crate) fn list_failure(
+    error: &crate::composition::CompositionError,
+    code: darkmatter::markdown::lists::ListErrorCode,
+) -> &darkmatter::markdown::lists::ListError {
+    match error {
+        crate::composition::CompositionError::SequenceList { error, .. } if error.code() == code => error,
+        other => panic!("expected `{code}`, got {other:?}"),
+    }
+}
+
+/// The inputs a document holding no state of its own hands the document it
+/// calls with `with` as the call's `with:`.
+pub(crate) fn call_inputs<'k>(
+    with: impl IntoIterator<Item = (&'k str, serde_json::Value)>,
+) -> std::sync::Arc<crate::composition::CallerInputLayers> {
+    use crate::composition::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
+    let context = process_context();
+    let with: serde_json::Map<String, serde_json::Value> = with.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+    std::sync::Arc::new(build_child_inputs(
+        &DocumentInputSnapshot::new(serde_json::Map::new(), context.clone()),
+        CallInputs::lifecycle("proxy", Some(&with), context),
+        &InvocationInputLayers::new(context.clone()),
+    ))
+}
+
+/// The value `inputs` supplies its document under `key`, above that
+/// document's own frontmatter.
+pub(crate) fn supplied<'a>(inputs: &'a crate::composition::CallerInputLayers, key: &str) -> Option<&'a serde_json::Value> {
+    inputs.set_overrides.as_ref()?.get(key)
+}
+
+/// Asserts `record` is the public record of a cancellation that began when
+/// leg `leg` of group `group` failed with `code`, at most one cancellation
+/// deep, and that nothing internal to the run reached it.
+#[track_caller]
+pub(crate) fn assert_cancellation_record(record: &serde_json::Value, group: &str, leg: &str, code: &str) {
+    use darkmatter::markdown::schemas::DarkmatterSchemas;
+
+    let dir = tempfile::tempdir().expect("a document directory");
+    let document = serde_json::json!({"$schema": {"event": "cancellation_error(required)@darkmatter:user-event"}, "event": record});
+    let text = format!("---\n{document}\n---\n");
+    let report = DarkmatterSchemas::new(context_at(dir.path()))
+        .validate(&darkmatter::markdown::Markdown::from(text))
+        .expect("the record's schema prepares");
+    assert!(report.problems.is_empty(), "{:#?}\n{record:#}", report.problems);
+
+    assert_eq!(record["code"], "composition.cancelled", "{record:#}");
+    let fields = record.as_object().expect("a record is an object");
+    for absent in ["type", "subtype", "kind", "at", "title", "app", "schema_version", "category", "frontmatter_excerpt"] {
+        assert!(!fields.contains_key(absent), "`{absent}`: {record:#}");
+    }
+    assert_eq!(record["detail"]["group"], group, "{record:#}");
+    assert_eq!(record["detail"]["leg"], leg, "{record:#}");
+    assert_eq!(record["detail"]["cause"]["code"], code, "{record:#}");
+}

@@ -18,6 +18,7 @@ mod bench_plans;
 mod benchmark_workloads;
 #[cfg(feature = "remote")]
 mod branch_head;
+mod cargo_lock_dependencies;
 mod committed_tree;
 mod comparison;
 #[cfg(feature = "remote")]

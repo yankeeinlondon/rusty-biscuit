@@ -30,7 +30,7 @@ use crate::markdown::compose::expression::host::artifact::ReasonSite;
 
 /// A file and, when known, the 1-based line and character column in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Site {
+pub(crate) struct Site {
     pub file: PathBuf,
     pub at: Option<SourcePosition>,
 }
@@ -42,7 +42,7 @@ impl Site {
 }
 
 /// The text of a file the bundle verified, by its location.
-pub(super) type Texts<'a> = dyn Fn(&Path) -> Option<&'a str> + 'a;
+pub(crate) type Texts<'a> = dyn Fn(&Path) -> Option<&'a str> + 'a;
 
 /// The top-level keys a member's payload declaration may be under, most
 /// likely first: a payload resolves its `$schema` with its private `types`.
@@ -53,7 +53,7 @@ const TYPES: &[&str] = &["types", "$schema"];
 
 /// Where `error`, raised while preparing the payload of the file `file`, is
 /// about.
-pub(super) fn schema_error(error: &SchemaError, file: &Path, texts: &Texts<'_>) -> Site {
+pub(crate) fn schema_error(error: &SchemaError, file: &Path, texts: &Texts<'_>) -> Site {
     located(error, file, texts, PAYLOAD)
 }
 
@@ -88,6 +88,8 @@ fn located(error: &SchemaError, file: &Path, texts: &Texts<'_>, carriers: &[&str
             }
         }
         SchemaError::InvalidJsonSchema { path, .. } => Site::unlocated(path),
+        // Placed where it was found, in the file that wrote it.
+        SchemaError::NamespaceCategory(error) => category_site(&error.site),
         SchemaError::Aggregate { errors } => errors.first().map_or_else(|| here(None), |first| located(first, file, texts, carriers)),
         // The cause first; when it names no position, the operand or member
         // declaration it was reached through, which is on the failing path.
@@ -137,6 +139,17 @@ fn located(error: &SchemaError, file: &Path, texts: &Texts<'_>, carriers: &[&str
     }
 }
 
+/// A namespace category failure's site as a registration reports it: the
+/// column counted in characters, a leading byte order mark excluded.
+pub(crate) fn category_site(site: &simplified_schema::CategorySite) -> Site {
+    let at = site.position.as_ref().map(|position| SourcePosition {
+        line: position.line,
+        column: position.character_column(),
+        line_prefix: position.line_prefix.trim_start_matches('\u{feff}').to_string(),
+    });
+    Site { file: site.file.clone(), at }
+}
+
 /// The carriers of `path`, a file `file` led to: the caller's own when it is
 /// `file`, else those of an imported file.
 fn carriers_in<'c>(path: &Path, file: &Path, carriers: &'c [&'c str]) -> &'c [&'c str] {
@@ -167,6 +180,11 @@ fn definition(error: &SchemaError, property: &str, text: &str, file: &Path, carr
 fn reference_site(site: &SchemaReferenceSite, name: Option<&str>, file: &Path, texts: &Texts<'_>, carriers: &[&str]) -> Site {
     let (file, carriers) = match &site.source {
         SchemaSourceId::File(path) => (path.as_path(), carriers_in(path, file, carriers)),
+        // A compiled-in document whose text the caller holds.
+        SchemaSourceId::Embedded(path) if texts(Path::new(path)).is_some() => {
+            let path = Path::new(path);
+            (path, carriers_in(path, file, carriers))
+        }
         SchemaSourceId::InlineDocument | SchemaSourceId::Embedded(_) => (file, carriers),
     };
     let at = texts(file).and_then(|text| declaration(text, file, &site.path, carriers, name));

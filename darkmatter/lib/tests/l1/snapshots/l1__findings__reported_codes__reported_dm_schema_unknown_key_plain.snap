@@ -3,6 +3,17 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ✗ Additional properties are not allowed ('nmae' was unexpected)
-      at doc.md:5:1
-      hint: did you mean `name`?
+  ■ Error: Unknown Parameter: /nmae (parameters/unknown)
+  ┃ The schema does not declare nmae (at `/nmae`). Remove each undeclared key, or rename it to a key the schema declares.
+  ┃
+  ┃ Did you mean:
+  ┃
+  ┃ - `name`
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:5:1
+  ┃     name: string
+  ┃     $constraints: { closed: true }
+  ┃ ▶ nmae: x
+  ┃   ---

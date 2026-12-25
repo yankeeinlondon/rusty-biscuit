@@ -271,15 +271,18 @@ Activation disables Cargo's incremental compilation, which is the largest
 behavioral change on adoption.
 
 The store is bounded; `target/` is not. Run `just sweep` to prune stale
-build artifacts (`cargo sweep`: uninstalled toolchains, then anything untouched
-for 14 days, then a 120 GB per-root cap only when the target filesystem has
-less than 100 GiB free). With a warm kache store,
-swept artifacts return as link-restores rather than recompiles, and a lean
-`target/` keeps kache's per-crate keying fast. Run `just install-sweep` from
-a durable checkout to register the appropriate local scheduler. Use
-`just sweep-status` to see the projected savings and schedule. Both commands
-that run or preview a sweep accept an SSH destination or `all`. See
-`docs/kache-strategy.md`.
+build artifacts in every live worktree of the repository, primary checkout
+first: oversized incremental caches, artifacts from uninstalled toolchains,
+anything untouched for 14 days, then a per-target size cap (200 GB, or 120 GB
+when that target's volume has less than 100 GiB free; 80 GB on native Windows).
+With a warm kache store, swept artifacts return as link-restores rather than
+recompiles, and a lean `target/` keeps kache's per-crate keying fast. Run
+`just install-sweep` from any worktree to register the local scheduler; the job
+runs from the repository's primary checkout and finds the current worktrees on
+each run, so it keeps working after the installing worktree is removed. Use
+`just sweep-status` to see the checkouts in scope, the projected savings per
+volume, and the schedule's real state. Both commands that run or preview a
+sweep accept an SSH destination or `all`. See `docs/kache-strategy.md`.
 
 Judge the cache with `kache stats` (hit rate, time saved), not `kache doctor`
 — a green doctor with a low hit rate is a failing cache.

@@ -1,0 +1,14 @@
+---
+source: claudine/lib/src/composition/error/tests.rs
+expression: block
+---
+⤫ CompositionError: provider argument does not fit Claude
+┃ 
+┃ provider argument `-c` takes no further value for Claude (at its root
+┃ command), but `x=y` was forwarded as its value because another candidate
+┃ agent reads it as one. Name the provider (for example `--codex`), or
+┃ pass provider arguments after `--`.
+┃ 
+┃ argument: `-c x=y` supplied by the command line, before `--`
+┃ 
+┃ pass the provider arguments after `--` to forward them as written

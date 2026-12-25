@@ -22,6 +22,10 @@ pub(super) struct OpenCodeProvider;
 pub(super) static OPENCODE_PROVIDER: OpenCodeProvider = OpenCodeProvider;
 
 impl ProviderBehavior for OpenCodeProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::OPENCODE
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         <Self as AdapterBehavior>::detect(self, raw)
     }

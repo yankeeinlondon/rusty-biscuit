@@ -3,6 +3,7 @@ pub mod aggregate_view;
 pub mod area;
 pub mod cargo;
 pub mod detection;
+pub(crate) mod discovery_inputs;
 pub mod dotnet;
 pub mod glob;
 pub mod go;
@@ -42,9 +43,17 @@ pub use aggregate_view::{
 };
 pub use ownership::PackageOwnershipLookup;
 pub use area::{AreaError, detect_area};
+pub use discovery_inputs::{
+    DISCOVERY_INPUT_FILE_NAMES, DISCOVERY_INPUT_SUFFIXES, discovery_input_globs, discovery_inputs,
+    is_discovery_input,
+};
 pub use glob::PACKAGE_MANIFEST_FILE_NAMES;
 pub use scope::resolve_package_and_area;
 pub use identity::{RepoIdentity, detect_repo_identity, detect_repo_identity_with_repo};
+pub use lockfile::cargo::{
+    CargoLockDependencies, CargoLockDependencyRef, CargoLockError, CargoLockLocation,
+    CargoLockPackageId, CargoLockRecord, parse_cargo_lock_dependencies,
+};
 pub use lockfile::{
     LockfileObservation, LockfileReason, LockfileStatus, StandaloneLockfileObservation,
     StandaloneLockfileTool,

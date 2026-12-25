@@ -16,6 +16,9 @@ use std::path::Path;
 fn events(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
+        // An excerpt quotes the authored `info: "event:…"` line; that is the
+        // document's text, not an event that ran.
+        .filter(|line| !line.contains("info: \"event:"))
         .filter_map(|line| line.split("event:").nth(1))
         .map(|rest| rest.split_whitespace().next().unwrap_or_default())
         .collect()
@@ -51,7 +54,7 @@ initialize:
 composed:
   - info: \"event:composed\"
 failed:
-  - info: \"event:failed {{ err.msg }}\"
+  - info: \"event:failed {{ err.detail.reason }}\"
 cancelled:
   - info: \"event:cancelled\"
 finalize:
@@ -81,7 +84,7 @@ fn a_shell_audit_denial_runs_failed_then_finalize() {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert_eq!(events(&ran.stderr), ["initialize", "failed", "finalize"], "{}", ran.stderr);
-    assert!(ran.stderr.contains("Approval required for 'echo lifecycle-only'"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("The shell command `echo lifecycle-only` needs approval"), "{}", ran.stderr);
     assert!(!ran.stdout.contains("lifecycle-only"), "the refused command never ran");
     assert!(!ran.stdout.contains("body"), "no document is written");
 }
@@ -253,7 +256,7 @@ fn a_composed_error_runs_finalize_without_failed_and_exits_nonzero() {
     let doc = fixture.write_file(
         "cwd/doc.md",
         "---\ncomposed:\n  - info: \"event:composed\"\n  - error: \"refused-here\"\nfailed:\n  - info: \"event:failed\"\n\
-         finalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\nbody\n",
+         finalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n---\nbody\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
@@ -263,14 +266,14 @@ fn a_composed_error_runs_finalize_without_failed_and_exits_nonzero() {
 }
 
 #[test]
-fn a_long_composed_error_reaches_the_diagnostic_and_err_msg_whole() {
+fn a_long_composed_error_reaches_the_diagnostic_and_err_authored_message_whole() {
     let fixture = CliProcessFixture::named("lifecycle-long-composed-error");
     let text = format!("{}TAIL-MARKER", "long reason ".repeat(49));
     assert!(text.chars().count() > 590, "the error must exceed the old 240-character limit");
     let doc = fixture.write_file(
         "cwd/doc.md",
         &format!(
-            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.msg }}}}\"\n---\nbody\n"
+            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.detail.authored_message }}}}\"\n---\nbody\n"
         ),
     );
     let ran = compose(&fixture, &doc, &[]);
@@ -282,7 +285,7 @@ fn a_long_composed_error_reaches_the_diagnostic_and_err_msg_whole() {
         .lines()
         .find(|line| line.contains("event:finalize"))
         .expect("finalize ran");
-    assert!(finalize.contains(&text), "err.msg was shortened: {finalize}");
+    assert!(finalize.contains(&text), "err.detail.authored_message was shortened: {finalize}");
     assert!(!finalize.contains('…'), "{finalize}");
     assert!(
         ran.stderr
@@ -298,12 +301,13 @@ fn a_bare_error_in_composed_names_the_md_event() {
     let fixture = CliProcessFixture::named("lifecycle-bare-error");
     let doc = fixture.write_file(
         "cwd/doc.md",
-        "---\ncomposed:\n  - error\nfinalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\nbody\n",
+        "---\ncomposed:\n  - error\nfinalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n---\nbody\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.stderr.contains("lifecycle composed error"), "{}", ran.stderr);
-    assert!(!ran.stderr.contains("lifecycle start error"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("event:finalize authored_error"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("composed event raised"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("start event"), "{}", ran.stderr);
 }
 
 #[test]
@@ -313,17 +317,17 @@ fn a_shell_reached_before_preflight_is_refused_naming_the_md_event_where_shells_
     let doc = fixture.write_file(
         "cwd/doc.md",
         "---\nfailed:\n  - info: \"event:failed\"\n  - shell: \"touch locked-marker\"\n\
-         finalize:\n  - info: \"event:finalize {{ err.msg }}\"\n---\n::file ./missing.md\n",
+         finalize:\n  - info: \"event:finalize {{ err.message }}\"\n---\n::file ./missing.md\n",
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_ne!(ran.status, Some(0), "{}", ran.stderr);
     assert_eq!(events(&ran.stderr), ["failed", "finalize"], "{}", ran.stderr);
     assert!(
-        ran.stderr.contains("move the command to composed or a later event"),
+        ran.stderr.contains("(lifecycle/not-allowed)") && ran.stderr.contains("Move the command to `composed` or a later event"),
         "{}",
         ran.stderr
     );
-    assert!(!ran.stderr.contains("move the command to start"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("`start`"), "{}", ran.stderr);
     assert!(!fixture.cwd().join("locked-marker").exists(), "the locked shell never ran");
 }
 
@@ -376,7 +380,10 @@ fn assert_refused_before_any_effect(name: &str, stack: &str, expected: &str) {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(common::unwrapped(&ran.stderr).contains(expected), "{}", ran.stderr);
-    assert!(events(&ran.stderr).is_empty(), "{}", ran.stderr);
+    // The refusal's entry may quote an authored `info` line as source; only
+    // a line outside the entry is an event that ran.
+    let outside_entry: String = ran.stderr.lines().filter(|line| !line.starts_with(['┃', '■'])).map(|line| format!("{line}\n")).collect();
+    assert!(events(&outside_entry).is_empty(), "{}", ran.stderr);
     assert!(!marker.exists(), "no effect ran");
     assert!(!ran.stdout.contains("body"));
 }
@@ -386,7 +393,7 @@ fn a_malformed_provided_action_fails_before_any_effect() {
     assert_refused_before_any_effect(
         "lifecycle-malformed",
         "composed:\n  - info: { bogus: x }\n",
-        "`info` requires a `text` parameter",
+        "The `info` action is missing a required parameter.",
     );
 }
 
@@ -405,7 +412,7 @@ fn malformed_lifecycle_yaml_shape_fails_before_any_effect() {
     assert_refused_before_any_effect(
         "lifecycle-malformed-when",
         "composed:\n  - then: [{ info: x }]\n",
-        "`then` requires `when`",
+        "`then` is written on an item that has no `when`.",
     );
 }
 
@@ -420,7 +427,7 @@ fn an_ignored_actions_operand_and_payload_cause_no_effect() {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
     assert!(ran.stderr.contains("after-ignored"));
-    assert!(!ran.stderr.contains("Approval required"), "an ignored payload is never audited: {}", ran.stderr);
+    assert!(!ran.stderr.contains("needs approval"), "an ignored payload is never audited: {}", ran.stderr);
     assert!(!fixture.cwd().join("say-marker").exists());
     assert!(!fixture.cwd().join("notify-marker").exists());
 }
@@ -468,7 +475,7 @@ fn an_error_in_failed_replaces_the_error_without_running_failed_again() {
     let fixture = CliProcessFixture::named("lifecycle-cleanup-error");
     let doc = fixture.write_file(
         "cwd/doc.md",
-        "---\nfailed:\n  - info: \"event:failed\"\n  - error: \"cleanup-broke\"\nfinalize:\n  - info: \"event:finalize {{ err.msg }}\"\n\
+        "---\nfailed:\n  - info: \"event:failed\"\n  - error: \"cleanup-broke\"\nfinalize:\n  - info: \"event:finalize {{ err.detail.reason }}\"\n\
          ---\n::file ./missing.md\n",
     );
     let ran = compose(&fixture, &doc, &[]);
@@ -498,7 +505,10 @@ fn a_closed_stdout_runs_finalize_and_exits_nonzero_without_failed() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(events(&stderr), ["initialize", "composed", "finalize"], "{stderr}");
-    assert!(stderr.contains("failed to write the composed document"), "{stderr}");
+    let shown = crate::common::unwrapped(&stderr);
+    assert!(shown.contains("(lifecycle/failed)"), "{shown}");
+    assert!(shown.contains("The composed document could not be written to standard output. The operating system reported:"), "{shown}");
+    assert!(!shown.contains("failed to write the composed document"), "the native message is not shown: {shown}");
 }
 
 /// The one real-signal test: Ctrl-C reaches `md`'s handler while `composed`
@@ -581,12 +591,10 @@ fn a_provably_wrong_lifecycle_call_rejects_before_any_event() {
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(events(&ran.stderr).is_empty(), "no event runs: {}", ran.stderr);
     assert!(ran.stdout.is_empty(), "no document is written: {}", ran.stdout);
-    assert!(ran.stderr.contains("composed[0].when"), "{}", ran.stderr);
-    assert!(
-        ran.stderr.contains("min: argument 1 (`a`) is boolean, expected number (category 5: no value of that type can bind)"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("■ Error: Wrong Argument Type: min (expression/arguments/invalid-type)"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("- argument 1 (`a`) expects number but is boolean"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("┃ doc.md:8:15"), "the `composed[0].when` call site: {}", ran.stderr);
+    assert!(!ran.stderr.contains("can never bind") && !ran.stderr.contains("category 5"), "{}", ran.stderr);
 }
 
 // ── Flags follow conversion; a declared but unwritten key is not written ────
@@ -662,15 +670,12 @@ fn a_prompt_outside_the_launch_scope_cannot_write_beside_itself() {
     let ran = compose(&fixture, &doc, &["--output", "json"]);
     assert_eq!(ran.status, Some(1), "{}", ran.stdout);
     let envelope: serde_json::Value = serde_json::from_str(&ran.stdout).expect("one JSON envelope");
-    let message = envelope["diagnostics"][0]["message"].as_str().expect("a failure diagnostic");
+    let refusal = &envelope["diagnostics"][0];
+    assert_eq!((refusal["code"].as_str(), refusal["detail"]["reason"].as_str()), (Some("system/file/not-allowed"), Some("outside_mutation_root")), "{refusal:#}");
     let target = fixture.workspace_path().join("shared").join("beside.md");
-    let (named_target, named_root) = message
-        .strip_prefix("refusing to write outside the mutation root: ")
-        .and_then(|rest| rest.split_once(" (root: "))
-        .unwrap_or_else(|| panic!("a containment refusal: {message}"));
-    assert_eq!(named_target, target.display().to_string());
+    assert_eq!(refusal["detail"]["path"], biscuit_file::to_forward_slash_string(&target), "{refusal:#}");
     let root = biscuit_file::canonicalize_simplified(fixture.cwd()).expect("the launch directory exists");
-    assert_eq!(named_root, format!("{})", root.display()), "{message}");
+    assert_eq!(refusal["detail"]["root"], biscuit_file::to_forward_slash_string(&root), "{refusal:#}");
     assert!(envelope["document"].is_null(), "no document was written: {envelope}");
     assert!(!fixture.workspace_path().join("shared/beside.md").exists());
     assert!(!fixture.cwd().join("beside.md").exists());
@@ -736,7 +741,7 @@ fn assert_writes(ran: &Ran, ended: Ended, written: &[(&Path, &str)], absent: &[&
         Ended::Succeeded => assert_eq!(ran.status, Some(0), "{}", ran.stderr),
         Ended::Refused => {
             assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-            assert!(ran.stderr.contains("outside the mutation root"), "{}", ran.stderr);
+            assert!(ran.stderr.contains("(system/file/not-allowed)") && ran.stderr.contains("is outside the folder this run may change"), "{}", ran.stderr);
         }
     }
     for (path, text) in written {
@@ -915,4 +920,119 @@ fn a_broken_gitfile_at_launch_fails_rather_than_bounding_writes_by_the_enclosing
     assert!(ran.stderr.contains("does not point to a valid repository"), "{}", ran.stderr);
     assert!(!fixture.cwd().join("escaped.md").exists(), "the enclosing repository is never the boundary");
     assert!(ran.stdout.is_empty(), "nothing composed: {}", ran.stdout);
+}
+
+// ── Actions written as calls ─────────────────────────────────────────────
+
+/// The motivating initializer writes an actual empty array, byte for byte
+/// what its mapping writes, and composing again rewrites the same bytes.
+#[test]
+fn lifecycle_call_form_the_motivating_initializer_writes_the_array_its_mapping_writes() {
+    let spec = "---\ntitle: Review\n---\nSpec body\n";
+    let written = [
+        "  - set_frontmatter(spec, 'open-rulings', [])\n",
+        "  - set_frontmatter: [\"{{ spec }}\", open-rulings, \"{{ [] }}\"]\n",
+    ]
+    .map(|action| {
+        let fixture = CliProcessFixture::named("lifecycle-call-form-initializer");
+        fixture.write_file("cwd/spec.md", spec);
+        let doc = fixture.write_file(
+            "cwd/doc.md",
+            &format!("---\nspec: spec.md\ninitialize:\n{action}---\nRulings {{{{ length(frontmatter(spec, 'open-rulings')) }}}}\n"),
+        );
+        let first = compose(&fixture, &doc, &[]);
+        assert_eq!(first.status, Some(0), "{action}: {}", first.stderr);
+        assert_eq!(first.stdout.trim(), "Rulings 0", "{action}: the value is an array");
+        let after_first = std::fs::read_to_string(fixture.cwd().join("spec.md")).unwrap();
+        let second = compose(&fixture, &doc, &[]);
+        assert_eq!(second.status, Some(0), "{action}: {}", second.stderr);
+        assert_eq!(std::fs::read_to_string(fixture.cwd().join("spec.md")).unwrap(), after_first, "{action}");
+        after_first
+    });
+    assert_eq!(written[0], written[1], "the call and the mapping write the same file");
+    assert!(written[0].starts_with("---\ntitle: Review\nopen-rulings: []\n---\nSpec body"), "{}", written[0]);
+}
+
+/// A transcluded child's events are judged only by its composition's schema
+/// stage, which reports a mistyped call operand under the same registered
+/// expression code, at the same operand, as the root's call check does.
+#[test]
+fn lifecycle_call_form_a_transcluded_childs_mistyped_operand_keeps_its_expression_code() {
+    let fixture = CliProcessFixture::named("lifecycle-call-form-child");
+    fixture.write_file("cwd/x.md", "---\nvalue: before\n---\n");
+    fixture.write_file("cwd/child.md", "---\ncomposed:\n  - merge_frontmatter('./x.md', 5)\n---\nchild body\n");
+    let root = fixture.write_file("cwd/root.md", "# Root\n\n::file ./child.md\n");
+    let ran = compose(&fixture, &root, &[]);
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("(expression/arguments/invalid-type)"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("parameters/invalid-type"), "{}", ran.stderr);
+    // `  - merge_frontmatter('./x.md', ` is 32 characters: the operand is column 33.
+    assert!(ran.stderr.contains("child.md:3:33"), "{}", ran.stderr);
+    assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
+}
+
+/// A transcluded child whose call has the wrong operand count is refused by
+/// its composition's schema stage under the parser's registered code, at the
+/// call's own site in the child, not as the schema's `parameters/*` problem.
+macro_rules! child_operand_count_refusals {
+    ($($name:ident: $call:literal => $code:literal at $column:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            let fixture = CliProcessFixture::named("lifecycle-call-form-child-count");
+            fixture.write_file("cwd/x.md", "---\nvalue: before\n---\n");
+            fixture.write_file("cwd/child.md", concat!("---\ncomposed:\n  - ", $call, "\n---\nchild body\n"));
+            let root = fixture.write_file("cwd/root.md", "# Root\n\n::file ./child.md\n");
+            let ran = compose(&fixture, &root, &[]);
+            assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+            assert!(ran.stderr.contains(concat!("(", $code, ")")), "{}", ran.stderr);
+            assert!(!ran.stderr.contains("parameters/"), "{}", ran.stderr);
+            assert!(ran.stderr.contains(concat!("child.md:3:", $column)), "{}", ran.stderr);
+            assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
+        }
+    )*};
+}
+
+child_operand_count_refusals! {
+    // `  - merge_frontmatter('./x.md'` is 30 characters: the missing operand
+    // belongs at column 31.
+    lifecycle_call_form_a_transcluded_childs_missing_operand_keeps_its_expression_code:
+        "merge_frontmatter('./x.md')" => "expression/arguments/missing" at 31;
+    // `  - edit('a.md', ` is 17 characters: the surplus operand is column 18.
+    lifecycle_call_form_a_transcluded_childs_surplus_operand_keeps_its_expression_code:
+        "edit('a.md', true)" => "expression/arguments/too-many" at 18;
+}
+
+/// A call `md` refuses before any action runs is reported with its code and
+/// property, runs no handler, and leaves an existing file unchanged.
+#[test]
+fn lifecycle_call_form_a_refused_call_runs_no_handler_and_changes_nothing() {
+    for (call, code, named_property) in [
+        ("info('a'", "expression/malformed", true),
+        ("info('a') + 1", "lifecycle/invalid-value/call-shape", true),
+        ("set(key, true)", "lifecycle/invalid-value/set-destination", true),
+        ("info('a', 'b')", "expression/arguments/too-many", true),
+        ("append_line('trace.log')", "expression/arguments/missing", true),
+        ("merge_frontmatter('./note.md', 5)", "expression/arguments/invalid-type", true),
+        ("keys(true)", "expression/arguments/invalid-type", true),
+        // A nested call keeps its ordinary expression record, which names no
+        // lifecycle property.
+        ("warn(keys(true))", "expression/arguments/invalid-type", false),
+    ] {
+        let fixture = CliProcessFixture::named("lifecycle-call-form-refused");
+        fixture.write_file("cwd/note.md", "---\nvalue: before\n---\n");
+        let doc = fixture.write_file(
+            "cwd/doc.md",
+            &format!(
+                "---\ninitialize:\n  - set_frontmatter('note.md', 'value', 'changed')\ncomposed:\n  - {call}\n\
+                 failed:\n  - info: \"event:failed\"\nfinalize:\n  - info: \"event:finalize\"\n---\nbody\n"
+            ),
+        );
+        let ran = compose(&fixture, &doc, &[]);
+        assert_eq!(ran.status, Some(1), "{call}: {}", ran.stderr);
+        assert!(ran.stderr.contains(&format!("({code})")), "{call}: {}", ran.stderr);
+        assert!(!named_property || ran.stderr.contains("composed[0]"), "{call}: {}", ran.stderr);
+        assert!(events(&ran.stderr).is_empty(), "{call}: no handler runs: {}", ran.stderr);
+        assert!(!ran.stdout.contains("body"), "{call}");
+        assert_eq!(std::fs::read_to_string(fixture.cwd().join("note.md")).unwrap(), "---\nvalue: before\n---\n", "{call}");
+    }
 }

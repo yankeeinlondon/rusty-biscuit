@@ -1,61 +1,71 @@
-//! Darkmatter's global catalog, `darkmatter/schemas/darkmatter.yaml`, through
-//! its public boundary ([`GlobalCatalog`]).
+//! Darkmatter's global catalog through its public boundary
+//! ([`GlobalCatalog`]), and the reader of catalog documents that declare
+//! several globals, over a fixture that declares Darkmatter's.
 //!
 //! The catalog declares every global's shape once; the runtime baseline is
 //! its resolved `fm`, the `ctx.*` descriptors project its `ctx`, and the
 //! runtime `err`/`timing` values have exactly its members. The input
-//! robustness matrix at the end edits one field of the shipped files per
-//! test, from an unedited positive control.
+//! robustness matrix at the end edits one field of the fixture or a partial
+//! per test, from an unedited positive control.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use darkmatter::lifecycle::{
-    DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION, DiagnosticSnapshot, LifecycleErrorInfo, LifecycleTiming,
-};
+use darkmatter::lifecycle::{LifecycleErrorInfo, LifecycleTiming};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::context::context_variable_descriptors;
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
 use darkmatter::markdown::schemas::catalog::{
-    CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog,
+    CatalogError, CatalogErrorReason, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord, GlobalDeclaration,
+    GlobalRequirement,
 };
 use darkmatter::markdown::schemas::{DarkmatterSchemas, darkmatter_base_json_schema, darkmatter_base_schema};
+use simplified_schema::resolve::substitute_acyclic_definitions;
+use simplified_schema::shipped::RecordError;
 use simplified_schema::{
-    Constraint, PropertyDef, SchemaError, SchemaOriginKind, SchemaRoot, SimplifiedType, TypeExpr, to_json_schema,
+    Constraint, PropertyDef, SchemaError, SchemaOriginKind, SchemaRoot, SchemaShape, SimplifiedType, TypeExpr, to_json_schema,
     to_json_schema_with_definitions,
 };
 
 use crate::git_prefilter;
 use crate::request_support::context_at;
 
+/// Where the aggregate-catalog fixture is placed, beside the `partials/` it
+/// imports.
+const CATALOG_PATH: &str = "darkmatter/registration/aggregate-catalog.yaml";
+
 /// The catalog bundle's repository-relative paths, in [`Texts`] order.
-const PATHS: [&str; 7] = [
-    DARKMATTER_CATALOG_PATH,
-    "darkmatter/schemas/partials/fm.yaml",
-    "darkmatter/schemas/partials/style.yaml",
-    "darkmatter/schemas/partials/context-variables.yaml",
-    "darkmatter/schemas/partials/error.yaml",
-    "darkmatter/schemas/partials/timing.yaml",
+const PATHS: [&str; 9] = [
+    CATALOG_PATH,
+    "darkmatter/registration/partials/fm.yaml",
+    "darkmatter/registration/partials/style.yaml",
+    "darkmatter/registration/partials/context-variables.yaml",
+    "darkmatter/registration/partials/error.yaml",
+    "darkmatter/registration/partials/timing.yaml",
     "content-policy/schemas/content-policy.yaml",
+    "darkmatter/registration/partials/classification.yaml",
+    "darkmatter/registration/partials/user-event.yaml",
 ];
 
-/// The shipped bundle's texts, read by each test with `include_str!`.
+/// The bundle's texts, the fixture and the shipped partials, read by each test with `include_str!`.
 macro_rules! shipped {
     () => {
         Texts([
-            include_str!("../../../schemas/darkmatter.yaml").to_string(),
-            include_str!("../../../schemas/partials/fm.yaml").to_string(),
-            include_str!("../../../schemas/partials/style.yaml").to_string(),
-            include_str!("../../../schemas/partials/context-variables.yaml").to_string(),
-            include_str!("../../../schemas/partials/error.yaml").to_string(),
-            include_str!("../../../schemas/partials/timing.yaml").to_string(),
+            include_str!("../fixtures/aggregate_catalog.yaml").to_string(),
+            include_str!("../../../registration/partials/fm.yaml").to_string(),
+            include_str!("../../../registration/partials/style.yaml").to_string(),
+            include_str!("../../../registration/partials/context-variables.yaml").to_string(),
+            include_str!("../../../registration/partials/error.yaml").to_string(),
+            include_str!("../../../registration/partials/timing.yaml").to_string(),
             include_str!("../../../../content-policy/schemas/content-policy.yaml").to_string(),
+            include_str!("../../../registration/partials/classification.yaml").to_string(),
+            include_str!("../../../registration/partials/user-event.yaml").to_string(),
         ])
     };
 }
 
 /// One text per [`PATHS`] entry.
-struct Texts([String; 7]);
+struct Texts([String; 9]);
 
 impl Texts {
     fn documents(&self) -> Vec<(&str, &str)> {
@@ -63,7 +73,7 @@ impl Texts {
     }
 
     fn load(&self) -> Result<GlobalCatalog, CatalogError> {
-        GlobalCatalog::from_documents(DARKMATTER_CATALOG_PATH, &self.documents(), DARKMATTER_GLOBALS)
+        GlobalCatalog::from_documents(CATALOG_PATH, &self.documents(), DARKMATTER_GLOBALS)
     }
 
     fn write_below(&self, root: &Path) {
@@ -96,29 +106,50 @@ fn single(def: &PropertyDef) -> &simplified_schema::PropertyAtom {
 // ── resolution and parity ──────────────────────────────────────────────────
 
 #[test]
-fn the_shipped_files_load_from_texts_alone_and_equal_the_embedded_catalog() {
+fn an_aggregate_catalog_loads_from_texts_alone_and_declares_the_built_in_globals() {
     let texts = shipped!();
-    let loaded = texts.load().expect("the shipped catalog loads");
-    assert_eq!(&loaded, GlobalCatalog::darkmatter());
+    let loaded = texts.load().expect("the catalog loads");
+    let lowered = |global: &GlobalDeclaration| {
+        let mut shape = SchemaShape::default();
+        let definition = substitute_acyclic_definitions(global.definition(), global.definitions());
+        shape.properties.insert(global.name().to_string(), definition);
+        to_json_schema_with_definitions(&SchemaRoot::Single(shape), global.definitions()).expect("lowers").to_string()
+    };
+    // Text, so member order counts; it carries the description too.
+    for built_in in GlobalCatalog::darkmatter().globals() {
+        let global = loaded.global(built_in.name()).unwrap_or_else(|| panic!("{}", built_in.name()));
+        assert_eq!(lowered(global), lowered(built_in), "{}", built_in.name());
+        assert_eq!(global.description(), built_in.description(), "{}", built_in.name());
+    }
     let names: Vec<_> = loaded.globals().map(|global| global.name().to_string()).collect();
     assert_eq!(names, ["fm", "ctx", "current", "env", "err", "timing"]);
     assert_eq!(loaded.description(), Some("the shapes of every Darkmatter global"));
 }
 
+/// Read from the source texts, so it holds the current resolver's
+/// selection: a structured object member type is stored as a definition of
+/// `fm`, even when `fm` uses it once, and opening the reference gives the
+/// body.
 #[test]
 fn imports_resolve_transitively_through_every_partial() {
-    let catalog = GlobalCatalog::darkmatter();
+    let catalog = shipped!().load().expect("the shipped catalog loads");
     let fm = catalog.global("fm").expect("fm");
+    let member = |name: &str| fm.member(name).unwrap_or_else(|| panic!("fm.{name}"));
+    for name in ["style", "ctx"] {
+        assert!(matches!(single(member(name)).ty, TypeExpr::Ref(_)), "fm.{name} is stored: {:?}", member(name));
+    }
+    let opened = |name: &str| substitute_acyclic_definitions(member(name), fm.definitions());
     // `fm` → `style@./style.yaml` → its nested `page` shape.
-    let style = single(fm.member("style").expect("style"));
-    let TypeExpr::InlineObject(style) = &style.ty else { panic!("style is a shape: {style:?}") };
+    let style = opened("style");
+    let TypeExpr::InlineObject(style) = &single(&style).ty else { panic!("style is a shape: {style:?}") };
     assert!(style.properties.contains_key("page") && style.properties.contains_key("markdown"));
     // `fm` → `context@./context-variables.yaml`, the same type as the `ctx` global.
-    let fm_ctx = single(fm.member("ctx").expect("fm.ctx"));
-    let TypeExpr::InlineObject(fm_ctx) = &fm_ctx.ty else { panic!("fm.ctx is a shape") };
+    let fm_ctx = opened("ctx");
+    let TypeExpr::InlineObject(fm_ctx) = &single(&fm_ctx).ty else { panic!("fm.ctx is a shape") };
     assert_eq!(Some(fm_ctx), catalog.global("ctx").and_then(|ctx| ctx.shape()));
     // `fm` → `policy@../../../content-policy/…`, climbing out of the area.
-    let policy = single(fm.member("content_policy").expect("content_policy"));
+    let policy = opened("content_policy");
+    let policy = single(&policy);
     assert!(policy.is_array && matches!(policy.ty, TypeExpr::Union(_)), "{policy:?}");
 }
 
@@ -131,16 +162,25 @@ fn every_global_has_generated_and_loaded_parity() {
     let elsewhere = tempfile::tempdir().expect("unrelated anchor");
     shipped!().write_below(dir.path());
     let loaded = GlobalCatalog::from_file(
-        &dir.path().join(DARKMATTER_CATALOG_PATH),
+        &dir.path().join(CATALOG_PATH),
         DARKMATTER_GLOBALS,
         &context_at(elsewhere.path()),
     )
     .expect("the disk catalog loads");
     let embedded = GlobalCatalog::darkmatter();
+    // A stored type's key names the file it was read from (a path on disk,
+    // an embedded path in the artifact), so declarations are compared by
+    // their resolved values, each in its own definition table.
     for requirement in DARKMATTER_GLOBALS {
-        assert_eq!(loaded.global(&requirement.name), embedded.global(&requirement.name), "{}", requirement.name);
+        let (on_disk, generated) = (loaded.global(&requirement.name).unwrap(), embedded.global(&requirement.name).unwrap());
+        assert!(
+            simplified_schema::resolve::same_resolved_value(on_disk.definition(), on_disk.definitions(), generated.definition(), generated.definitions()),
+            "{}",
+            requirement.name
+        );
     }
-    assert_eq!(&loaded, embedded);
+    let names = |catalog: &GlobalCatalog| catalog.globals().map(|global| global.name().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&loaded), names(embedded));
 }
 
 #[test]
@@ -155,6 +195,12 @@ fn the_runtime_baseline_is_the_catalogs_fm_definition() {
     };
     assert!(shared.properties.keys().eq(inline.properties.keys()));
     assert!(to_json_schema(&darkmatter_base_schema()).is_ok());
+    // Prepared from the source texts, with every structured member stored,
+    // the baseline declares the same properties.
+    let (source, source_definitions) = shipped!().load().expect("the shipped catalog loads").baseline().expect("fm");
+    let SchemaRoot::Single(source) = &source else { panic!("the baseline is an object shape") };
+    assert!(source.properties.keys().eq(inline.properties.keys()));
+    assert!(!source_definitions.is_empty(), "the source baseline stores its structured members");
 }
 
 #[test]
@@ -187,24 +233,29 @@ fn timing_declares_the_runtime_fields_as_optional_integers() {
 
 #[test]
 fn err_declares_exactly_the_runtime_fields() {
-    let snapshot = DiagnosticSnapshot {
-        schema_version: DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION,
-        category: "document".into(),
-        code: "document.example".into(),
-        disposition: "correctable".into(),
-        origin: "author".into(),
-        severity: "error".into(),
-        detail: serde_json::json!({}),
-        message: "example".into(),
-        cause: None,
-        frontmatter_excerpt: None,
+    use darkmatter::user_events::{EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
+    use darkmatter::user_events::catalog::EventOccurrence;
+    let at = "2026-11-30T09:34:00Z".parse().unwrap();
+    let facts = |code: &str| {
+        let mut facts = EventFacts::new(code.parse().unwrap(), serde_json::json!({"reason": "deadline reached"}), EventSeverity::Error, at).unwrap();
+        facts.origin = Some(EventOrigin::Environment);
+        facts.disposition = Some(EventDisposition::Transient);
+        facts
     };
-    let value = LifecycleErrorInfo::from_snapshot("document", "document.example".into(), snapshot).to_value();
+    let mut event = facts("session/timed-out/wall-clock");
+    event.retry_at = Some(at);
+    event.location = Some(EventLocation { file: "doc.md".into(), line: std::num::NonZeroUsize::new(1), column: None, section: None });
+    let cause = EventOccurrence::new(facts("shell/failed")).unwrap();
+    let mut info = LifecycleErrorInfo::from_action_failure_with(&darkmatter::lifecycle::md_host::MdDiagnostics, "shell", "deadline reached");
+    info.event = EventOccurrence::new(event).unwrap().with_cause(cause).into();
+    let value = info.to_value();
+    assert_eq!(value["kind"], "wall-clock");
+    assert_eq!(value["cause"]["code"], "shell/failed");
     let runtime: BTreeSet<_> = value.as_object().expect("object").keys().cloned().collect();
     let declared: BTreeSet<_> = shape_keys(GlobalCatalog::darkmatter(), "err").into_iter().collect();
     assert_eq!(declared, runtime);
     let err = GlobalCatalog::darkmatter().global("err").expect("err");
-    let always: BTreeSet<_> = ["kind", "variant", "msg"].into_iter().map(String::from).collect();
+    let always: BTreeSet<_> = ["code", "detail", "message", "related", "severity", "trail"].into_iter().map(String::from).collect();
     let required: BTreeSet<_> = err
         .shape()
         .expect("shape")
@@ -249,12 +300,12 @@ fn a_rediscovered_catalog_is_an_ordinary_schema_document_never_the_baseline() {
     let root = biscuit_file::canonicalize_simplified(dir.path()).expect("canonical");
     std::fs::create_dir_all(root.join(".git")).expect("repository marker");
     let texts = shipped!();
-    // `darkmatter/schemas/…` lands below `root/darkmatter`; the root's own
+    // `darkmatter/registration/…` lands below `root/darkmatter`; the root's own
     // `schemas/` gets a flat copy of the catalog and its partials.
     texts.write_below(&root);
     std::fs::create_dir_all(root.join("schemas/partials")).expect("schemas");
     for (path, text) in texts.documents() {
-        if let Some(rest) = path.strip_prefix("darkmatter/schemas/") {
+        if let Some(rest) = path.strip_prefix("darkmatter/registration/") {
             std::fs::write(root.join("schemas").join(rest), text).expect("copy");
         }
     }
@@ -281,7 +332,7 @@ fn a_rediscovered_catalog_is_an_ordinary_schema_document_never_the_baseline() {
 
     // The faithful copy keeps the catalog's relative imports intact. Named by
     // `$schema`, its globals are document properties of document origin.
-    let effective = check("$schema: ./darkmatter/schemas/darkmatter.yaml\n")
+    let effective = check("$schema: ./darkmatter/registration/aggregate-catalog.yaml\n")
         .expect("the catalog reads as a tagged schema document")
         .expect("a document schema");
     assert!(effective.declares_top_level_property("fm") && effective.declares_top_level_property("timing"));
@@ -294,7 +345,7 @@ fn a_rediscovered_catalog_is_an_ordinary_schema_document_never_the_baseline() {
     assert!(check("$schema: ./schemas/\n").is_err());
     // Explicit registration is the one way in.
     let registered = DarkmatterSchemas::new(context)
-        .with_baseline_from_file(root.join(DARKMATTER_CATALOG_PATH))
+        .with_baseline_from_file(root.join(CATALOG_PATH))
         .expect("an explicitly registered catalog contributes its `fm`");
     let report = registered.validate(&Markdown::from("---\ncontent_policy: []\n---\nBody\n")).expect("validates");
     assert!(!report.valid, "the registered catalog's `fm` types `content_policy`");
@@ -307,7 +358,7 @@ fn an_unloadable_catalog_registered_as_the_baseline_fails_naming_its_field() {
     texts.0[0] = texts.0[0].replace("    env: object", "    env: null #");
     texts.write_below(dir.path());
     let error = DarkmatterSchemas::new(context_at(dir.path()))
-        .with_baseline_from_file(dir.path().join(DARKMATTER_CATALOG_PATH))
+        .with_baseline_from_file(dir.path().join(CATALOG_PATH))
         .err()
         .expect("the catalog does not load");
     assert!(matches!(&error, SchemaError::Baseline { message, .. } if message.contains("`$schema.env` is null")), "{error:?}");
@@ -333,7 +384,7 @@ fn a_baseline_holding_a_slot_fails_with_the_slot_code() {
     let dir = tempfile::tempdir().expect("temp dir");
     shipped!().write_below(dir.path());
     DarkmatterSchemas::new(context_at(dir.path()))
-        .with_baseline_from_file(dir.path().join(DARKMATTER_CATALOG_PATH))
+        .with_baseline_from_file(dir.path().join(CATALOG_PATH))
         .expect("the control catalog loads");
 
     // A catalog whose `fm` partial holds a slot (reached through the
@@ -345,11 +396,11 @@ fn a_baseline_holding_a_slot_fails_with_the_slot_code() {
     texts.0[1] = edited;
     texts.write_below(dir.path());
     let error = DarkmatterSchemas::new(context_at(dir.path()))
-        .with_baseline_from_file(dir.path().join(DARKMATTER_CATALOG_PATH))
+        .with_baseline_from_file(dir.path().join(CATALOG_PATH))
         .err()
         .expect("a catalog holding a slot is not a baseline");
     assert_refused("catalog", error);
-    let catalog = GlobalCatalog::from_file(&dir.path().join(DARKMATTER_CATALOG_PATH), DARKMATTER_GLOBALS, &context_at(dir.path()))
+    let catalog = GlobalCatalog::from_file(&dir.path().join(CATALOG_PATH), DARKMATTER_GLOBALS, &context_at(dir.path()))
         .expect_err("the catalog itself refuses the slot");
     assert!(matches!(catalog.reason, CatalogErrorReason::SlotsNotAllowed(_)), "{catalog}");
     assert_eq!(catalog.slot_code(), Some(SLOT_NOT_ALLOWED_IN_BASELINE_CODE));
@@ -475,14 +526,14 @@ fn context_block(texts: &Texts, name: &str, member: impl Fn(&str) -> String) -> 
     let members: String = body
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.replacen("recent-commits(generated; required) ->", "recent-commits(generated; required)@./partials/context-variables.yaml ->", 1))
+        .map(|line| line.replacen("recent-commits(generated; required; category(Repository)) ->", "recent-commits(generated; required; category(Repository))@./partials/context-variables.yaml ->", 1))
         .map(|line| format!("{}\n", member(&line)))
         .collect();
     format!("    {name}:\n{members}")
 }
 
 const CTX_LINE: &str = "    ctx: context@./partials/context-variables.yaml -> context captured once at the start of the document's lifecycle\n";
-const CURRENT_LINE: &str = "    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it\n";
+const CURRENT_LINE: &str = "    current: context@./partials/context-variables.yaml -> the same context, materialized lazily when an event reads it, plus any members the selected host adds\n";
 
 fn check_cell(column: &str, row: &str, file: File, edit: impl Fn(&Texts, &str) -> String, expect: Expect) {
     assert!(COLUMNS.contains(&column) && ROWS.contains(&row), "{column}/{row} is a matrix cell");
@@ -497,9 +548,19 @@ fn check_cell(column: &str, row: &str, file: File, edit: impl Fn(&Texts, &str) -
     let failure = |error: &CatalogError| (error.field.clone(), format!("{:?}", error.reason));
     match (expect, &outcome) {
         (Expect::Loads, Ok(catalog)) => {
-            // Public results: the baseline and every global match the runtime.
-            assert_eq!(catalog.baseline(), GlobalCatalog::darkmatter().baseline());
-            assert_eq!(catalog, GlobalCatalog::darkmatter());
+            // Public results: every global, so the baseline too, means what
+            // the built-in one does.
+            for built_in in GlobalCatalog::darkmatter().globals() {
+                let global = catalog.global(built_in.name()).unwrap_or_else(|| panic!("{}", built_in.name()));
+                let same = simplified_schema::resolve::same_resolved_value(
+                    global.definition(),
+                    global.definitions(),
+                    built_in.definition(),
+                    built_in.definitions(),
+                );
+                assert!(same, "{column}/{row}: `{}`", built_in.name());
+                assert_eq!(global.description(), built_in.description(), "{column}/{row}");
+            }
         }
         (Expect::Missing(field), Err(error)) => {
             assert_eq!(error.field, field, "{column}/{row}: {error}");
@@ -620,10 +681,10 @@ matrix! {
     err_absent: "err" / "absent", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml -> the active failure\n", "") => Expect::Missing("$schema.err");
     err_null: "err" / "null", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml", "    err: null #") => Expect::Null("$schema.err");
     err_wrong_type: "err" / "wrong_type", Catalog, |_, t| replace_once(t, "    err: err@./partials/error.yaml", "    err: string #") => Expect::WrongType("$schema.err");
-    err_one_wrong: "err" / "one_wrong", Error, |_, t| replace_once(t, "msg: \"string(generated; required)", "msg: \"strng(generated; required)") => Expect::Resolve("$schema.err");
-    err_every_wrong: "err" / "every_wrong", Error, |_, t| tail(t, "    err:\n", "    err:\n        kind: strng\n        msg: bolean\n") => Expect::Resolve("$schema.err");
+    err_one_wrong: "err" / "one_wrong", Error, |_, t| replace_once(t, "message: string(generated; required)", "message: strng(generated; required)") => Expect::Resolve("$schema.err");
+    err_every_wrong: "err" / "every_wrong", Error, |_, t| tail(t, "    err:\n", "    err:\n        kind: strng\n        message: bolean\n") => Expect::Resolve("$schema.err");
     err_empty: "err" / "empty", Error, |_, t| tail(t, "    err:\n", "    err: {}\n") => Expect::Empty("$schema.err");
-    err_duplicate: "err" / "duplicate", Error, |_, t| format!("{t}        msg: string\n") => Expect::Resolve("$schema.err");
+    err_duplicate: "err" / "duplicate", Error, |_, t| format!("{t}        message: string\n") => Expect::Resolve("$schema.err");
     err_trailing: "err" / "trailing", Error, |_, t| format!("{t}---\nextra: 1\n") => Expect::Resolve("$schema.err");
     // ── timing (the `timing` partial) ──
     timing_control: "timing" / "control", Timing, |_, t| t.to_string() => Expect::Loads;
@@ -635,6 +696,55 @@ matrix! {
     timing_empty: "timing" / "empty", Timing, |_, t| tail(t, "    timing:\n", "    timing: {}\n") => Expect::Empty("$schema.timing");
     timing_duplicate: "timing" / "duplicate", Timing, |_, t| format!("{t}        step_ms: number\n") => Expect::Resolve("$schema.timing");
     timing_trailing: "timing" / "trailing", Timing, |_, t| format!("{t}  : [\n") => Expect::Resolve("$schema.timing");
+}
+
+/// `text` with every `; category(…)` annotation removed: the shared context
+/// type as it was written before the `ctx` categories.
+fn without_categories(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("; category(") {
+        let end = start + rest[start..].find(')').expect("a closed annotation") + 1;
+        out.push_str(&rest[..start]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes every `key` member below `value`; how many were removed.
+fn erase(value: &mut serde_json::Value, key: &str) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let own = usize::from(map.shift_remove(key).is_some());
+            own + map.values_mut().map(|child| erase(child, key)).sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter_mut().map(|child| erase(child, key)).sum(),
+        _ => 0,
+    }
+}
+
+/// The `ctx` categories change the validation baseline only by their
+/// `x-darkmatter-category` annotations: with those erased, the baseline
+/// lowered from the shipped shared type equals the one lowered from it
+/// without its `category(…)` constraints, member for member.
+#[test]
+fn categories_change_the_baseline_only_by_their_annotation() {
+    let lower = |texts: &Texts| {
+        let catalog = texts.load().expect("the catalog loads");
+        let (schema, definitions) = catalog.baseline().expect("`fm` is declared");
+        to_json_schema_with_definitions(&schema, &definitions).expect("lowers")
+    };
+    let shipped = shipped!();
+    let mut before = shipped!();
+    before.0[3] = without_categories(&before.0[3]);
+    assert_eq!(before.0[3].matches("; category(").count(), 0);
+    assert_eq!(shipped.0[3].matches("; category(").count(), 100);
+
+    let mut categorized = lower(&shipped);
+    assert_eq!(categorized, darkmatter_base_json_schema(), "the fixture lowers to the shipped baseline");
+    assert_eq!(erase(&mut categorized, "x-darkmatter-category"), 100);
+    assert_eq!(categorized, lower(&before));
 }
 
 /// `current` declared with a valid shape that differs from `ctx` fails on the
@@ -649,13 +759,102 @@ fn a_current_shape_differing_from_ctx_is_a_mismatch() {
     assert!(matches!(&error.reason, CatalogErrorReason::Mismatch(target) if target == "ctx"), "{error}");
 }
 
+// ── shared shapes across definition tables ──────────────────────────────────
+
+/// A library whose `context` holds a structured `inner` used once, which is
+/// stored as its own definition. `bound` is `inner`'s lower bound.
+fn shape_library(bound: u32) -> String {
+    format!("kind: schema\ntypes:\n    inner: \"{{ n: number(min({bound})) }}\"\n    context: \"{{ a: string, box: inner }}\"\n")
+}
+
+/// A catalog declaring every Darkmatter global, `ctx` and `current` as given.
+fn shape_catalog(ctx: &str, current: &str) -> String {
+    format!(
+        "kind: schema\n$schema:\n    fm: \"{{ title: string }}\"\n    ctx: \"{ctx} -> the start\"\n    current: \"{current} -> \
+         lazily\"\n    env: object\n    err: \"{{ message: string }}\"\n    timing: \"{{ ms: number }}\"\n"
+    )
+}
+
+/// `host/catalog.yaml` loaded from its texts beside `host/types.yaml` (bound
+/// 1), `host/copy.yaml` (an equal copy), and `host/other.yaml` (bound 2).
+fn load_shapes(ctx: &str, current: &str, requirements: &[GlobalRequirement]) -> Result<GlobalCatalog, CatalogError> {
+    let (catalog, equal, other) = (shape_catalog(ctx, current), shape_library(1), shape_library(2));
+    GlobalCatalog::from_documents(
+        "host/catalog.yaml",
+        &[
+            ("host/catalog.yaml", catalog.as_str()),
+            ("host/types.yaml", equal.as_str()),
+            ("host/copy.yaml", equal.as_str()),
+            ("host/other.yaml", other.as_str()),
+        ],
+        requirements,
+    )
+}
+
+/// The Darkmatter requirements without `current`'s shared-shape rule.
+fn unchecked_requirements() -> Vec<GlobalRequirement> {
+    DARKMATTER_GLOBALS.iter().cloned().map(|requirement| GlobalRequirement { same_as: None, ..requirement }).collect()
+}
+
+const BACKED: &str = "context@./types.yaml";
+const COPIED: &str = "context@./copy.yaml";
+const INLINE: &str = "{ a: string, box: inner@./types.yaml }";
+const BOUND_TWO: &str = "context@./other.yaml";
+
+/// `ctx` and `current` are equal when their resolved values are, wherever
+/// each stores its bodies: one imported and one written inline, or each
+/// imported from its own copy of the type. The stored `context` and the
+/// single-use `inner` are each a definition of the importing declaration.
+#[test]
+fn equal_bodies_in_separate_definition_tables_declare_the_same_shape() {
+    for (ctx, current) in [(BACKED, INLINE), (INLINE, BACKED), (BACKED, COPIED)] {
+        let catalog = load_shapes(ctx, current, DARKMATTER_GLOBALS).unwrap_or_else(|error| panic!("{ctx} / {current}: {error}"));
+        let record = GlobalCatalogRecord::of("host/catalog.yaml", &catalog);
+        let accepted = GlobalCatalog::from_record(record, DARKMATTER_GLOBALS)
+            .unwrap_or_else(|error| panic!("{ctx} / {current}: the record is accepted: {error:?}"));
+        assert_eq!(accepted, catalog, "{ctx} / {current}");
+        for name in ["ctx", "current"] {
+            let declaration = catalog.global(name).expect("declared");
+            let stored: BTreeSet<&str> = declaration.definitions().iter().map(|(key, _)| key.name.as_str()).collect();
+            let written = if name == "ctx" { ctx } else { current };
+            let outer = single(declaration.definition());
+            if written == INLINE {
+                assert!(matches!(outer.ty, TypeExpr::InlineObject(_)), "{name}: {outer:?}");
+                assert_eq!(stored, BTreeSet::from(["inner"]), "{name}");
+            } else {
+                assert!(matches!(outer.ty, TypeExpr::Ref(ref key) if key.name == "context"), "{name}: {outer:?}");
+                assert_eq!(stored, BTreeSet::from(["context", "inner"]), "{name}");
+            }
+            let shape = declaration.shape().expect("an object shape");
+            assert_eq!(shape.properties.keys().collect::<Vec<_>>(), ["a", "box"], "{name}");
+        }
+    }
+}
+
+/// One nested bound that differs (`min(1)` against `min(2)` inside the
+/// stored `inner`) is a different shape, through source loading and through
+/// record acceptance alike.
+#[test]
+fn a_differing_nested_bound_is_a_different_shape() {
+    for (ctx, current) in [(BACKED, BOUND_TWO), (INLINE, BOUND_TWO)] {
+        let error = load_shapes(ctx, current, DARKMATTER_GLOBALS).expect_err("the nested bound differs");
+        assert_eq!(error.field, "$schema.current", "{ctx} / {current}");
+        assert!(matches!(&error.reason, CatalogErrorReason::Mismatch(target) if target == "ctx"), "{ctx} / {current}: {error}");
+
+        let unchecked = load_shapes(ctx, current, &unchecked_requirements()).expect("each declaration is valid alone");
+        let record = GlobalCatalogRecord::of("host/catalog.yaml", &unchecked);
+        let error = GlobalCatalog::from_record(record, DARKMATTER_GLOBALS).expect_err("the record is refused");
+        assert_eq!(error, RecordError::new("/globals/2", "`current` must declare the same shape as `ctx`"), "{ctx} / {current}");
+    }
+}
+
 #[test]
 fn a_kind_other_than_schema_is_refused() {
     let mut texts = shipped!();
     texts.0[0] = replace_once(&texts.0[0], "kind: schema\n", "kind: schema-trigger\n");
     let error = texts.load().expect_err("not a schema catalog");
     assert_eq!(error.field, "kind");
-    assert!(matches!(error.reason, CatalogErrorReason::WrongKind(_)), "{error}");
+    assert!(matches!(error.reason, CatalogErrorReason::WrongKind { .. }), "{error}");
 }
 
 #[test]

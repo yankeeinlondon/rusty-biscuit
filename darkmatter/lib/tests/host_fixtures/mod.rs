@@ -251,6 +251,8 @@ pub fn relay_lifecycle_artifact() -> String {
 /// facts companion is a member the manifest digests but does not list.
 #[derive(Debug, Clone)]
 pub struct Bundle {
+    /// The manifest's `format_version`: 3 unless a test asks for 4.
+    pub format_version: u64,
     pub host: String,
     pub version: String,
     /// The `files` members, in authored order.
@@ -293,6 +295,7 @@ impl Bundle {
             lifecycle_artifact_for(host, &[("schemas/run.yaml", RUN_NAMESPACE)]),
         );
         Self {
+            format_version: 3,
             host: host.to_string(),
             version: "1.2.0".to_string(),
             files: [
@@ -318,12 +321,20 @@ impl Bundle {
         members.insert("schemas/functions.yaml".to_string(), FUNCTIONS.to_string());
         members.insert("schemas/functions.facts.json".to_string(), facts_artifact());
         Self {
+            format_version: 3,
             host: "relay".to_string(),
             version: "0.3.0".to_string(),
             files: vec!["schemas/relay.yaml".to_string(), "schemas/seq.yaml".to_string(), "schemas/functions.yaml".to_string()],
             lifecycle: "schemas/globals.lifecycle.json".to_string(),
             members,
         }
+    }
+
+    /// The same bundle published under manifest format `format_version`.
+    #[must_use]
+    pub fn with_format(mut self, format_version: u64) -> Self {
+        self.format_version = format_version;
+        self
     }
 
     /// Adds (or replaces) the `files` member `path` with `text`.
@@ -404,8 +415,8 @@ impl Bundle {
 /// need not match the members.
 pub fn manifest_text(bundle: &Bundle, digests: &BTreeMap<String, String>) -> String {
     let mut text = format!(
-        "kind: darkmatter-host\nformat_version: 3\nhost: {}\nversion: {}\nfiles:\n",
-        bundle.host, bundle.version
+        "kind: darkmatter-host\nformat_version: {}\nhost: {}\nversion: {}\nfiles:\n",
+        bundle.format_version, bundle.host, bundle.version
     );
     if bundle.files.is_empty() {
         text = text.replace("files:\n", "files: []\n");

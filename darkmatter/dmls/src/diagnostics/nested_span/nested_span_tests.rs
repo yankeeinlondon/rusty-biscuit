@@ -57,6 +57,7 @@ fn with_ctx<R>(text: &str, version: i32, f: impl FnOnce(&DocumentContext) -> R) 
     let profile =
         ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path,
         text,
@@ -328,7 +329,7 @@ fn ranges_are_inner_for_exact_styles_and_whole_for_folded_and_tagged() {
                 "\"{{ ok ? 'a {{ x }}' : 'b' }}\"",
             ]
         );
-        let offered: Vec<bool> = found.iter().map(|d| d.data.is_some()).collect();
+        let offered: Vec<bool> = found.iter().map(|diagnostic| !titles(ctx, diagnostic).is_empty()).collect();
         assert_eq!(offered, vec![true, true, true, false, false]);
     });
 }
@@ -368,8 +369,10 @@ fn lifecycle_inventory_matches_the_authored_claudine_schema() {
     let events: BTreeSet<String> = payload
         .iter()
         .filter(|(_, value)| {
+            // `stack@…` or, with constraints, `stack(isolated)@…`.
             value.as_str().is_some_and(|definition| {
-                ["stack@", "initialize-stack@", "loop@"].iter().any(|prefix| definition.starts_with(prefix))
+                definition.contains('@')
+                    && definition.split(['(', '@']).next().is_some_and(|name| ["stack", "initialize-stack", "loop"].contains(&name))
             })
         })
         .filter_map(|(key, _)| key.as_str().map(str::to_string))
@@ -657,7 +660,8 @@ fn folded_tagged_and_line_spanning_literals_offer_no_action() {
         let found = nested(ctx);
         assert_eq!(found.len(), 3, "{found:#?}");
         for diagnostic in &found {
-            assert!(diagnostic.data.is_none());
+            assert!(diagnostic.data.as_ref().and_then(NestedSpanRewrite::from_data).is_none());
+            assert_eq!(diagnostic.data.as_ref().unwrap()["user_event"]["code"], "expression/not-allowed");
             assert!(titles(ctx, diagnostic).is_empty());
         }
     });

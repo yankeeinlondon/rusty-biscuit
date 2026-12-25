@@ -384,6 +384,13 @@ Gemini replays the operator's own prompt back into the stream as a `message` eve
 
 ## Composition Workflows
 
+Use `--silent` for a composition run that must never open provider
+review, even when a terminal is attached. For example,
+`claudine sequence jobs.yaml --silent` fails preflight if a reachable
+prompt needs a provider and its inputs leave the choice unresolved.
+[Choose providers in the sequence](claudine/docs/cli/sequence.md#choosing-providers)
+to run unattended.
+
 `claudine compose` and `claudine inline-compose` are non-interactive entry points that add Markdown composition before provider execution:
 
 **Compose** (`claudine compose <file-ref>`) — resolves a Markdown file through Darkmatter's composition engine (frontmatter variable substitution, `::shell` directives, `@` file references), then sends the composed content as a non-interactive prompt. No file mutations.
@@ -414,9 +421,31 @@ Because `task_notification` is not inherently terminal, its status routes throug
 
 When any task is incomplete, finalization sets `is_error`, an operator-facing `error_message`, and `error_kind: "incomplete_subagents"` — unconditionally, because that label is the stable machine-facing exit reason for this shape and an error kind the parser recorded earlier in the attempt may not hold the slot. The displaced failure is not thrown away: `error_message` is the only place its text still has, so the composed message names every incomplete task, in declaration order, and the complete text of the provider failure it displaced. Nothing is shortened: there is no length budget, and a long task list or failure stays whole. A delivery channel with its own size limit fits the text itself, and `subagent_outcomes` remains the machine contract for the task list. Finalization does **not** touch `exit_code` and does **not** change `ProcessTermination::Completed`, because Claudine did not kill the child; the record stays honest about what the provider actually did.
 
-In the lifecycle stack the same failure classifies as `err.code: "provider.incomplete_subagents"` under `err.category: "provider"`, with `disposition: unrecoverable` and `origin: provider` — the run is fail-fast, so no generic retry handler picks it up. `err.kind` and `err.variant` are the deprecated spellings of `err.category` and `err.code`; pin `err.code` in a `when:` clause.
+In the lifecycle stack the same failure uses `session/incomplete`, with `type: session`, `subtype: incomplete`, `disposition: unrecoverable` and `origin: provider`. The run stops immediately; match `err.code` or explicit `err.disposition` values in a `when:` clause.
 
 `session_end.extra.subagent_outcomes` is the stable machine contract for this data. Each entry carries the provider task ID and name when known, the normalized outcome, and the provider's raw status string preserved verbatim. The list stays complete regardless of how many entries the rendered diagnostic displays, and it is omitted entirely on a clean run — summaries written before the field existed deserialize to an empty list.
+
+A second shape is a provider overload. Claude Code can give up on an
+overloaded API (HTTP 529), report it in its final frames, and still exit 0. The
+stream layer treats either of these as a failure:
+
+- an `assistant` frame whose `error` is `overloaded`, with or without
+  `message.content`
+- a `result` frame with `is_error: true` whose text is Claude's
+  `API Error: … 529 … Overloaded` report
+
+The summary records `error_kind: "provider_overloaded"`, and the `failure`
+stack receives `system/network/error-response` with `status_code: 529`,
+`reason: provider_overloaded`, and `disposition: transient`:
+
+```yaml
+failure:
+  - when: "err.detail.reason == 'provider_overloaded'"
+    resume: "continue"
+```
+
+A `system`/`api_retry` notice that Claude sends while it is still retrying is
+not a failure, and neither is assistant prose that mentions an overload.
 
 ### Timeout
 

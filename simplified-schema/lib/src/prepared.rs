@@ -138,10 +138,21 @@ impl CompiledValidators {
 ///
 /// It also settles key problems ([`validate::annotate_key_problems`]): a
 /// removed key's problem names it with its replacement hint, and an unknown
-/// key gains a `did you mean` hint when a declared key is near it, and
-/// otherwise a hint to remove it or use one of the declared keys.
+/// key gains a hint to use a nearby key where it is allowed, or to remove
+/// the unknown one.
 pub fn describe_problems(json_schema: &Value, instance: &Value, problems: &mut [ValidationProblem]) {
-    validate::annotate_key_problems(json_schema, instance, problems);
+    describe_problems_with_authored(json_schema, instance, instance, problems);
+}
+
+/// Enriches problems on the completed `instance` while placing suggested
+/// edits against `authored`, before coercion and defaults.
+pub fn describe_problems_with_authored(
+    json_schema: &Value,
+    instance: &Value,
+    authored: &Value,
+    problems: &mut [ValidationProblem],
+) {
+    validate::annotate_key_problems_with_authored(json_schema, instance, authored, problems);
     for problem in problems {
         // A removed key's path names its owning object, whose description
         // would misidentify what the author must fix.
@@ -340,7 +351,7 @@ impl Prepared {
         // union arm that the converted value selects) follow.
         let before = self.complete(Cow::Borrowed(value))?;
         if self.validators.accepts(&before.candidate) {
-            return Ok(self.accepted(before.candidate, before.defaults));
+            return Ok(self.accepted(before.candidate, before.defaults, value));
         }
         let converted = match coerce::validation_working_copy(
             &self.conversion,
@@ -374,20 +385,25 @@ impl Prepared {
     /// the value before its defaults were applied.
     fn judge<'input>(&self, prepared: DefaultPreparation<'input>, written: &Value) -> Result<ValidationSuccess<'input>, ValidationFailure> {
         if self.validators.accepts(&prepared.candidate) {
-            return Ok(self.accepted(prepared.candidate, prepared.defaults));
+            return Ok(self.accepted(prepared.candidate, prepared.defaults, written));
         }
         // A problem about an inserted value is attributed to its default.
-        let mut problems = self.problems(&prepared.candidate);
+        let mut problems = self.problems(&prepared.candidate, written);
         defaults::attribute_problems(&mut problems, &defaults::filling_missing(&prepared.defaults, written));
         if problems.is_empty() {
-            Ok(self.accepted(prepared.candidate, prepared.defaults))
+            Ok(self.accepted(prepared.candidate, prepared.defaults, written))
         } else {
             Err(ValidationFailure::from_problems(problems, self.file_checks))
         }
     }
 
-    fn accepted<'input>(&self, value: Cow<'input, Value>, defaults: Vec<AppliedDefault>) -> ValidationSuccess<'input> {
-        let key_advice = validate::key_advice(&self.json_schema, &value);
+    fn accepted<'input>(
+        &self,
+        value: Cow<'input, Value>,
+        defaults: Vec<AppliedDefault>,
+        authored: &Value,
+    ) -> ValidationSuccess<'input> {
+        let key_advice = validate::key_advice(&self.json_schema, authored);
         ValidationSuccess {
             value,
             advisories: self.advisories.clone(),
@@ -398,14 +414,15 @@ impl Prepared {
 
     /// The near-miss key advice for `value` ([`validate::key_advice`]): an
     /// undeclared key of an object that opts in with `$advise-unknown-keys`
-    /// and closely resembles exactly one declared key. Advice never fails
+    /// and closely resembles exactly one declared key with an applicable
+    /// remedy. Advice never fails
     /// validation, so a caller that judged `value` some other way (or whose
     /// value failed) asks for it here.
     pub fn key_advice(&self, value: &Value) -> Vec<ValidationProblem> {
         validate::key_advice(&self.json_schema, value)
     }
 
-    fn problems(&self, instance: &Value) -> Vec<ValidationProblem> {
+    fn problems(&self, instance: &Value, authored: &Value) -> Vec<ValidationProblem> {
         let anchors = FileRefAnchors::Resolved {
             base_dir: self.base_dir.as_deref(),
             fallback: None,
@@ -415,7 +432,7 @@ impl Prepared {
         let mut problems = self.validators.collect_problems(&self.json_schema, instance, anchors);
         let none = NestedTemplates::default();
         coerce::annotate_problems(&self.conversion, &self.json_schema, instance, &none, &mut problems);
-        describe_problems(&self.json_schema, instance, &mut problems);
+        describe_problems_with_authored(&self.json_schema, instance, authored, &mut problems);
         problems
     }
 }

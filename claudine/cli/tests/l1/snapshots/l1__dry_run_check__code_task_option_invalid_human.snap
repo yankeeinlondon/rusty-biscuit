@@ -1,0 +1,23 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of seq.yaml (no commands run)
+
+task review (sequence[0])
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ A `compose:` task does not take `timeout`.
+  ┃
+  ┃ Move it to a task whose executable reads it. This task takes name, with,
+  ┃ default-values, operation, flow, when.
+  ┃
+  ┃ seq.yaml:6:14
+  ┃       compose: ./ask.md
+  ┃       with: { agent: claude }
+  ┃ ▶     timeout: 5s
+  ┃                ^
+
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

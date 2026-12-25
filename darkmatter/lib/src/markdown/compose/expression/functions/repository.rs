@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext, required_text, resolve_path_shape};
 use crate::markdown::compose::context::ContextGroup;
 use crate::markdown::compose::expression::ExpressionError;
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 pub(super) const BINDINGS: &[FunctionBinding] = &[
     FunctionBinding::context("package_area", &[], package_area_fn).slot(SlotClass::Captured),
@@ -35,10 +36,11 @@ fn lookup(
     // R12 exempts only lookup misses from erroring; these functions take a
     // local path, so a URL is a contract violation rather than a miss.
     if super::is_remote_url(raw) {
-        return Err(ExpressionError::ContractViolation {
-            function: function.to_string(),
-            message: format!("{function}() does not accept HTTP(S) URLs"),
-        });
+        return Err(ExpressionError::violated(
+            function,
+            format!("{function}() does not accept HTTP(S) URLs"),
+            FunctionFault::new(FunctionRule::RemoteUrl),
+        ));
     }
     let path = resolve_path_shape(function, raw, context)?;
     let packages = context.observations.packages().ok_or_else(|| {
@@ -49,9 +51,12 @@ fn lookup(
     })?;
     packages
         .lookup(&path, context.repository_root.as_deref())
-        .map_err(|message| ExpressionError::Other {
-            function: function.to_string(),
-            message: format!("the captured repository topology is invalid: {message}"),
+        .map_err(|message| {
+            ExpressionError::failed(
+                function,
+                format!("the captured repository topology is invalid: {message}"),
+                FunctionFault::new(FunctionRule::InternalDefect).with("defect", "repository_topology"),
+            )
         })
 }
 

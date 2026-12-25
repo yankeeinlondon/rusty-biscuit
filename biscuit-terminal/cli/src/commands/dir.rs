@@ -208,6 +208,9 @@ fn render_dir_alt_target(
         AltTarget::Markdown => fs.render_markdown(),
         AltTarget::MarkdownPlus => fs.render_markdown_plus(),
     };
+    if output.is_empty() && matches!(target, AltTarget::Markdown) {
+        return Ok(());
+    }
     println!("{output}");
     Ok(())
 }

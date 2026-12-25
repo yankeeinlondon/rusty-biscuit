@@ -26,6 +26,8 @@ pub enum StyleParseError {
         path: String,
         raw: String,
         reason: &'static str,
+        /// The refusal as a token; `reason` words it for `Display`.
+        rule: &'static str,
     },
 
     /// A percent value was out of `0.0..=100.0`.
@@ -38,6 +40,8 @@ pub enum StyleParseError {
         path: String,
         raw: String,
         reason: &'static str,
+        /// The refusal as a token; `reason` words it for `Display`.
+        rule: &'static str,
     },
 
     /// A name-valued key (a theme, a code-block mode) holds a name that is
@@ -47,6 +51,8 @@ pub enum StyleParseError {
         path: String,
         raw: String,
         reason: String,
+        /// The names the key accepts.
+        allowed: Vec<String>,
     },
 
     /// Two different spellings of one field in one `style:` value, such as
@@ -61,7 +67,15 @@ pub enum StyleParseError {
 
     /// A `style.markdown` cleanup rule is invalid.
     #[error("Invalid formatting rule at `{path}`: {reason}")]
-    InvalidRule { path: String, reason: String },
+    InvalidRule {
+        path: String,
+        reason: String,
+        /// The refusal as a token (`rules_not_mapping`, `unknown_rule`,
+        /// `rule_value`); `reason` words it for `Display`.
+        rule: &'static str,
+        /// The rule names, or the values the named rule accepts.
+        allowed: Vec<String>,
+    },
 
     /// Strict mode: schema-validation warnings (`UnknownKey` or `Deprecated`)
     /// were promoted to an error.
@@ -116,6 +130,7 @@ mod tests {
             path: "style.page.left-margin".to_string(),
             raw: "2px".to_string(),
             reason: "unsupported unit `px`; allowed: ch, %",
+            rule: "unsupported_unit",
         };
         let msg = err.to_string();
         assert!(msg.contains("2px"));

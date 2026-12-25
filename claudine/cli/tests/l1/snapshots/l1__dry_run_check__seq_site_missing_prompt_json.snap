@@ -3,39 +3,42 @@ source: claudine/cli/tests/l1/dry_run_check.rs
 expression: envelope
 ---
 {
-  "file": "/work/seq.md",
+  "file": "/work/seq.yaml",
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.reference.missing_document",
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "the prompt file does not exist",
-      "source": {
-        "file": "/work/seq.md",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
         "line": 5,
-        "column": 13,
-        "inserted": false
+        "column": 13
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "prompt:",
-      "reference": "./missing.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "/work/seq.md",
-      "resolved": "/work/missing.md",
-      "hint": "create missing.md before a real run, or correct the reference",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "find",
           "property": "sequence[0].prompt"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "missing_document",
+        "reference": "./missing.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "base": "/work",
+        "resolved": "/work/missing.md",
+        "certain": false
+      },
+      "title": "Sequence Target Is Missing: ./missing.md",
+      "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference."
     },
     {
       "code": "dm.check.not_checked",
@@ -48,9 +51,9 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
-            "file": "/work/seq.md",
+            "file": "/work/seq.yaml",
             "line": 5,
             "column": 13,
             "inserted": false
@@ -77,9 +80,9 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
-            "file": "/work/seq.md",
+            "file": "/work/seq.yaml",
             "line": 5,
             "column": 13,
             "inserted": false
@@ -100,5 +103,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": []
 }

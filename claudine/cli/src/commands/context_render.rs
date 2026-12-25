@@ -198,6 +198,16 @@ pub fn render_unordered_list(items: &[String], term: &Terminal) -> String {
     format!("\n{}\n", list.render(term))
 }
 
+/// Renders a paragraph word-wrapped to the width contract the report tables
+/// follow: at most [`MAX_REPORT_WIDTH`] cells, the last a 1ch right margin.
+#[allow(dead_code)]
+pub fn render_paragraph(paragraph: Prose, term: &Terminal) -> String {
+    paragraph
+        .with_word_wrap(WordWrap::WrapProse(None, None))
+        .with_right_margin(TargetValue::universal(Length::ch(1)))
+        .render(&capped_to_report_width(term))
+}
+
 /// Shared table-layout helper: applies the 140ch-inclusive width contract to a
 /// [`Table`].
 ///
@@ -217,9 +227,13 @@ pub fn configure_shared_table(table: &mut Table) {
 /// Renders `table` under the shared width contract.
 #[allow(dead_code)]
 pub fn render_table_within_contract(table: &Table, term: &Terminal) -> String {
+    table.render(&capped_to_report_width(term))
+}
+
+fn capped_to_report_width(term: &Terminal) -> Terminal {
     let mut capped = term.clone();
     capped.fixed_width = Some(term.width().min(MAX_REPORT_WIDTH));
-    table.render(&capped)
+    capped
 }
 
 /// The layout a [`render_table_resilient`] builder must produce for each

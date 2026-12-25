@@ -17,12 +17,12 @@ fn resolve_proxy_target(
     )
 }
 
-fn retry(max: u32, backoff: RetryBackoff, delay: &str) -> StackControl {
+fn retry(max: u32, backoff: RetryBackoff, delay: Duration) -> StackControl {
     StackControl::Retry {
         max_attempts: max,
         backoff,
-        delay: delay.to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     }
 }
 
@@ -34,7 +34,7 @@ fn stop_skip_error_resolve_to_stop() {
         StackControl::Error { reason: None },
     ] {
         assert_eq!(
-            decide_control(&control, 1, 0, true, true),
+            decide_control(&control, 1, 0, 0, true, true),
             ControlDispatch::Stop
         );
     }
@@ -42,9 +42,9 @@ fn stop_skip_error_resolve_to_stop() {
 
 #[test]
 fn retry_post_launch_reinvokes_provider() {
-    let control = retry(2, RetryBackoff::Fixed, "0s");
+    let control = retry(2, RetryBackoff::Fixed, Duration::ZERO);
     assert_eq!(
-        decide_control(&control, 1, 0, false, true),
+        decide_control(&control, 1, 0, 0, false, true),
         ControlDispatch::Retry {
             delay: Duration::ZERO,
             reenter_preflight: false,
@@ -54,9 +54,9 @@ fn retry_post_launch_reinvokes_provider() {
 
 #[test]
 fn retry_pre_launch_re_enters_preflight() {
-    let control = retry(1, RetryBackoff::Fixed, "0s");
+    let control = retry(1, RetryBackoff::Fixed, Duration::ZERO);
     assert_eq!(
-        decide_control(&control, 1, 0, false, false),
+        decide_control(&control, 1, 0, 0, false, false),
         ControlDispatch::Retry {
             delay: Duration::ZERO,
             reenter_preflight: true,
@@ -66,21 +66,21 @@ fn retry_pre_launch_re_enters_preflight() {
 
 #[test]
 fn retry_honors_max_attempts_budget() {
-    let control = retry(2, RetryBackoff::Fixed, "0s");
+    let control = retry(2, RetryBackoff::Fixed, Duration::ZERO);
     // First firing at attempt 1 establishes budget = 1 + 2 = 3.
     let budget = control_budget_for(1, 2);
     assert_eq!(budget, 3);
     // attempt 1 and 2 retry; attempt 3 is exhausted.
     assert!(matches!(
-        decide_control(&control, 1, budget, false, true),
+        decide_control(&control, 1, budget, 0, false, true),
         ControlDispatch::Retry { .. }
     ));
     assert!(matches!(
-        decide_control(&control, 2, budget, false, true),
+        decide_control(&control, 2, budget, 0, false, true),
         ControlDispatch::Retry { .. }
     ));
     assert_eq!(
-        decide_control(&control, 3, budget, false, true),
+        decide_control(&control, 3, budget, 0, false, true),
         ControlDispatch::Exhausted
     );
 }
@@ -117,16 +117,16 @@ fn fixed_backoff_is_constant() {
 fn exponential_retry_dispatch_applies_doubled_delay() {
     // budget = 3, max_attempts = 2, delay 4s exponential.
     // attempt 1: consumed 0 → 4s; attempt 2: consumed 1 → 8s.
-    let control = retry(2, RetryBackoff::Exponential, "4s");
+    let control = retry(2, RetryBackoff::Exponential, Duration::from_secs(4));
     assert_eq!(
-        decide_control(&control, 1, 3, false, true),
+        decide_control(&control, 1, 3, 0, false, true),
         ControlDispatch::Retry {
             delay: Duration::from_secs(4),
             reenter_preflight: false,
         }
     );
     assert_eq!(
-        decide_control(&control, 2, 3, false, true),
+        decide_control(&control, 2, 3, 0, false, true),
         ControlDispatch::Retry {
             delay: Duration::from_secs(8),
             reenter_preflight: false,
@@ -138,12 +138,12 @@ fn exponential_retry_dispatch_applies_doubled_delay() {
 fn resume_with_session_resumes() {
     let control = StackControl::Resume {
         message: "fix it".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     };
     assert_eq!(
-        decide_control(&control, 1, 0, true, true),
+        decide_control(&control, 1, 0, 0, true, true),
         ControlDispatch::Resume {
-            message: "fix it".to_string(),
+            message: "fix it".to_string(), delay: std::time::Duration::ZERO,
         }
     );
 }
@@ -152,10 +152,10 @@ fn resume_with_session_resumes() {
 fn resume_without_session_errors() {
     let control = StackControl::Resume {
         message: "fix it".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     };
     assert_eq!(
-        decide_control(&control, 1, 0, false, true),
+        decide_control(&control, 1, 0, 0, false, true),
         ControlDispatch::ResumeWithoutSession
     );
 }
@@ -164,15 +164,15 @@ fn resume_without_session_errors() {
 fn resume_honors_max_attempts() {
     let control = StackControl::Resume {
         message: "again".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     };
     let budget = control_budget_for(1, 1); // 2
     assert!(matches!(
-        decide_control(&control, 1, budget, true, true),
+        decide_control(&control, 1, budget, 0, true, true),
         ControlDispatch::Resume { .. }
     ));
     assert_eq!(
-        decide_control(&control, 2, budget, true, true),
+        decide_control(&control, 2, budget, 0, true, true),
         ControlDispatch::Exhausted
     );
 }
@@ -181,14 +181,16 @@ fn resume_honors_max_attempts() {
 fn proxy_dispatches_target() {
     let control = StackControl::Proxy {
         target: "@prompts/other.md".to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(
             LifecycleSignal::Failure,
             crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
         ),
     };
     assert_eq!(
-        decide_control(&control, 1, 0, false, true),
+        decide_control(&control, 1, 0, 0, false, true),
         ControlDispatch::Proxy {
             target: "@prompts/other.md".to_string(),
         }
@@ -201,7 +203,7 @@ fn recovery_controls_dispatch_event_agnostically() {
     // in which event) is the parse-time pre-scan's job, so every recovery
     // control dispatches here regardless of the originating event.
     assert!(matches!(
-        decide_control(&retry(1, RetryBackoff::Fixed, "0s"), 1, 0, false, true),
+        decide_control(&retry(1, RetryBackoff::Fixed, Duration::ZERO), 1, 0, 0, false, true),
         ControlDispatch::Retry {
             reenter_preflight: false,
             ..
@@ -210,23 +212,25 @@ fn recovery_controls_dispatch_event_agnostically() {
 
     let resume = StackControl::Resume {
         message: "continue".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     };
     assert!(matches!(
-        decide_control(&resume, 1, 0, true, true),
+        decide_control(&resume, 1, 0, 0, true, true),
         ControlDispatch::Resume { .. }
     ));
 
     let proxy = StackControl::Proxy {
         target: "@x.md".to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(
             LifecycleSignal::Failure,
             crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
         ),
     };
     assert!(matches!(
-        decide_control(&proxy, 1, 0, false, true),
+        decide_control(&proxy, 1, 0, 0, false, true),
         ControlDispatch::Proxy { .. }
     ));
 
@@ -235,7 +239,7 @@ fn recovery_controls_dispatch_event_agnostically() {
         reason: None,
     };
     assert!(matches!(
-        decide_control(&requeue, 1, 0, false, true),
+        decide_control(&requeue, 1, 0, 0, false, true),
         ControlDispatch::Defer { .. }
     ));
 }
@@ -247,21 +251,12 @@ fn requeue_carries_delay_and_reason() {
         reason: Some("later".to_string()),
     };
     assert_eq!(
-        decide_control(&control, 1, 0, false, true),
+        decide_control(&control, 1, 0, 0, false, true),
         ControlDispatch::Defer {
             delay: "5m".to_string(),
             reason: Some("later".to_string()),
         }
     );
-}
-
-#[test]
-fn parse_delay_handles_units_and_garbage() {
-    assert_eq!(parse_delay("5m"), Duration::from_secs(300));
-    assert_eq!(parse_delay("30s"), Duration::from_secs(30));
-    assert_eq!(parse_delay("0s"), Duration::ZERO);
-    assert_eq!(parse_delay(""), Duration::ZERO);
-    assert_eq!(parse_delay("not-a-duration"), Duration::ZERO);
 }
 
 #[test]

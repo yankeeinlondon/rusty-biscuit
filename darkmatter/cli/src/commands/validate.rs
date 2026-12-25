@@ -69,7 +69,7 @@ pub(crate) fn run_validate(target: ValidateTarget, cli: &Cli, request: &MdReques
         };
         let report = md.validate_references(options).wrap_err("Reference validation failed")?;
         let failure = (!report.is_valid()).then(|| report_failure_diagnostics(&report));
-        let mut view = ValidationReportView::new(report)
+        let mut view = ValidationReportView::new(report).with_timestamps(crate::output::timestamps_enabled())
             .with_root_source(ComposeSource::File(opened.path().to_path_buf()))
             .with_launch_dir(request.launch_dir())
             .with_visibility(ReferenceReportVisibility::All);

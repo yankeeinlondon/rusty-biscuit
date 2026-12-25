@@ -2,11 +2,25 @@
 source: claudine/cli/tests/l1/dry_run_check.rs
 expression: "portable_text(&fixture, &human.stderr)"
 ---
-Dry run of seq.md (no commands run)
+Dry run of seq.yaml (no commands run)
 
 task t (sequence[0])
-  ✗ Additional properties are not allowed ('whem' was unexpected)
-      at t.yaml:3:1
-      hint: did you mean `when`?
+  ■ Error: Unknown Parameter: /whem (parameters/unknown)         [TIME]
+  ┃ The schema does not declare whem (at `/whem`). Remove each undeclared key,
+  ┃ or rename it to a key the schema declares.
+  ┃
+  ┃ Did you mean:
+  ┃
+  ┃ - `when`
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ t.yaml:3:1
+  ┃   kind: task
+  ┃   prompt: ./x.md
+  ┃ ▶ whem: "true"
+  ┃   ^
 
-Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

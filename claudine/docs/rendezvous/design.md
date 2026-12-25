@@ -1,9 +1,3 @@
----
-features: 
-  - 2026-05-24-remote-signal
----
-
-
 ## High Level Architecture
 
 ![architecture](./hl-architecture.excalidraw.svg)

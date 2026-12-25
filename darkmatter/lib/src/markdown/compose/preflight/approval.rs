@@ -41,6 +41,7 @@ mod tests {
             normalized: normalized.to_string(),
             source_file: PathBuf::from("<test>"),
             origin: ShellCommandOrigin::Body { line: 1 },
+            context: None,
         }
     }
 

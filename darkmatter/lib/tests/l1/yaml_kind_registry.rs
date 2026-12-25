@@ -15,6 +15,7 @@ use std::sync::Arc;
 use biscuit_file::{FileResolutionContext, canonicalize_simplified};
 use darkmatter::markdown::compose::{RequestSnapshot, build_resolution_context};
 use simplified_schema::yaml_documents::{Claim, DefinitionSource, shipped_kind_definition_paths};
+use darkmatter::markdown::schemas::kind_host;
 use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, YamlOutcome};
 use simplified_schema::yaml_documents::{KindRegistry, RegistryScope};
 use simplified_schema::triggers::discovery::SchemaRootSource;
@@ -132,12 +133,12 @@ fn validated(result: Result<YamlOutcome, SchemaError>) -> darkmatter::markdown::
 // ── Shipped definitions ────────────────────────────────────────────────────
 
 #[test]
-fn the_shipped_registry_claims_every_shipped_envelope_kind() {
+fn the_shipped_registry_claims_every_shipped_envelope_kind_and_list() {
     let registry = darkmatter::markdown::schemas::shipped_kind_registry();
     let claimed: Vec<&str> = registry.claims().map(|(kind, _)| kind).collect();
     assert_eq!(
         claimed,
-        ["expression-schema", "mutation-schema", "namespace-schema", "schema", "schema-trigger", "yaml-schema"]
+        ["expression-schema", "list", "mutation-schema", "namespace-schema", "schema", "schema-trigger", "yaml-schema"]
     );
     for (kind, path) in [
         ("schema", "simplified-schema/schemas/schema.yaml"),
@@ -146,6 +147,7 @@ fn the_shipped_registry_claims_every_shipped_envelope_kind() {
         ("namespace-schema", "simplified-schema/schemas/namespace-schema.yaml"),
         ("expression-schema", "simplified-schema/schemas/expression-schema.yaml"),
         ("mutation-schema", "simplified-schema/schemas/mutation-schema.yaml"),
+        ("list", "darkmatter/registration/list.yaml"),
     ] {
         assert_eq!(healthy_source(&registry, kind), DefinitionSource::Shipped(path));
     }
@@ -161,6 +163,80 @@ fn the_shipped_registry_claims_every_shipped_envelope_kind() {
             PathBuf::from("simplified-schema/schemas/mutation-schema.yaml"),
         ]
     );
+    // Darkmatter ships the library's definitions, then its own.
+    let host: Vec<PathBuf> = kind_host().shipped.iter().map(|definition| PathBuf::from(definition.path())).collect();
+    let mut expected = shipped_kind_definition_paths();
+    expected.push(PathBuf::from("darkmatter/registration/list.yaml"));
+    assert_eq!(host, expected);
+}
+
+const LIST_DOCUMENT: &str = "\
+kind: list
+$state:
+    name: string(required) -> name of the app
+    os: enum(linux, macos, windows)[](required)
+template:
+    slug: \"{{ dasherize(name) }}\"
+list:
+    - name: Wezterm
+      os: [linux]
+    - Ghostty
+";
+
+/// The built-in `kind: list` definition judges a list document's root on the
+/// whole-YAML route with no host and outside any repository: a full list and
+/// an empty one with empty declarations are valid.
+#[test]
+fn a_list_document_validates_against_the_built_in_list_definition() {
+    let fixture = Fixture::new();
+    let dir = fixture.root().join("lists");
+    for (name, text) in [
+        ("apps.yaml", LIST_DOCUMENT),
+        ("empty.yaml", "kind: list
+list: []
+template: {}
+$state: {}
+"),
+        ("described.yaml", "kind: list
+title: Apps
+description: Terminals
+tags: [apps]
+metadata: { owner: me }
+$schema: { os: string }
+list: []
+"),
+    ] {
+        let valid = validated(fixture.validate(&dir.join(name), text));
+        assert_eq!(valid.route, Route::Kind("list".into()), "{name}");
+        assert_eq!(valid.definition, "built-in darkmatter/registration/list.yaml", "{name}");
+        assert!(valid.report.valid && valid.report.problems.is_empty(), "{name}: {:?}", valid.report.problems);
+    }
+}
+
+/// The list root is closed and requires `list`: an unknown key is reported
+/// at that key, and a missing `list` names the property, each once, as the
+/// list checker's finding rather than the definition's problem.
+#[test]
+fn a_list_document_reports_an_unknown_root_key_and_a_missing_list() {
+    use darkmatter::markdown::lists::{ListErrorCode, ListReason};
+    let fixture = Fixture::new();
+    let dir = fixture.root().join("lists");
+
+    let looped = format!("{LIST_DOCUMENT}loop: 3\n");
+    let refused = validated(fixture.validate(&dir.join("looped.yaml"), &looped));
+    assert_eq!(refused.route, Route::Kind("list".into()));
+    assert!(!refused.report.valid);
+    assert!(refused.report.problems.is_empty(), "{:?}", refused.report.problems);
+    let [finding] = refused.list_findings.as_slice() else { panic!("one finding: {:?}", refused.list_findings) };
+    assert_eq!((finding.code(), finding.reason()), (ListErrorCode::InvalidRoot, Some(ListReason::UnknownKey)));
+    assert!(refused.list_finding_range(finding).is_some_and(|range| looped[range].starts_with("loop")));
+
+    let missing = "kind: list\ntemplate: {}\n";
+    let refused = validated(fixture.validate(&dir.join("missing.yaml"), missing));
+    assert!(!refused.report.valid);
+    assert!(refused.report.problems.is_empty(), "{:?}", refused.report.problems);
+    let [finding] = refused.list_findings.as_slice() else { panic!("one finding: {:?}", refused.list_findings) };
+    assert_eq!((finding.property(), finding.key(), finding.reason()), ("/list", Some("list"), Some(ListReason::Missing)));
 }
 
 /// A callable catalog opened as a whole YAML document is judged by its
@@ -189,13 +265,88 @@ fn a_callable_catalog_validates_against_its_shipped_kind_definition() {
 
     let undeclared = CATALOG.replace("category(Text)", "category(Math)");
     let result = schemas.validate_yaml_document(&undeclared, Path::new("text.yaml"));
-    let Err(SchemaError::CallableCatalog { path, message, span: Some(span), related }) = result else {
+    let Err(SchemaError::CallableCatalog { path, message, span: Some(span), related, .. }) = result else {
         panic!("expected a located catalog error, got {result:?}");
     };
     assert_eq!(path, Path::new("text.yaml"));
     assert!(message.contains("category `Math` is not declared"), "{message}");
     assert_eq!(&undeclared[span], "function(parameters(x: string); returns(string); category(Math))");
     assert!(related.is_empty(), "{related:?}");
+}
+
+/// A namespace's `categories:` entries are judged as written before the
+/// definition's soft conversion: a quoted `"5"` is the name `5`, while a
+/// bare `5` is refused at its own index and no kind check runs.
+#[test]
+fn a_namespace_category_list_is_judged_as_written() {
+    const NAMESPACE: &str = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n    - \"5\"\n$schema:\n    count: number(category(Pass))\n";
+    let schemas = DarkmatterSchemas::new(Fixture::new().context(&std::env::temp_dir().join("x.yaml"), &[]))
+        .with_kind_registry(darkmatter::markdown::schemas::shipped_kind_registry());
+    let valid = validated(schemas.validate_yaml_document(NAMESPACE, Path::new("run.yaml")));
+    assert_eq!(valid.route, Route::Kind("namespace-schema".into()));
+    assert!(valid.report.valid, "{:?}", valid.report.problems);
+
+    for (value, pointer, code, line) in [
+        ("\n    - Pass\n    - 5", "/categories/1", ValidationProblemCode::TypeMismatch, 5),
+        ("\n    - ~", "/categories/0", ValidationProblemCode::TypeMismatch, 4),
+        (" Pass", "/categories", ValidationProblemCode::TypeMismatch, 3),
+        (" []", "/categories", ValidationProblemCode::ConstraintViolation, 3),
+    ] {
+        let text = NAMESPACE.replace("\n    - Pass\n    - \"5\"", value);
+        let refused = validated(schemas.validate_yaml_document(&text, Path::new("run.yaml")));
+        assert!(!refused.report.valid, "{value}");
+        let [problem] = refused.report.problems.as_slice() else { panic!("{value}: {:?}", refused.report.problems) };
+        assert_eq!((problem.path.as_str(), problem.code, problem.line), (pointer, code, Some(line)), "{value}: {problem:?}");
+    }
+}
+
+/// A namespace file's category failure is a kind check carrying its typed
+/// error: one the file wrote is placed at the annotation, one an imported
+/// library wrote at the file's `categories:` list, with both sites kept. Its
+/// event is the `schema/*` event host registration sends.
+#[test]
+fn a_namespace_category_failure_is_a_located_kind_check_with_both_sites() {
+    use darkmatter::findings::{Diagnostic, Severity};
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    use simplified_schema::{NamespaceCategoryReason, ValidationEvidence};
+
+    let fixture = Fixture::new();
+    let folder = fixture.repo().join("area/pkg/schemas");
+    write(&folder.join("library.yaml"), "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n");
+    let control = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    total: number(category(Pass))\n";
+    let valid = validated(fixture.validate(&folder.join("run.yaml"), control));
+    assert!(valid.report.valid, "{:?}", valid.report.problems);
+
+    for (text, pointer, line, column, own) in [
+        (control.replace("category(Pass)", "category(pass)"), "/$schema/total", 6, 19, true),
+        (format!("{control}    $extends: run@./library.yaml\n"), "/categories", 4, 5, false),
+    ] {
+        let refused = validated(fixture.validate(&folder.join("run.yaml"), &text));
+        let [problem] = refused.report.problems.as_slice() else { panic!("{text}: {:?}", refused.report.problems) };
+        assert_eq!(
+            (problem.path.as_str(), problem.code, problem.line, problem.column),
+            (pointer, ValidationProblemCode::KindCheck, Some(line), Some(column)),
+            "{text}: {problem:?}"
+        );
+        let Some(ValidationEvidence::NamespaceCategory(error)) = &problem.evidence else { panic!("typed evidence: {problem:?}") };
+        let NamespaceCategoryReason::Undeclared { category, namespace_file, .. } = &error.reason else { panic!("{error:?}") };
+        assert_eq!(category, "pass");
+        assert!(namespace_file.ends_with("run.yaml"), "{namespace_file:?}");
+        let written_in = if own { "run.yaml" } else { "library.yaml" };
+        assert!(error.site.file.ends_with(written_in), "{error:?}");
+        assert_eq!(error.related.len(), usize::from(!own), "{error:?}");
+
+        let mut record = Diagnostic::projected("dm.schema.kind_check", Severity::Error, problem.message.clone(), None);
+        darkmatter::user_events::document_schema::validation_problem(&mut record, problem, true);
+        let occurrence = record.event.occurrence().expect("a typed event");
+        let detail = occurrence.facts().detail();
+        assert_eq!(
+            (occurrence.facts().classification.as_str(), detail["reason"].as_str(), detail["category"].as_str()),
+            ("schema/unknown", Some("undeclared_category"), Some("pass")),
+            "{detail:#}"
+        );
+        check_occurrence("darkmatter.validation_detail.namespace_category", occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
 }
 
 /// Each shipped file, as compiled in, validates against the shipped

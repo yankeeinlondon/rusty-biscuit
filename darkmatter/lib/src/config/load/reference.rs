@@ -29,9 +29,9 @@ use sniff::filesystem::git::{CommittedEntry, CommittedTreeSnapshot};
 use super::super::permissions::{PolicyLayer, lexically_normal};
 use super::super::schema::{ConfigScope, permissions_contract};
 use super::{
-    ConfigDependency, ConfigError, ConfigErrorKind, ConfigFile, ConfigProblem, ConfigRevision, Observe,
-    PermissionsReference, PermissionsSetting, SettingContext, SourcePosition, apply_defaults, byte_range,
-    failure_problems, line_column, problem_at,
+    ConfigDependency, ConfigError, ConfigErrorKind, ConfigFile, ConfigProblem, ConfigReason, ConfigRevision, LinkFailure, Observe,
+    PermissionsReference, PermissionsSetting, SettingContext, SourcePosition, TargetFailure, apply_defaults,
+    byte_range, failure_problems, line_column, problem_at,
 };
 use crate::config::migration_receipt::content_hash;
 
@@ -83,7 +83,8 @@ impl Observe<'_> {
                     referenced_from: Some(file.path.clone()),
                 });
                 let Some(bytes) = bytes else {
-                    return Err(source.error(&target, &format!("which does not exist; {}", source.remedy("create it"))));
+                    return Err(source.error(&target, TargetFailure::Missing, &format!("which does not exist; {}", source.remedy("create it")))
+                        .with_event_classification("config/missing-file"));
                 };
                 let block = self.target_block(&source, &target, &bytes, place.scope())?;
                 PolicyLayer::new(file.revision, file.path.clone(), target, block)
@@ -94,7 +95,9 @@ impl Observe<'_> {
     /// The target path and its bytes (`None` when absent).
     fn follow(&self, source: &Source<'_>, place: Where<'_>) -> Result<(PathBuf, Option<Vec<u8>>), ConfigError> {
         let reference = FileReference::new(&source.reference.reference)
-            .map_err(|error| source.error(Path::new(&source.reference.reference), &format!("which is not a file reference: {error}")))?;
+            .map_err(|error| {
+                source.error(Path::new(&source.reference.reference), TargetFailure::Unresolvable, &format!("which is not a file reference: {error}"))
+            })?;
         let declared_in = &source.reference.declared_in;
         let mut context = self.context.for_trusted_external_source(declared_in);
         context = match place {
@@ -103,11 +106,13 @@ impl Observe<'_> {
         };
         let candidates = reference
             .candidate_plan(&context)
-            .map_err(|error| source.error(Path::new(&source.reference.reference), &format!("which cannot be resolved: {error}")))?;
+            .map_err(|error| {
+                source.error(Path::new(&source.reference.reference), TargetFailure::Unresolvable, &format!("which cannot be resolved: {error}"))
+            })?;
         let candidates: Vec<PathBuf> =
             candidates.iter().map(|candidate| lexically_normal(&absolute(candidate.path(), &context))).collect();
         let Some(first) = candidates.first().cloned() else {
-            return Err(source.error(Path::new(&source.reference.reference), "which names no file"));
+            return Err(source.error(Path::new(&source.reference.reference), TargetFailure::Unresolvable, "which names no file"));
         };
         match place {
             Where::User => {
@@ -124,10 +129,11 @@ impl Observe<'_> {
                     inside(candidate, root, source)?;
                     let Some(bytes) = read_disk(candidate, source)? else { continue };
                     let canonical = canonicalize_simplified(candidate)
-                        .map_err(|error| source.error(candidate, &format!("which cannot be resolved: {error}")))?;
+                        .map_err(|error| source.error(candidate, TargetFailure::Unresolvable, &format!("which cannot be resolved: {error}")))?;
                     if !PathIdentity::new(&canonical).starts_with(&root_identity) {
                         return Err(source.error(
                             candidate,
+                            TargetFailure::OutsideRepository,
                             &format!("which leads to `{}`, outside the repository", canonical.display()),
                         ));
                     }
@@ -141,7 +147,7 @@ impl Observe<'_> {
                     match read_committed_following(tree, &relative) {
                         Ok(Some((path, bytes))) => return Ok((root.join(path), Some(bytes))),
                         Ok(None) => {}
-                        Err(message) => return Err(source.error(candidate, &message)),
+                        Err((failure, message)) => return Err(source.error(candidate, failure, &message)),
                     }
                 }
                 Ok((first, None))
@@ -157,19 +163,24 @@ impl Observe<'_> {
         bytes: &[u8],
         scope: ConfigScope,
     ) -> Result<super::ScopePermissions, ConfigError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| source.error(target, "which is not valid UTF-8"))?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| source.error(target, TargetFailure::NotUtf8, "which is not valid UTF-8").with_event_classification("config/malformed"))?;
         let loaded = load_yaml_document(text, target).map_err(|error| {
-            let message = match error {
-                SchemaError::SchemaDocument { message, .. } => message,
-                other => other.to_string(),
+            let (message, quoted) = match error {
+                SchemaError::SchemaDocument { message, parser_message, .. } => (message, parser_message),
+                other => (other.to_string(), None),
             };
-            source.error(target, &format!("which is not valid YAML ({message}); {}", source.remedy("fix it")))
+            let fault = quoted.is_none().then(|| simplified_schema::yaml_documents::yaml_load_fault(text)).flatten();
+            let failure = TargetFailure::YamlSyntax { parser_message: quoted, fault };
+            source.error(target, failure, &format!("which is not valid YAML ({message}); {}", source.remedy("fix it")))
+                .with_event_classification("config/malformed")
         })?;
         let block = match loaded.json.get("permissions") {
             Some(block @ Value::Object(_)) => block.clone(),
             Some(Value::String(next)) => {
                 return Err(source.error(
                     target,
+                    TargetFailure::ChainedReference { next: next.clone() },
                     &format!(
                         "whose `permissions` is another reference (`{next}`); references do not chain, so {}",
                         source.remedy(&format!("write the block in `{}`", target.display()))
@@ -179,14 +190,15 @@ impl Observe<'_> {
             None if !loaded.json.is_object() => {
                 return Err(source.error(
                     target,
+                    TargetFailure::WithoutBlock,
                     &format!("which is not a YAML mapping with a `permissions` mapping; {}", source.remedy(WRITE_MAPPING)),
                 ));
             }
             Some(_) => {
-                return Err(source.error(target, &format!("whose `permissions` is not a mapping; {}", source.remedy(WRITE_MAPPING))));
+                return Err(source.error(target, TargetFailure::WithoutBlock, &format!("whose `permissions` is not a mapping; {}", source.remedy(WRITE_MAPPING))));
             }
             None => {
-                return Err(source.error(target, &format!("which has no `permissions` mapping; {}", source.remedy(WRITE_MAPPING))));
+                return Err(source.error(target, TargetFailure::WithoutBlock, &format!("which has no `permissions` mapping; {}", source.remedy(WRITE_MAPPING))));
             }
         };
         let locate = |pointer: &[String]| byte_range(&loaded, pointer).map(|range| line_column(text, range.start));
@@ -198,9 +210,9 @@ impl Observe<'_> {
             Err(failure) => {
                 let problems = failure_problems(&failure)
                     .into_iter()
-                    .map(|(mut segments, message)| {
+                    .map(|(mut segments, reason, message)| {
                         segments.insert(0, "permissions".to_string());
-                        context.problem(&segments, message)
+                        context.problem(&segments, reason, message)
                     })
                     .collect();
                 return Err(source.invalid_target(target, problems));
@@ -208,7 +220,7 @@ impl Observe<'_> {
         }
         match self.permissions(&effective, Some(&block), &context) {
             Ok(PermissionsSetting::Inline(block)) => Ok(block),
-            Ok(PermissionsSetting::Reference(_)) => Err(source.error(target, "whose `permissions` is not a mapping")),
+            Ok(PermissionsSetting::Reference(_)) => Err(source.error(target, TargetFailure::WithoutBlock, "whose `permissions` is not a mapping")),
             Err(error) => Err(source.invalid_target(target, error.problems().to_vec())),
         }
     }
@@ -216,6 +228,9 @@ impl Observe<'_> {
 
 /// A followed reference's target and its bytes (`None` when absent).
 pub(crate) type FollowedTarget = (PathBuf, Option<Vec<u8>>);
+
+/// Why a committed target cannot be followed, with its message.
+pub(crate) type TargetRefusal = (TargetFailure, String);
 
 /// The file `file`'s `permissions` reference names on disk, and its bytes
 /// (`None` when nothing is there), following it as the policy does for the
@@ -241,7 +256,7 @@ pub(crate) fn follow_on_disk(
         (ConfigScope::User, _) => Where::User,
         (ConfigScope::Repository, Some(root)) => Where::Worktree { root },
         (ConfigScope::Repository, None) => {
-            return Some(Err(source.error(Path::new(&reference.reference), "which needs a repository to resolve in")));
+            return Some(Err(source.error(Path::new(&reference.reference), TargetFailure::NeedsRepository, "which needs a repository to resolve in")));
         }
     };
     Some(observe.follow(&source, place))
@@ -276,15 +291,16 @@ impl Source<'_> {
         }
     }
 
-    fn problem(&self, message: String) -> ConfigProblem {
-        problem_at(&self.reference.declared_in, self.revision, "/permissions", self.at.clone(), message)
+    fn problem(&self, failure: TargetFailure, message: String) -> ConfigProblem {
+        let reason = ConfigReason::Target { reference: self.reference.reference.clone(), failure };
+        problem_at(&self.reference.declared_in, self.revision, "/permissions", self.at.clone(), reason, message)
     }
 
     /// An error located at the reference, naming its target.
-    fn error(&self, target: &Path, what: &str) -> ConfigError {
+    fn error(&self, target: &Path, failure: TargetFailure, what: &str) -> ConfigError {
         ConfigError::one(
             ConfigErrorKind::InvalidReference,
-            self.problem(format!(
+            self.problem(failure, format!(
                 "the `permissions` reference `{}` names `{}`, {what}",
                 self.reference.reference,
                 target.display()
@@ -295,7 +311,7 @@ impl Source<'_> {
 
     /// The target's own problems, followed by the reference that led there.
     fn invalid_target(&self, target: &Path, mut problems: Vec<ConfigProblem>) -> ConfigError {
-        problems.push(self.problem(format!(
+        problems.push(self.problem(TargetFailure::InvalidBlock, format!(
             "the `permissions` reference `{}` names `{}`, whose block is invalid",
             self.reference.reference,
             target.display()
@@ -303,7 +319,7 @@ impl Source<'_> {
         if let Some(reference) = problems.last_mut() {
             reference.reference_target = Some(target.to_path_buf());
         }
-        ConfigError::new(ConfigErrorKind::InvalidReference, problems)
+        ConfigError::new(ConfigErrorKind::InvalidReference, problems).with_event_classification("config/invalid-value")
     }
 }
 
@@ -318,9 +334,15 @@ fn read_disk(path: &Path, source: &Source<'_>) -> Result<Option<Vec<u8>>, Config
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(source.error(path, &format!("which cannot be read: {error}"))),
+        Err(error) => return Err(unreadable(source, path, &error)),
     }
-    std::fs::read(path).map(Some).map_err(|error| source.error(path, &format!("which cannot be read: {error}")))
+    std::fs::read(path).map(Some).map_err(|error| unreadable(source, path, &error))
+}
+
+fn unreadable(source: &Source<'_>, path: &Path, error: &std::io::Error) -> ConfigError {
+    source
+        .error(path, TargetFailure::Unreadable { os_error: error.to_string() }, &format!("which cannot be read: {error}"))
+        .with_event_classification("system/file/not-readable")
 }
 
 /// The `/`-separated repository-relative spelling of `candidate`, or an
@@ -329,12 +351,12 @@ fn inside(candidate: &Path, root: &Path, source: &Source<'_>) -> Result<String, 
     let names = PathIdentity::new(candidate)
         .strip_prefix(&PathIdentity::new(root))
         .map(<[_]>::to_vec)
-        .ok_or_else(|| source.error(candidate, "which lies outside the repository"))?;
+        .ok_or_else(|| source.error(candidate, TargetFailure::OutsideRepository, "which lies outside the repository"))?;
     let names: Option<Vec<&str>> = names.iter().map(|name| name.to_str()).collect();
     match names {
         Some(names) if !names.is_empty() => Ok(names.join("/")),
-        Some(_) => Err(source.error(candidate, "which is the repository root, not a file")),
-        None => Err(source.error(candidate, "which has no UTF-8 spelling")),
+        Some(_) => Err(source.error(candidate, TargetFailure::NotAFile, "which is the repository root, not a file")),
+        None => Err(source.error(candidate, TargetFailure::NotAFile, "which has no UTF-8 spelling")),
     }
 }
 
@@ -350,40 +372,41 @@ fn inside(candidate: &Path, root: &Path, source: &Source<'_>) -> Result<String, 
 pub(crate) fn read_committed_following(
     tree: &CommittedTreeSnapshot,
     path: &str,
-) -> Result<Option<(String, Vec<u8>)>, String> {
+) -> Result<Option<(String, Vec<u8>)>, TargetRefusal> {
     let mut names: Vec<String> = path.split('/').map(str::to_string).collect();
     let mut links = 0usize;
     let mut seen = BTreeSet::new();
     'restart: loop {
         for depth in 0..names.len() {
             let prefix = names[..=depth].join("/");
-            let entry = tree.read_file(&prefix).map_err(|error| format!("which cannot be read at HEAD: {error}"))?;
+            let entry = tree.read_file(&prefix).map_err(|error| (TargetFailure::CommittedUnreadable { git_error: error.to_string() }, format!("which cannot be read at HEAD: {error}")))?;
             let last = depth + 1 == names.len();
             match entry {
                 CommittedEntry::Absent => return Ok(None),
                 CommittedEntry::Directory if !last => {}
                 CommittedEntry::Blob { bytes, .. } if last => return Ok(Some((prefix, bytes))),
                 CommittedEntry::Blob { .. } => return Ok(None),
-                CommittedEntry::Directory => return Err("which is a committed directory, not a file".to_string()),
-                CommittedEntry::Submodule { .. } => return Err("which is inside a committed submodule".to_string()),
+                CommittedEntry::Directory => return Err((TargetFailure::NotAFile, "which is a committed directory, not a file".to_string())),
+                CommittedEntry::Submodule { .. } => return Err((TargetFailure::NotAFile, "which is inside a committed submodule".to_string())),
                 CommittedEntry::Symlink { target } => {
                     links += 1;
                     if links > MAX_COMMITTED_LINKS {
-                        return Err(format!("which passes through more than {MAX_COMMITTED_LINKS} committed symbolic links"));
+                        return Err((TargetFailure::CommittedLinksRefused { failure: LinkFailure::TooMany, link: None }, format!("which passes through more than {MAX_COMMITTED_LINKS} committed symbolic links")));
                     }
                     let target = String::from_utf8(target)
-                        .map_err(|_| format!("whose committed symbolic link `{prefix}` is not UTF-8"))?;
+                        .map_err(|_| (TargetFailure::CommittedLinksRefused { failure: LinkFailure::NotUtf8, link: Some(prefix.clone()) }, format!("whose committed symbolic link `{prefix}` is not UTF-8")))?;
                     let mut next = names[..depth].to_vec();
                     if target.starts_with('/') || target.starts_with('\\') || target.get(1..2) == Some(":") {
-                        return Err(format!("whose committed symbolic link `{prefix}` leads outside the repository (`{target}`)"));
+                        return Err((TargetFailure::OutsideRepository, format!("whose committed symbolic link `{prefix}` leads outside the repository (`{target}`)")));
                     }
                     for name in target.split(['/', '\\']) {
                         match name {
                             "" | "." => {}
                             ".." => {
                                 if next.pop().is_none() {
-                                    return Err(format!(
-                                        "whose committed symbolic link `{prefix}` leads outside the repository (`{target}`)"
+                                    return Err((
+                                        TargetFailure::OutsideRepository,
+                                        format!("whose committed symbolic link `{prefix}` leads outside the repository (`{target}`)"),
                                     ));
                                 }
                             }
@@ -392,15 +415,15 @@ pub(crate) fn read_committed_following(
                     }
                     next.extend(names[depth + 1..].iter().cloned());
                     if next.is_empty() {
-                        return Err(format!("whose committed symbolic link `{prefix}` leads to the repository root"));
+                        return Err((TargetFailure::NotAFile, format!("whose committed symbolic link `{prefix}` leads to the repository root")));
                     }
                     if !seen.insert(next.join("/")) {
-                        return Err(format!("whose committed symbolic links form a cycle at `{prefix}`"));
+                        return Err((TargetFailure::CommittedLinksRefused { failure: LinkFailure::Cycle, link: Some(prefix.clone()) }, format!("whose committed symbolic links form a cycle at `{prefix}`")));
                     }
                     names = next;
                     continue 'restart;
                 }
-                _ => return Err("which is committed as an entry this version cannot read".to_string()),
+                _ => return Err((TargetFailure::NotAFile, "which is committed as an entry this version cannot read".to_string())),
             }
         }
         return Ok(None);

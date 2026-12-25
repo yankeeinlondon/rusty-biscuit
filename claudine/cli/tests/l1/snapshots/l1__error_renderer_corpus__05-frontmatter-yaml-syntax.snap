@@ -1,0 +1,80 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error: Malformed Frontmatter (frontmatter/malformed)           [TIME]
+┃ The frontmatter is not valid YAML, so none of its properties could be read.
+┃ The YAML parser reported: `did not find expected ',' or ']' at line 3 column
+┃ 1, while parsing a flow sequence at line 2 column 8`
+┃
+┃ A plain value that contains `: ` or ` #`, or starts with a character such as
+┃ `@` or `*`, must be quoted.
+┃
+┃ doc.md:4:1
+┃   agent: goose
+┃   items: [1, 2
+┃ ▶ ---
+┃   ^
+
+dry report:
+Dry run (no commands run)
+
+command line
+  ■ Error: Malformed Frontmatter (frontmatter/malformed)         [TIME]
+  ┃ The frontmatter is not valid YAML, so none of its properties could be read.
+  ┃ The YAML parser reported: `did not find expected ',' or ']' at line 3
+  ┃ column 1, while parsing a flow sequence at line 2 column 8`
+  ┃
+  ┃ A plain value that contains `: ` or ` #`, or starts with a character such
+  ┃ as `@` or `*`, must be quoted.
+  ┃
+  ┃ doc.md:4:1
+  ┃   agent: goose
+  ┃   items: [1, 2
+  ┃ ▶ ---
+  ┃   ^
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": null,
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "frontmatter/malformed",
+      "type": "frontmatter",
+      "subtype": "malformed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 4,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "yaml_syntax",
+        "parser_message": "did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8",
+        "certain": true
+      },
+      "title": "Malformed Frontmatter",
+      "message": "The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": []
+}

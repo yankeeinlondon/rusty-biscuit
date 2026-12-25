@@ -287,6 +287,19 @@ mod result_shapes {
     }
 
     #[test]
+    fn a_template_that_only_suggests_resolves_without_its_slots_and_any_other_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let only = pending_inline("platform: string(suggest({{ data }}))\n", temp.path());
+        let bare = only.without_suggestions().expect("it only advises").unwrap();
+        assert!(property(&bare, "platform").get("x-darkmatter-suggest").is_none(), "{}", bare.json_schema);
+        let mixed = pending_inline(SUGGEST, temp.path()).without_suggestions().expect("it only advises").unwrap();
+        assert_eq!(suggestions(&mixed, "platform"), json!(["FreeBSD"]), "a written candidate stays");
+        for yaml in [ENUM, "platform: string(suggest({{ data }}))\nos: enum({{ data }})\n", "size: number(min({{ data }}))\n"] {
+            assert!(pending_inline(yaml, temp.path()).without_suggestions().is_none(), "{yaml}");
+        }
+    }
+
+    #[test]
     fn an_empty_result_adds_nothing_and_an_empty_list_is_its_own_error() {
         assert_eq!(enum_members(&resolve_with(ENUM, json!([])).unwrap(), "os"), json!(["macOS"]));
         let (slot, kind) = slot_error(resolve_with(ONLY_SLOT, json!([])).unwrap_err());
@@ -307,6 +320,41 @@ mod result_shapes {
         assert_eq!(suggestions(&resolved, "platform"), json!(["FreeBSD", "a", "2.5", "7", "true", "null"]));
         let (_, kind) = slot_error(resolve_with(SUGGEST, json!(["a", {}])).unwrap_err());
         assert!(matches!(&kind, SlotResultKind::WrongShape { found, .. } if found == "an array holding a mapping"), "{kind:?}");
+    }
+
+    /// An empty resolved `suggest` list is no constraint at all: the property
+    /// is an ordinary string, so any string (one absent from the
+    /// suggestions included) validates, while an empty `enum` stays refused.
+    #[test]
+    fn an_empty_suggestion_list_leaves_an_ordinary_string() {
+        let only_slot = "platform: string(no-coerce; suggest({{ data }}))\n";
+        let resolved = resolve_with(only_slot, json!([])).unwrap();
+        let node = property(&resolved, "platform");
+        assert!(node.get("x-darkmatter-suggest").is_none(), "{node}");
+        let dir = tempfile::tempdir().unwrap();
+        let value: YamlValue = serde_yaml_ng::from_str("platform: string(no-coerce)\n").unwrap();
+        let plain = resolve_yaml_schema(&value, dir.path(), &context(dir.path()), ShippedSources::NONE).unwrap();
+        assert_eq!(resolved.json_schema, plain.json_schema, "the same lowered schema as a plain string");
+        let (slot, kind) = slot_error(resolve_with(ONLY_SLOT, json!([])).unwrap_err());
+        assert_eq!((slot.expression.as_str(), kind), ("data", SlotResultKind::Empty), "an empty enum is still refused");
+    }
+
+    /// A list of over 20,000 names with repeats keeps first-seen order and
+    /// drops the repeats, judging numbers by value.
+    #[test]
+    fn a_large_suggestion_list_keeps_first_seen_order_while_it_deduplicates() {
+        let names: Vec<Value> = (0..10_000).rev().map(|index| json!(format!("name{index:05}"))).collect();
+        let mut value: Vec<Value> = names.clone();
+        value.extend(names.iter().step_by(3).cloned());
+        value.extend(names.iter().cloned());
+        assert_eq!(value.len(), 23_334);
+        let started = std::time::Instant::now();
+        let resolved = resolve_with("platform: string(suggest({{ data }}))\n", Value::Array(value)).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(suggestions(&resolved, "platform"), Value::Array(names));
+        assert!(elapsed < std::time::Duration::from_secs(2), "deduplication is linear: {elapsed:?}");
+        let numeric = resolve_with("n: number(suggest({{ data }}))\n", json!([2, 1, 1.0, 2.0, 3])).unwrap();
+        assert_eq!(suggestions(&numeric, "n"), json!([2, 1, 3]), "candidates are equal by value, not by spelling");
     }
 
     #[test]

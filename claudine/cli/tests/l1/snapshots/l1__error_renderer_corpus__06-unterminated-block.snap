@@ -1,0 +1,80 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error: Unclosed Directive: ::block (directive/unclosed)        [TIME]
+┃ The region opened by `::block when="name == 'World'"` is never closed, so the
+┃ document ends inside it. Add `::end-block` where the block should end.
+┃
+┃ doc.md:5:1
+┃ ▶ ::block when="name == 'World'"
+┃   ^
+┃   Hello there.
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Unclosed Directive: ::block (directive/unclosed)      [TIME]
+  ┃ The region opened by `::block when="name == 'World'"` is never closed, so
+  ┃ the document ends inside it. Add `::end-block` where the block should end.
+  ┃
+  ┃ doc.md:5:1
+  ┃ ▶ ::block when="name == 'World'"
+  ┃   ^
+  ┃   Hello there.
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "directive/unclosed",
+      "type": "directive",
+      "subtype": "unclosed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "unterminated_block",
+        "directive": "block",
+        "opening": "::block when=\"name == 'World'\"",
+        "certain": true
+      },
+      "title": "Unclosed Directive: ::block",
+      "message": "The region opened by `::block when=\"name == 'World'\"` is never closed, so the document ends inside it. Add `::end-block` where the block should end."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

@@ -274,7 +274,7 @@ break the fence.
 [JSON5 object](./hyperlinking.md#put-structured-attributes-in-the-title) that
 says the same thing. A document that has not been migrated still renders, but
 its links lose their attributes and raise the
-`dm.link.legacy_structured_title` warning, so this is the one edit cleanup makes
+`link/deprecated` warning, so this is the one edit cleanup makes
 to a title. No setting controls it.
 
 ```md

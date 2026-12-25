@@ -68,7 +68,7 @@ fn graph_value(
     // code and details, as `md validate refs` reports them; the message, and
     // so stderr, is the tree error's text.
     tree.ensure_built()
-        .map_err(|error| ClassifiedFailure::report(eyre!("{error}"), error_diagnostics(&error)))?;
+        .map_err(|error| ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("{error}"), error_diagnostics(&error))))?;
 
     let report = validate.then(|| tree.validation_report().cloned()).flatten();
     let mut data = match tree.graph() {
@@ -80,7 +80,7 @@ fn graph_value(
     }
 
     let view = report.as_ref().map(|report| {
-        ValidationReportView::new(report.clone())
+        ValidationReportView::new(report.clone()).with_timestamps(crate::output::timestamps_enabled())
             .with_root_source(ComposeSource::File(resolved.to_path_buf()))
             .with_launch_dir(request.launch_dir())
     });

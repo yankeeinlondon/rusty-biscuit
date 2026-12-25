@@ -9,7 +9,7 @@ use renderable::tree::render::{
     BrowserRenderOptions, MarkdownDialect, MarkdownRenderOptions, render_browser_node,
     render_markdown_node,
 };
-use renderable::tree::{RenderNode, RenderStrictness, TreeRenderable};
+use renderable::tree::{RenderNode, RenderStrictness, SequenceJoin, TreeRenderable};
 
 use crate::{
     components::{
@@ -34,6 +34,9 @@ use crate::{
 /// bespoke compatibility path so an arbitrary terminal prefix string is
 /// honored verbatim.
 const DEFAULT_BORDER: &str = "┃ ";
+
+/// The literal one-cell header marker of [`StatusBlock::with_rectangle_marker`].
+const RECTANGLE_MARKER: &str = "\u{25a0}"; // ■
 
 /// A severity-colored block with optional header, body, and hint content.
 ///
@@ -97,10 +100,18 @@ const DEFAULT_BORDER: &str = "┃ ";
 pub struct StatusBlock {
     severity: StatusState,
     header: Option<String>,
+    header_nodes: Option<Vec<RenderNode>>,
+    header_timestamp: Option<String>,
     body: Vec<Prose>,
+    /// Prebuilt body blocks from [`StatusBlock::body_nodes`]; exclusive with
+    /// `body`, whichever was set last.
+    body_nodes: Vec<RenderNode>,
     hint: Option<String>,
     border_color: Option<Color>,
     border: String,
+    /// Whether the header opens with the rectangle marker instead of the
+    /// severity icon ([`StatusBlock::with_rectangle_marker`]).
+    rectangle_marker: bool,
     layout: Layout,
     style: Style,
 }
@@ -111,10 +122,14 @@ impl StatusBlock {
         Self {
             severity,
             header: None,
+            header_nodes: None,
+            header_timestamp: None,
             body: Vec::new(),
+            body_nodes: Vec::new(),
             hint: None,
             border_color: None,
             border: DEFAULT_BORDER.to_string(),
+            rectangle_marker: false,
             layout: Layout {
                 margin: Edges {
                     right: TargetValue::universal(Length::ch(5)),
@@ -130,7 +145,33 @@ impl StatusBlock {
     /// Sets a prose-formatted header rendered as a [`Status`] line.
     pub fn header(mut self, header: impl Into<String>) -> Self {
         self.header = Some(header.into());
+        self.header_nodes = None;
         self
+    }
+
+    /// Sets structured inline header content, replacing a prose header.
+    ///
+    /// Text nodes remain literal, and links and emphasis survive every
+    /// render target. Callers supply the visible severity label when needed.
+    pub fn header_nodes(mut self, nodes: Vec<RenderNode>) -> Self {
+        self.header_nodes = Some(nodes);
+        self.header = None;
+        self
+    }
+
+    /// Adds a caller-formatted time to the header. The component never reads
+    /// a clock or chooses a timezone. A finite terminal width places a time
+    /// that does not fit on its own line below the title.
+    pub fn header_timestamp(mut self, timestamp: impl Into<String>) -> Self {
+        self.header_timestamp = Some(timestamp.into());
+        self
+    }
+
+    /// Projects the frame for a destination width. `None` keeps its natural
+    /// width; finite widths account for the frame's margins before placing
+    /// the timestamp. The returned tree remains usable by every renderer.
+    pub fn render_tree_for_width(&self, width: Option<u32>) -> RenderNode {
+        self.to_render_node_with_width(width)
     }
 
     /// Sets the body content as a vector of [`Prose`] items.
@@ -140,7 +181,39 @@ impl StatusBlock {
     /// single blank line between them inside a continuous block quote.
     pub fn body(mut self, body: impl crate::components::prose::IntoProseVec) -> Self {
         self.body = body.into_prose_vec();
+        self.body_nodes.clear();
         self
+    }
+
+    /// Sets the body to prebuilt render-tree blocks, replacing any body set
+    /// so far, as [`Self::body`] does.
+    ///
+    /// The blocks enter the body as given: text nodes stay literal (no Prose
+    /// markup is interpreted), so a caller showing authored text builds them
+    /// from [`RenderNode::text`] and [`RenderNode::inline_code`]. Blocks stack
+    /// with one blank line between them, as body items do.
+    pub fn body_nodes(mut self, nodes: Vec<RenderNode>) -> Self {
+        self.body_nodes = nodes;
+        self.body.clear();
+        self
+    }
+
+    /// Opens the header with a one-cell `■` in the severity color instead of
+    /// the severity icon, and leaves the header text in the ordinary
+    /// foreground.
+    ///
+    /// Icons render at different widths across terminals and fonts; the
+    /// rectangle always fills one cell, so it lines up with the body bar
+    /// below it. The marker and the bar share one color, including a
+    /// [`Self::border_color`] override. The body starts on the line after the
+    /// header, with no leading blank line.
+    pub fn with_rectangle_marker(mut self) -> Self {
+        self.rectangle_marker = true;
+        self
+    }
+
+    fn has_body(&self) -> bool {
+        !self.body.is_empty() || !self.body_nodes.is_empty()
     }
 
     /// Sets the body to a single [`Prose`] item.
@@ -156,6 +229,13 @@ impl StatusBlock {
     /// built.
     pub fn prepend_body_line(mut self, line: impl Into<Prose>) -> Self {
         self.body.insert(0, line.into());
+        self
+    }
+
+    /// Puts `line` after the body items set so far: for a caller that adds
+    /// its own context to a block another error built.
+    pub fn append_body_line(mut self, line: impl Into<Prose>) -> Self {
+        self.body.push(line.into());
         self
     }
 
@@ -251,10 +331,12 @@ impl StatusBlock {
     /// as `<b>Bold</b>` flatten to `Bold` rather than leaking the markup into
     /// Markdown or Browser output.
     fn prose_plain_text(prose: &dyn TerminalRenderable) -> String {
-        let mut term = Terminal::builder()
-            .width(80)
-            .color_depth(ColorDepth::None)
-            .build();
+        // A fixed profile, not a detected one: this runs for every header
+        // and hint, and the escapes are stripped anyway, so probing the host
+        // terminal here would only repeat a detection the caller already did.
+        let mut term = Terminal::new_optimistic(80);
+        term.color_depth = ColorDepth::None;
+        term.osc_link_support = false;
         term.is_nerd_font = Some(false);
         strip_ansi_codes(&prose.render(&term))
     }
@@ -282,34 +364,101 @@ impl StatusBlock {
     /// [`TerminalRenderable`] impl detects them and falls back to the bespoke
     /// path.
     fn to_render_node(&self) -> RenderNode {
+        self.to_render_node_with_width(None)
+    }
+
+    fn to_render_node_with_width(&self, width: Option<u32>) -> RenderNode {
         let severity_color = self.resolved_border_color();
         let severity_class = format!("status-block--{}", self.severity_class());
         let mut children: Vec<RenderNode> = Vec::new();
 
-        if let Some(header_text) = &self.header {
-            let icon = Self::severity_icon(&self.severity);
-            // The header shares a line with the severity icon, so it is
-            // inline: a blank line in it must not open a paragraph.
-            let header_plain = Self::prose_plain_text(&InlineProse::new(header_text));
-            let header_text = format!("{icon} {header_plain}");
-            let mut node = RenderNode::paragraph(vec![RenderNode::text(header_text)]);
-            node.attrs.classes = vec!["status-block__header".into()];
-            node.attrs.set_style(&Style {
+        if self.header_nodes.is_none() && self.header_timestamp.is_none() {
+            if let Some(header_text) = &self.header {
+                let header_plain = Self::prose_plain_text(&InlineProse::new(header_text));
+                let severity_style = Style {
+                    color: Some(TargetValue::universal(PerMode::universal(severity_color))),
+                    ..Style::default()
+                };
+                let mut node = if self.rectangle_marker {
+                    let mut marker = RenderNode::span(
+                        vec!["status-block__marker".into()],
+                        vec![RenderNode::text(RECTANGLE_MARKER)],
+                    );
+                    marker.attrs.set_style(&severity_style);
+                    RenderNode::paragraph(vec![marker, RenderNode::text(format!(" {header_plain}"))])
+                } else {
+                    let icon = Self::severity_icon(&self.severity);
+                    let mut node = RenderNode::paragraph(vec![RenderNode::text(format!("{icon} {header_plain}"))]);
+                    node.attrs.set_style(&severity_style);
+                    node
+                };
+                node.attrs.classes = vec!["status-block__header".into()];
+                children.push(node);
+            }
+        } else if self.header.is_some() || self.header_nodes.is_some() {
+            let header = self.header_nodes.clone().unwrap_or_else(|| {
+                InlineProse::new(self.header.as_deref().unwrap_or("")).to_render_nodes()
+            });
+            let severity_style = Style {
                 color: Some(TargetValue::universal(PerMode::universal(severity_color))),
                 ..Style::default()
-            });
+            };
+            let mut marker = RenderNode::span(
+                vec!["status-block__marker".into()],
+                vec![RenderNode::text(if self.rectangle_marker {
+                    RECTANGLE_MARKER
+                } else {
+                    Self::severity_icon(&self.severity)
+                })],
+            );
+            marker.attrs.set_style(&severity_style);
+            let mut inline = vec![marker, RenderNode::text(" ")];
+            inline.extend(header);
+            if let Some(timestamp) = &self.header_timestamp {
+                use crate::utils::block_constraint::visible_width;
+                use crate::utils::layout::LayoutTerminalExt;
+                use renderable::output::{OutputOptions, TerminalProfile, Width};
+
+                let options = OutputOptions::new(Width::Unlimited, TerminalProfile::plain());
+                let measure = render_terminal_node(
+                    &RenderNode::paragraph(inline.clone()),
+                    &TerminalRenderOptions::from_output_options(&options, RenderStrictness::Warn),
+                ).map(|result| visible_width(&result.output)).unwrap_or(0);
+                let time_width = visible_width(timestamp);
+                let available = width.map(|columns| self.layout.content_width(columns));
+                match available {
+                    Some(available) if measure + 1 + time_width > available => {
+                        inline.push(RenderNode::hard_break());
+                        inline.push(RenderNode::text("  "));
+                    }
+                    Some(available) => inline.push(RenderNode::text(
+                        " ".repeat(available.saturating_sub(measure + time_width) as usize),
+                    )),
+                    None => inline.push(RenderNode::text(" ")),
+                }
+                inline.push(RenderNode::span(vec!["status-block__timestamp".into()],
+                    vec![RenderNode::text(timestamp)]));
+            }
+            let mut node = RenderNode::paragraph(inline);
+            if !self.rectangle_marker {
+                node.attrs.set_style(&severity_style);
+            }
+            node.attrs.classes = vec!["status-block__header".into()];
             children.push(node);
         }
 
-        if !self.body.is_empty() {
+        if self.has_body() {
             let mut block_children: Vec<RenderNode> = Vec::new();
 
-            block_children.push(RenderNode::paragraph(vec![RenderNode::text(
-                String::new(),
-            )]));
+            if !self.rectangle_marker {
+                block_children.push(RenderNode::paragraph(vec![RenderNode::text(
+                    String::new(),
+                )]));
+            }
             for prose in &self.body {
                 block_children.extend(prose.embedded_nodes());
             }
+            block_children.extend(self.body_nodes.iter().cloned());
 
             if let Some(hint_text) = self.non_blank_hint() {
                 block_children.push(RenderNode::paragraph(vec![RenderNode::text(
@@ -360,7 +509,21 @@ impl StatusBlock {
             children.push(node);
         }
 
-        let mut root = RenderNode::root(children);
+        let mut root = if self.rectangle_marker {
+            // The body bar starts on the line after the marked header.
+            let mut joined = Vec::with_capacity(children.len() * 2);
+            for (index, child) in children.into_iter().enumerate() {
+                if index > 0 {
+                    joined.push(RenderNode::text("\n"));
+                }
+                joined.push(child);
+            }
+            let mut root = RenderNode::root(joined);
+            root.attrs.set_sequence_join(SequenceJoin::None);
+            root
+        } else {
+            RenderNode::root(children)
+        };
         root.attrs.classes = vec!["status-block".into(), severity_class];
         // `StatusBlock::new()` has a non-default layout (right margin 5,
         // `WrapProse(8, None)`), so the layout must always be seeded here —
@@ -380,7 +543,7 @@ impl StatusBlock {
     /// infallible by contract, and surfacing a `[render-tree error: …]`
     /// sentinel as in-band terminal text would pollute user output.
     fn render_via_tree(&self, term: &Terminal) -> String {
-        let node = self.to_render_node();
+        let node = self.to_render_node_with_width(term.columns());
         let opts = TerminalRenderOptions::new(term, RenderStrictness::Warn);
         match render_terminal_node(&node, &opts) {
             Ok(rendered) => rendered.output,
@@ -439,20 +602,40 @@ impl StatusBlock {
     pub fn render_bespoke(&self, term: &Terminal) -> String {
         let mut parts = Vec::new();
 
-        if let Some(ref header_text) = self.header {
-            let status = Status::from_prose(header_text).state(self.severity.clone());
-            parts.push(status.render(term));
+        if self.header_nodes.is_some() || self.header_timestamp.is_some() {
+            let mut header = self.clone();
+            header.body.clear();
+            header.body_nodes.clear();
+            header.hint = None;
+            parts.push(header.render_via_tree(term));
+        } else if let Some(ref header_text) = self.header {
+            if self.rectangle_marker {
+                let marker = match self.resolved_border_color().to_rgb() {
+                    Some((r, g, b)) if term.color_depth != ColorDepth::None => {
+                        format!("\x1b[38;2;{r};{g};{b}m{RECTANGLE_MARKER}\x1b[39m")
+                    }
+                    _ => RECTANGLE_MARKER.to_string(),
+                };
+                let title = InlineProse::new(header_text).render(term);
+                parts.push(format!("{marker} {}", title.trim_end_matches('\n')));
+            } else {
+                let status = Status::from_prose(header_text).state(self.severity.clone());
+                parts.push(status.render(term));
+            }
         }
 
-        if !self.body.is_empty() {
+        if self.has_body() {
             let mut composed_parts: Vec<String> = Vec::new();
 
-            let body_composed = self
-                .body
-                .iter()
-                .map(|p| p.render(term))
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let mut rendered_body: Vec<String> = self.body.iter().map(|p| p.render(term)).collect();
+            if !self.body_nodes.is_empty() {
+                let node = RenderNode::root(self.body_nodes.clone());
+                let opts = TerminalRenderOptions::new(term, RenderStrictness::Warn);
+                if let Ok(rendered) = render_terminal_node(&node, &opts) {
+                    rendered_body.push(rendered.output);
+                }
+            }
+            let body_composed = rendered_body.join("\n\n");
             composed_parts.push(body_composed);
 
             if let Some(hint_text) = self.non_blank_hint() {
@@ -460,7 +643,7 @@ impl StatusBlock {
             }
 
             let composed = composed_parts.join("\n\n");
-            let composed = format!("\n{composed}");
+            let composed = if self.rectangle_marker { composed } else { format!("\n{composed}") };
             let mut block =
                 BlockQuote::new(RenderableTerminalContent::String(composed), None::<&str>)
                     .with_left_block_color(self.resolved_border_color())
@@ -1259,4 +1442,125 @@ mod tests {
         let icon = StatusBlock::severity_icon(&StatusState::Failure);
         assert_eq!(icon, "⤫");
     }
+
+    // ── Rectangle marker ──────────────────────────────────────────────
+
+    fn marked(state: StatusState) -> StatusBlock {
+        StatusBlock::new(state)
+            .with_rectangle_marker()
+            .header("Error (dm.code)")
+            .body_nodes(vec![
+                RenderNode::paragraph(vec![RenderNode::text("message")]),
+                RenderNode::paragraph(vec![
+                    RenderNode::text("e.md:4:7"),
+                    RenderNode::hard_break(),
+                    RenderNode::text("4 │ Hello {{ x }}."),
+                    RenderNode::hard_break(),
+                    RenderNode::text("  │       ^"),
+                ]),
+            ])
+    }
+
+    #[test]
+    fn the_default_header_keeps_its_icon_and_leading_blank_line() {
+        let rendered = strip_ansi(
+            &StatusBlock::new(StatusState::Error)
+                .header("Failed")
+                .body("Body")
+                .render(&no_color_terminal(80)),
+        );
+        assert!(rendered.starts_with("⤫ Failed"), "{rendered:?}");
+        assert!(!rendered.contains('■'));
+        let lines: Vec<&str> = rendered.lines().collect();
+        // The existing layout: a blank line, then the bar's leading blank.
+        assert_eq!(lines[1].trim_end(), "", "{rendered:?}");
+        assert_eq!(lines[2].trim_end(), "┃", "{rendered:?}");
+    }
+
+    #[test]
+    fn a_rectangle_marker_replaces_the_icon_with_a_literal_mark() {
+        let rendered = strip_ansi(&marked(StatusState::Error).render(&no_color_terminal(80)));
+        let lines: Vec<&str> = rendered.lines().map(str::trim_end).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "■ Error (dm.code)",
+                "┃ message",
+                "┃",
+                "┃ e.md:4:7",
+                "┃ 4 │ Hello {{ x }}.",
+                "┃   │       ^",
+            ],
+            "{rendered:?}"
+        );
+        assert!(!rendered.contains('⤫'));
+    }
+
+    #[test]
+    fn a_plain_profile_draws_the_marker_without_escape_codes() {
+        let rendered = marked(StatusState::Warning).render(&no_color_terminal(80));
+        assert!(!rendered.contains('\x1b'), "{rendered:?}");
+        assert!(rendered.starts_with("■ Error (dm.code)"));
+    }
+
+    /// The SGR foreground sequence `color` renders as.
+    fn sgr(color: Color) -> String {
+        let (r, g, b) = color.to_rgb().expect("a tailwind color has rgb");
+        format!("38;2;{r};{g};{b}m")
+    }
+
+    #[test]
+    fn the_marker_and_the_bar_share_the_severity_color() {
+        for (state, color) in [
+            (StatusState::Error, Color::Tailwind(Tailwind::Red500)),
+            (StatusState::Warning, Color::Tailwind(Tailwind::Orange500)),
+            (StatusState::Info, Color::Tailwind(Tailwind::Blue500)),
+        ] {
+            let rendered = marked(state).render(&color_terminal(80));
+            let code = sgr(color);
+            let (header, body) = rendered.split_once('\n').expect("a header line and a body");
+            let marker_at = header.find('■').expect("the marker");
+            assert!(header[..marker_at].contains(&code), "marker color in {header:?}");
+            // The title is the ordinary foreground.
+            assert!(!header[marker_at..].contains(&code), "title colored in {header:?}");
+            assert!(body.lines().next().is_some_and(|line| line.contains(&code)), "bar color in {body:?}");
+        }
+    }
+
+    #[test]
+    fn a_border_color_override_colors_marker_and_bar_alike() {
+        let color = Color::Tailwind(Tailwind::Green500);
+        let rendered = marked(StatusState::Error).border_color(color).render(&color_terminal(80));
+        let code = sgr(color);
+        let (header, body) = rendered.split_once('\n').expect("a header line and a body");
+        assert!(header.contains(&code), "{header:?}");
+        assert!(body.contains(&code), "{body:?}");
+        assert!(!rendered.contains(&sgr(Color::Tailwind(Tailwind::Red500))));
+    }
+
+    #[test]
+    fn a_custom_border_keeps_the_marker_on_the_compatibility_path() {
+        let color = Color::Tailwind(Tailwind::Red500);
+        let block = marked(StatusState::Error).border("!! ");
+        let plain = strip_ansi(&block.render(&no_color_terminal(80)));
+        assert!(plain.starts_with("■ Error (dm.code)"), "{plain:?}");
+        assert!(plain.contains("!! message"), "{plain:?}");
+        assert!(!plain.contains('⤫'));
+        let colored = block.render(&color_terminal(80));
+        let (header, body) = colored.split_once('\n').expect("a header line and a body");
+        assert!(header.contains(&sgr(color)), "{header:?}");
+        assert!(body.contains(&sgr(color)), "{body:?}");
+    }
+
+    #[test]
+    fn body_nodes_replace_an_earlier_body_and_stay_literal() {
+        let block = StatusBlock::new(StatusState::Info)
+            .with_rectangle_marker()
+            .body("<b>old</b>")
+            .body_nodes(vec![RenderNode::paragraph(vec![RenderNode::text("a_b `c` <red>d</red>")])]);
+        let rendered = strip_ansi(&block.render(&no_color_terminal(80)));
+        assert!(!rendered.contains("old"), "{rendered:?}");
+        assert!(rendered.contains("┃ a_b `c` <red>d</red>"), "{rendered:?}");
+    }
+
 }

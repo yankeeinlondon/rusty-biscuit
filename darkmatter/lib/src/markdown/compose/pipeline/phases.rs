@@ -375,19 +375,26 @@ impl Markdown {
                     });
                 }
             }
+            let mut directives = directives;
+            transclusion::bind_setter_files(&mut directives, &self.content, data);
             Some(directives)
         } else {
             None
         };
 
         let frontmatter_refs = if operations.contains(&ComposeOperation::FrontmatterTransclusion) {
-            Some(transclusion::parse_frontmatter_refs(
-                self.frontmatter().as_map(),
+            Some(transclusion::parse_frontmatter_refs_observing(
+                self,
                 self.frontmatter_error_context(),
+                &options.source,
+                options.passive_session(),
             )?)
         } else {
             None
         };
+        report.has_body_sections |= frontmatter_refs.as_ref().is_some_and(|refs| {
+            refs.prologue.iter().chain(&refs.epilogue).any(|section| !section.trim().is_empty())
+        });
 
         let toc_directives = if operations.contains(&ComposeOperation::TocLinking) {
             Some(
@@ -424,12 +431,15 @@ impl Markdown {
             .flatten()
             .map(|directive| body.site_at(&content_now, &directive.span, line_offset))
             .collect();
+        // How each directive is reached: a guarded target body
+        // interpolation left as written is read once its guards hold.
+        let reach = inclusion_reach(self, &body, options, parsed_directives.as_deref().unwrap_or_default());
 
         // Borrow the document into a transclusion engine for the prepare and
         // resolve stages. The borrow ends before the apply stage mutates
         // `self.content` below.
         let markdown: &Markdown = self;
-        let engine = TransclusionEngine::new(markdown).with_origin(origin);
+        let engine = TransclusionEngine::new(markdown).with_origin(origin).with_authored(body.authored.as_ref());
         let mut watch = super::ReportWatch::new(report, options, super::FinalVerdict { markdown, state, schemas });
 
         for operation in operations {
@@ -459,6 +469,8 @@ impl Markdown {
                             &body.scopes,
                             body.origin.as_ref().filter(|origin| origin.describes(&content_now)),
                             &sites,
+                            &reach,
+                            &iteration,
                         )?;
                     }
                 }
@@ -494,6 +506,8 @@ impl Markdown {
                             &body.scopes,
                             body.origin.as_ref().filter(|origin| origin.describes(&content_now)),
                             &sites,
+                            &reach,
+                            &iteration,
                         )?;
                     }
                 }
@@ -543,6 +557,8 @@ impl Markdown {
         // pair once here instead of re-canonicalizing the full state/context
         // maps inside each markdown transclusion's cache-key construction.
         let state_identity = crate::markdown::compose::cache::hashing::PhaseStateIdentity::capture(state);
+        // A child never inherits a key this document's schema isolates.
+        let isolated_keys = schemas.isolated_keys_for(markdown);
         let runtime_mutex = std::sync::Mutex::new(runtime);
         // Host function scope is thread-local; a child resolved on a worker
         // inherits the caller's view, as one composed inline would.
@@ -568,6 +584,7 @@ impl Markdown {
                         item,
                         state,
                         state_identity,
+                        &isolated_keys,
                         options,
                         &runtime_mutex,
                     )
@@ -621,7 +638,7 @@ impl Markdown {
                     // to resolution failures under `ignore_invalid`, except
                     // that the span is filled rather than emptied.
                     let mut skipped = ComposeReport::new();
-                    skipped.transclusions_skipped = 1;
+                    skipped.skip_unread_transclusion();
                     skipped.add_warning(tolerated_failure_warning(&error, self.generated_identity(), anchor.inclusion.as_ref()));
                     ResolvedTransclusion {
                         order: anchor.order,
@@ -752,6 +769,42 @@ impl Markdown {
 
 /// `error`, a failure of the `::toc-linking` or `::file-links` directive at
 /// `span` of `markdown`'s current body, at the line it was written on.
+/// The [`InclusionReach`](super::super::directive_targets::InclusionReach) of
+/// each of `directives`, parsed from `markdown`'s current body. A target is
+/// read late only where body interpolation left it as written: in
+/// composition and its preview, with interpolation enabled.
+fn inclusion_reach(
+    markdown: &Markdown,
+    body: &BodyProvenance,
+    options: &crate::markdown::compose::ComposeRequest,
+    directives: &[transclusion::BlockDirective],
+) -> Vec<super::super::directive_targets::InclusionReach> {
+    use super::super::context::options::BodyInclusionMode;
+    use super::super::directive_targets::InclusionReach;
+    if options.body_inclusion_mode != BodyInclusionMode::Compose || directives.is_empty() {
+        return Vec::new();
+    }
+    let interpolated = options.is_enabled(ComposeOperation::Interpolation);
+    let mut by_line = super::super::directive_targets::inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &body.unchecked,
+        &options.inclusion_operations(),
+    );
+    directives
+        .iter()
+        .map(|directive| {
+            let at = by_line.iter().position(|(line_start, _)| *line_start == directive.span.start);
+            match at.map(|at| by_line.swap_remove(at).1) {
+                Some(InclusionReach::Late(_)) if !interpolated => InclusionReach::Ordinary,
+                Some(reach) => reach,
+                None => InclusionReach::Ordinary,
+            }
+        })
+        .collect()
+}
+
 fn at_directive_site(
     error: MarkdownError,
     markdown: &Markdown,
@@ -809,7 +862,6 @@ pub(crate) fn tolerated_failure_warning(
         })
         .unwrap_or(super::super::report_diagnostics::TRANSCLUSION_FAILURE_CODE)
         .to_string();
-    let code = Some(code);
     let (message, document) = match error {
         MarkdownError::TocLinking(toc) if generated.is_some() && toc.document() == generated => (toc.reason(), None),
         MarkdownError::FileLinks(links) if generated.is_some() && links.document() == generated => (links.reason(), None),
@@ -817,7 +869,24 @@ pub(crate) fn tolerated_failure_warning(
         MarkdownError::FileLinks(links) => (error.to_string(), links.document()),
         error => (error.to_string(), None),
     };
-    let mut warning = ComposeWarning { code, ..ComposeWarning::new("transclusion", message) }.with_resolution_failure(failure);
+    let mut warning = ComposeWarning::from_failure("transclusion", code, message, error).with_resolution_failure(failure);
+    // The missing target names the occurrence even when no site placed its
+    // opener (an inline prompt's generated body).
+    let missing = match error.without_iteration() {
+        MarkdownError::Transclusion(inner) => inner.target_not_found_details(),
+        _ => None,
+    };
+    warning.recovered_inclusion = Some(Box::new(super::super::context::report::RecoveredInclusion {
+        missing_reference: missing.map(|missing| missing.reference.clone()),
+        enclosing: Some(Vec::new()),
+        section: site
+            .and_then(transclusion::InclusionSite::construct)
+            .or_else(|| missing.and_then(|missing| missing.construct))
+            .and_then(crate::findings::AuthoredConstruct::section_key),
+        supplied_slot: site
+            .and_then(transclusion::InclusionSite::supplied_slot)
+            .map(|(document, section)| (document.to_path_buf(), section)),
+    }));
     let authored = match error {
         MarkdownError::TocLinking(toc) => toc.authored(),
         MarkdownError::FileLinks(links) => links.authored(),
@@ -831,6 +900,16 @@ pub(crate) fn tolerated_failure_warning(
     if let Some(opener) = fallback.and_then(transclusion::InclusionSite::authored) {
         warning = warning.at_authored(None, opener);
     }
+    // The line the warning is placed at, from the text its site was located
+    // in: the failure's own record names where the failure arose, which is
+    // not this place.
+    let excerpt = match error {
+        MarkdownError::TocLinking(_) | MarkdownError::FileLinks(_) => {
+            authored.and_then(|opener| opener.excerpt(document.map(std::path::Path::to_path_buf)))
+        }
+        _ => site.or(fallback).and_then(|site| site.excerpt().cloned()),
+    };
+    warning = warning.with_excerpt(excerpt);
     warning.attribute_to(document.or(site.map(|site| site.file())).or(fallback.map(|site| site.file())));
     warning
 }
@@ -884,10 +963,13 @@ fn record_normalization(
             }
             Ok(())
         }
-        Err(NormalizationError::LevelOverflow { .. }) if !fail_fast => {
-            let mut warning = ComposeWarning::new("normalization", "Skipped normalization: would overflow H6");
-            warning.code = Some(super::super::report_diagnostics::NORMALIZATION_LEVEL_OVERFLOW_CODE.to_string());
-            report.add_warning(warning);
+        Err(error @ NormalizationError::LevelOverflow { .. }) if !fail_fast => {
+            report.add_warning(ComposeWarning::from_failure(
+                "normalization",
+                super::super::report_diagnostics::NORMALIZATION_LEVEL_OVERFLOW_CODE,
+                "Skipped normalization: would overflow H6",
+                &error.into(),
+            ));
             Ok(())
         }
         Err(error) => Err(error.into()),
@@ -980,6 +1062,9 @@ pub(crate) mod tests {
         record_normalization(Err(level_overflow()), false, &mut report).expect("tolerated");
         let [warning] = report.warnings.as_slice() else { panic!("{:?}", report.warnings) };
         assert_eq!(warning.code.as_deref(), Some("dm.normalization.level_overflow"));
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        assert_eq!(record.hint.as_deref().map(crate::markdown::errors::Remedy::fix), Some(level_overflow().remedy()));
     }
 
     #[test]

@@ -2,7 +2,6 @@
 title: Rendezvous — Local IPC
 date: 2026-07-16
 status: authoritative
-fix: 2026-07-13-rendezvous-local-ipc
 ---
 
 # Rendezvous — Local IPC
@@ -511,4 +510,3 @@ requester sides.
 
 - [`design.md`](design.md) — overall Rendezvous architecture
 - [`current-state.md`](current-state.md) — what is built today
-- [`../../fixes/2026-07-13-rendezvous-local-ipc/spec.md`](../../fixes/2026-07-13-rendezvous-local-ipc/spec.md) — the ratified specification behind this document

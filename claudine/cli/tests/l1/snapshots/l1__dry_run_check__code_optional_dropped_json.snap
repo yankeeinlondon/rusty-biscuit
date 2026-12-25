@@ -7,25 +7,45 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.optional_dropped",
-      "severity": "warning",
-      "message": "dropped optional schema property `topic` (from frontmatter, at pre-validation): \"python\" is not one of \"rust\" or \"go\"",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 5,
-        "column": 8,
-        "inserted": false
+        "column": 8
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "give `topic` a value its schema accepts, or remove it"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "constraint_violation",
+        "property": "topic",
+        "consequence": "dropped",
+        "stage": "pre_validation",
+        "via": "frontmatter",
+        "validator_message": "\"python\" is not one of \"rust\" or \"go\"",
+        "certain": true
+      },
+      "title": "Invalid Value for Parameter: topic",
+      "message": "`topic` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `\"python\" is not one of \"rust\" or \"go\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
     }
   ],
   "summary": {
     "errors": 0,
     "warnings": 1,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

@@ -1,9 +1,5 @@
-//! Integration coverage for the unified contextual-error redesign.
-//!
-//! Exercises the three headline failure paths described in
-//! `claudine/features/2026-04-21-contextual-errors/spec.md` and asserts
-//! that the CLI's top-level cause-chain walker surfaces a rich darkmatter
-//! `BlockError` report (path, line number, hint) instead of flat text.
+//! F2/L1: composition and system-prompt failures reach the shared classified
+//! renderer with their source locations, authored excerpts, and command output.
 
 use std::fs;
 
@@ -45,7 +41,7 @@ fn failing_rustc_shim() -> &'static str {
 /// Uses a blacklisted command (`rm -rf /`) so the test works deterministically
 /// without needing a `permissions` entry or an approval handler: shell expansion
 /// rejects it at pre-flight with a structured `Blacklisted` variant that the
-/// darkmatter `BlockError` renderer turns into a rich report.
+/// shared event renderer presents with its original command.
 #[cfg(unix)]
 #[test]
 fn compose_shell_expansion_failure_renders_rich_block() {
@@ -74,13 +70,16 @@ fn compose_shell_expansion_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr);
 
     assert!(
-        plain.contains("blacklisted") || plain.contains("Blacklisted"),
+        plain.contains("is on the built-in list of dangerous commands"),
         "expected rich shell-expansion report to mention blacklist; got:\n{plain}"
     );
     assert!(
         plain.contains("rm") || plain.contains("rm -rf"),
         "expected the denied command to appear in the report; got:\n{plain}"
     );
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(&lines[marked - 3..marked + 4], ["compose.md:7:1", "Pre.", "", "▶ ::shell rm -rf /", "^", "", "Post."], "{plain}");
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
@@ -112,6 +111,7 @@ fn compose_shell_execution_failure_renders_rich_block() {
         &fixture.bin_dir().join(shim_name("rustc")),
         failing_rustc_shim(),
     );
+    crate::common::write_shell_permissions(fixture.home(), "exact rustc --edition=invalid\n");
 
     // `--silent` suppresses the execution header so the only stderr output
     // is the structured error block, letting us assert the full captured
@@ -132,21 +132,25 @@ fn compose_shell_execution_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr_raw);
 
     assert!(
-        plain.contains("line 7") || plain.contains("> 7 │"),
+        plain.contains("compose.md:7:1"),
         "expected file-relative line in diagnostic; got:\n{plain}"
     );
     assert!(
         plain.contains("error:"),
         "expected captured rustc stderr text in diagnostic; got:\n{plain}"
     );
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+    let placed = lines.iter().position(|line| *line == "┃ ▶ ::shell rustc --edition=invalid")
+        .unwrap_or_else(|| panic!("expected the placed source line in diagnostic; got:\n{plain}"));
+    let location = lines.iter().position(|line| *line == "┃ compose.md:7:1")
+        .unwrap_or_else(|| panic!("expected the location above the excerpt; got:\n{plain}"));
     assert!(
-        plain.contains("::shell"),
-        "expected source excerpt in diagnostic; got:\n{plain}"
+        location < placed && lines[location + 1..placed].iter().all(|line| *line == "┃" || line.starts_with("┃   ")),
+        "only context rows separate the location from the marked line; got:\n{plain}"
     );
-    assert!(
-        plain.contains("title:") || plain.contains("---"),
-        "expected frontmatter block in diagnostic; got:\n{plain}"
-    );
+    assert_eq!(lines[placed + 1], "┃   ^", "the caret marks column 1; got:\n{plain}");
+    assert_eq!(plain.matches("::shell rustc --edition=invalid").count(), 1, "the authored line is shown once; got:\n{plain}");
+    assert!(!plain.contains('│'), "a placed excerpt has no gutter; got:\n{plain}");
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
@@ -191,7 +195,7 @@ fn compose_system_prompt_shell_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr);
 
     assert!(
-        plain.contains("blacklisted") || plain.contains("Blacklisted"),
+        plain.contains("is on the built-in list of dangerous commands"),
         "expected system-prompt shell failure to render blacklist report; got:\n{plain}"
     );
     assert!(
@@ -219,7 +223,10 @@ fn compose_transclusion_cycle_renders_file_chain() {
 
     // Fake claude binary so the wrapper pipeline picks a provider and
     // reaches transclusion resolution.
-    write_executable(&fixture.bin_dir().join("claude"), "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &fixture.bin_dir().join(shim_name("claude")),
+        successful_provider_shim(),
+    );
 
     let assert = fixture
         .command()
@@ -241,5 +248,56 @@ fn compose_transclusion_cycle_renders_file_chain() {
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
+    );
+}
+
+/// A provider wrapper run audits the `::shell` commands of the provider
+/// memory file it runs as its harness. A refused one is reported at its line
+/// in that file, marked, between its neighbors.
+#[cfg(unix)]
+#[test]
+fn a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("contextual-errors-wrapper-harness-audit");
+    fs::write(
+        fixture.cwd().join("CLAUDE.md"),
+        "---\ntimeout: 30s\n---\nBefore the command.\n::shell rm -rf /\nAfter the command.\n",
+    )
+    .unwrap();
+    write_executable(&fixture.bin_dir().join(shim_name("claude")), successful_provider_shim());
+
+    let output = fixture.command().args(["claude", "do it"]).output().unwrap();
+
+    let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{plain}");
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(&lines[marked - 2..marked + 3], ["CLAUDE.md:5:1", "Before the command.", "▶ ::shell rm -rf /", "^", "After the command."], "{plain}");
+    assert!(plain.contains("is on the built-in list of dangerous commands"), "{plain}");
+}
+
+/// A loop's prompt is audited like any other before its first pass. A
+/// command no rule approves is reported at its line in the prompt, marked,
+/// between its neighbors.
+#[test]
+fn an_unapproved_command_in_a_loop_prompt_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("contextual-errors-loop-unapproved");
+    let md_file = fixture.cwd().join("loop.md");
+    fs::write(
+        &md_file,
+        "---\nloop:\n  until: \"loop.count >= 2\"\n  max: 3\n---\nBefore the command.\n::shell frobnicate now\nAfter the command.\n",
+    )
+    .unwrap();
+    write_executable(&fixture.bin_dir().join(shim_name("claude")), successful_provider_shim());
+
+    let output = fixture.command().args(["compose", "--claude", md_file.to_str().unwrap()]).output().unwrap();
+
+    let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{plain}");
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell frobnicate now").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(
+        &lines[marked - 2..marked + 3],
+        ["loop.md:7:1", "Before the command.", "▶ ::shell frobnicate now", "^", "After the command."],
+        "{plain}"
     );
 }

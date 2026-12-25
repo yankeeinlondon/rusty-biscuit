@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
+assertion_line: 752
 expression: "portable(&json, &root)"
 ---
 {
@@ -18,7 +19,7 @@ expression: "portable(&json, &root)"
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "add the prompt text after the frontmatter"
+      "hint": "add text after the frontmatter"
     }
   ],
   "counts": {

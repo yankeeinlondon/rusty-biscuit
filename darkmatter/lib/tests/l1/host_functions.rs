@@ -163,7 +163,7 @@ fn registration_rejects_collisions_parity_gaps_and_invalid_facts_before_evaluati
     assert!(builtin.to_string().contains("reuses the name of the built-in function `min`"), "{builtin}");
     assert_eq!(builtin.span().map(|span| &min_catalog[span.clone()]), Some("min"));
     let [related] = builtin.related() else { panic!("the built-in declaration: {builtin:?}") };
-    assert_eq!(related.file, Path::new("darkmatter/schemas/partials/functions.yaml"));
+    assert_eq!(related.file, Path::new("darkmatter/registration/partials/functions.yaml"));
 
     let missing = base(&[]).build();
     assert_eq!(error(missing), HostFunctionError::MissingRegistration { function: "project_label".into() });

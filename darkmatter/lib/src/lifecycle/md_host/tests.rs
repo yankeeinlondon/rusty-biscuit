@@ -80,7 +80,9 @@ fn a_provided_verb_stays_strict_and_its_event_rules_hold() {
         (json!({ "composed": ["skip"] }), "skip"),
         (json!({ "cancelled": [{ "error": "x" }] }), "cancelled"),
         (json!({ "cancelled": ["skip"] }), "cancelled"),
-        (json!({ "composed": "not a stack" }), "a lifecycle stack must be"),
+        (json!({ "composed": 3 }), "a lifecycle stack must be"),
+        // A string root is one call, and this text is not an expression.
+        (json!({ "composed": "not a stack" }), "is not a valid expression"),
     ] {
         let error = parse(frontmatter.clone()).expect_err("a malformed or forbidden provided action fails");
         assert!(error.to_string().contains(expected), "{frontmatter}: {error}");
@@ -145,7 +147,7 @@ fn initialize_never_admits_shell_whatever_a_host_declares() {
 #[test]
 fn the_shell_audit_refuses_a_late_root_and_admits_document_data() {
     let bindings = MdShellAuditBindings;
-    for (raw, root) in [("echo {{ err.msg }}", "err"), ("echo {{ timing.total_ms }}", "timing"), ("echo {{ current.os }}", "current")] {
+    for (raw, root) in [("echo {{ err.message }}", "err"), ("echo {{ timing.total_ms }}", "timing"), ("echo {{ current.os }}", "current")] {
         let findings = bindings.approval_findings(raw);
         let roots: Vec<_> = findings.iter().filter_map(super::super::preflight::unavailable_root).collect();
         assert_eq!(roots, [root], "{raw}");
@@ -261,11 +263,18 @@ fn a_preparation_failure_runs_failed_then_finalize_with_shells_locked() {
 #[test]
 fn an_initialize_error_runs_failed_then_finalize_and_never_prepares() {
     for outcome in [evaluation_error("bad guard"), control(StackControl::Error { reason: Some("no changelog".into()) })] {
+        let authored_error = matches!(outcome.control, Some(StackControl::Error { .. }));
         let mut host = Scripted { outcomes: vec![("initialize", outcome)], ..Default::default() };
         let end = drive(&mut host, &every_event());
         assert_eq!(host.steps, ["initialize", "failed", "finalize"]);
         assert_eq!(end.exit_code(), 1);
         assert!(end.error.is_some());
+        if authored_error {
+            let failure = end.error.unwrap();
+            assert_eq!(failure.user_event().unwrap().facts().classification.as_str(), "lifecycle/failed");
+            assert_eq!(failure.user_event().unwrap().facts().detail()["reason"], "authored_error");
+            assert_eq!(failure.user_event().unwrap().facts().detail()["authored_message"], "no changelog");
+        }
     }
 }
 
@@ -577,18 +586,27 @@ fn refused_under_a_long_root(action: impl Fn(&str) -> Value) -> (LifecycleErrorI
     (error, root.display().to_string(), target.display().to_string())
 }
 
-/// `err.msg` itself is the refusal's complete text: it names the whole target
-/// and root, is projected unchanged, and is what `md compose` publishes.
-fn assert_full_refusal(error: &LifecycleErrorInfo, root: &str, target: &str) {
+/// The refusal retains complete target and root evidence in its message.
+fn assert_full_message(error: &LifecycleErrorInfo, root: &str, target: &str) {
     let full = error.msg.as_str();
     assert!(full.contains("outside the mutation root"), "{full}");
     assert!(full.contains(target), "names the whole target {target}: {full}");
     assert!(full.contains(&format!("(root: {root})")), "names the whole root {root}: {full}");
     assert!(full.chars().count() > 240, "the fixture is longer than the removed 240-character limit: {full}");
     assert!(!full.contains('…'), "nothing is cut: {full}");
-    assert_eq!(error.to_value()["msg"], json!(full), "`err.msg` projects the complete text");
     let diagnostics = crate::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(error);
     assert_eq!(diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect::<Vec<_>>(), [full]);
+}
+
+/// The refusal retains complete target and root evidence in the finished event.
+fn assert_full_refusal(error: &LifecycleErrorInfo, root: &str, target: &str) {
+    assert_full_message(error, root, target);
+    let value = error.to_value();
+    let slashed = |path: &str| biscuit_file::to_forward_slash_string(std::path::Path::new(path));
+    assert_eq!(value["detail"]["reason"], "outside_mutation_root");
+    assert_eq!((value["detail"]["path"].as_str(), value["detail"]["root"].as_str()), (Some(slashed(target).as_str()), Some(slashed(root).as_str())),
+        "the finished event keeps complete refusal evidence");
+    assert!(value.get("msg").is_none());
 }
 
 #[test]
@@ -607,5 +625,12 @@ fn a_long_root_survives_in_a_frontmatter_writers_refusal() {
 fn a_long_root_and_target_survive_in_an_edit_refusal() {
     let (error, root, target) = refused_under_a_long_root(|target| json!({ "edit": target }));
     assert!(error.msg.contains("`composed[0].edit` could not edit the file"), "{}", error.msg);
-    assert_full_refusal(&error, &root, &target);
+    assert_full_message(&error, &root, &target);
+    // The wrapper names the whole target; the containment refusal is its
+    // immediate cause rather than copied prose.
+    let value = error.to_value();
+    assert_eq!(value["detail"]["reason"], "edit_failed");
+    assert_eq!(value["detail"]["target"], biscuit_file::to_forward_slash_string(std::path::Path::new(&target)));
+    assert_eq!(value["cause"]["code"], "system/file/not-allowed", "{value:#}");
+    assert!(value.get("msg").is_none());
 }

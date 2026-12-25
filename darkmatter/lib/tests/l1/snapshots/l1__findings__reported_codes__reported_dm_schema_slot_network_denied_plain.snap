@@ -3,7 +3,9 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ✗ load_data() may not read http://127.0.0.1:9/os.yaml: `permissions.network`
-    is `deny`; allow the host for this run (`--allow host=HOST`), or set
-    `permissions.network` to `ask` or `allow`
-      at schema.yaml:3:15
+  ■ Error: Schema Read Not Approved: http://127.0.0.1:9/os.yaml (schema/not-approved/rejected)
+  ┃ Building this schema needs a read of http://127.0.0.1:9/os.yaml, and `permissions.network` is `deny`. Allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`, or change the schema so it does not need the read.
+  ┃
+  ┃ The read was requested by `load_data`.
+  ┃
+  ┃ schema.yaml:3:15

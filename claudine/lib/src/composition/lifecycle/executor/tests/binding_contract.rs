@@ -165,7 +165,7 @@ fn an_unavailable_global_fails_with_its_reason_and_never_reads_the_document() {
     // Event-time evaluation alone, without the prepare-time check, still
     // refuses: the document's `err` and `group` are never read instead.
     for (signal, message, root, code) in [
-        (LifecycleSignal::Start, "{{ err.msg }}", "err", EVENT_HAS_NO_ERROR),
+        (LifecycleSignal::Start, "{{ err.message }}", "err", EVENT_HAS_NO_ERROR),
         (LifecycleSignal::Success, "x {{ err }} y", "err", EVENT_HAS_NO_ERROR),
         (LifecycleSignal::Success, "{{ group.label }}", "group", OUTSIDE_GROUP),
     ] {
@@ -275,7 +275,7 @@ fn the_typed_darkmatter_cause_survives_every_library_wrapper() {
     let error = CompositionError::lifecycle_evaluation("success", Path::new("t.md"), &info);
     assert!(is_unknown_function(error.lifecycle_cause().and_then(|c| c.expression_error())));
     assert!(is_unknown_function(darkmatter_cause(&error)), "reachable through Error::source");
-    let CompositionError::LifecycleEvaluationError { event, property, .. } = &error else {
+    let CompositionError::LifecycleEvaluationError { event, property, .. } = error.presented() else {
         panic!("{error:?}");
     };
     assert_eq!((event.as_str(), property.as_deref()), ("success", Some("success[0].message")));
@@ -343,7 +343,7 @@ fn event_time_values_follow_the_shared_missing_property_table() {
 fn lifecycle_globals_shadow_frontmatter_keys_that_fm_still_reads() {
     let config = parse_lifecycle_config(
         &json!({"failure": [{"message":
-            "{{ err.msg }}|{{ timing.document_ms }}|{{ group.label }}|\
+            "{{ err.message }}|{{ timing.document_ms }}|{{ group.label }}|\
              {{ fm.err.msg }}|{{ fm.timing.document_ms }}|{{ fm.group.label }}"}]}),
         Path::new("t.md"),
     )
@@ -361,6 +361,7 @@ fn lifecycle_globals_shadow_frontmatter_keys_that_fm_still_reads() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let timing = crate::composition::lifecycle::context::LifecycleTiming {
         document_ms: Some(42),

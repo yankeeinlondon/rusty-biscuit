@@ -386,7 +386,8 @@ fn a_failed_deep_conversion_fails_composition_and_leaves_the_source_unchanged() 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document is composed: {}", String::from_utf8_lossy(&output.stdout));
     assert!(stderr.contains("tree/children/0/children/0/children/0/value"), "{stderr}");
-    assert!(stderr.contains(&format!("at {line}:{column}")), "{stderr}");
+    assert!(stderr.contains(&format!("doc.md:{line}:{column}")), "{stderr}");
+    assert!(stderr.contains("▶       - value: {not: text}"), "the excerpt marks the refused value: {stderr}");
     assert_eq!(std::fs::read_to_string(&document).expect("read source"), text, "the source is unchanged");
 }
 
@@ -422,7 +423,7 @@ fn the_call_check_names_a_recursive_argument_by_its_type_name() {
 
     let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("min: argument 1 (`a`) is item, expected number"), "{stderr}");
+    assert!(stderr.contains("Wrong Argument Type: min") && stderr.contains("argument 1 (`a`) expects number but is item"), "{stderr}");
 }
 
 // ── md schema about ───────────────────────────────────────────────────────

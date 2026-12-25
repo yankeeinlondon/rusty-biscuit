@@ -241,7 +241,7 @@ supports_interactive_inline_closure: false
 model_required_in_non_tty: false
 platform_kind: agent_aggregator
 unmapped_native_events: []
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/skills/goose.md`.
 # `GOOSE_PATH_ROOT` is a verified, exclusive override, but Goose has no single
 # pre-overlay source root to build an overlay FROM: the three roots it collapses
 # are separate directories that differ per OS (macOS `~/Library/Application

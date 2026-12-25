@@ -1,0 +1,14 @@
+HEAD f3ca95ceb9e8ee3cbc51a97d6a7cccbdf7f2d063
+dirty (git status --porcelain):
+ M darkmatter/docs/topics/list-documents.md
+ M darkmatter/docs/topics/loading-data.md
+ M darkmatter/docs/use-skills/use-darkmatter/authoring.md
+ M darkmatter/features/2026-11-26-list-documents/implementation-log.md
+ M darkmatter/features/2026-11-26-list-documents/review-1.md
+ M darkmatter/features/2026-11-26-list-documents/spec.md
+ M darkmatter/lib/src/markdown/lists/authority.rs
+?? claudine/features/2026-11-26-markdown-sequence-states/baseline/
+?? claudine/features/2026-11-26-markdown-sequence-states/implementation-log.md
+?? darkmatter/features/2026-11-26-list-documents/review-2.md
+?? darkmatter/features/2026-11-26-list-documents/review-3.md
+?? darkmatter/features/2026-11-26-list-documents/review-4.md

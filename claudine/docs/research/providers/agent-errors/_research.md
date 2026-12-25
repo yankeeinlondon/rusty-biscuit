@@ -80,15 +80,15 @@ success:
           - info: "The **Agent Errors** research on **{{seq.name}}** passed the deterministic gate: {{ link(file) }}"
           - message: "🎉  the **Agent Errors** research on **{{seq.name}}** completed successfully"
 failure:
-    - warn: "The Agent Errors research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    - warn: "The Agent Errors research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
     - message: "💥 the Agent Errors research on **{{seq.name}}** failed to complete!"
-    - when: "err.category == 'timeout'"
+    - when: "err.type == 'session' && err.subtype == 'timed-out'"
       then:
           - warn: "The research session timed out — resuming it with its existing context."
           - resume:
                 message: "The **agent-errors** research for **{{seq.name}}** timed out. Continue from the existing session, finish the research document at `{{file}}`, and run `md schema validate '{{file}}'` before finishing."
                 max_attempts: 2
-    - when: "err.is_transient"
+    - when: "err.disposition == 'transient'"
       then:
           - warn: "The research session hit a transient provider failure — retrying with backoff."
           - retry:

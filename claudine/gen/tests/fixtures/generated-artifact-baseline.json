@@ -2,7 +2,7 @@
   "algorithm": "xxh64",
   "seed": 0,
   "artifacts": [
-    { "path": "docs/providers/catalog.json", "hash": "405903415390434761" },
+    { "path": "docs/providers/catalog.json", "hash": "13853151818825444501" },
     { "path": "lib/src/signals/generated.rs", "hash": "5178060406939334122" },
     { "path": "lib/src/model_catalog/families_generated.rs", "hash": "11704988274204864472" },
     { "path": "lib/src/stream/providers/vocabulary.rs", "hash": "2487017370326989002" },
@@ -12,10 +12,10 @@
     { "path": "lib/src/provider/codex/data.rs", "hash": "11360702392761939905" },
     { "path": "lib/src/provider/gemini/data.rs", "hash": "3096357692336898289" },
     { "path": "lib/src/provider/goose/data.rs", "hash": "2630885362737145231" },
-    { "path": "lib/src/provider/kilo/data.rs", "hash": "15197363026212629924" },
+    { "path": "lib/src/provider/kilo/data.rs", "hash": "18409400317422691628" },
     { "path": "lib/src/provider/kimi/data.rs", "hash": "8994345496165738678" },
     { "path": "lib/src/provider/opencode/data.rs", "hash": "11348967192703263530" },
-    { "path": "lib/src/provider/pi/data.rs", "hash": "6371478245532118292" },
+    { "path": "lib/src/provider/pi/data.rs", "hash": "456187504138942361" },
     { "path": "lib/src/provider/qwen/data.rs", "hash": "2361268021562399862" }
   ]
 }

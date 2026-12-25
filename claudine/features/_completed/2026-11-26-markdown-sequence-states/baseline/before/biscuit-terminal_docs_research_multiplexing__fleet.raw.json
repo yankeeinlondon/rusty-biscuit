@@ -1,0 +1,966 @@
+{
+  "file": "<repo>/biscuit-terminal/docs/research/multiplexing/_fleet.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 7,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./Wezterm.md`), an inline-compose file (`inline-compose: ./Wezterm.md`), or a prompt file (`prompt: ./Wezterm.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 7,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 7,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Wezterm",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 13,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./Ghostty.md`), an inline-compose file (`inline-compose: ./Ghostty.md`), or a prompt file (`prompt: ./Ghostty.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 13,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 13,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Ghostty",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 15,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./iTerm2.md`), an inline-compose file (`inline-compose: ./iTerm2.md`), or a prompt file (`prompt: ./iTerm2.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 15,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 15,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "iTerm2",
+          "property": "sequence[2]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 17,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./cmux.md`), an inline-compose file (`inline-compose: ./cmux.md`), or a prompt file (`prompt: ./cmux.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 17,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 17,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "cmux",
+          "property": "sequence[3]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 19,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./kitty.md`), an inline-compose file (`inline-compose: ./kitty.md`), or a prompt file (`prompt: ./kitty.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 19,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 19,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "kitty",
+          "property": "sequence[4]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 25,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./konsole.md`), an inline-compose file (`inline-compose: ./konsole.md`), or a prompt file (`prompt: ./konsole.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 25,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 25,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "konsole",
+          "property": "sequence[5]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 27,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./AppleTerminal.md`), an inline-compose file (`inline-compose: ./AppleTerminal.md`), or a prompt file (`prompt: ./AppleTerminal.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 27,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 27,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "AppleTerminal",
+          "property": "sequence[6]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 31,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./Alacritty.md`), an inline-compose file (`inline-compose: ./Alacritty.md`), or a prompt file (`prompt: ./Alacritty.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 31,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 31,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Alacritty",
+          "property": "sequence[7]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 37,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./Contour.md`), an inline-compose file (`inline-compose: ./Contour.md`), or a prompt file (`prompt: ./Contour.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 37,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 37,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Contour",
+          "property": "sequence[8]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 39,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./Foot.md`), an inline-compose file (`inline-compose: ./Foot.md`), or a prompt file (`prompt: ./Foot.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 39,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 39,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "Foot",
+          "property": "sequence[9]"
+        }
+      ]
+    },
+    {
+      "code": "composition.no_executable",
+      "severity": "error",
+      "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 41,
+        "column": 7,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "add an executable that names a document: a compose file (`compose: ./GNOME Terminal.md`), an inline-compose file (`inline-compose: ./GNOME Terminal.md`), or a prompt file (`prompt: ./GNOME Terminal.md`)",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 41,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (no executable)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "this task has no executable, so it would compose the body of biscuit-terminal/docs/research/multiplexing/_fleet.md, and its body is empty",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 41,
+            "column": 7,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "GNOME Terminal",
+          "property": "sequence[10]"
+        }
+      ]
+    },
+    {
+      "code": "composition.failed",
+      "severity": "error",
+      "message": "sequence item 12 is null; every item must be a scalar or an object",
+      "source": {
+        "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+        "line": 43,
+        "column": 6,
+        "inserted": false
+      },
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "hint": "Replace the `null` item with a name or an object, or remove it.",
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-12",
+          "property": "sequence[11]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: task (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "sequence item 12 is null; every item must be a scalar or an object",
+          "source": {
+            "file": "<repo>/biscuit-terminal/docs/multiplexers.yaml",
+            "line": 43,
+            "column": 6,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-12",
+          "property": "sequence[11]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 12,
+    "warnings": 0,
+    "info": 23
+  }
+}

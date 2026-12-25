@@ -1,11 +1,24 @@
 //! Publishing Claudine's `darkmatter-host` registration.
 //!
 //! Darkmatter (`md` and DMLS) learns Claudine's schemas, globals, and
-//! lifecycle from a format 3 `darkmatter-host` manifest that a `register`
-//! entry of `.darkmatter.yaml` names ([`MANIFEST_REFERENCE`]). This module
-//! writes that manifest and every file it lists from the copies compiled into
-//! this binary ([`RegistrationInventory::claudine`]); nothing is ever copied
-//! by hand.
+//! lifecycle from a format 3 or 4 `darkmatter-host` manifest that a
+//! `register` entry of `.darkmatter.yaml` names ([`MANIFEST_REFERENCE`]).
+//! This module writes that manifest and every file it lists from the copies
+//! compiled into this binary ([`RegistrationInventory::claudine`] for format
+//! 3, [`RegistrationInventory::claudine_lists`] for format 4); nothing is
+//! ever copied by hand.
+//!
+//! ## Which format is published
+//!
+//! Only `claudine registrations publish` installs format 4, which a
+//! Darkmatter that reads only format 3 refuses. Setup and doctor's repair
+//! keep the format of the manifest installed when they take the lock
+//! ([`installed_format`]), and write format 3 into a fresh home, over a
+//! cleanup-only format 2 manifest, or over one whose format is not admitted.
+//! A manifest declaring a format later than this Claudine publishes came
+//! from a newer Claudine: setup and the repair refuse it
+//! ([`PublishError::NewerFormat`]) and change nothing, and only
+//! `claudine registrations publish` replaces it.
 //!
 //! ## Layout
 //!
@@ -39,7 +52,7 @@
 //!   ([`atomic_write_registration`], with the Windows replacement retry);
 //!   entries the previous manifest listed and the inventory no longer has
 //!   are removed, only when Darkmatter's manifest cleanup admission
-//!   (`bundle::admit_manifest`, format 3 or well-formed format 2) accepts that
+//!   (`bundle::admit_manifest`, format 3 or 4, or well-formed format 2) accepts that
 //!   manifest as Claudine's (any
 //!   refusal removes nothing; old member bytes need not match), except one
 //!   that reaches a current member's directory entry (an old spelling that
@@ -143,10 +156,15 @@ pub fn legacy_revisions_dir(home: &Path) -> PathBuf {
     home.join(CLAUDINE_DIR).join(LEGACY_REVISIONS_DIR)
 }
 
+mod formats;
 mod published;
 
-pub use published::{FileKind, PublishedFile, RegistrationInventory};
+pub use published::{
+    FRESH_FORMAT_VERSION, FileKind, LIST_FORMAT_VERSION, PublishedFile, RegistrationInventory, SEQUENCE_KIND_MEMBER,
+    sequence_list_rendering,
+};
 use published::portable_path;
+pub(crate) use formats::{Inventories, installed_format};
 
 // ── outcome and errors ──────────────────────────────────────────────────────
 
@@ -303,6 +321,20 @@ pub enum PublishError {
         path: PathBuf,
         #[allow(missing_docs)]
         source: io::Error,
+    },
+    /// The installed manifest declares a host registration format later
+    /// than this Claudine publishes: a newer Claudine published it. Setup
+    /// and doctor's repair keep the installed format, so they leave it and
+    /// every member as they are; nothing was published.
+    #[error(
+        "`{}` declares host registration format version {version}, which is newer than this Claudine publishes, so it was left as it is and nothing was published. Update Claudine, or run `claudine registrations publish` to replace it with this Claudine's registration",
+        .manifest.display()
+    )]
+    NewerFormat {
+        #[allow(missing_docs)]
+        manifest: PathBuf,
+        #[allow(missing_docs)]
+        version: i128,
     },
     /// A test observer stopped the publish ([`publish_with`]).
     #[doc(hidden)]
@@ -530,6 +562,21 @@ impl Publisher {
         Ok(manifest)
     }
 
+    /// The inventory of `inventories` that keeps the format of the manifest
+    /// installed now, read under the held lock ([`installed_format`]).
+    ///
+    /// ## Errors
+    ///
+    /// [`PublishError::NewerFormat`] when a newer Claudine's manifest is
+    /// installed: nothing may be published over it.
+    pub(crate) fn retained_inventory<'a>(
+        &self,
+        context: &biscuit_file::FileResolutionContext,
+        inventories: Inventories<'a>,
+    ) -> Result<&'a RegistrationInventory, PublishError> {
+        Ok(inventories.retaining(installed_format(self.home(), context)?))
+    }
+
     /// Removes the retired format 1 registration
     /// ([`remove_legacy_registration`]) while the lock is held. Call it only
     /// once the user `register` entry names the new manifest.
@@ -680,8 +727,8 @@ impl Layout {
     }
 
     /// The published paths the installed manifest lists, when Darkmatter's
-    /// cleanup admission accepts it as a Claudine manifest (format 3 or
-    /// well-formed format 2) and every member
+    /// cleanup admission accepts it as a Claudine manifest (format 3 or 4,
+    /// or well-formed format 2) and every member
     /// is a path this publisher writes; nothing otherwise. An inadmissible
     /// manifest authorizes no removal at all: its other entries are never
     /// trusted on their own. Member bytes are not checked against the

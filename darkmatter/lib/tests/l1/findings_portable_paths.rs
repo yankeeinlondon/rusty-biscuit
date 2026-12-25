@@ -25,6 +25,10 @@ use darkmatter::markdown::reference::ReferenceGraphOptions;
 use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
 use tempfile::TempDir;
 
+/// The construct a host's `prompt:` field is.
+const PROMPT: darkmatter::findings::HostConstruct =
+    darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" };
+
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
@@ -45,36 +49,58 @@ fn admit_all(_: &Path) -> Result<(), String> {
 
 /// The missing-document finding for `raw`, its hint written for `launch`.
 fn missing(raw: &str, context: &FileResolutionContext, launch: &Path) -> Diagnostic {
-    let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: Some(launch) };
+    let construct = DocumentConstruct { host: PROMPT, launch_dir: Some(launch) };
     match check_document(&FileReference::new(raw).unwrap(), context, construct, &mut ListingMemo::new(), admit_all) {
-        DocumentCheck::Missing(finding) => *finding,
+        DocumentCheck::Missing(finding) => finding.identified_by_reference(),
         other => panic!("expected a missing document for {raw}, got {other:?}"),
     }
 }
 
-/// The human report of `finding` alone, paths shown relative to `launch`.
+/// The human report of `finding` alone, paths shown relative to `launch`,
+/// without the location's link sequence.
 fn human(finding: Diagnostic, launch: &Path) -> String {
     let mut sink = FindingSink::new();
     let subject = sink.register_subject(Subject::document("doc", None));
     sink.push(subject, finding);
-    sink.finish().render_human(&plain(), &HumanLayout { width: None, launch_dir: Some(launch.to_path_buf()) })
+    let shown = sink.finish().render_human(&plain(), &HumanLayout { width: None, launch_dir: Some(launch.to_path_buf()) });
+    biscuit_terminal::utils::escape_codes::strip_escape_codes(shown)
 }
 
 /// The reference path fields of `finding`'s data form, in field order.
 fn reference_paths(finding: &Diagnostic) -> Vec<String> {
     let value = serde_json::to_value(finding).unwrap();
+    // A missing document's event carries the resolver's paths as facts.
+    let fields = value.pointer("/detail").filter(|detail| detail.get("base").is_some()).unwrap_or(&value);
     let mut paths = Vec::new();
     for key in ["base", "resolved"] {
-        if let Some(text) = value[key].as_str() {
+        if let Some(text) = fields[key].as_str() {
             paths.push(text.to_string());
         }
     }
     for key in ["searched", "suggestions"] {
-        if let Some(items) = value[key].as_array() {
+        if let Some(items) = fields[key].as_array() {
             paths.extend(items.iter().map(|item| item.as_str().unwrap().to_string()));
         }
     }
     paths
+}
+
+#[cfg(unix)]
+#[test]
+fn identifying_a_standalone_reference_keeps_the_supplied_source_spelling() {
+    use darkmatter::findings::Severity;
+    use darkmatter::markdown::compose::ComposeSource;
+
+    let (_dir, root) = root();
+    let original = root.join("source.md");
+    let alias = root.join("alias.md");
+    fs::write(&original, "[link](./missing.md)\n").unwrap();
+    std::os::unix::fs::symlink(original, &alias).unwrap();
+    let finding = Diagnostic::actionable("dm.reference.missing_document", Severity::Error, "missing document", "correct the reference")
+        .with_source(DiagnosticSource::at(Some(alias.clone()), 1, 1))
+        .identified_by_reference();
+
+    assert_eq!(finding.identity.key().unwrap().occurrence().document(), &ComposeSource::File(alias));
 }
 
 #[test]
@@ -88,16 +114,17 @@ fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_perso
     let finding = missing("./parts/notes.md", &context, &root)
         .with_source(DiagnosticSource::at(Some(docs.join("guide.md")), 3, 7));
     let value = serde_json::to_value(&finding).unwrap();
-    assert_eq!(value["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
-    assert_eq!(value["base"], to_forward_slash_string(&docs), "{value:#}");
-    assert_eq!(value["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
+    assert_eq!(value["detail"]["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
+    assert_eq!(value["detail"]["base"], to_forward_slash_string(&docs), "{value:#}");
+    assert_eq!(value["detail"]["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
+    assert_eq!(reference_paths(&finding).len(), 3);
     assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{value:#}");
 
     let shown = human(finding, &root);
     for expected in [
         "resolved to docs/parts/notes.md (relative to docs)",
-        "at docs/guide.md:3:7",
-        "hint: create docs/parts/notes.md before a real run",
+        "┃ docs/guide.md:3:7",
+        "Create the document before a real run",
     ] {
         assert!(shown.contains(expected), "missing `{expected}` in:\n{shown}");
     }
@@ -163,11 +190,14 @@ fn a_crlf_document_reports_the_same_line_and_column_as_lf() {
 
     assert_eq!(lf_positions, [(Some(9), Some(1))], "{lf_shown}");
     assert_eq!(crlf_positions, lf_positions, "{crlf_shown}");
-    // The document heading is the launch-relative path; its rows name the
-    // file under it.
-    assert!(lf_shown.contains("\ndocs/lf/guide.md\n") && lf_shown.contains("  guide.md:9:1"), "{lf_shown}");
-    assert!(crlf_shown.contains("\ndocs/crlf/guide.md\n") && crlf_shown.contains("  guide.md:9:1"), "{crlf_shown}");
-    assert!(!crlf_shown.contains('\\'), "{crlf_shown}");
+    // The document heading and each entry's location are the launch-relative
+    // path; the authored line is shown without its CR.
+    for (shown, folder) in [(&lf_shown, "lf"), (&crlf_shown, "crlf")] {
+        assert!(shown.contains(&format!("\ndocs/{folder}/guide.md\n")), "{shown}");
+        assert!(shown.contains(&format!("┃ docs/{folder}/guide.md:9:1\n")), "{shown}");
+        assert!(shown.contains("┃ ▶ ::file ./parts/missing.md\n  ┃   ^\n"), "{shown}");
+    }
+    assert!(!crlf_shown.contains('\\') && !crlf_shown.contains('\r'), "{crlf_shown}");
 }
 
 #[cfg(windows)]
@@ -193,7 +223,7 @@ mod windows {
         assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{finding:#?}");
         let shown = human(finding, &root);
         assert!(shown.contains("resolved to sub/x.md"), "{shown}");
-        assert!(shown.contains("hint: create sub/x.md before a real run"), "{shown}");
+        assert!(shown.contains("Create the document before a real run, or correct the reference"), "{shown}");
     }
 
     #[test]
@@ -227,12 +257,13 @@ mod windows {
                 base: Some(to_forward_slash_string(base)),
                 resolved: Some(to_forward_slash_string(&target)),
                 ..Default::default()
-            });
+            })
+            .identified_by_reference();
         let value = serde_json::to_value(&finding).unwrap();
         assert_eq!(value["resolved"], to_forward_slash_string(&target), "{value:#}");
 
         let shown = human(finding, base);
         assert!(shown.contains("resolved to sub/x.md"), "{shown}");
-        assert!(shown.contains("at docs/guide.md:2:3"), "{shown}");
+        assert!(shown.contains("┃ docs/guide.md:2:3\n"), "{shown}");
     }
 }

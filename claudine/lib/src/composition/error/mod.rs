@@ -31,13 +31,24 @@ use crate::harness::ResolutionDetail;
 use crate::provider::Provider;
 use thiserror::Error;
 
+mod empty_prompt;
+mod fault;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
-pub use site::SequenceSite;
+mod user_events;
+#[cfg(test)]
+#[path = "user_events/tests.rs"]
+mod execution_user_events;
+pub use empty_prompt::{InlinePromptInput, prompt_body};
+pub use fault::{Fault, FaultFacts, LoopActionRule, LoopRule, ProxyBootstrapStage, RemovedSpelling, Rule, SequenceRule};
+pub use darkmatter::lifecycle::error::{RemovedRule, ShapeFault, ShapeRule};
+pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
-use render::pointer_to_dotted;
+pub use render::LaunchTask;
+pub(crate) use render::unknown_current_member_in;
+pub(crate) use render::{offending_pointer, pointer_to_dotted};
 #[cfg(test)]
 use render::render_agent_resolution_failed_body;
 
@@ -291,9 +302,23 @@ pub enum CompositionError {
         property: String,
         /// Darkmatter's reason, without the generated body's position.
         message: String,
+        /// The failure's own next step (Darkmatter's remedy for the
+        /// directive that failed), which the block's hint and the dry run's
+        /// row both show.
+        remedy: String,
         /// A failing block command's shell failure, at `property`.
         #[source]
         command: Option<Box<ShellExpansionError>>,
+        /// Darkmatter's typed failure of a `::toc-linking` chain no
+        /// alternative of which resolves, kept so a host can tell it is the
+        /// same cause as another report of that directive. It names no
+        /// document and no line (`0`), as `message` names no position.
+        cause: Option<Box<MarkdownError>>,
+        /// The grammar rule and operands Darkmatter's `directive/malformed`
+        /// event proved for the failing directive, which this error's event
+        /// sends in place of `message`. `None` for a failure of another
+        /// family (a block command, a condition, a reference).
+        facts: Option<Box<serde_json::Map<String, serde_json::Value>>>,
     },
 
     /// No installed providers can run composition.
@@ -398,6 +423,50 @@ pub enum CompositionError {
         provider: String,
         /// Why the session resolved to interactive mode.
         source_kind: SessionInteractivitySource,
+        /// Who set the session interactive, when known.
+        origin: Option<Box<SettingOrigin>>,
+    },
+
+    /// An interactive session was given a wall-clock or step-silence timeout,
+    /// which an interactive session never honors.
+    #[error("interactive mode (from {source_kind}) cannot be used with {flag}")]
+    InteractiveTimeoutConflict {
+        /// Why the session resolved to interactive mode.
+        source_kind: SessionInteractivitySource,
+        /// The timeout named, `--timeout` or `--step-timeout`, whether the
+        /// flag, the frontmatter key, or the environment variable set it.
+        flag: &'static str,
+        /// Who set the session interactive, when known.
+        interactive_origin: Option<Box<SettingOrigin>>,
+        /// Who supplied the timeout: the flag, the document's key, or the
+        /// environment variable; `None` when unknown.
+        timeout_origin: Option<Box<SettingOrigin>>,
+    },
+
+    /// A provider argument forwarded after the composition file does not
+    /// fit the switch types researched for the provider the run resolved:
+    /// a value the switch needs, does not take, or takes only attached.
+    #[error("{0}")]
+    ProviderTailMismatch(super::ownership::TailMismatch),
+
+    /// The provider needs a model in a non-interactive run, and neither the
+    /// `-m` flag, the document, the provider's variables, nor its own
+    /// configuration supplied one.
+    // The text is the one the untyped refusal printed before this variant.
+    #[error(
+        "No model specified! {provider} requires a model in non-interactive mode.\n\
+         You can set one with any of the following methods:\n\
+         \n  • use the CLI switch --model <model>{}\
+         \n  • add a model entry to {provider}'s own configuration",
+        if env_vars.is_empty() { String::new() } else { format!("\n  • set {} to a valid model name", env_vars.join(" or ")) }
+    )]
+    ModelRequired {
+        /// The provider, as it is displayed.
+        provider: String,
+        /// The provider's model variables, any of which would supply one.
+        env_vars: Vec<String>,
+        /// Who chose the provider, when a document's `agent` did.
+        provider_origin: Option<Box<SettingOrigin>>,
     },
 
     /// Inline completion was requested without the active document's guard.
@@ -491,6 +560,24 @@ pub enum CompositionError {
         /// Full per-property status rendered by the same component used before
         /// launch.
         status: super::schema::SchemaStatusReport,
+    },
+
+    /// A required prompt property is certainly missing at completion, and
+    /// nothing the attempt can still do before the check supplies it.
+    ///
+    /// Raised before the provider starts, so the attempt routes through
+    /// `blocked` with `err.code == 'output/required-property'`. The finding
+    /// carries the registered detail; the registered template words it.
+    #[error(
+        "{} cannot complete: its required property `{}` is missing and nothing before completion supplies it",
+        biscuit_file::to_forward_slash_string(source_path),
+        finding.property()
+    )]
+    RequiredProperty {
+        /// The prompt document the attempt would launch.
+        source_path: PathBuf,
+        /// The refusal ([`Severity::Error`](darkmatter::findings::Severity::Error)).
+        finding: Box<darkmatter::lifecycle::prompt_completion::RequiredPropertyFinding>,
     },
 
     /// Restoring the inline guard's captured baseline failed.
@@ -645,9 +732,7 @@ pub enum CompositionError {
     /// over concrete types — could never resolve the `HarnessError` behind it.
     ///
     /// `Display` is byte-identical to the `PreFlightFailed(e.to_string())` it
-    /// replaced, and the variant keeps the `composition.failed` catch-all:
-    /// giving the now-typed failure a code of its own is an `err.code` change,
-    /// which spec §D10 reserves for a separate specification.
+    /// replaced; `err.code` and `err.detail` are the `HarnessError`'s.
     ///
     /// [`PreFlightFailed`]: CompositionError::PreFlightFailed
     /// [`HarnessError`]: crate::harness::HarnessError
@@ -700,6 +785,10 @@ pub enum CompositionError {
         property: Option<String>,
         /// Why approval could not be obtained.
         failure: ShellApprovalFailure,
+        /// The command's opener in `source_file`, with that file's text,
+        /// when discovery proved where it was written: a report shows the
+        /// line and its neighbors from it.
+        authored: Option<Box<darkmatter::markdown::AuthoredSpan>>,
     },
 
     /// The user denied a shell command during pre-flight approval.
@@ -714,6 +803,8 @@ pub enum CompositionError {
         line: usize,
         /// As [`CompositionError::ShellApprovalUnavailable`]'s `property`.
         property: Option<String>,
+        /// As [`CompositionError::ShellApprovalUnavailable`]'s `authored`.
+        authored: Option<Box<darkmatter::markdown::AuthoredSpan>>,
     },
 
     /// A lifecycle frontmatter property has an invalid value.
@@ -729,6 +820,9 @@ pub enum CompositionError {
         unknown_field: Option<String>,
         /// The valid field names, when the error is an unknown field.
         expected_fields: Vec<String>,
+        /// The grammar rule the value breaks; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
     /// One lifecycle dictionary holds both `say` and its alias `speak`.
@@ -840,6 +934,11 @@ pub enum CompositionError {
         removed: String,
         /// What to write instead.
         replacement: String,
+        /// A retired read's authored position or property, when available.
+        site: Option<Box<SequenceSite>>,
+        /// Which removed spelling this is; an event sends it in place of
+        /// `replacement`.
+        spelling: Box<RemovedSpelling>,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -859,6 +958,9 @@ pub enum CompositionError {
         property: String,
         /// Human-readable description of the shape problem.
         message: String,
+        /// The grammar rule the shape breaks; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
     /// A lifecycle `when:` condition failed to parse.
@@ -936,6 +1038,9 @@ pub enum CompositionError {
         /// `clippy::result_large_err`.
         #[source]
         source: Option<ActionExprError>,
+        /// The grammar rule the action breaks when `source` is `None`; an
+        /// event sends it in place of `message`.
+        fault: ShapeFault,
     },
 
     /// A lifecycle action verb is not recognized at parse time.
@@ -1179,28 +1284,15 @@ pub enum CompositionError {
         verb: String,
         /// Human-readable arity description.
         message: String,
+        /// The arity rule with its counts; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
-    /// The short-form lifecycle action grammar `verb(args)` has been removed.
-    ///
-    /// Authors must use short form (`verb: value`) or long form
-    /// (`verb: { param: value }`). The `rewrite` field carries the short-form
-    /// equivalent for the did-you-mean message.
-    #[error(
-        "short-form lifecycle action `{raw}` in `{property}` has been removed ({source_path}).\n\n\
-         Use the short form (`verb: value`) or the long form instead: {rewrite}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    LifecycleShortFormRemoved {
-        /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
-        /// The authored path of the offending action or node (e.g. `start[1].shell`).
-        property: String,
-        /// The raw short-form string exactly as authored.
-        raw: String,
-        /// Positional-form did-you-mean rewrite.
-        rewrite: String,
-    },
+    /// An action written as a call scalar does not parse, is not one call,
+    /// or does not bind its verb: Darkmatter's typed failure, unchanged.
+    #[error(transparent)]
+    LifecycleCall(Box<darkmatter::lifecycle::error::LifecycleCallFailure>),
 
     /// A variadic expression-function action was authored in long form.
     ///
@@ -1311,6 +1403,25 @@ pub enum CompositionError {
         action: String,
         /// Human-readable description of the argument problem.
         message: String,
+        /// The argument rule the action breaks; an event sends it in place
+        /// of `message`.
+        fault: ShapeFault,
+    },
+
+    /// A `retry` or `resume` delay literal is not a positive duration.
+    #[error(
+        "`{property}` in the `{event}` event is not a usable delay ({source_path}): {source}",
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleInvalidDuration {
+        /// The prompt file whose lifecycle frontmatter held the action.
+        source_path: PathBuf,
+        /// The authored path of the delay operand (e.g. `failure[0].resume.delay`).
+        property: String,
+        /// The lifecycle event holding the action, as authored.
+        event: String,
+        /// Why the value is not a positive duration.
+        source: darkmatter::lifecycle::duration::PositiveDurationError,
     },
 
     /// A reference to the lifecycle-stack-only `err` global appeared in a
@@ -1437,18 +1548,44 @@ pub enum CompositionError {
     /// longer matches the key of the freshly prepared plan.
     #[error(
         "lifecycle `resume` cannot reuse the live session: a canonical refresh \
-         changed incompatible launch propert{plural} ({facets}); retry instead \
+         changed incompatible launch propert{plural} ({properties}); retry instead \
          to start a fresh session ({source_path})",
-        plural = if facets.len() == 1 { "y" } else { "ies" },
-        facets = facets.join(", "),
+        plural = if changed.len() == 1 { "y" } else { "ies" },
+        properties = changed
+            .iter()
+            .map(|change| change.property.as_token())
+            .collect::<Vec<_>>()
+            .join(", "),
         source_path = biscuit_file::to_forward_slash_string(source_path)
     )]
     LifecycleResumeIncompatible {
         /// The prompt file whose stack requested resume.
         source_path: PathBuf,
-        /// The launch facets that changed across the refresh, named for the
-        /// operator.
-        facets: Vec<String>,
+        /// The launch facets that changed across the refresh, in comparison
+        /// order; nonempty.
+        changed: Vec<crate::composition::SessionCompatibilityChange>,
+    },
+
+    /// A provider cannot carry a launch setting the opening session used
+    /// across a resume, so continuing it would run under different settings.
+    ///
+    /// Raised at runtime after the compatibility check passes and before any
+    /// provider attempt. `settings` holds stable setting names only, never
+    /// their values or artifact paths.
+    #[error(
+        "lifecycle `resume` cannot keep launch setting{plural} ({settings}) for provider \
+         `{provider}`; retry instead to open a fresh session ({source_path})",
+        plural = if settings.len() == 1 { "" } else { "s" },
+        settings = settings.join(", "),
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleResumeSettingUnsupported {
+        /// The prompt file whose stack requested resume.
+        source_path: PathBuf,
+        /// The provider whose session would continue.
+        provider: String,
+        /// The settings the provider cannot keep, sorted and unique; nonempty.
+        settings: Vec<String>,
     },
 
     /// A flow-control action is valid in the event (placement is universal),
@@ -1522,9 +1659,13 @@ pub enum CompositionError {
         target: String,
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The target failure's own diagnostic identity, when its error chain
         /// carried one. Boxed to keep `CompositionError` small.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the target's report.
+        event: darkmatter::user_events::catalog::EventAttachment,
     },
 
     /// A lifecycle `edit` action could not open its file, or its editor
@@ -1711,6 +1852,9 @@ pub enum CompositionError {
         property: String,
         /// What the staged boot could not produce.
         reason: String,
+        /// Which read of the target produced no lifecycle surface; an event
+        /// sends it in place of `reason`.
+        stage: ProxyBootstrapStage,
     },
 
     /// A lifecycle `initialize` stack raised an explicit `error(...)` (or an
@@ -1740,7 +1884,8 @@ pub enum CompositionError {
     /// leaves the composition outcome unchanged (per the action error-
     /// propagation table) and never produces this variant.
     #[error(
-        "lifecycle `loop` gate raised an error after pass {iteration}: {reason} ({source_path})",
+        "lifecycle `loop` gate raised an error after pass {iteration}: {} ({source_path})",
+        reason.as_deref().unwrap_or("lifecycle loop gate error"),
         source_path = biscuit_file::to_forward_slash_string(source_path)
     )]
     LifecycleLoopGateFailed {
@@ -1748,8 +1893,9 @@ pub enum CompositionError {
         source_path: PathBuf,
         /// The 1-based pass the gate followed.
         iteration: usize,
-        /// Evaluated reason (explicit `error(...)` argument).
-        reason: String,
+        /// The explicit `error(...)` argument as evaluated; `None` for a
+        /// reasonless `error`.
+        reason: Option<String>,
     },
 
     /// A late-binding lifecycle expression *raised* at event time — a `when:`
@@ -1793,13 +1939,39 @@ pub enum CompositionError {
         cause: Option<super::lifecycle_context::LifecycleCause>,
     },
 
+    /// An executor's action failure crossing an error-return boundary.
+    #[error("{message}")]
+    LifecycleActionFailed {
+        /// Original action reason retained for the error chain.
+        message: String,
+        /// The classified occurrence and snapshot already exposed to handlers.
+        info: Box<super::lifecycle_context::LifecycleErrorInfo>,
+        /// Original typed cause, when the executor retained one.
+        #[source]
+        cause: Option<super::lifecycle_context::LifecycleCause>,
+    },
+
     // -- Sequence errors -------------------------------------------------------
-    /// A sequence definition is not well formed: the `sequence` value's type,
-    /// a task's `sequence` value, or a list the walk could not read.
+    /// A sequence definition is not well formed.
     #[error("invalid sequence definition: {message}")]
     SequenceInvalid {
         /// What is wrong, naming the authored key.
         message: String,
+        /// Where it was authored.
+        site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
+    },
+
+    /// A `sequence:` source has a type the reading route does not accept.
+    #[error("invalid `sequence:` source: expected {expected}, got {actual_type}",
+        expected = if *list_only { "a list" } else { "a list, a file reference, an expression, or a shell expansion" })]
+    SequenceSourceShape {
+        /// The authored value's type.
+        actual_type: &'static str,
+        /// A whole referenced document must provide a list.
+        list_only: bool,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -1875,6 +2047,22 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
+    /// A `kind: list` document a sequence read did not render, or a
+    /// `kind: sequence` file run directly with its rows under the retired
+    /// `list:` key: Darkmatter's typed `dm.list.*` failure, which speaks for the failure with its own
+    /// code and detail ([`ListError::find_in`] reaches it through this
+    /// variant's source).
+    ///
+    /// [`ListError::find_in`]: darkmatter::markdown::lists::ListError::find_in
+    #[error("{error}")]
+    SequenceList {
+        /// The list's failure.
+        #[source]
+        error: darkmatter::markdown::lists::ListError,
+        /// The list file and the authored property the failure names.
+        site: Box<SequenceSite>,
+    },
+
     /// An object step is missing the required `name` property.
     #[error("step {} is missing its required `name` property", index + 1)]
     SequenceStepNameMissing {
@@ -1938,35 +2126,86 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A task option is meaningless for the step's chosen executable.
-    #[error("step {} sets `{field}`, which is not valid for a `{executable}` task", index + 1)]
-    SequenceInvalidTaskField {
-        /// Zero-based step index; prose shows it one-based.
-        index: usize,
-        /// The offending task-option field.
-        field: String,
-        /// The executable the step declared.
-        executable: String,
+    /// A task option its executable and authored form do not take: `with:`
+    /// on a `task:` reference, `loop:` beside a `sequence:` reference, any
+    /// option on a step that runs the document body.
+    #[error("`{option}` is not accepted on {}: {hint}", task_form(*executable, *inline))]
+    SequenceTaskOptionInvalid {
+        /// The option as authored.
+        option: String,
+        /// The executable the task declared; `None` for a step that runs the
+        /// document body.
+        executable: Option<super::sequence::model::ExecutableField>,
+        /// Whether the executable is an inline `sequence: [ … ]` list.
+        inline: bool,
+        /// Where the option belongs instead, or what to do without it.
+        hint: String,
+        /// Where it was authored: the option's own property.
+        site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
+    },
+
+    /// An explicit `compose:` or `inline-compose:` task names a document of
+    /// another class, or a file that is not Markdown.
+    #[error(
+        "`{}:` cannot run `{reference}`: it is {}",
+        executable.key(),
+        class.map_or("not a Markdown document", super::document_class::DocumentClass::noun)
+    )]
+    SequenceOperationMismatch {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target reference as written.
+        reference: String,
+        /// The resolved target file.
+        target: PathBuf,
+        /// The target's class; `None` for a format no task can run.
+        class: Option<super::document_class::DocumentClass>,
+        /// Where the executable was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A sequence's, task's, or prompt document's `default-values:` is not
+    /// a mapping, or names a reserved sequence key.
+    #[error("invalid `default-values`: {problem}")]
+    SequenceDefaultValuesInvalid {
+        /// What is wrong.
+        problem: String,
+        /// The reserved key it names, when that is the problem.
+        key: Option<String>,
+        /// Where it was authored.
+        site: Box<SequenceSite>,
+    },
+
+    /// A `compose:`, `inline-compose:`, or `prompt:` target that is not a
+    /// plain file reference: a `-> offset` or `::operator` suffix, or a whole
+    /// `$( … )` expansion.
+    #[error("invalid `{}:` target `{authored}`: {problem}", executable.key())]
+    SequenceTaskTargetInvalid {
+        /// The executable the task declared.
+        executable: super::sequence::model::ExecutableField,
+        /// The target text as authored or resolved.
+        authored: String,
+        /// What is wrong.
+        problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
 
     /// A `kind: task` file or group leg names a key that is no field of its
     /// executable's task.
-    #[error(
-        "`{key}` is not a field of a `{}` task; expected one of {}",
-        executable.key(),
-        allowed.join(", ")
-    )]
+    #[error("`{key}` is not a field of a `{}` task", executable.key())]
     SequenceUnknownTaskField {
         /// The key as authored.
         key: String,
         /// The task's executable.
         executable: super::sequence::model::ExecutableField,
-        /// The fields that executable's task accepts.
+        /// The unoccupied fields that executable's task accepts here.
         allowed: Vec<String>,
-        /// The closest allowed field, when one is near
-        /// ([`darkmatter::catalog::suggest_strings`]).
+        /// The nearest declared spelling, when that field can be added to
+        /// the authored task.
         suggestion: Option<String>,
         /// Where it was authored.
         site: Box<SequenceSite>,
@@ -1978,7 +2217,7 @@ pub enum CompositionError {
         /// The full authored source string.
         authored: String,
         /// What specifically was wrong with it.
-        problem: String,
+        problem: SourceSyntaxProblem,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2120,40 +2359,13 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A lenient (foreign-data) item was `null`.
+    /// An item was explicitly `null`, in either an authored or a data list.
     #[error("sequence item {} is null; every item must be a scalar or an object", index + 1)]
     SequenceNullItem {
         /// Zero-based item index.
         index: usize,
         /// Where it was authored.
         site: Box<SequenceSite>,
-    },
-
-    /// A step's normalized state failed its owner's `$state` schema.
-    ///
-    /// `index` is zero-based within the owning list (prose shows it
-    /// one-based), so `source_path` and `container` (the list's authored
-    /// path: `sequence`, or `sequence[1].sequence` for a nested container)
-    /// are what tell two owners' first steps apart.
-    #[error(
-        "step {} (`{id}`) failed schema validation at `{property}`: {message} \
-         (`$state` of `{container}` in {source_path})",
-        index + 1,
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    SequenceStateSchemaViolation {
-        /// Zero-based step index.
-        index: usize,
-        /// The step's generated id.
-        id: String,
-        /// The failing property path.
-        property: String,
-        /// The validation message.
-        message: String,
-        /// The file declaring the `$state` (and the list it types).
-        source_path: PathBuf,
-        /// The authored path of the typed list in `source_path`.
-        container: String,
     },
 
     /// A sequence declaration (`$schema`, `$state`, or `template`) written
@@ -2170,6 +2382,9 @@ pub enum CompositionError {
         property: String,
         /// Where the declaration belongs instead.
         hint: String,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A sequence declaration has a shape its key never accepts (a `null`
@@ -2185,6 +2400,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong with it.
         message: String,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A well-shaped schema declaration failed to parse or resolve (an
@@ -2218,6 +2436,8 @@ pub enum CompositionError {
         property: String,
         /// The validation message.
         message: String,
+        /// The validator's verdict before its summary is rendered by the wrapper.
+        diagnostic: Box<darkmatter::findings::Diagnostic>,
     },
 
     // -- Sequence preflight graph (phase 5) ------------------------------------
@@ -2243,6 +2463,9 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A `prompt:` task referenced a document that itself declares `sequence:`.
@@ -2273,6 +2496,41 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
+    /// A Markdown sequence row or its template declares a task action.
+    #[error("Markdown sequence declares a `{property}` action{location}", location = row.map_or_else(|| " in its template".into(), |row| match name { Some(name) => format!(" on row {row} ({name})"), None => format!(" on row {row}") }))]
+    MarkdownRowAction {
+        /// The Markdown sequence consuming these states.
+        document: PathBuf,
+        /// The file contributing the row or template.
+        source_path: PathBuf,
+        /// The authored action key.
+        property: String,
+        /// The one-based ordinal, absent for a template.
+        row: Option<usize>,
+        /// The row's authored string name, when available.
+        name: Option<String>,
+        /// The action key or source expression.
+        site: Box<SequenceSite>,
+        /// The other end of a file reference, when available.
+        related: Option<Box<SequenceSite>>,
+    },
+
+    /// A Markdown sequence has no authored prompt source to run for its rows.
+    #[error("Markdown sequence declares no prompt source")]
+    MarkdownSequenceWithoutAction {
+        /// The authored sequence declaration.
+        site: Box<SequenceSite>,
+    },
+
+    /// A data list was dispatched as an executable.
+    #[error("a whole `kind: list` document cannot run as an executable")]
+    ListNotRunnable {
+        /// The resolved list's kind declaration.
+        site: Box<SequenceSite>,
+        /// The authoring document and its dispatch property, if any.
+        related: Option<Box<SequenceSite>>,
+    },
+
     /// A construct that preflight recognizes but v1 deliberately does not run.
     ///
     /// Covers nested groups, group `loop` (commit semantics unratified — spec →
@@ -2285,6 +2543,9 @@ pub enum CompositionError {
         detail: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A `prompt:` task's document could not be launched at all.
@@ -2311,6 +2572,8 @@ pub enum CompositionError {
         /// Boxed to keep `CompositionError` small — it is the `Err` type of
         /// most composition `Result`s.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the launch report.
+        event: darkmatter::user_events::catalog::EventAttachment,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2349,6 +2612,8 @@ pub enum CompositionError {
         path: PathBuf,
         /// `is not defined` or `is defined more than once`.
         problem: String,
+        /// The catalog lookup's typed verdict.
+        failure: GroupCatalogFailure,
         /// The names the catalog does define, for a did-you-mean list.
         available: Vec<String>,
         /// Where it was authored.
@@ -2366,6 +2631,9 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// Two tasks in the same parallel group write back to the same document.
@@ -2449,6 +2717,9 @@ pub enum CompositionError {
         command: String,
         /// A label locating the task.
         task: String,
+        /// Whether the command first appeared after the sequence's approval
+        /// closed, so no approval could cover it.
+        approval_closed: bool,
         /// The underlying resolution failure.
         message: String,
         /// The typed lower-layer failure, when one was raised.
@@ -2486,8 +2757,9 @@ pub enum CompositionError {
     /// resolved text never authorizes other text.
     #[error(
         "shell command `{command}` in {task} was approved at sequence preflight as `{approved}`, \
-         but this task now resolves it to `{resolved}` ({changed}); a preflight \
-         approval covers only the exact text it approved, so the command was refused before it ran"
+         but this task now resolves it to `{resolved}` ({}); a preflight \
+         approval covers only the exact text it approved, so the command was refused before it ran",
+        if changed.is_empty() { "its environment changed".to_string() } else { format!("changed: {}", changed.join(", ")) }
     )]
     SequenceShellApprovalChanged {
         /// The authored command.
@@ -2499,9 +2771,9 @@ pub enum CompositionError {
         /// The text the task's environment resolves the command to.
         resolved: String,
         /// The environment variables and runtime values the command names
-        /// whose values changed, or a note that the change is not attributable
-        /// to a named one.
-        changed: String,
+        /// whose values changed; empty when the change is not attributable to
+        /// a named one.
+        changed: Vec<String>,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2641,6 +2913,9 @@ pub enum CompositionError {
         path: PathBuf,
         /// The provider's exit code.
         code: i32,
+        /// The document's classified failure that decided this exit, attached
+        /// as the event's one-level `err.cause`; empty for a plain exit.
+        cause: darkmatter::user_events::catalog::EventAttachment,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2658,14 +2933,17 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A task `with:` key targets a reserved key: a generated step field or
-    /// one of the executor-owned `seq`, `group`, and `loop` views.
+    /// executor-owned sequence bindings and declarations.
     #[error(
         "`with.{key}` in {task} targets a reserved key; generated step fields and \
          `seq`, `group`, and `loop` are executor-owned, and the sequence declarations \
-         `$state` and `template` are not values"
+         `$state`, `template`, and `default-values` cannot be assigned here"
     )]
     SequenceTaskWithReserved {
         /// A label locating the task.
@@ -2708,6 +2986,9 @@ pub enum CompositionError {
         detail: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// One or more sequence steps or sequence documents have missing
@@ -2729,12 +3010,13 @@ pub enum CompositionError {
 
     /// A `sequence` document authored `interactive: true` in its frontmatter.
     ///
-    /// Sequences are serial automation; interactive mode must be requested
-    /// per-invocation with the `--interactive` flag instead.
+    /// Sequences are serial automation. No flag overrides the key: it is
+    /// refused with `--interactive` and `--no-interactive` alike, so the
+    /// remedy removes it before choosing a session mode for a run.
     #[error(
-        "`interactive: true` is not allowed in a sequence document ({}); \
-         use `compose` or `inline-compose` for dialog-shaped prompts, \
-         or pass `--interactive` to override a single sequence run",
+        "`interactive: true` is not allowed in a sequence document ({}), \
+         with or without `--interactive`; remove the key, then choose a session \
+         mode per run or per task",
         path.display()
     )]
     SequenceInteractiveRejected {
@@ -2762,6 +3044,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong, naming the key.
         message: String,
+        /// The loop rule the block breaks; an event sends it in place of
+        /// `message`.
+        fault: Fault<LoopRule>,
     },
 
     /// A templated `loop.max` failed to parse or evaluate during its one
@@ -2802,21 +3087,6 @@ pub enum CompositionError {
         owner: LoopOwner,
     },
 
-    /// `loop` on a task that cannot own one. Only an inline nested sequence's
-    /// task entry carries `loop:`; `hint` names where this loop belongs.
-    #[error(
-        "`{property}` is not accepted here ({source_path}): {hint}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    TaskLoopMisplaced {
-        /// The file that holds the task.
-        source_path: PathBuf,
-        /// The authored path of the misplaced key (`sequence[0].loop`).
-        property: String,
-        /// Where the loop belongs instead.
-        hint: String,
-    },
-
     /// A task's `when:` guard is not a non-empty string holding a valid
     /// expression.
     #[error(
@@ -2830,6 +3100,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong.
         message: String,
+        /// The JSON type of a guard that is not a string; `None` for an
+        /// empty or unparsable string.
+        actual_type: Option<&'static str>,
         /// The expression parse failure, when the guard is a string that
         /// does not parse.
         #[source]
@@ -2944,7 +3217,7 @@ pub enum CompositionError {
         iteration: usize,
         /// Why the runtime layer refused the write.
         #[source]
-        source: super::runtime_state::RuntimeMutationError,
+        source: Box<super::runtime_state::RuntimeMutationError>,
     },
 
     /// Loop execution exceeded its configured safety cap.
@@ -2974,6 +3247,9 @@ pub enum CompositionError {
         total_actions: usize,
         /// Human-readable failure reason.
         message: String,
+        /// The rule the action breaks; an event sends it in place of
+        /// `message`.
+        fault: Fault<LoopActionRule>,
     },
 
     /// A loop action's `{{ … }}` template failed to parse or evaluate.
@@ -3095,6 +3371,8 @@ pub enum CompositionError {
         /// Boxed to keep `CompositionError` small — it is the `Err` type of
         /// most composition `Result`s.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The original selected occurrence, shared with the iteration report.
+        event: darkmatter::user_events::catalog::EventAttachment,
     },
 
     // -- Schema errors --------------------------------------------------------
@@ -3116,6 +3394,8 @@ pub enum CompositionError {
         source_path: PathBuf,
         /// Human-readable description of the failure.
         message: String,
+        /// Typed schema findings captured before the legacy message erases the cause.
+        diagnostics: Vec<darkmatter::findings::Diagnostic>,
     },
 
     /// A `$schema` template's `{{ … }}` slot could not be resolved, so the
@@ -3169,6 +3449,8 @@ pub enum CompositionError {
         /// string, when the typed cause carries one. Retained for the focused
         /// excerpt; `None` for conversion / shape failures that have no span.
         span: Option<Range<usize>>,
+        /// Typed schema findings captured before the legacy message erases the cause.
+        diagnostics: Vec<darkmatter::findings::Diagnostic>,
     },
 
     /// One or more present frontmatter properties failed schema validation.
@@ -3190,6 +3472,8 @@ pub enum CompositionError {
         /// declaration order. Empty when the underlying validator did not
         /// expose structured locations.
         problems: Vec<String>,
+        /// The validator's individual problems when available.
+        violations: Vec<simplified_schema::ValidationProblem>,
         /// The resolution failure class of each problem that is a failed
         /// file reference, in problem order; each renders as a `failure:`
         /// row.
@@ -3278,6 +3562,8 @@ pub enum CompositionError {
         /// matched reference …`), preserved so the non-interactive / zero-match
         /// fall-through shows the same actionable text as before.
         reason: String,
+        /// Original typed verdict retained when interactive completion is unavailable.
+        problem: Box<simplified_schema::ValidationProblem>,
     },
 
     /// A loop iteration completed but reported a provider rate limit, and
@@ -3337,27 +3623,21 @@ pub enum CompositionError {
         query: String,
     },
 
-    /// Composition succeeded but produced an empty body.
+    /// Composition succeeded but produced an empty prompt.
     ///
     /// The Markdown composed cleanly (no transclusion or shell-expansion
     /// failures), but the prompt is empty; `cause` says why. Sending the result to a provider
     /// CLI would surface as `"Input must be provided ..."` from the provider
     /// rather than naming the real cause, so the composition layer short-
     /// circuits here with an actionable error.
-    #[error(
-        "composed prompt body is empty for {}{}",
-        biscuit_file::to_forward_slash_string(source_path),
-        if provided_overrides.is_empty() {
-            String::new()
-        } else {
-            format!(" (provided: {})", provided_overrides.join(", "))
-        }
-    )]
+    #[error("{}", empty_prompt::empty_prompt_message(source_path, *inline_input, cause, provided_overrides))]
     ComposedBodyEmpty {
         /// The prompt file that produced the empty body.
         source_path: PathBuf,
         /// Composition mode in effect when the body was produced.
         mode: super::types::CompositionMode,
+        /// The winning input for inline composition.
+        inline_input: Option<InlinePromptInput>,
         /// Top-level keys of `key=value` / `--set` overrides applied during
         /// composition, in declaration order. Useful for telling the user
         /// which variables were actually visible to `::block when=…`
@@ -3365,6 +3645,16 @@ pub enum CompositionError {
         provided_overrides: Vec<String>,
         /// Why the body is empty, as far as the composition proved it.
         cause: darkmatter::findings::EmptyBodyCause,
+    },
+
+    /// A failure captured once before report and lifecycle delivery.
+    #[error("{inner}")]
+    Captured {
+        /// The original typed failure and its unchanged source chain.
+        #[source]
+        inner: Box<CompositionError>,
+        /// Ordered report records sharing the selected occurrence.
+        records: Vec<darkmatter::findings::Diagnostic>,
     },
 
     /// A frontmatter-rooted error carrying a captured source excerpt for
@@ -3403,8 +3693,8 @@ pub enum CompositionError {
     /// A real sequence run stopped at preflight with `cause`, and the passive
     /// check found `report`'s problems at the same point.
     ///
-    /// Every lifecycle and persisted field (`err.code`, `err.category`,
-    /// `err.disposition`, `err.origin`, `err.detail`, `err.msg`, severity,
+    /// Every lifecycle and persisted field (`err.code`, `err.type`,
+    /// `err.disposition`, `err.origin`, `err.detail`, `err.message`, severity,
     /// and the one-level `err.cause`) is the cause's, so a `when:` clause
     /// matches exactly what it matched before the report existed. The
     /// wrapper adds no code of its own and no entry to the stored cause
@@ -3470,6 +3760,17 @@ fn source_noun(field: Option<super::sequence::model::ExecutableField>) -> &'stat
     field.map_or("file", super::sequence::model::ExecutableField::noun)
 }
 
+/// The authored form a [`CompositionError::SequenceTaskOptionInvalid`] names.
+fn task_form(executable: Option<super::sequence::model::ExecutableField>, inline: bool) -> String {
+    use super::sequence::model::ExecutableField;
+    match executable {
+        None => "a step that runs the document body".into(),
+        Some(ExecutableField::Sequence) if inline => "an inline `sequence: [ … ]` task".into(),
+        Some(ExecutableField::Sequence) => "a `sequence:` reference task".into(),
+        Some(field) => format!("a `{}:` task", field.key()),
+    }
+}
+
 /// The operation a [`CompositionError::SequenceSourceParse`] failed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceParseStage {
@@ -3485,6 +3786,78 @@ pub enum SourceParseStage {
     DuplicateKey,
     /// Parsing one JSONL/NDJSON record.
     JsonLine,
+}
+
+/// Why a named group could not be loaded from a catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCatalogFailure {
+    /// No group has the requested name.
+    Missing,
+    /// More than one group has the requested name.
+    Duplicate,
+    /// The matching entry is not a group object.
+    NotObject,
+}
+
+/// What a `<file-ref> [-> offset] [::op(args)]` sequence source got wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceSyntaxProblem {
+    /// `->` with no offset path after it.
+    OffsetWithoutPath,
+    /// A suffix with no file reference before it.
+    MissingReference,
+    /// An operator not written `name(args)`.
+    OperatorForm,
+    /// An operator whose argument list never closes.
+    UnclosedOperator {
+        /// The operator as authored.
+        operator: String,
+    },
+    /// A second `::operator` after the first.
+    ExtraOperator,
+    /// Text after the operator's closing `)`.
+    TrailingText {
+        /// The text as authored.
+        text: String,
+    },
+}
+
+impl SourceSyntaxProblem {
+    /// The `sequence/not-allowed` reason token naming this problem.
+    #[must_use]
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::OffsetWithoutPath => "source_offset_without_path",
+            Self::MissingReference => "source_missing_reference",
+            Self::OperatorForm => "source_operator_form",
+            Self::UnclosedOperator { .. } => "source_unclosed_operator",
+            Self::ExtraOperator => "source_extra_operator",
+            Self::TrailingText { .. } => "source_trailing_text",
+        }
+    }
+}
+
+impl std::fmt::Display for SourceSyntaxProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OffsetWithoutPath => f.write_str("`->` must be followed by a dot-notation offset path"),
+            Self::MissingReference => f.write_str("missing the file reference before the suffix"),
+            Self::OperatorForm => f.write_str("an operator must be written `name(args)`"),
+            Self::UnclosedOperator { operator } => write!(f, "operator `{operator}` is missing its closing `)`"),
+            Self::ExtraOperator => f.write_str("only one operator is allowed per reference"),
+            Self::TrailingText { text } => write!(f, "unexpected trailing text after the operator: `{text}`"),
+        }
+    }
+}
+
+impl GroupCatalogFailure {
+    pub(crate) fn phrase(self) -> &'static str {
+        match self {
+            Self::Missing => "is not defined",
+            Self::Duplicate => "is defined more than once",
+            Self::NotObject => "is not an object",
+        }
+    }
 }
 
 impl SourceParseStage {
@@ -3599,13 +3972,30 @@ pub enum SequenceExpressionCause {
 /// Where a `$( … )` sequence source failed.
 #[derive(Error, Debug)]
 pub enum SequenceShellCause {
-    /// The command was rejected by the shell-approval gate.
+    /// The shell-approval gate failed for a reason outside the approval
+    /// family ([`Self::Refused`]), such as invalid `permissions`.
     ///
     /// Carried unboxed on purpose: `as_diagnostic` cannot downcast through a
     /// `Box`, so boxing this would render an approval denial as a generic
     /// `Error:` line instead of its own diagnostic.
     #[error(transparent)]
     Approval(#[from] crate::harness::HarnessError),
+    /// The shell-approval gate refused the command for a reason the approval
+    /// family names: the user declined it, the built-in blacklist refuses
+    /// it, or no handler could ask.
+    ///
+    /// `refusal` is the [`CompositionError::ShellCommandDenied`] or
+    /// [`CompositionError::ShellApprovalUnavailable`] pre-flight raises for
+    /// the same refusal, whose code and detail the wrapper carries
+    /// (`composition.shell_approval` with `reason`); the message stays the
+    /// gate's own.
+    #[error("{harness}")]
+    Refused {
+        /// The approval family's typed refusal.
+        refusal: Box<CompositionError>,
+        /// What the approval gate reported.
+        harness: crate::harness::HarnessError,
+    },
     /// The approved command could not be spawned.
     #[error(transparent)]
     Spawn(#[from] std::io::Error),
@@ -3831,15 +4221,35 @@ impl DroppedOptionalStage {
 /// out of the prompt context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedOptional {
-    /// Property name as declared in the schema.
+    /// The top-level property the run discarded. A failure inside its value
+    /// is named by `pointer`, never here: this is the drop's identity.
     pub property: String,
     /// Source of the invalid value: file frontmatter, setter override,
     /// or composed effective frontmatter.
     pub source: DroppedOptionalSource,
     /// Pipeline stage where the property was dropped.
     pub stage: DroppedOptionalStage,
-    /// Human-readable reason (the underlying validator message).
+    /// The validator's own words for the refusal, with nothing added.
     pub reason: String,
+    /// Where the refused part lies when it is inside the property's value:
+    /// the refused member (`/config/size`), or the undeclared, removed, or
+    /// missing key itself (`/settings/keeep`). `None` when the value itself
+    /// is refused.
+    pub pointer: Option<String>,
+    /// Every key of the value the schema does not declare or has removed,
+    /// in the validator's order; `pointer` names the first.
+    pub offending_properties: Vec<String>,
+    /// The declared key an undeclared one most likely meant.
+    pub suggestion: Option<String>,
+    /// The schema author's `removed(…)` text for a removed key.
+    pub replacement: Option<String>,
+    /// Validator verdict retained independently of the rendered reason.
+    pub code: simplified_schema::ValidationProblemCode,
+    /// The SimplifiedSchema keyword that refused the value, when one did;
+    /// the event sends it in place of `reason`.
+    pub keyword: Option<Box<simplified_schema::KeywordFault>>,
+    /// The typed reference failure when a file contract rejected the value.
+    pub file_reference: Option<simplified_schema::FileReferenceDiagnostic>,
 }
 
 impl DroppedOptional {
@@ -3847,10 +4257,11 @@ impl DroppedOptional {
     /// warning row too.
     pub fn message(&self) -> String {
         format!(
-            "dropped optional schema property `{property}` (from {source}, at {stage}): {reason}",
+            "dropped optional schema property `{property}` (from {source}, at {stage}): {pointer}{reason}",
             property = self.property,
             source = self.source.label(),
             stage = self.stage.label(),
+            pointer = self.pointer.as_ref().map(|pointer| format!("{pointer}: ")).unwrap_or_default(),
             reason = self.reason,
         )
     }
@@ -3966,6 +4377,118 @@ pub struct SequenceMissingPropertiesEntry {
 }
 
 impl CompositionError {
+    /// The remedy for [`CompositionError::SequenceInteractiveRejected`],
+    /// which its block and the dry run's row both give: the key is refused
+    /// under every flag, so it goes first.
+    pub const SEQUENCE_INTERACTIVE_REMEDY: &'static str = "remove `interactive` from the sequence document; \
+         then choose a session mode for one run with `--interactive` or `--no-interactive`, \
+         or for one task with `interactive` in its prompt document or its `with:`";
+
+    /// The remedy for [`CompositionError::ProviderTailMismatch`], which its
+    /// block and the dry run's row both give.
+    pub const PROVIDER_TAIL_REMEDY: &'static str = "pass the provider arguments after `--` to forward them as written";
+
+    /// The typed `composition.model_required` refusal of `provider`, whose
+    /// model variables would each supply a model; `provider_origin` is the
+    /// document `agent` that chose it, when one did.
+    #[must_use]
+    pub fn model_required(provider: Provider, provider_origin: Option<SettingOrigin>) -> Self {
+        CompositionError::ModelRequired {
+            provider: provider.to_string(),
+            env_vars: crate::provider::provider_info(provider).model_env_vars.iter().map(|var| (*var).to_string()).collect(),
+            provider_origin: provider_origin.map(Box::new),
+        }
+    }
+
+    /// The next step for a refusal a launch makes before it spawns the
+    /// provider (`InlineInteractiveUnsupported`, `InteractiveTimeoutConflict`,
+    /// `ProviderTailMismatch`, `ModelRequired`): what its block's hint says,
+    /// and what the dry run's row for the same cause carries. `None` for any
+    /// other error.
+    #[must_use]
+    pub fn launch_remedy(&self) -> Option<String> {
+        // A session `-i` made interactive is changed by dropping the flag:
+        // `interactive: false` does not outrank it.
+        let non_interactive = |source: &SessionInteractivitySource| match source {
+            SessionInteractivitySource::InteractiveFlag => "run it without `--interactive`",
+            _ => "run it non-interactively (`--no-interactive`, or `interactive: false`)",
+        };
+        Some(match self.presented() {
+            CompositionError::InlineInteractiveUnsupported { source_kind, .. } => {
+                format!("{}, or choose another provider", non_interactive(source_kind))
+            }
+            CompositionError::InteractiveTimeoutConflict { source_kind, .. } => {
+                format!("drop the timeout, or {}", non_interactive(source_kind))
+            }
+            CompositionError::ProviderTailMismatch(_) => Self::PROVIDER_TAIL_REMEDY.to_string(),
+            CompositionError::ModelRequired { env_vars, .. } => {
+                let variables = env_vars.iter().map(|var| format!("`{var}`")).collect::<Vec<_>>();
+                if variables.is_empty() {
+                    "pass `-m <model>`, or add `model:` to the prompt's frontmatter".to_string()
+                } else {
+                    format!("pass `-m <model>`, set {}, or add `model:` to the prompt's frontmatter", variables.join(" or "))
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl CompositionError {
+    /// Preserve the executor's occurrence and the caller-proven phase on return.
+    /// Phase scope is display evidence; native error text and public facts stay intact.
+    pub fn from_lifecycle_error(signal: super::LifecycleSignal, info: &super::lifecycle_context::LifecycleErrorInfo) -> Self {
+        let mut info = info.clone();
+        let scope = format!("lifecycle {} failed", signal.property_name());
+        let notes = if let Some(occurrence) = info.event.occurrence() {
+            let mut evidence = occurrence.evidence().clone();
+            if !evidence.notes.contains(&scope) { evidence.notes.push(scope); }
+            let notes = evidence.notes.clone();
+            info.event = occurrence.clone().with_evidence(evidence).into();
+            notes
+        } else { vec![scope] };
+        let event = info.event.clone();
+        let mut error = Self::LifecycleActionFailed { message: info.msg.clone(), cause: info.cause.clone(), info: Box::new(info) }
+            .capture_user_event_from(event);
+        if let Self::Captured { records, .. } = &mut error {
+            for record in records {
+                for note in &notes {
+                    if !record.display.notes.contains(note) && !record.notes.contains(note) { record.display.notes.push(note.clone()); }
+                }
+                darkmatter::user_events::document::refresh(record);
+            }
+        }
+        error
+    }
+
+    /// Retain one typed projection before sending this failure to several readers.
+    pub fn capture_user_event(self) -> Self {
+        if self.captured_records().is_some() || matches!(self, Self::CheckFailed { .. }) { return self; }
+        let records = crate::composition::report_diagnostics::failure_diagnostics(&self, &crate::composition::report_diagnostics::ReportContext::default());
+        Self::Captured { inner: Box::new(self), records }
+    }
+
+    /// Retain an executor's original occurrence while placing its report evidence.
+    pub fn capture_user_event_from(self, event: darkmatter::user_events::catalog::EventAttachment) -> Self {
+        let captured = self.capture_user_event();
+        let Self::Captured { inner, mut records } = captured else { return captured };
+        if event.occurrence().is_some() && let Some(record) = records.first_mut() {
+            record.event = event;
+            darkmatter::user_events::document::refresh(record);
+        }
+        Self::Captured { inner, records }
+    }
+
+    /// Ordered records retained through report-only wrappers.
+    pub fn captured_records(&self) -> Option<&[darkmatter::findings::Diagnostic]> {
+        match self {
+            Self::Captured { records, .. } => Some(records),
+            Self::WithFrontmatter { inner, .. } | Self::LifecycleEvaluationAlreadyEmitted { inner } => inner.captured_records(),
+            Self::CheckFailed { cause, .. } => cause.captured_records(),
+            _ => None,
+        }
+    }
+
     /// The error a display wrapper presents: through
     /// [`Self::WithFrontmatter`], [`Self::LifecycleEvaluationAlreadyEmitted`],
     /// and [`Self::CheckFailed`], which change how an error is shown but not
@@ -3973,11 +4496,53 @@ impl CompositionError {
     #[must_use]
     pub fn presented(&self) -> &Self {
         match self {
-            Self::WithFrontmatter { inner, .. }
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. }
             | Self::LifecycleEvaluationAlreadyEmitted { inner }
             | Self::CheckFailed { cause: inner, .. } => inner.presented(),
             other => other,
         }
+    }
+
+    /// The typed `::toc-linking` failure a composition or its approval
+    /// discovery met, looking through [`Self::presented`], a `::map`/
+    /// `::filter` copy, and an inline prompt's flattened directive failure;
+    /// `None` for any other error.
+    #[must_use]
+    pub fn toc_linking_failure(&self) -> Option<&darkmatter::markdown::compose::TocLinkingError> {
+        fn within(error: &MarkdownError) -> Option<&darkmatter::markdown::compose::TocLinkingError> {
+            match error {
+                MarkdownError::TocLinking(toc) => Some(toc),
+                MarkdownError::InIteration(failure) => within(&failure.error),
+                _ => None,
+            }
+        }
+        match self.presented() {
+            Self::ComposeFailed(error) | Self::PreFlightDiscoveryFailed(error) => within(error),
+            Self::InlinePromptDirectiveFailed { cause: Some(error), .. } => within(error),
+            _ => None,
+        }
+    }
+
+    /// An [`Self::InlinePromptDirectiveFailed`] keeping Darkmatter's typed
+    /// `cause`; any other error is unchanged.
+    #[must_use]
+    pub(crate) fn with_directive_cause(mut self, error: MarkdownError) -> Self {
+        if let Self::InlinePromptDirectiveFailed { cause, .. } = &mut self {
+            *cause = Some(Box::new(error));
+        }
+        self
+    }
+
+    /// An [`Self::InlinePromptDirectiveFailed`] carrying `directive` as its
+    /// typed facts unless it already holds some; any other error is unchanged.
+    #[must_use]
+    pub(crate) fn with_directive_facts(mut self, directive: Option<Box<serde_json::Map<String, serde_json::Value>>>) -> Self {
+        if let Self::InlinePromptDirectiveFailed { facts, .. } = &mut self
+            && facts.is_none()
+        {
+            *facts = directive;
+        }
+        self
     }
 
     /// The site of a `Sequence…` error, looking through its display wrappers
@@ -3986,17 +4551,22 @@ impl CompositionError {
     pub fn sequence_site(&self) -> Option<&SequenceSite> {
         match self.presented() {
             Self::SequenceInvalid { site, .. }
+            | Self::SequenceSourceShape { site, .. }
             | Self::SequenceEmpty { site, .. }
             | Self::SequenceReferenceResolution { site, .. }
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }
@@ -4014,6 +4584,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4047,17 +4620,22 @@ impl CompositionError {
     fn sequence_site_mut(&mut self) -> Option<&mut SequenceSite> {
         match self {
             Self::SequenceInvalid { site, .. }
+            | Self::SequenceSourceShape { site, .. }
             | Self::SequenceEmpty { site, .. }
             | Self::SequenceReferenceResolution { site, .. }
             | Self::SequenceSourceRead { site, .. }
             | Self::SequenceSourceParse { site, .. }
             | Self::SequenceExternalWrongType { site, .. }
+            | Self::SequenceList { site, .. }
             | Self::SequenceStepNameMissing { site, .. }
             | Self::SequenceStepNameWrongType { site, .. }
             | Self::SequenceReservedTemplateKey { site, .. }
             | Self::SequenceExclusiveExecutable { site, .. }
             | Self::SequenceReservedStateKey { site, .. }
-            | Self::SequenceInvalidTaskField { site, .. }
+            | Self::SequenceTaskOptionInvalid { site, .. }
+            | Self::SequenceOperationMismatch { site, .. }
+            | Self::SequenceDefaultValuesInvalid { site, .. }
+            | Self::SequenceTaskTargetInvalid { site, .. }
             | Self::SequenceSourceSyntax { site, .. }
             | Self::SequenceUnknownOperator { site, .. }
             | Self::SequenceOperatorArity { site, .. }
@@ -4075,6 +4653,9 @@ impl CompositionError {
             | Self::SequenceNestedSequence { site, .. }
             | Self::SequenceUnsupportedConstruct { site, .. }
             | Self::SequenceUndefined { site, .. }
+            | Self::MarkdownRowAction { site, .. }
+            | Self::MarkdownSequenceWithoutAction { site, .. }
+            | Self::ListNotRunnable { site, .. }
             | Self::SequenceTaskPromptLaunch { site, .. }
             | Self::SequenceStepNotExecutable { site, .. }
             | Self::SequenceGroupCatalogLookup { site, .. }
@@ -4101,9 +4682,36 @@ impl CompositionError {
             | Self::SequenceTaskProviderSelection { site, .. }
             | Self::SequenceInteractiveRejected { site, .. }
             | Self::SequenceUnknownTaskField { site, .. } => Some(site),
-            Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
             _ => None,
         }
+    }
+
+    /// The other authored location involved in a sequence refusal.
+    pub fn sequence_related_site(&self) -> Option<&SequenceSite> {
+        match self.presented() {
+            Self::MarkdownRowAction { related, .. } | Self::ListNotRunnable { related, .. } => related.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Identifies one state finding independently of its rendered message or
+    /// the report subject that encountered it.
+    pub fn sequence_state_finding(&self) -> Option<SequenceStateFinding> {
+        let (code, row, property) = match self.presented() {
+            Self::MarkdownRowAction { row, property, .. } => ("composition.markdown_row_action", *row, Some(property.clone())),
+            Self::MarkdownSequenceWithoutAction { .. } => ("composition.markdown_sequence_without_action", None, None),
+            Self::ListNotRunnable { .. } => ("composition.list_not_runnable", None, None),
+            _ => return None,
+        };
+        let without_task = |site: &SequenceSite| SequenceSite { task: None, ..site.clone() };
+        Some(SequenceStateFinding {
+            code,
+            site: without_task(self.sequence_site()?),
+            related: self.sequence_related_site().map(without_task),
+            row,
+            property,
+        })
     }
 
     /// A [`Self::SequenceUndefined`] for the file run as a sequence.
@@ -4111,9 +4719,10 @@ impl CompositionError {
         Self::SequenceUndefined { path: path.to_path_buf(), site: Box::new(SequenceSite::at(path, "sequence")) }
     }
 
-    /// A [`Self::SequenceInvalid`] saying `message` at `site`.
-    pub fn sequence_invalid(message: impl Into<String>, site: SequenceSite) -> Self {
-        Self::SequenceInvalid { message: message.into(), site: Box::new(site) }
+    /// A [`Self::SequenceInvalid`] breaking `fault`'s rule at `site`;
+    /// `message` is its native `Display`.
+    pub fn sequence_invalid(fault: Fault<SequenceRule>, message: impl Into<String>, site: SequenceSite) -> Self {
+        Self::SequenceInvalid { message: message.into(), site: Box::new(site), fault }
     }
 
     /// Locate a `Sequence…` error raised by a layer that did not know where:
@@ -4310,7 +4919,7 @@ impl CompositionError {
             property: info.property.clone(),
             reason: info.reason.clone(),
             cause: info.cause.clone(),
-        }
+        }.capture_user_event_from(info.event.clone())
     }
 
     /// The typed lifecycle or sequence-task-value evaluation failure this
@@ -4324,7 +4933,7 @@ impl CompositionError {
             Self::LifecycleEvaluationError { cause, .. }
             | Self::LifecycleWithEvaluationFailed { cause, .. } => cause.as_ref(),
             Self::SequenceTaskValueResolution { cause, .. } => Some(cause),
-            Self::WithFrontmatter { inner, .. }
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. }
             | Self::LifecycleEvaluationAlreadyEmitted { inner }
             | Self::CheckFailed { cause: inner, .. } => inner.lifecycle_cause(),
             _ => None,
@@ -4338,7 +4947,7 @@ impl CompositionError {
     pub fn check_failed(cause: Self, report: darkmatter::findings::FindingReport) -> Self {
         match cause {
             already @ Self::CheckFailed { .. } => already,
-            cause => Self::CheckFailed { report: Box::new(report), cause: Box::new(cause) },
+            cause => Self::CheckFailed { report: Box::new(report), cause: Box::new(cause.capture_user_event()) },
         }
     }
 
@@ -4354,7 +4963,8 @@ impl CompositionError {
     /// otherwise.
     pub fn checked_cause(&self) -> &Self {
         match self {
-            Self::CheckFailed { cause, .. } => cause,
+            Self::Captured { inner, .. } => inner.checked_cause(),
+            Self::CheckFailed { cause, .. } => cause.checked_cause(),
             other => other,
         }
     }
@@ -4380,7 +4990,11 @@ impl CompositionError {
     /// Whether this error was already styled-emitted at its catch point, so the
     /// outer renderer must not re-render it.
     pub fn is_already_emitted(&self) -> bool {
-        matches!(self, CompositionError::LifecycleEvaluationAlreadyEmitted { .. })
+        match self {
+            Self::LifecycleEvaluationAlreadyEmitted { .. } => true,
+            Self::Captured { inner, .. } => inner.is_already_emitted(),
+            _ => false,
+        }
     }
 
     /// Attach a captured frontmatter excerpt to a frontmatter-rooted error.
@@ -4396,7 +5010,271 @@ impl CompositionError {
         source: &ResolvedCompositionSource,
         stderr_is_tty: bool,
     ) -> Self {
-        self.enrich_frontmatter_text(&source.original_text, stderr_is_tty)
+        self.enrich_supplied_frontmatter_from_source(source, &Default::default(), stderr_is_tty)
+    }
+
+    /// Attach retained authored lines with their document identity, excluding
+    /// properties displaced by the run. Raw-text capture cannot prove which
+    /// document owns a line; use this form once the source has loaded.
+    pub fn enrich_supplied_frontmatter_from_source(
+        self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        if matches!(self, Self::WithFrontmatter { .. }) { return self; }
+        // A lifecycle call is located only in the text of the file that wrote
+        // it; another file can write the same property.
+        if let Self::LifecycleCall(failure) = self.presented()
+            && failure.source_path != source.resolved_path
+        {
+            return self;
+        }
+        match self.enrich_supplied_frontmatter(&source.original_text, supplied, stderr_is_tty) {
+            Self::WithFrontmatter { inner, excerpt } => Self::WithFrontmatter {
+                inner, excerpt: excerpt.in_document(&source.resolved_path),
+            },
+            other => other,
+        }
+    }
+
+    /// [`Self::enrich_frontmatter_text`] where `source_text` is the text of
+    /// `document`: a Markdown document, or a whole YAML or JSON file. The
+    /// excerpt names that file, so a report locates the failure there even
+    /// when it reports on another document.
+    #[must_use]
+    pub(crate) fn enrich_document_text(self, source_text: &str, document: &Path, stderr_is_tty: bool) -> Self {
+        match self.enrich_frontmatter_text(source_text, stderr_is_tty) {
+            Self::WithFrontmatter { inner, excerpt } => Self::WithFrontmatter { inner, excerpt: excerpt.in_document(document) },
+            other => other,
+        }
+    }
+
+    /// Attach the authored site of a refused sequence `loop:` from the text
+    /// `source` already holds, so the real run names the token the dry run
+    /// names: the key of a `loop` with no condition and of an unknown key,
+    /// else the value of the property the refusal is about.
+    ///
+    /// Unchanged for any other failure, for a `loop` in another file, for a
+    /// property under a `supplied` top-level key (a setter's value has no
+    /// site in the document), and for a property the text does not write.
+    #[must_use]
+    pub fn locate_loop_refusal(
+        self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let Self::LoopInvalid { source_path, property, fault, .. } = self.presented() else {
+            return self;
+        };
+        if source_path != &source.resolved_path || supplied.contains(top_level_key(property)) {
+            return self;
+        }
+        let at_key = matches!(fault.rule, LoopRule::ConditionMissing | LoopRule::UnknownKey);
+        match FrontmatterExcerpt::capture_token(&source.original_text, source_path, property, at_key, stderr_is_tty) {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt },
+            None => self,
+        }
+    }
+
+    /// Retain the authored token of a sequence refusal that stops the real
+    /// run before any report locates it, from the text `source` already
+    /// holds, so the run shows what the dry run shows: the line at the
+    /// position its raising layer proved, else the value of the property
+    /// the refusal names, or that key when the key itself is refused.
+    ///
+    /// A lifecycle call failure in the events of a sequence or group the
+    /// document writes is located at its action's property, with a caret
+    /// inside the call scalar where the text proves one.
+    ///
+    /// Unchanged for any other failure, for a site in another file, for an
+    /// unpositioned property under a `supplied` top-level key, and for a
+    /// position or property the text does not hold.
+    #[must_use]
+    pub fn locate_sequence_refusal(
+        mut self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        use darkmatter::user_events::source::{CapturedSite, authored_path};
+
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let presented = self.presented();
+        // A lifecycle call in a sequence's or group's events: its action's
+        // property, with the caret its scalar proves.
+        if let Self::LifecycleCall(failure) = presented {
+            if failure.source_path != source.resolved_path || supplied.contains(top_level_key(&failure.property)) {
+                return self;
+            }
+            return self.enrich_document_text(&source.original_text, &source.resolved_path, stderr_is_tty);
+        }
+        let (file, property, position) = match presented {
+            Self::WhenMisplaced { source_path, property, .. }
+            | Self::SequenceDeclarationMisplaced { source_path, property, .. }
+            | Self::LifecycleStackInvalidShape { source_path, property, .. }
+            | Self::TaskWhenInvalid { source_path, property, .. }
+            | Self::SequenceDeclarationShape { source_path, property, .. }
+            | Self::SequenceDeclarationLoad { source_path, property, .. } => (source_path, Some(property.as_str()), None),
+            _ => match self.sequence_site() {
+                Some(SequenceSite { file: Some(file), property, position, captured: None, .. }) => (file, property.as_deref(), *position),
+                _ => return self,
+            },
+        };
+        if file != &source.resolved_path {
+            return self;
+        }
+        let text = source.original_text.as_str();
+        if let Some((line, column)) = position {
+            let named = Some(file.clone());
+            let captured = text_offset(text, line, column).and_then(|offset| {
+                let shared = std::sync::Arc::from(text);
+                let site = if super::sequence::data::is_markdown(file) {
+                    CapturedSite::authored_text(named.clone(), shared, offset..offset)
+                } else {
+                    CapturedSite::data_text(named.clone(), shared, offset..offset)
+                };
+                Some(darkmatter::findings::DiagnosticExcerpt::at_offset(named, text, offset, line, column)?.with_site(site))
+            });
+            if let Some(site) = self.sequence_site_mut() {
+                site.captured = captured.map(Box::new);
+            }
+            return self;
+        }
+        let Some(property) = property.filter(|property| !supplied.contains(top_level_key(property))) else {
+            return self;
+        };
+        // A reserved key is refused by name, and may hold a dot the
+        // property path would split.
+        let reserved = match presented {
+            Self::SequenceTaskWithReserved { key, .. } | Self::SequenceDefaultValuesInvalid { key: Some(key), .. } => {
+                property.strip_suffix(key.as_str()).and_then(|owner| owner.strip_suffix('.')).map(|owner| (owner, key))
+            }
+            _ => None,
+        };
+        let at_key = reserved.is_some()
+            || matches!(presented, Self::WhenMisplaced { .. } | Self::SequenceDeclarationMisplaced { .. } | Self::SequenceInteractiveRejected { .. });
+        let path = match reserved {
+            Some((owner, key)) => authored_path(owner).and_then(|owner| {
+                simplified_schema::PropertyPath::from_segments(owner.segments().iter().cloned().chain([key.clone()])).ok()
+            }),
+            None => authored_path(property),
+        };
+        let excerpt = path.and_then(|path| FrontmatterExcerpt::capture_token_at(text, file, &path, at_key, stderr_is_tty));
+        match excerpt {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt },
+            None => self,
+        }
+    }
+
+    /// Retain where `text`, the site file's own text, writes the refused
+    /// task duration at `property`, so the run shows the value and a
+    /// handler reads its position.
+    ///
+    /// Unchanged for any other failure, for a site already placed, and
+    /// unless `text` writes the refused string as that property's value: a
+    /// duration an expression or a template supplied has no site in the
+    /// file.
+    #[must_use]
+    pub(crate) fn locate_task_timeout(mut self, text: &str, property: &str) -> Self {
+        let Self::SequenceTaskTimeoutInvalid { context, site, .. } = &mut self else {
+            return self;
+        };
+        let (Some(file), None, None) = (site.file.clone(), site.position, &site.captured) else {
+            return self;
+        };
+        let token = FrontmatterExcerpt::capture_token(text, &file, property, false, false);
+        if let Some(written) = token.as_ref().and_then(FrontmatterExcerpt::captured)
+            && let Some(caret) = written.caret()
+            && let Some(value) = written.source().get(caret..)
+            && value.strip_prefix(['"', '\'']).unwrap_or(value).starts_with(context.raw.as_str())
+            && let Some((line, column)) = biscuit_file::source_position(written.source(), caret)
+        {
+            site.position = Some((line, column));
+            site.captured = darkmatter::findings::DiagnosticExcerpt::at_offset(Some(file), written.source(), caret, line, column)
+                .map(|excerpt| Box::new(excerpt.with_site(Some(written.as_ref().clone()))));
+        }
+        self
+    }
+
+    /// Retain the authored site of a retired read from the text `source`
+    /// already holds: the line at the position its producer counted in that
+    /// file, else the value of the property it names, whose position this
+    /// proves.
+    ///
+    /// Unchanged for any other failure, for a read in another file, for a
+    /// property under a `supplied` top-level key, and for a position or
+    /// property the text does not hold.
+    #[must_use]
+    pub fn locate_removed_read(mut self, source: &ResolvedCompositionSource, supplied: &std::collections::BTreeSet<String>) -> Self {
+        use darkmatter::findings::DiagnosticExcerpt;
+
+        let Self::RemovedGrammar { site: Some(site), .. } = &mut self else {
+            return self;
+        };
+        if site.file.as_deref() != Some(source.resolved_path.as_path()) || site.captured.is_some() || !holds_loaded_text(source) {
+            return self;
+        }
+        let text = source.original_text.as_str();
+        match (site.position, &site.property) {
+            (Some((line, column)), _) => {
+                // The producer counted the line in the parsed body; the
+                // text proves it only while it still holds that line.
+                let read = line.checked_sub(1 + source.markdown.frontmatter_line_count()).and_then(|index| source.markdown.content().lines().nth(index));
+                let offset = text_offset(text, line, column).filter(|_| read.is_some() && read == text.lines().nth(line - 1));
+                site.captured = offset
+                    .and_then(|offset| DiagnosticExcerpt::anchored(site.file.clone(), &std::sync::Arc::from(text), offset..offset, line, column))
+                    .map(Box::new);
+            }
+            (None, Some(property)) if !supplied.contains(top_level_key(property)) => {
+                let token = FrontmatterExcerpt::capture_token(text, &source.resolved_path, property, false, false);
+                if let Some(written) = token.as_ref().and_then(FrontmatterExcerpt::captured)
+                    && let Some(caret) = written.caret()
+                    && let Some((line, column)) = biscuit_file::source_position(written.source(), caret)
+                {
+                    site.position = Some((line, column));
+                    site.captured = DiagnosticExcerpt::at_offset(site.file.clone(), written.source(), caret, line, column)
+                        .map(|excerpt| Box::new(excerpt.with_site(Some(written.as_ref().clone()))));
+                }
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// Attach the authored property of a frontmatter command the built-in
+    /// list refused, that nothing could approve, or that the user declined,
+    /// from the text `source` already holds, so the real run shows the
+    /// property the dry run shows.
+    ///
+    /// Unchanged for any other failure, for a command whose opener discovery
+    /// placed, for a command in another file, for a property under a
+    /// `supplied` top-level key, and for a property the text does not write.
+    #[must_use]
+    pub fn locate_refused_command(self, source: &ResolvedCompositionSource, supplied: &std::collections::BTreeSet<String>) -> Self {
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let (Self::ShellApprovalUnavailable { source_file, property: Some(property), authored: None, .. }
+        | Self::ShellCommandDenied { source_file, property: Some(property), authored: None, .. }) = self.presented()
+        else {
+            return self;
+        };
+        if source_file != &source.resolved_path || supplied.contains(top_level_key(property)) || !holds_loaded_text(source) {
+            return self;
+        }
+        // The refusal's entry places the site itself; the TTY-gated
+        // appendix is never drawn for it.
+        match FrontmatterExcerpt::capture(&source.original_text, property, false) {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt: excerpt.in_document(&source.resolved_path) },
+            None => self,
+        }
     }
 
     /// Attach a captured frontmatter excerpt from raw source text.
@@ -4404,38 +5282,69 @@ impl CompositionError {
     /// This is used for source-load failures where parsing failed before a
     /// [`ResolvedCompositionSource`] could be built.
     pub fn enrich_frontmatter_text(self, source_text: &str, stderr_is_tty: bool) -> Self {
+        self.enrich_supplied_frontmatter(source_text, &Default::default(), stderr_is_tty)
+    }
+
+    /// [`Self::enrich_frontmatter_text`] for a failure judged on values the
+    /// run layered over the document. `supplied` names the top-level keys a
+    /// caller setter, a task's `with:`, a `proxy.with:`, or a lifecycle
+    /// `set` won: the document's line for one holds the value it displaced,
+    /// so no excerpt is focused on such a property, its `$schema`
+    /// declaration included (the surrounding context would show that line).
+    pub fn enrich_supplied_frontmatter(
+        self,
+        source_text: &str,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
         if matches!(self, CompositionError::WithFrontmatter { .. }) {
             return self;
         }
         let Some(spec) = self.frontmatter_block_spec() else {
             return self;
         };
+        let authored = |property: &str| !supplied.contains(top_level_key(property));
         let excerpt = match spec {
             FrontmatterHighlight::Line(line) => {
                 FrontmatterExcerpt::capture_line(source_text, line, stderr_is_tty)
             }
-            FrontmatterHighlight::Property(property) => {
-                FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty)
-            }
-            FrontmatterHighlight::Properties(properties) => {
-                FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
-            }
+            FrontmatterHighlight::Property(property) => authored(&property)
+                .then(|| FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty))
+                .flatten(),
+            FrontmatterHighlight::Call(failure) => authored(&failure.property)
+                .then(|| FrontmatterExcerpt::capture_call(source_text, &failure, stderr_is_tty))
+                .flatten(),
+            // The document's line for a supplied anchor holds the value the
+            // run displaced, so the failure has no site in this document.
+            FrontmatterHighlight::Properties { properties, anchor } => authored(&anchor)
+                .then(|| {
+                    let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
+                    FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
+                })
+                .flatten()
+                .map(|excerpt| excerpt.anchored_at(&anchor)),
             FrontmatterHighlight::SchemaProperties(properties) => {
-                FrontmatterExcerpt::capture_schema_properties(
-                    source_text,
-                    &properties,
-                    stderr_is_tty,
-                )
+                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
+                if let Self::SchemaValidation { violations, .. } = self.presented() {
+                    FrontmatterExcerpt::capture_validation_properties(source_text, &properties, violations, supplied, stderr_is_tty)
+                } else {
+                    let excerpt = FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty);
+                    // A failure about one property is anchored at it; several
+                    // missing inputs each read their own site.
+                    match properties.as_slice() {
+                        [property] => excerpt.map(|excerpt| excerpt.anchored_at(property)),
+                        _ => excerpt,
+                    }
+                }
             }
             FrontmatterHighlight::SchemaSpan {
                 property,
                 span_start,
-            } => FrontmatterExcerpt::capture_schema_span(
-                source_text,
-                property.as_deref(),
-                span_start,
-                stderr_is_tty,
-            ),
+            } => authored("$schema")
+                .then(|| {
+                    FrontmatterExcerpt::capture_schema_span(source_text, property.as_deref(), span_start, stderr_is_tty)
+                })
+                .flatten(),
         };
         match excerpt {
             Some(excerpt) => CompositionError::WithFrontmatter {
@@ -4449,6 +5358,7 @@ impl CompositionError {
     /// The captured frontmatter excerpt, when this is a wrapped error.
     pub fn frontmatter_excerpt(&self) -> Option<&FrontmatterExcerpt> {
         match self {
+            CompositionError::Captured { inner, .. } => inner.frontmatter_excerpt(),
             CompositionError::WithFrontmatter { excerpt, .. } => Some(excerpt),
             CompositionError::CheckFailed { cause, .. } => cause.frontmatter_excerpt(),
             _ => None,
@@ -4458,6 +5368,7 @@ impl CompositionError {
     /// How a frontmatter-rooted error should be excerpted.
     fn frontmatter_block_spec(&self) -> Option<FrontmatterHighlight> {
         match self {
+            Self::Captured { inner, .. } => inner.frontmatter_block_spec(),
             CompositionError::FrontmatterParse(md_err) => match md_err {
                 MarkdownError::FrontmatterFenceMismatch { line, .. } => {
                     Some(FrontmatterHighlight::Line(*line))
@@ -4480,11 +5391,11 @@ impl CompositionError {
             | CompositionError::LifecycleObjectDataThroughInterpolationPositional { property, .. }
             | CompositionError::LifecycleObjectDataThroughInterpolationParameter { property, .. }
             | CompositionError::LifecycleWrongArity { property, .. }
-            | CompositionError::LifecycleShortFormRemoved { property, .. }
             | CompositionError::LifecycleActionPlacement { property, .. }
             | CompositionError::LifecycleMultipleLifecycleActions { property, .. }
             | CompositionError::LifecycleActionOrder { property, .. }
             | CompositionError::LifecycleInvalidArgs { property, .. }
+            | CompositionError::LifecycleInvalidDuration { property, .. }
             | CompositionError::LifecycleErrNotAvailable { property, .. }
             | CompositionError::LifecycleWithUnsupported { property, .. }
             // The target failed, but the `proxy` that named it is the line the
@@ -4497,6 +5408,7 @@ impl CompositionError {
             CompositionError::LifecycleRenamedEvent { authored, .. } => {
                 Some(FrontmatterHighlight::Property(authored.clone()))
             }
+            CompositionError::LifecycleCall(failure) => Some(FrontmatterHighlight::Call(failure.clone())),
             CompositionError::LifecycleEvaluationError {
                 property: Some(property),
                 ..
@@ -4587,6 +5499,12 @@ impl CompositionError {
             CompositionError::UnsupportedInteractiveSchema { property, .. } => {
                 Some(FrontmatterHighlight::SchemaProperties(vec![property.clone()]))
             }
+            // The property is absent at completion, so its declaration (the
+            // supporting alternative's, or the `$schema` reference to the
+            // file declaring it) is the site; another layer's has none here.
+            CompositionError::RequiredProperty { finding, .. } => {
+                finding.declaration.as_ref().map(|site| FrontmatterHighlight::Property(site.dotted()))
+            }
             // A missing property is absent from the frontmatter by definition,
             // so its `$schema` declaration is what can be shown.
             CompositionError::MissingProperties {
@@ -4600,9 +5518,12 @@ impl CompositionError {
                     .chain(pointer_paths.iter().map(|pointer| pointer_to_dotted(pointer)))
                     .collect(),
             )),
-            CompositionError::SchemaValidation { problems, .. } => {
+            CompositionError::SchemaValidation { problems, violations, .. } => {
+                // `problems` holds each violation's path, which for an
+                // undeclared or removed key names the object that owns it.
+                let pointers = if violations.is_empty() { problems.clone() } else { violations.iter().map(offending_pointer).collect() };
                 Some(FrontmatterHighlight::SchemaProperties(
-                    problems.iter().map(|pointer| pointer_to_dotted(pointer)).collect(),
+                    pointers.iter().map(|pointer| pointer_to_dotted(pointer)).collect(),
                 ))
             }
             CompositionError::UnresolvedFileReference { property, .. } => {
@@ -4615,10 +5536,12 @@ impl CompositionError {
                 key: Some(key),
                 ..
             }) => Some(FrontmatterHighlight::Property(key.clone())),
-            // Both keys are authored whenever this error fires.
-            CompositionError::InlineComposeSequenceMismatch { .. } => Some(
-                FrontmatterHighlight::Properties(vec!["prompt".to_string(), "sequence".to_string()]),
-            ),
+            // Both keys are authored whenever this error fires; `sequence`
+            // is the one that makes the document a sequence.
+            CompositionError::InlineComposeSequenceMismatch { .. } => Some(FrontmatterHighlight::Properties {
+                properties: vec!["prompt".to_string(), "sequence".to_string()],
+                anchor: "sequence".to_string(),
+            }),
             CompositionError::ShellExpansionFailed { error, .. } => match error.origin() {
                 Some(ShellCommandOrigin::Frontmatter { key, .. }) => {
                     Some(FrontmatterHighlight::Property(key.clone()))
@@ -4635,18 +5558,43 @@ impl CompositionError {
 
 pub use darkmatter::lifecycle::LifecycleEvaluationReason;
 
+/// The top-level frontmatter key a dotted property path (`a.b[0]`) is under.
+/// Whether `source`'s text is the text its document was loaded from, and
+/// not a serialization of a document a stage has since rebuilt: only the
+/// loaded text proves where a property was written.
+fn holds_loaded_text(source: &ResolvedCompositionSource) -> bool {
+    source.markdown.loaded_text().is_none_or(|loaded| loaded == source.original_text)
+}
+
+/// The byte of `text` at one-based `line` and character `column`; `None`
+/// when the text has no such position.
+fn text_offset(text: &str, line: usize, column: usize) -> Option<usize> {
+    let start: usize = text.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
+    let written = text.get(start..)?.lines().next()?;
+    let caret = written.char_indices().map(|(byte, _)| byte).chain([written.len()]).nth(column.checked_sub(1)?)?;
+    Some(start + caret)
+}
+
+fn top_level_key(property: &str) -> &str {
+    property.split(['.', '[']).next().unwrap_or(property)
+}
+
 /// What a frontmatter-rooted error's excerpt should focus on.
 ///
 /// An error whose focus cannot be located in the document gets no excerpt.
 enum FrontmatterHighlight {
     /// A dotted frontmatter property key.
     Property(String),
-    /// Several dotted frontmatter property keys, shown together.
-    Properties(Vec<String>),
+    /// Several dotted frontmatter property keys, shown together; `anchor`
+    /// is the one the failure is located at.
+    Properties { properties: Vec<String>, anchor: String },
     /// Properties a schema problem names: each at its frontmatter key, when
     /// the document sets one, and at its `$schema` declaration (in every arm
     /// of a union).
     SchemaProperties(Vec<String>),
+    /// A lifecycle call scalar: its action's property, with a caret at the
+    /// failure's span when the scalar proves it.
+    Call(Box<darkmatter::lifecycle::error::LifecycleCallFailure>),
     /// Highlight a 1-based document line (used for delimiter-level errors).
     Line(usize),
     /// Highlight a schema property whose type-and-constraint string failed to

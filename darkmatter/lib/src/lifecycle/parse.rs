@@ -239,7 +239,8 @@ pub fn parse_lifecycle_config_with(
         };
         if signal == LifecycleSignal::Cancelled && value.is_null() {
             return Err(shape_error(source_file, &LifecyclePath::root(event),
-                "`cancelled` must be a stack; use `[]` for an empty cancellation opt-in".to_string()));
+                "`cancelled` must be a stack; use `[]` for an empty cancellation opt-in".to_string(),
+                ShapeFault::of(ShapeRule::CancelledNull)));
         }
         let parser = StackParser {
             signal,
@@ -273,6 +274,7 @@ pub fn parse_lifecycle_config_with(
                 source_file: source_file.to_path_buf(),
                 unknown_field: None,
                 expected_fields: Vec::new(),
+                fault: ShapeFault::of(ShapeRule::LoopType).actual_type(json_type_name(loop_value)),
             });
         };
         let parser = StackParser {
@@ -474,6 +476,7 @@ fn refuse_task_set_shell(action: &LifecycleAction, source_file: &Path) -> Result
                  run a command; use a `shell:` task, or assign it with `set` in the task's \
                  `setup:`/`teardown:` or in the task document's own lifecycle"
             ),
+            fault: ShapeFault::of(ShapeRule::SetShellInTask).name(key),
             source: None,
         }),
     }
@@ -502,6 +505,7 @@ pub fn parse_single_action_with(
             source_file,
             &path,
             format!("`{property}` must be a one-verb dictionary, got {}", json_type_name(raw)),
+            ShapeFault::of(ShapeRule::ActionType).actual_type(json_type_name(raw)),
         ));
     };
     let parser = StackParser {
@@ -517,6 +521,7 @@ pub fn parse_single_action_with(
             source_file,
             &path,
             format!("`{property}` holds exactly one action, got {verbs} verbs"),
+            ShapeFault::of(ShapeRule::ActionVerbCount).count(verbs),
         ));
     }
     // The caller holds a `set:` mapping's authored key order directly; every
@@ -530,6 +535,7 @@ pub fn parse_single_action_with(
                 &path.field("no_error"),
                 "`no_error` does not apply to `set`; a `set` failure always stops the stack"
                     .to_string(),
+                ShapeFault::of(ShapeRule::SetFlag),
             ));
         }
         Some(value) => parse_runtime_set(value, source_file, &path.field("set"), authored_set_order)?,
@@ -550,8 +556,8 @@ struct StackParser<'a> {
 }
 
 impl StackParser<'_> {
-    /// A stack root: omitted/`null`, a list, or a dictionary of verbs. `[]`
-    /// and `{}` are the empty stack.
+    /// A stack root: omitted/`null`, a list, a dictionary of verbs, or one
+    /// call scalar. `[]` and `{}` are the empty stack.
     fn parse_stack(
         &self,
         value: &serde_json::Value,
@@ -563,13 +569,16 @@ impl StackParser<'_> {
             serde_json::Value::Null => Ok(Vec::new()),
             serde_json::Value::Array(items) => self.parse_list(items, path, authored, source, 0),
             serde_json::Value::Object(map) => self.parse_dictionary(map, path, authored, source),
+            // A whole root written as one call: `finalize: info('done')`.
+            serde_json::Value::String(raw) => self.parse_call(raw, path).map(|action| vec![LifecycleNode::Action(action)]),
             other => Err(shape_error(
                 self.source_file,
                 path,
                 format!(
-                    "a lifecycle stack must be a list of actions or a dictionary of verbs, got {}",
+                    "a lifecycle stack must be a list of actions, a dictionary of verbs, or one call, got {}",
                     json_type_name(other)
                 ),
+                ShapeFault::of(ShapeRule::StackType).actual_type(json_type_name(other)),
             )),
         }
     }
@@ -603,6 +612,7 @@ impl StackParser<'_> {
                 self.source_file,
                 &path.field("when"),
                 "`when` cannot sit at the `loop:` root; put a guarded item in `gate:`".to_string(),
+                ShapeFault::of(ShapeRule::LoopWhen),
             ));
         }
         let concerns = loop_concerns(loop_obj, source);
@@ -615,15 +625,16 @@ impl StackParser<'_> {
                         "`{path}.{loose}` cannot sit beside `{path}.gate`; a loop spells its lifecycle \
                          concerns as loose verb keys or as a `gate:` list, not both"
                     ),
+                    ShapeFault::of(ShapeRule::LoopGateMixed).name(loose.as_str()),
                 ));
             }
             let gate_path = path.field("gate");
             let empty_form = match gate {
-                serde_json::Value::Null => Some("`null`"),
-                serde_json::Value::Object(map) if map.is_empty() => Some("an empty dictionary"),
+                serde_json::Value::Null => Some(("`null`", "null")),
+                serde_json::Value::Object(map) if map.is_empty() => Some(("an empty dictionary", "object")),
                 _ => None,
             };
-            if let Some(form) = empty_form {
+            if let Some((form, actual)) = empty_form {
                 return Err(shape_error(
                     self.source_file,
                     &gate_path,
@@ -631,6 +642,7 @@ impl StackParser<'_> {
                         "`loop.gate` cannot be {form}; write `gate: []` for an explicit empty gate, \
                          or omit `gate`"
                     ),
+                    ShapeFault::of(ShapeRule::LoopGateEmpty).actual_type(actual),
                 ));
             }
             return self.parse_stack(gate, &gate_path, &authored.child("gate"), source.child("gate"));
@@ -677,8 +689,8 @@ impl StackParser<'_> {
         Ok(nodes)
     }
 
-    /// One list item: a bare zero-argument verb (`- stop`), a dictionary
-    /// bundle, or a `when` item.
+    /// One list item: a bare zero-argument verb (`- stop`), a call
+    /// (`- info('done')`), a dictionary bundle, or a `when` item.
     fn parse_item(
         &self,
         value: &serde_json::Value,
@@ -688,8 +700,11 @@ impl StackParser<'_> {
         depth: usize,
     ) -> Result<Vec<LifecycleNode>, LifecycleError> {
         let map = match value {
-            serde_json::Value::String(raw) => {
+            serde_json::Value::String(raw) if is_bare_verb_text(raw) => {
                 return self.parse_bare_verb(raw, path).map(|action| vec![LifecycleNode::Action(action)]);
+            }
+            serde_json::Value::String(raw) => {
+                return self.parse_call(raw, path).map(|action| vec![LifecycleNode::Action(action)]);
             }
             serde_json::Value::Object(map) => map,
             other => {
@@ -700,6 +715,7 @@ impl StackParser<'_> {
                         "a stack item must be a verb name or a dictionary, got {}",
                         json_type_name(other)
                     ),
+                    ShapeFault::of(ShapeRule::ItemType).actual_type(json_type_name(other)),
                 ));
             }
         };
@@ -724,6 +740,7 @@ impl StackParser<'_> {
                     "conditionals nest at most {MAX_CONDITIONAL_DEPTH} levels deep; this `when` is \
                      level {level}"
                 ),
+                ShapeFault::of(ShapeRule::ConditionalDepth).count(level).bounds(0, Some(MAX_CONDITIONAL_DEPTH)),
             ));
         }
         let when = self.parse_when(raw_when, &path.field("when"))?;
@@ -797,6 +814,7 @@ impl StackParser<'_> {
                     self.source_file,
                     path,
                     format!("an explicit `{branch}` must contain at least one action"),
+                    ShapeFault::of(ShapeRule::BranchEmpty).name(branch),
                 ))
             }
             other => Err(shape_error(
@@ -806,6 +824,7 @@ impl StackParser<'_> {
                     "`{branch}` must be a list of actions or a dictionary of verbs, got {}",
                     json_type_name(other)
                 ),
+                ShapeFault::of(ShapeRule::BranchType).name(branch).actual_type(json_type_name(other)),
             )),
         }
     }
@@ -845,36 +864,44 @@ impl StackParser<'_> {
                 "stack",
                 "write the event as an ordered list of actions, e.g. `start: [ { info: \"…\" } ]`"
                     .to_string(),
+                RemovedRule::Stack,
+                None,
             ))
         } else if map.contains_key("action") {
-            let replacement = match map.get("action") {
-                Some(serde_json::Value::String(verb)) if !map.contains_key("when") => format!(
+            let (replacement, rule, verb) = match map.get("action") {
+                Some(serde_json::Value::String(verb)) if !map.contains_key("when") => (format!(
                     "write the verb as the key, e.g. `- {verb}: …`, with named parameters as \
                      `- {verb}: {{ … }}`"
-                ),
-                _ if map.contains_key("when") => {
+                ), RemovedRule::ActionVerb, Some(verb.clone())),
+                _ if map.contains_key("when") => (
                     "put the guarded actions under `then:` (or beside `when` as sibling verbs)"
-                        .to_string()
-                }
-                _ => "list the actions directly, one verb per item, e.g. `- shell: \"…\"`"
-                    .to_string(),
+                        .to_string(),
+                    RemovedRule::ActionGuarded,
+                    None,
+                ),
+                _ => ("list the actions directly, one verb per item, e.g. `- shell: \"…\"`"
+                    .to_string(), RemovedRule::ActionList, None),
             };
-            Some(("action", replacement))
+            Some(("action", replacement, rule, verb))
         } else if map.contains_key("say_first") {
             Some((
                 "say_first",
                 "use `say`, and order the list: items run in the order written".to_string(),
+                RemovedRule::SayFirst,
+                None,
             ))
         } else {
             None
         };
         match removed {
             None => Ok(()),
-            Some((key, replacement)) => Err(LifecycleError::RemovedGrammar {
+            Some((key, replacement, rule, action)) => Err(LifecycleError::RemovedGrammar {
                 source_path: self.source_file.to_path_buf(),
                 path: path.field(key).to_string(),
                 removed: key.to_string(),
                 replacement,
+                rule,
+                action,
             }),
         }
     }
@@ -895,62 +922,29 @@ impl StackParser<'_> {
                 self.source_file,
                 path,
                 format!("`when` must be a string, got {}", json_type_name(other)),
+                ShapeFault::of(ShapeRule::WhenType).actual_type(json_type_name(other)),
             )),
         }
     }
 
     /// A bare verb name as a list item: a zero-argument action such as
-    /// `- stop`.
+    /// `- stop`, or empty text ([`bare_verb_action`]), placed in this event.
     fn parse_bare_verb(&self, raw: &str, item: &LifecyclePath) -> Result<LifecycleAction, LifecycleError> {
-        let verb = raw.trim();
-        let property = item.to_string();
-        if verb.is_empty() {
-            return Err(LifecycleError::LifecycleActionInvalidShortForm {
-                source_path: self.source_file.to_path_buf(),
-                property,
-                raw: raw.to_string(),
-                message: "action cannot be empty".to_string(),
-            });
-        }
-        if verb.contains('(') {
-            if is_set_call(verb) {
-                return Err(LifecycleError::LifecycleSetNotMapping {
-                    source_path: self.source_file.to_path_buf(),
-                    property,
-                    path: "set".to_string(),
-                    actual: "call spelling".to_string(),
-                });
-            }
-            return Err(LifecycleError::LifecycleShortFormRemoved {
-                source_path: self.source_file.to_path_buf(),
-                property,
-                raw: raw.to_string(),
-                rewrite: rewrite_to_positional(raw),
-            });
-        }
-        if verb == "set" {
-            return Err(LifecycleError::LifecycleSetNotMapping {
-                source_path: self.source_file.to_path_buf(),
-                property,
-                path: "set".to_string(),
-                actual: "bare name".to_string(),
-            });
-        }
-        let path = item.field(verb);
-        let property = path.to_string();
-        if self.options.unknown_verbs.ignores(verb) {
-            return Ok(ignored_action(verb, path));
-        }
-        if !is_known_lifecycle_verb(verb) {
-            return Err(unknown_verb(self.source_file, &property, verb));
-        }
-        let kind = validate_positional_arity_and_build(self.signal, verb, Vec::new(), self.source_file, &property)?;
-        let action = LifecycleAction {
-            kind,
-            no_error: false,
-            path,
-        };
+        let ignores = |verb: &str| self.options.unknown_verbs.ignores(verb);
+        let action = bare_verb_action(raw, item, self.signal, self.source_file, &ignores)?;
         self.check_placement(&action)?;
+        Ok(action)
+    }
+
+    /// One action written as a call scalar, at the scalar's own `path`
+    /// ([`call_action`]), meeting the same placement and effect checks as a
+    /// mapping.
+    fn parse_call(&self, raw: &str, path: &LifecyclePath) -> Result<LifecycleAction, LifecycleError> {
+        let ignores = |verb: &str| self.options.unknown_verbs.ignores(verb);
+        let event = event_name(self.options.registry, self.signal);
+        let action = call_action(raw, path, self.signal, event, self.source_file, &ignores)?;
+        self.check_placement(&action)?;
+        self.check_effect(&action)?;
         Ok(action)
     }
 
@@ -1019,6 +1013,7 @@ impl StackParser<'_> {
                             "`{verb}` uses long form, which a dictionary allows only when it holds \
                              one verb; use a list when several actions need named parameters"
                         ),
+                        ShapeFault::of(ShapeRule::LongFormAmongSeveral).name(verb.as_str()),
                     ));
                 }
                 let (action, inner_no_error) =
@@ -1034,6 +1029,7 @@ impl StackParser<'_> {
                     kind,
                     no_error: false,
                     path: verb_path,
+                    call: None,
                 }
             };
             if let Some(flag) = sibling_no_error
@@ -1067,12 +1063,13 @@ impl StackParser<'_> {
         for (key, value) in map {
             if key == "no_error" {
                 if source.written(map, "no_error").is_some() {
-                    no_error = literal_flag("no_error", value).map_err(|message| {
+                    no_error = literal_flag("no_error", value).map_err(|(message, fault)| {
                         LifecycleError::LifecycleActionInvalidLongForm {
                             source_path: self.source_file.to_path_buf(),
                             property: property.clone(),
                             action: verb.to_string(),
                             message,
+                            fault,
                             source: None,
                         }
                     })?;
@@ -1092,6 +1089,8 @@ impl StackParser<'_> {
                     path: path.field(key.as_str()).to_string(),
                     removed: format!("{verb}.{key}"),
                     replacement,
+                    rule: if key == "route" { RemovedRule::Route } else { RemovedRule::Payload },
+                    action: Some(verb.to_string()),
                 });
             }
             // `with` is the one mapping-valued action parameter, and only the
@@ -1118,17 +1117,19 @@ impl StackParser<'_> {
                         "`break.code` must be an integer from 0 to 255, got {}",
                         json_type_name(value)
                     ),
+                    fault: ShapeFault::of(ShapeRule::BreakCode).actual_type(json_type_name(value)),
                 });
             }
             // `edit`'s flags are literals, converted as the schema converts
             // them; a `null` flag is no value, never `false` by accident.
             if verb == "edit" && matches!(key.as_str(), "create_new" | "gui") {
-                let flag = literal_flag(&format!("edit.{key}"), value).map_err(|message| {
+                let flag = literal_flag(&format!("edit.{key}"), value).map_err(|(message, fault)| {
                     LifecycleError::LifecycleInvalidArgs {
                         source_path: self.source_file.to_path_buf(),
                         property: path.field(key.as_str()).to_string(),
                         action: verb.to_string(),
                         message,
+                        fault,
                     }
                 })?;
                 if let Some(flag) = flag {
@@ -1136,9 +1137,13 @@ impl StackParser<'_> {
                 }
                 continue;
             }
-            // An `edit` target is text: `file: 5` names the file `5`.
+            // An `edit` target is text: `file: 5` names the file `5`. A
+            // recovery `delay` or `backoff` is judged as written, since a
+            // completing schema may already have turned `delay: 5` into text.
             let value = if verb == "edit" && key == "file" {
                 edit_file_value(value)
+            } else if matches!(verb, "retry" | "resume") && matches!(key.as_str(), "delay" | "backoff") {
+                std::borrow::Cow::Borrowed(source.as_written(map, key).unwrap_or(value))
             } else {
                 std::borrow::Cow::Borrowed(value)
             };
@@ -1159,6 +1164,7 @@ impl StackParser<'_> {
                     property: property.clone(),
                     action: verb.to_string(),
                     message: format!("`{property}.{key}` is not a valid value: {source}"),
+                    fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{property}.{key}")),
                     source: Some(source),
                 }
             })?;
@@ -1170,6 +1176,7 @@ impl StackParser<'_> {
                 kind,
                 no_error: no_error.unwrap_or(false),
                 path: path.clone(),
+                call: None,
             },
             source.written(map, "no_error").is_some(),
         ))
@@ -1250,20 +1257,22 @@ pub(crate) struct PlacementRule {
     pub(crate) message: String,
     /// Whether the value has the wrong type rather than the wrong place.
     pub(crate) mistyped: bool,
+    pub(crate) fault: ShapeFault,
 }
 
 impl PlacementRule {
-    fn new(at: &[&str], message: impl Into<String>) -> Self {
+    fn new(at: &[&str], message: impl Into<String>, fault: ShapeFault) -> Self {
         Self {
             at: at.iter().map(|key| (*key).to_string()).collect(),
             message: message.into(),
             mistyped: false,
+            fault,
         }
     }
 
     fn shape_error(self, source_file: &Path, path: &LifecyclePath) -> LifecycleError {
         let path = self.at.iter().fold(path.clone(), |path, key| path.field(key));
-        shape_error(source_file, &path, self.message)
+        shape_error(source_file, &path, self.message, self.fault)
     }
 }
 
@@ -1355,11 +1364,12 @@ pub(crate) fn placement_rule(
     }
     let inner = authored.child(verb);
     let value = inner.written(params, "no_error")?;
-    if let Err(message) = literal_flag("no_error", value) {
+    if let Err((message, fault)) = literal_flag("no_error", value) {
         return Some(PlacementRule {
             at: vec![(*verb).clone(), "no_error".to_string()],
             message,
             mistyped: true,
+            fault,
         });
     }
     duplicate_flag_rule(verb, true, sibling.is_some())
@@ -1369,7 +1379,7 @@ pub(crate) fn placement_rule(
 /// authored, and `then`/`else` sit only beside `when`.
 fn item_keys_rule(map: &serde_json::Map<String, serde_json::Value>, source: AuthoredSource<'_>) -> Option<PlacementRule> {
     if source.is_empty(map) {
-        return Some(PlacementRule::new(&[], "a stack item cannot be empty"));
+        return Some(PlacementRule::new(&[], "a stack item cannot be empty", ShapeFault::of(ShapeRule::ItemEmpty)));
     }
     if map.contains_key("when") {
         return None;
@@ -1377,7 +1387,7 @@ fn item_keys_rule(map: &serde_json::Map<String, serde_json::Value>, source: Auth
     ["then", "else"]
         .into_iter()
         .find(|key| map.contains_key(*key))
-        .map(|key| PlacementRule::new(&[key], format!("`{key}` requires `when` on the same item")))
+        .map(|key| PlacementRule::new(&[key], format!("`{key}` requires `when` on the same item"), ShapeFault::of(ShapeRule::BranchWithoutWhen).name(key)))
 }
 
 /// A `when` item with `then`: no authored flag and no other sibling beside
@@ -1388,6 +1398,7 @@ fn conditional_keys_rule(map: &serde_json::Map<String, serde_json::Value>, sourc
         return Some(PlacementRule::new(
             &["no_error"],
             "`no_error` cannot sit beside `then`/`else`; put it on the actions in the body",
+            ShapeFault::of(ShapeRule::FlagBesideBranches),
         ));
     }
     map.keys()
@@ -1396,6 +1407,7 @@ fn conditional_keys_rule(map: &serde_json::Map<String, serde_json::Value>, sourc
             PlacementRule::new(
                 &[extra.as_str()],
                 format!("a `when` item with `then` cannot also carry the sibling `{extra}`; move it into `then`"),
+                ShapeFault::of(ShapeRule::SiblingBesideThen).name(extra.as_str()),
             )
         })
 }
@@ -1404,11 +1416,11 @@ fn conditional_keys_rule(map: &serde_json::Map<String, serde_json::Value>, sourc
 /// `when` (a flag alone guards nothing).
 fn guarded_keys_rule(map: &serde_json::Map<String, serde_json::Value>) -> Option<PlacementRule> {
     if map.contains_key("else") {
-        return Some(PlacementRule::new(&["else"], "`else` requires `then`; write the true branch under `then`"));
+        return Some(PlacementRule::new(&["else"], "`else` requires `then`; write the true branch under `then`", ShapeFault::of(ShapeRule::ElseWithoutThen)));
     }
     map.keys()
         .all(|key| matches!(key.as_str(), "when" | "no_error"))
-        .then(|| PlacementRule::new(&[], "a `when` item needs `then` or sibling actions"))
+        .then(|| PlacementRule::new(&[], "a `when` item needs `then` or sibling actions", ShapeFault::of(ShapeRule::WhenWithoutAction)))
 }
 
 /// A dictionary of verbs standing for a stack or body never carries
@@ -1418,6 +1430,7 @@ fn dictionary_keys_rule(map: &serde_json::Map<String, serde_json::Value>) -> Opt
         PlacementRule::new(
             &[key],
             format!("a dictionary of verbs never carries `{key}`; write a guarded list item (`- when: …`) instead"),
+            ShapeFault::of(ShapeRule::DictionaryBranchKey).name(key),
         )
     })
 }
@@ -1426,13 +1439,13 @@ fn dictionary_keys_rule(map: &serde_json::Map<String, serde_json::Value>) -> Opt
 fn sibling_flag(map: &serde_json::Map<String, serde_json::Value>, source: AuthoredSource<'_>) -> Result<Option<bool>, PlacementRule> {
     match source.written(map, "no_error") {
         None => Ok(None),
-        Some(value) => literal_flag("no_error", value).map_err(|message| PlacementRule::new(&["no_error"], message)),
+        Some(value) => literal_flag("no_error", value).map_err(|(message, fault)| PlacementRule::new(&["no_error"], message, fault)),
     }
 }
 
 /// A flag needs an action beside it.
 fn empty_bundle_rule(verbs: &[(&String, &serde_json::Value)]) -> Option<PlacementRule> {
-    verbs.is_empty().then(|| PlacementRule::new(&[], "`no_error` needs an action beside it"))
+    verbs.is_empty().then(|| PlacementRule::new(&[], "`no_error` needs an action beside it", ShapeFault::of(ShapeRule::FlagWithoutAction)))
 }
 
 /// `set` takes no flag: an authored one, even `null`, is refused; a
@@ -1446,6 +1459,7 @@ fn set_flag_rule(
         PlacementRule::new(
             &["no_error"],
             "`no_error` does not apply to `set`; a `set` failure always stops the stack",
+            ShapeFault::of(ShapeRule::SetFlag),
         )
     })
 }
@@ -1457,6 +1471,7 @@ fn duplicate_flag_rule(verb: &str, inner: bool, sibling: bool) -> Option<Placeme
         PlacementRule::new(
             &[verb, "no_error"],
             format!("`no_error` is set both beside `{verb}` and inside it; keep one"),
+            ShapeFault::of(ShapeRule::DuplicateFlag).name(verb),
         )
     })
 }
@@ -1476,11 +1491,12 @@ fn loop_concerns(
         .collect()
 }
 
-fn shape_error(source_file: &Path, path: &LifecyclePath, message: String) -> LifecycleError {
+fn shape_error(source_file: &Path, path: &LifecyclePath, message: String, fault: ShapeFault) -> LifecycleError {
     LifecycleError::LifecycleStackInvalidShape {
         source_path: source_file.to_path_buf(),
         property: path.to_string(),
         message,
+        fault,
     }
 }
 
@@ -1506,11 +1522,249 @@ fn ignored_action(verb: &str, path: LifecyclePath) -> LifecycleAction {
         }),
         no_error: false,
         path,
+        call: None,
     }
 }
 
-fn is_set_call(raw: &str) -> bool {
-    raw.trim_start().strip_prefix("set").is_some_and(|rest| rest.trim_start().starts_with('('))
+/// Whether a list item's text is empty or one bare identifier (`stop`,
+/// `set-frontmatter`), by the expression lexer's identifier rule. Any other
+/// text is a call, or an expression the call grammar refuses.
+fn is_bare_verb_text(raw: &str) -> bool {
+    if raw.trim().is_empty() {
+        return true;
+    }
+    match lex_spanned(raw).as_deref() {
+        Ok([name, end]) => matches!((&name.value, &end.value), (Token::Variable(name), Token::Eof) if !name.contains('.')),
+        _ => false,
+    }
+}
+
+/// A scalar recognized as one call, before its name is bound to a verb. Every
+/// span is a byte range into the scalar.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallScalar {
+    /// The outer name.
+    pub verb: String,
+    /// The whole call, from the name to the closing parenthesis.
+    pub span: std::ops::Range<usize>,
+    #[allow(missing_docs)]
+    pub name_span: std::ops::Range<usize>,
+    /// The byte offset of the closing parenthesis.
+    pub close: usize,
+    /// The operands, in authored order.
+    pub operands: Vec<SpannedExpr>,
+}
+
+/// Why a scalar is not one call.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallScalarError {
+    /// The scalar is not an expression; `span` is the offending token, or the
+    /// insertion point at the end.
+    Malformed {
+        #[allow(missing_docs)]
+        error: crate::markdown::compose::expression::ParseError,
+        #[allow(missing_docs)]
+        span: std::ops::Range<usize>,
+    },
+    /// The scalar is an expression but not one unwrapped call. `span` is the
+    /// callback operand a call cannot take; `None` anchors the whole scalar.
+    Shape {
+        #[allow(missing_docs)]
+        span: Option<std::ops::Range<usize>>,
+    },
+}
+
+/// Recognize `raw` as one call: an identifier, then `(`, whose matching `)`
+/// ends the scalar (surrounding whitespace aside). The lifecycle parser, its
+/// preflight, and the editor share this recognizer.
+///
+/// The token check is needed beside the tree: the parser lowers `a && b`
+/// into a call of `and`, and `info('x').text` or `(info('x'))` wrap one.
+/// An operand is an ordinary expression, so a nested call or callback inside
+/// it is the expression's own; a callback written as a whole operand is not
+/// a value, and the call is refused at it.
+#[doc(hidden)]
+pub fn parse_call_scalar(raw: &str) -> Result<CallScalar, CallScalarError> {
+    let tokens = lex_spanned(raw);
+    let expr = parse_spanned(raw).map_err(|error| {
+        let at = error.position;
+        let span = tokens
+            .as_ref()
+            .ok()
+            .and_then(|tokens| tokens.iter().find(|token| token.span.start == at && !token.span.is_empty()))
+            .map_or(at..at, |token| token.span.clone());
+        CallScalarError::Malformed { error, span }
+    })?;
+    let tokens = tokens.expect("an expression that parses lexes");
+    let shape = || CallScalarError::Shape { span: None };
+    let [name, open, ..] = tokens.as_slice() else {
+        return Err(shape());
+    };
+    let (Token::Variable(verb), Token::LParen) = (&name.value, &open.value) else {
+        return Err(shape());
+    };
+    let mut depth = 0usize;
+    let close = tokens
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, token)| match token.value {
+            Token::LParen => {
+                depth += 1;
+                false
+            }
+            Token::RParen => {
+                depth -= 1;
+                depth == 0
+            }
+            _ => false,
+        })
+        .map(|(index, _)| index)
+        .ok_or_else(shape)?;
+    if !matches!(tokens.get(close + 1).map(|token| &token.value), Some(Token::Eof)) {
+        return Err(shape());
+    }
+    let operands = match expr.kind {
+        SpannedExprKind::FunctionCall { args, .. } => args,
+        SpannedExprKind::CallbackCall { args, .. } => {
+            let callback = args.iter().find(|arg| matches!(arg, SpannedCallArgument::Callback(_)));
+            return Err(CallScalarError::Shape { span: callback.map(SpannedCallArgument::span) });
+        }
+        _ => return Err(shape()),
+    };
+    Ok(CallScalar {
+        verb: verb.clone(),
+        span: name.span.start..tokens[close].span.end,
+        name_span: name.span.clone(),
+        close: tokens[close].span.start,
+        operands,
+    })
+}
+
+/// One string a stack slot holds, as the lifecycle parser admits it before
+/// the event's placement and effect checks: a list item (`item`) of bare text
+/// is a zero-argument verb ([`bare_verb_action`]), and any other string is
+/// one call ([`call_action`]). `ignores` is the profile's unknown-verb policy
+/// ([`UnknownVerbPolicy::ignores`]); `event` names the event in a call
+/// failure. Schema validation runs this on every string its stack types
+/// admit, so a string match never stands for an accepted action, and the
+/// editor runs it on every stack scalar it reports, so its verdict is the
+/// parser's own.
+#[doc(hidden)]
+pub fn scalar_action(
+    raw: &str,
+    item: bool,
+    path: &LifecyclePath,
+    signal: LifecycleSignal,
+    event: &str,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    if item && is_bare_verb_text(raw) {
+        bare_verb_action(raw, path, signal, source_file, ignores)
+    } else {
+        call_action(raw, path, signal, event, source_file, ignores)
+    }
+}
+
+/// A bare verb name as a list item (`- stop`) at `item`: a zero-argument
+/// action, or an [`IgnoredAction`] where `ignores` says so. Empty text and a
+/// bare `set` are refused.
+fn bare_verb_action(
+    raw: &str,
+    item: &LifecyclePath,
+    signal: LifecycleSignal,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    let verb = raw.trim();
+    let property = item.to_string();
+    if verb.is_empty() {
+        return Err(LifecycleError::LifecycleActionInvalidShortForm {
+            source_path: source_file.to_path_buf(),
+            property,
+            raw: raw.to_string(),
+            message: "action cannot be empty".to_string(),
+        });
+    }
+    if verb == "set" {
+        return Err(LifecycleError::LifecycleSetNotMapping {
+            source_path: source_file.to_path_buf(),
+            property,
+            path: "set".to_string(),
+            actual: "bare name".to_string(),
+        });
+    }
+    let path = item.field(verb);
+    let property = path.to_string();
+    if ignores(verb) {
+        return Ok(ignored_action(verb, path));
+    }
+    if !is_known_lifecycle_verb(verb) {
+        return Err(unknown_verb(source_file, &property, verb));
+    }
+    let kind = validate_positional_arity_and_build(signal, verb, Vec::new(), source_file, &property)?;
+    Ok(LifecycleAction {
+        kind,
+        no_error: false,
+        path,
+        call: None,
+    })
+}
+
+/// One action written as a call scalar, at the scalar's own `path`.
+///
+/// Once the outer name and call shape are recognized, a verb `ignores`
+/// names becomes an [`IgnoredAction`] with its operands unread, and an
+/// unknown one is refused; otherwise the operands bind to the verb's
+/// positions ([`build_call_action`]).
+fn call_action(
+    raw: &str,
+    path: &LifecyclePath,
+    signal: LifecycleSignal,
+    event: &str,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    let property = path.to_string();
+    let fail = |kind: LifecycleCallFailureKind, span: Option<std::ops::Range<usize>>| {
+        LifecycleError::Call(Box::new(LifecycleCallFailure {
+            source_path: source_file.to_path_buf(),
+            property: property.clone(),
+            event: event.to_string(),
+            authored: raw.to_string(),
+            kind,
+            span,
+        }))
+    };
+    let scalar = parse_call_scalar(raw).map_err(|error| match error {
+        CallScalarError::Malformed { error, span } => fail(LifecycleCallFailureKind::Malformed(error), Some(span)),
+        CallScalarError::Shape { span } => fail(LifecycleCallFailureKind::Shape, span),
+    })?;
+    let verb = scalar.verb.as_str();
+    if ignores(verb) {
+        return Ok(ignored_action(verb, path.clone()));
+    }
+    if !is_known_lifecycle_verb(verb) {
+        return Err(unknown_verb(source_file, &property, verb));
+    }
+    let call = LifecycleCall {
+        verb: scalar.verb,
+        authored: raw.to_string(),
+        span: scalar.span,
+        name_span: scalar.name_span,
+        close: scalar.close,
+        operands: scalar.operands,
+    };
+    let kind = build_call_action(signal, &call, source_file, &property, &fail)?;
+    Ok(LifecycleAction {
+        kind,
+        no_error: false,
+        path: path.clone(),
+        call: Some(Box::new(call)),
+    })
 }
 
 /// Parse the only authored lifecycle `set` form: a literal destination map.
@@ -1587,7 +1841,26 @@ fn parse_runtime_set(
             property: owner.clone(),
             action: "set".to_string(),
             message: format!("`{path}.{value_path}` is not a valid value: {message}"),
+            fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{path}.{value_path}")),
             source: None,
+        },
+        RuntimeSetError::Shell {
+            path: value_path,
+            command,
+            message,
+            syntax,
+        } => LifecycleError::LifecycleActionInvalidLongForm {
+            source_path: source_file.to_path_buf(),
+            property: owner.clone(),
+            action: "set".to_string(),
+            message: format!("`{path}.{value_path}` is not a valid value: {message}"),
+            fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{path}.{value_path}")),
+            source: Some(ActionExprError::ShellValue(Box::new(ShellValueError {
+                property: format!("{path}.{value_path}"),
+                command,
+                message,
+                syntax,
+            }))),
         },
     })?;
 
@@ -1595,6 +1868,7 @@ fn parse_runtime_set(
         kind: LifecycleActionKind::RuntimeSet(set),
         no_error: false,
         path: path.clone(),
+        call: None,
     })
 }
 
@@ -1629,6 +1903,7 @@ fn parse_with(
             property: property.clone(),
             action: verb.to_string(),
             message: format!("`{property}.with.{value_path}` is not a valid value: {message}"),
+            fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{property}.with.{value_path}")),
             source: None,
         },
     })
@@ -1767,6 +2042,18 @@ impl<'v> AuthoredSource<'v> {
         }
     }
 
+    /// The value of `key` in the current node as the author wrote it, `null`
+    /// included; the parsed value where the authored one is not known.
+    fn as_written<'p>(self, parsed: &'p serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'p serde_json::Value>
+    where
+        'v: 'p,
+    {
+        match self {
+            Self::Input => parsed.get(key),
+            Self::At(authored) => authored.and_then(|value| value.get(key)).or_else(|| parsed.get(key)),
+        }
+    }
+
     /// Whether `parsed` (the current node) holds nothing the author wrote:
     /// no key, or only a `no_error` that is not authored ([`Self::written`]).
     fn is_empty(self, parsed: &serde_json::Map<String, serde_json::Value>) -> bool {
@@ -1785,8 +2072,12 @@ impl<'v> AuthoredSource<'v> {
 
 use indexmap::IndexMap;
 
+use simplified_schema::expression::{Token, lex_spanned, parse_spanned};
+
 use super::*;
-use super::actions::{LifecycleConditional, for_each_action, is_lifecycle_control_verb};
+use super::actions::{LifecycleCall, LifecycleConditional, for_each_action, is_lifecycle_control_verb};
+use super::error::{LifecycleCallFailure, LifecycleCallFailureKind};
+use crate::markdown::compose::expression::{SpannedCallArgument, SpannedExpr, SpannedExprKind};
 use super::authored_order::AuthoredOrder;
 use super::registry::{ActionType, CoreEvent, EventRegistry, KeyResolution};
 use crate::markdown::compose::context::merge::json_type_name;

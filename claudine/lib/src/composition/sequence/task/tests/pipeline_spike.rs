@@ -29,14 +29,13 @@ fn group_fixture(legs: usize, max_parallel: usize, frontmatter_bytes: usize) -> 
         .map(|index| json!({"name": format!("leg-{index}"), "shell": format!("echo {index}")}))
         .collect();
     let step = json!({"name": "fan-out", "group": {"name": "legs", "max_parallel": max_parallel, "tasks": tasks}});
-    let source = write_source(
+    let source = write_sequence_fixture(
         dir.path(),
-        "seq.md",
+        "seq.yaml",
         &[
             ("payload", Value::String(text_of(frontmatter_bytes))),
             ("sequence", json!([step])),
         ],
-        "Body.\n",
     );
     Fixture::build(dir, &source).unwrap()
 }

@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/condition.rs
+source: darkmatter/lib/tests/l1/error_snapshots/condition.rs
+assertion_line: 33
 expression: out
 ---
 ⤫ ConditionError: parse failed
@@ -22,3 +23,5 @@ expression: out
 ┃ starts_with, ends_with, lower, upper, capitalize, kebab_case,
 ┃ snake_case, camel_case, pascal_case, title_case, is_date, is_date_time,
 ┃ is_today, is_yesterday, is_tomorrow, is_this_month, is_this_year
+┃ 
+┃ Correct the when= condition's expression syntax.

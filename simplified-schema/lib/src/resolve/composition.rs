@@ -66,6 +66,7 @@ pub(super) struct Assembled {
     /// literal of the same key replace each other in entry order, and the
     /// receiver's own removals apply last.
     pub(super) removed: IndexMap<String, String>,
+    pub(super) advice_scope: Option<crate::validation::KeyAdviceScope>,
 }
 
 impl Assembled {
@@ -104,6 +105,7 @@ fn own_members(shape: &SchemaShape, namespace: &Namespace, path: &SchemaSourcePa
             })
             .collect(),
         removed: shape.removed().clone(),
+        advice_scope: shape.key_advice_scope().cloned(),
     }
 }
 
@@ -180,6 +182,7 @@ impl ImportEngine<'_> {
         let mut literals: IndexMap<String, Member> = IndexMap::new();
         let mut patterns: Vec<(PatternKey, Member)> = Vec::new();
         let mut removed: IndexMap<String, String> = IndexMap::new();
+        let mut advice_scope = None;
         for entry in entries(shape, composition, path) {
             match entry {
                 // `insert` keeps a replaced key at its first position.
@@ -193,6 +196,9 @@ impl ImportEngine<'_> {
                 }
                 Entry::Operand(operand, site_path) => {
                     let target = self.composition_target(operand, namespace, &site_path)?;
+                    if let Some(scope) = &target.advice_scope {
+                        advice_scope = Some(scope.clone());
+                    }
                     for (name, member) in &target.literals {
                         removed.shift_remove(name);
                         literals.insert(name.clone(), Member { copied: true, ..member.clone() });
@@ -217,7 +223,8 @@ impl ImportEngine<'_> {
             literals.shift_remove(name);
             removed.insert(name.clone(), replacement.clone());
         }
-        Ok(Some(Assembled { literals, patterns: winners.into_values().collect(), removed }))
+        let advice_scope = shape.key_advice_scope().cloned().or(advice_scope);
+        Ok(Some(Assembled { literals, patterns: winners.into_values().collect(), removed, advice_scope }))
     }
 
     /// The assembled members of the object `operand` (written at `site_path`

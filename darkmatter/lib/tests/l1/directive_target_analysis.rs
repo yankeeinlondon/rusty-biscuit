@@ -290,8 +290,10 @@ fn integrates_whole_targets_with_direct_and_nested_guard_narrowing() {
         "  log: file\n  outer: file\n  required: 'file(required)'\n  bound: file\n",
         "bound: real.md\n",
     );
-    let source = "::file {{log}}\n\n::block when=\"file_exists(log)\"\n::code {{log}}\n::end-block\n\n::block when=\"file_exists(outer)\"\n::block when=\"true\"\n::url {{outer}}\n::end-block\n::end-block\n\n::file {{required}}\n::file {{bound}}\n::file \"{{log}}/mixed.md\"\n::file {{log || 'fallback.md'}}\n";
+    let source = "::file {{log}}\n\n::block when=\"file_exists(log)\"\n::code {{log}}\n::end-block\n\n::block when=\"file_exists(outer)\"\n::block when=\"true\"\n::url {{outer}}\n::end-block\n::end-block\n\n::file {{required}}\n::file {{bound}}\n::file \"{{log}}/mixed.md\"\n::file '{{log}}/single.md'\n::file {{ log }}/unquoted.md\n::file {{log || 'fallback.md'}}\n";
 
+    // The mixed path templates, in either quote or unquoted, are left out:
+    // none is a whole value.
     let analyses = analyze_directive_targets(source, Some(&effective), &frontmatter).unwrap();
     assert_eq!(analyses.len(), 6);
 

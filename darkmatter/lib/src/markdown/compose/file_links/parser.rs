@@ -9,6 +9,7 @@
 //! and indentation are preserved for later replacement.
 
 use super::types::{FileLinksDirective, FileLinksError, FileLinksMode, DEFAULT_DIR_DEPTH};
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
 use crate::markdown::compose::parse_utils::{Cursor, find_code_regions, is_in_code_region};
 
 /// Parses all `::file-links` directives from markdown content.
@@ -174,6 +175,7 @@ fn parse_directive_line(
         return Err(FileLinksError::ParseDirective {
             line,
             message: "Directive requires a glob pattern or '--dir <path>'".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::MissingTarget),
             document: None,
             authored: None,
         });
@@ -191,6 +193,7 @@ fn parse_directive_line(
         return Err(FileLinksError::ParseDirective {
             line,
             message: "Glob pattern cannot be empty".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::EmptyValue).option("glob"),
             document: None,
             authored: None,
         });
@@ -232,6 +235,7 @@ fn parse_dir_form(
                     return Err(FileLinksError::ParseDirective {
                         line,
                         message: "'--dir' specified more than once".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::RepeatedOption).option("--dir"),
                         document: None,
                         authored: None,
                     });
@@ -244,6 +248,7 @@ fn parse_dir_form(
                     return Err(FileLinksError::ParseDirective {
                         line,
                         message: "'--dir' requires a path".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::MissingValue).option("--dir").expected("directory path"),
                         document: None,
                         authored: None,
                     });
@@ -255,6 +260,7 @@ fn parse_dir_form(
                     return Err(FileLinksError::ParseDirective {
                         line,
                         message: "'--depth' specified more than once".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::RepeatedOption).option("--depth"),
                         document: None,
                         authored: None,
                     });
@@ -274,6 +280,7 @@ fn parse_dir_form(
                 return Err(FileLinksError::ParseDirective {
                     line,
                     message: format!("Unknown option '{other}'"),
+                    failure: DirectiveFailure::of(DirectiveRule::UnknownOption).option(other),
                     document: None,
                     authored: None,
                 });
@@ -285,6 +292,7 @@ fn parse_dir_form(
         return Err(FileLinksError::ParseDirective {
             line,
             message: "'--depth' can only be used with '--dir'".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::RequiresOption).option("--depth").other("--dir"),
             document: None,
             authored: None,
         });
@@ -310,6 +318,7 @@ fn read_flag(cursor: &mut Cursor<'_>, line: usize) -> Result<String, FileLinksEr
         return Err(FileLinksError::ParseDirective {
             line,
             message: "Expected '--dir' or '--depth', found something else".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::Expected).expected("--dir or --depth"),
             document: None,
             authored: None,
         });
@@ -334,6 +343,7 @@ fn reject_trailing_tokens(cursor: &mut Cursor<'_>, line: usize) -> Result<(), Fi
             return Err(FileLinksError::ParseDirective {
                 line,
                 message: "Glob form cannot be combined with '--dir' or '--depth'".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::OptionConflict).option("glob").other("--dir"),
                 document: None,
                 authored: None,
             });
@@ -341,6 +351,7 @@ fn reject_trailing_tokens(cursor: &mut Cursor<'_>, line: usize) -> Result<(), Fi
         return Err(FileLinksError::ParseDirective {
             line,
             message: format!("Unexpected trailing token '{remainder}'"),
+            failure: DirectiveFailure::of(DirectiveRule::UnexpectedText).found(remainder),
             document: None,
             authored: None,
         });

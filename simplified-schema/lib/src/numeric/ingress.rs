@@ -27,7 +27,24 @@ const QUOTE_HINT: &str = "quote it to keep it as text";
 
 /// The message for a written number that cannot be admitted.
 fn admission_message(spelling: &str, reason: NumericAdmissionError) -> String {
+    // A `serde` error carries only text, so the typed refusal travels beside
+    // it for [`yaml_number_refusal`].
+    REFUSED.with(|refused| refused.replace(Some((spelling.to_string(), reason))));
     format!("number {spelling} {reason}; {QUOTE_HINT}")
+}
+
+thread_local! {
+    static REFUSED: std::cell::RefCell<Option<(String, NumericAdmissionError)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The first number of `text` that YAML admission refuses, as written, with
+/// the rule it breaks; `None` when the text fails for another reason or not
+/// at all. Only worth calling after a load refused the text: it re-reads it.
+pub fn yaml_number_refusal(text: &str) -> Option<(String, NumericAdmissionError)> {
+    REFUSED.with(|refused| refused.replace(None));
+    let error = load_admitted_yaml(text).err()?;
+    let refused = REFUSED.with(|refused| refused.replace(None));
+    refused.filter(|_| is_yaml_admission_error(&error))
 }
 
 /// Whether `error` is a YAML number-admission failure from this module.
@@ -56,7 +73,7 @@ pub fn load_admitted_yaml(text: &str) -> Result<serde_yaml_ng::Value, serde_yaml
 ///
 /// A document whose numbers are all admissible integers needs no spelling,
 /// so the second pass runs only when a float or an inexact integer exists.
-fn admit_yaml_numbers(text: &str, value: &serde_yaml_ng::Value) -> Result<(), serde_yaml_ng::Error> {
+pub(crate) fn admit_yaml_numbers(text: &str, value: &serde_yaml_ng::Value) -> Result<(), serde_yaml_ng::Error> {
     if !needs_spelling_pass(value) {
         return Ok(());
     }

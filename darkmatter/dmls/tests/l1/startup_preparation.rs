@@ -231,7 +231,7 @@ fn a_change_during_an_in_flight_startup_preparation_leaves_the_scope_stale() {
 
     write(&trigger, BROKEN_ENVELOPE);
     watched(&fixture, &trigger);
-    fixture.round_trip();
+    fixture.barrier();
     assert!(fixture.take_buffered_diagnostics(&uri(&trigger)).is_none(), "nothing prepared the change yet");
 
     fixture.open_startup_probe_gate();

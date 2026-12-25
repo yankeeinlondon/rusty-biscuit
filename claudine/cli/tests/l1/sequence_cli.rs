@@ -43,7 +43,7 @@ fn sequence_missing_file_with_setter_only() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("missing file reference"),
+        plain.contains("No file was named"),
         "expected missing-file error, got: {plain}"
     );
 }
@@ -94,12 +94,16 @@ fn sequence_malformed_root_frontmatter_fence_surfaces_typed_parse_error() {
         plain.to_lowercase().contains("frontmatter"),
         "expected frontmatter parse context; stderr:\n{plain}"
     );
+    // A paragraph may wrap inside the remedy, so compare it without layout.
+    let words: String = plain.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
     assert!(
-        plain.contains("exactly three dashes") || plain.contains("FrontmatterFenceMismatch"),
-        "expected malformed-fence hint or typed fence mismatch; stderr:\n{plain}"
+        words.contains("(frontmatter/malformed)")
+            && words.contains("Thedocumentopenswith`----`,butafrontmatterfencemustbeexactly`---`.Changethefencelinesto`---`."),
+        "expected the typed fence mismatch and its remedy; stderr:\n{plain}"
     );
+    assert!(plain.contains("┃ ▶ ----"), "expected the authored fence line; stderr:\n{plain}");
     assert!(
-        !plain.contains("No model specified") && !plain.contains("No runnable providers"),
+        !plain.contains("(agent/missing)"),
         "source-load failures must not degrade into provider/model errors; stderr:\n{plain}"
     );
 }
@@ -260,7 +264,7 @@ exit 0
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("No model specified!"),
+        plain.contains("OpenCode needs a model"),
         "stderr should explain the missing non-interactive OpenCode model; stderr: {plain}"
     );
     assert!(
@@ -950,27 +954,26 @@ fn sequence_rejects_direct_group_execution() {
     assert!(!launched, "no provider may launch for a rejected document");
 }
 
-/// A `prompt:` task pointing at a document that itself declares `sequence:` is
-/// an executable mismatch; the author must use `sequence: <file>`.
+/// An explicit `compose:` only runs a single prompt document.
 #[test]
 #[cfg(unix)]
-fn sequence_rejects_a_nested_sequence_prompt_document() {
+fn sequence_rejects_explicit_compose_of_a_markdown_sequence() {
     let fixture = CliProcessFixture::named("sequence-cli");
     fs::write(
         fixture.cwd().join("inner.md"),
         "---\nsequence:\n    - one\n---\nInner.\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      prompt: inner.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      compose: inner.md\n",
     )
     .unwrap();
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
     assert!(
-        stderr.contains("prompt task") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "stderr: {stderr}"
     );
     assert!(!launched, "preflight must abort before any launch");
@@ -991,21 +994,22 @@ fn sequence_rejects_a_reference_cycle_with_the_full_chain() {
         "kind: task\ntask: a.yaml\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      task: a.yaml\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      task: a.yaml\n",
     )
     .unwrap();
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
-    assert!(stderr.contains("reference cycle"), "stderr: {stderr}");
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("references form a cycle: they return to a file they already left"), "stderr: {stderr}");
     // Long absolute paths are hyphen-wrapped by the terminal renderer, so the
-    // chain is asserted by its arrow count (entry → a → b → a) rather than by
+    // chain is asserted by its item count (entry, a, b, a) rather than by
     // matching path substrings that a line break may have split.
     assert_eq!(
-        stderr.matches('\u{2192}').count(),
-        3,
+        flat.matches("- `").count(),
+        4,
         "the chain must name every hop; stderr: {stderr}"
     );
     assert!(!launched);
@@ -1018,10 +1022,10 @@ fn sequence_rejects_a_reference_cycle_with_the_full_chain() {
 #[cfg(unix)]
 fn sequence_requires_a_template_approval_for_a_command_depending_on_outputs() {
     let fixture = CliProcessFixture::named("sequence-cli");
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      shell: \"echo {{ last(seq.outputs) }}\"\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      shell: \"echo {{ last(seq.outputs) }}\"\n",
     )
     .unwrap();
 
@@ -1046,10 +1050,10 @@ fn sequence_rejects_a_parallel_write_back_collision() {
         "---\nprompt: Write something.\n---\nold\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      group:\n          name: racers\n          tasks:\n              - prompt: target.md\n                name: first\n              - prompt: target.md\n                name: second\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      group:\n          name: racers\n          tasks:\n              - prompt: target.md\n                name: first\n              - prompt: target.md\n                name: second\n",
     )
     .unwrap();
 
@@ -1065,7 +1069,7 @@ fn sequence_rejects_a_parallel_write_back_collision() {
     assert!(
         flat.contains("write back")
             && flat.contains("racers")
-            && flat.contains("(`first` and `second`)"),
+            && flat.contains("first, second"),
         "stderr: {stderr}"
     );
     assert!(!launched);
@@ -1083,16 +1087,17 @@ fn preflight_failure_aborts_before_any_valid_step() {
         "---\nsequence:\n    - one\n---\nInner.\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    fs::write(fixture.cwd().join("good.md"), "Body.\n").unwrap();
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: bad\n      prompt: inner.md\n    - name: good\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: bad\n      compose: inner.md\n    - name: good\n      prompt: good.md\n",
     )
     .unwrap();
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
     assert!(
-        stderr.contains("prompt task") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "stderr: {stderr}"
     );
     assert!(
@@ -1112,16 +1117,16 @@ fn dry_run_performs_the_same_preflight() {
         "---\nsequence:\n    - one\n---\nInner.\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      prompt: inner.md\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      compose: inner.md\n",
     )
     .unwrap();
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &["--dry-run"]);
     assert!(
-        stderr.contains("prompt task") && stderr.contains("sequence:"),
+        stderr.contains("`compose:` cannot run") && stderr.contains("sequence:"),
         "--dry-run must run the same preflight; stderr: {stderr}"
     );
     assert!(!launched);
@@ -1139,19 +1144,20 @@ fn well_formed_graph_passes_preflight() {
         "kind: task\nshell: echo from-task\n",
     )
     .unwrap();
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      task: task.yaml\n    - name: two\n      group:\n          name: bundle\n          tasks:\n              - name: member\n                shell: echo grouped\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      task: task.yaml\n    - name: two\n      group:\n          name: bundle\n          tasks:\n              - name: member\n                shell: echo grouped\n",
     )
     .unwrap();
 
     let (stderr, _) = run_preflight(&fixture, &md_file, &["--dry-run"]);
     for rejection in [
-        "reference cycle",
+        "form a cycle",
         "not supported",
         "is invalid",
-        "could not be resolved",
+        "names no file",
+        "names no document",
     ] {
         assert!(
             !stderr.contains(rejection),
@@ -1171,8 +1177,8 @@ fn well_formed_graph_passes_preflight() {
 /// is the part that can stall or prompt. A status emitted after it would be
 /// describing finished work while the user stared at nothing throughout.
 ///
-/// The proof is a run that never survives Phase 1c: a `$schema` requiring a
-/// property no step supplies aborts the sequence there. If the status still
+/// The proof is a run that never survives Phase 1c: a `$schema` requiring an
+/// eager property no step supplies aborts the sequence there. If the status still
 /// appears, it can only have been written before Phase 1c ran.
 #[cfg(unix)]
 #[test]
@@ -1181,7 +1187,7 @@ fn starting_preflight_status_precedes_phase_1c_work() {
     let md_file = fixture.cwd().join("seq.md");
     fs::write(
         &md_file,
-        "---\n$schema:\n  topic: 'string(required)'\nsequence:\n    - alpha\n---\nStep about {{topic}}.\n",
+        "---\n$schema:\n  topic: 'string(required; eager)'\nsequence:\n    - alpha\n---\nStep about {{topic}}.\n",
     )
     .unwrap();
 
@@ -1205,10 +1211,10 @@ fn starting_preflight_status_precedes_phase_1c_work() {
 fn preflight_statuses_bracket_phase_1c() {
     let fixture = CliProcessFixture::named("sequence-cli");
     common::write_shell_permissions(fixture.home(), "prefix echo\n");
-    let md_file = fixture.cwd().join("seq.md");
+    let md_file = fixture.cwd().join("seq.yaml");
     fs::write(
         &md_file,
-        "---\nsequence:\n    - name: one\n      shell: echo hello\n---\nBody.\n",
+        "kind: sequence\nsequence:\n    - name: one\n      shell: echo hello\n",
     )
     .unwrap();
 

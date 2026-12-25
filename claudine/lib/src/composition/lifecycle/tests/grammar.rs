@@ -164,10 +164,18 @@ fn absent_null_and_empty_stacks_are_all_empty() {
 
 #[test]
 fn a_stack_of_the_wrong_type_is_rejected_not_read_as_empty() {
-    for value in [json!("info"), json!(3), json!(true)] {
+    for value in [json!(3), json!(true)] {
         let error = parse_err(json!({ "start": value }));
         assert_eq!(shape_property(&error), "start");
     }
+    // A string root is one call; a bare name is not one, and is never read
+    // as an empty stack.
+    let error = parse_err(json!({ "start": "info" }));
+    assert!(
+        matches!(&error, CompositionError::LifecycleCall(failure) if failure.property == "start"
+            && failure.kind == darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -286,9 +294,9 @@ fn a_guarded_bundle_becomes_the_true_branch_in_canonical_order() {
 #[test]
 fn a_body_may_be_a_dictionary_with_its_own_no_error() {
     let config = parse_ok(json!({ "failure": [{
-        "when": "err.category == 'cap'",
+        "when": "err.type == 'agent'",
         "then": { "warn": "cap", "proxy": "@prompts/other.md", "no_error": true },
-        "else": [{ "warn": "{{ err.msg }}" }],
+        "else": [{ "warn": "{{ err.message }}" }],
     }]}));
     let branch = conditional(&config.stack(LifecycleSignal::Failure)[0]);
     assert_eq!(action_paths(&branch.then), ["failure[0].then.warn", "failure[0].then.proxy"]);
@@ -466,7 +474,7 @@ fn an_action_after_an_unconditional_directive_is_rejected_in_every_list() {
 fn a_when_item_never_counts_as_unconditional() {
     parse_ok(json!({ "failure": [
         {
-            "when": "err.is_throttled",
+            "when": "(err.disposition == 'throttled')",
             "then": [{ "info": "throttled" }, { "retry": 3 }],
             "else": [{ "warn": "other" }, { "error": "fatal" }],
         },
@@ -745,7 +753,7 @@ fn with_is_accepted_on_retry_and_proxy() {
     let config = parse_ok(json!({ "failure": [{ "retry": {
         "max_attempts": 3,
         "backoff": "exponential",
-        "with": { "reason": "{{ err.msg }}" },
+        "with": { "reason": "{{ err.message }}" },
     }}]}));
     let LifecycleActionKind::LifecycleControl(LifecycleControlAction::Retry { with, .. }) =
         &only_action(&config, LifecycleSignal::Failure).kind
@@ -952,10 +960,12 @@ fn cancelled_empty_stacks_and_invalid_shapes_are_distinct() {
     for value in [json!([]), json!({})] {
         assert!(parse_ok(json!({"cancelled": value})).stack(signal_for("cancelled")).is_empty());
     }
-    for value in [json!(true), json!(4), json!("cleanup"), json!([1]), json!([{"info": "ok"}, 1])] {
+    for value in [json!(true), json!(4), json!([1]), json!([{"info": "ok"}, 1])] {
         assert!(matches!(parse_err(json!({"cancelled": value})),
             CompositionError::LifecycleStackInvalidShape { .. }));
     }
+    // A string is one call, so a bare name fails as a call, not as empty.
+    assert!(matches!(parse_err(json!({"cancelled": "cleanup"})), CompositionError::LifecycleCall(_)));
 }
 
 #[test]

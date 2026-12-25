@@ -36,7 +36,7 @@ and the read in the `static`, which belongs to `LAZY`:
 ```text
 $ hug refs parse 'src/**'
 References to private function parse() -> u32 src/a.rs:1:1
-References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
+References are resolved within the declaration's package: its own file by file-local lookup, written types and its own imports, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
 Directory searched: . (no enclosing package).
 
 Established (Scoped to this declaration)
@@ -150,13 +150,14 @@ Incoming rows come in three separate groups:
 - **Resolved**: uses that a package resolver proves bind to the
   declaration, grouped by file and owner: any use in the package's other
   files, and a use in the declaration's own file that file-local lookup
-  leaves name-only but a written type or path proves. In its own file that
+  leaves name-only but a written type, path or import proves. In its own file that
   is a Rust, Go, C or C++ [field use](../references.md#field-uses), a
   method call on a receiver whose type is written (`p.norm()` with
   `p: P`), a qualified path the file-local lookup does not bind (Python's
-  `A.norm(self)`), and a base written in a type's header (Python's
-  `class B(A)`). A proven use is listed here instead of among the
-  suggestions, and a site already listed as established is not repeated.
+  `A.norm(self)`), a base written in a type's header (Python's
+  `class B(A)`), and a use through an import of the declaration (Rust's
+  `use super::helper;` in an inline `mod tests`). A proven use is listed
+  here instead of among the suggestions, and a site already listed as established is not repeated.
   Every row is where its file writes the reference: for Rust's
   `impl Tr for Q` contributes one row at the written trait name. The
   row keeps the complete trait expression, so `impl Tr<u8> for Q` and
@@ -267,7 +268,7 @@ uncertain and so not established.
 ```text
 $ hug refs 'src/lib.rs#run' --callees 'src/**'
 Callees of private function run(path: &str, other: &Parser) -> usize src/lib.rs:7:1
-References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
+References are resolved within the declaration's package: its own file by file-local lookup, written types and its own imports, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
 Directory searched: . (no enclosing package).
 coverage: limited (indirect_dispatch)
 
@@ -369,7 +370,7 @@ for `--callees`, holding a resolved target); `errors` comes last. For
 `src/app.ts` declaring `parse` and `src/other.ts` above:
 
 ```json
-{"report_schema_version":2,"schema_version":{"major":5,"minor":3},
+{"report_schema_version":2,"schema_version":{"major":5,"minor":4},
  "root_dir":"/work/repo",
  "boundary":"References are resolved within the declaration's package: …",
  "selector":{"name":"parse"},"direction":"references",
@@ -377,8 +378,9 @@ for `--callees`, holding a resolved target); `errors` comes last. For
  "scope":{"kind":"directory","name":null,"path":"."},
  "files":[
   {"file":"src/app.ts","language":"TypeScript",
-   "completed_capabilities":["declarations","containment","references","occurrences","documentation","imports"],
-   "occurrences":[{"owner":{"id":"b73a…","name":"run","qualified_name":"src/app.ts#run"},
+   "completed_capabilities":["declarations","containment","references","occurrences","flags","documentation","imports"],
+   "occurrences":[{"owner":{"id":"b73a…","name":"run","qualified_name":"src/app.ts#run",
+       "is_test":false,"is_runnable_test":false},
      "owner_span":{…},"target":{"id":"a992…","name":"parse"},"span":{…},
      "kind":"Call","confidence":"Scoped"}],
    "name_only_suggestions":[],"resolved":[],
@@ -387,7 +389,8 @@ for `--callees`, holding a resolved target); `errors` comes last. For
   {"file":"src/other.ts","language":"TypeScript","completed_capabilities":[],
    "occurrences":[],"name_only_suggestions":[],
    "resolved":[{"kind":"Call","written":"parse","span":{…},
-     "owner":{"id":"250f…","name":"main","qualified_name":"src/other.ts#main"},"owner_span":{…},
+     "owner":{"id":"250f…","name":"main","qualified_name":"src/other.ts#main",
+       "is_test":false,"is_runnable_test":false},"owner_span":{…},
      "route":[{"kind":"import","file":"src/other.ts","span":{…}}]}],
    "coverage":[]}],
  "coverage":{"files_searched":2,"limits":[],"limited_files":[],"inaccessible":[],"config_limits":[]},
@@ -415,6 +418,22 @@ for `--callees`, holding a resolved target); `errors` comes last. For
   and `owner_span` are the search's, `owner_span` being that owner's
   declaration span as in `resolved`; `coverage` still lists the region
   the site lies in.
+- Every `owner` (of a row in `occurrences`, `name_only_suggestions` or
+  `resolved`, and of a region in `coverage`) carries the owning record's
+  `is_test` (test-only code) and `is_runnable_test` (a test entry point)
+  beside its `id`, `name` and `qualified_name`, as
+  [`hug blast-radius`](../blast-radius.md#json) owners do; targets and
+  candidates do not. In a Rust file with `#[test] fn local() { helper(); }`
+  and `#[cfg(test)] fn fixture() -> u32 { helper() }`, `hug refs helper`
+  lists `local` with both `true` and `fixture` with `is_test` alone:
+
+  ```json
+  "owner":{"id":"d459…","name":"local","qualified_name":"src/lib.rs#local",
+    "is_test":true,"is_runnable_test":true}
+  ```
+
+  The top-level `declaration` carries the same computed flags in its
+  `visibility`.
 - A `--callees` row whose call a package resolver proves carries
   `resolved_target`: the declaration's `file`, `id`, `qualified_name`,
   `kind`, `span` and the `route` that proved it (empty for a declaration

@@ -570,3 +570,56 @@ fn callback_runtime_schema_tuples_and_yaml_representations_keep_their_values() {
         assert_eq!(composed(&text), "[\"Ada\",2]", "{values}");
     }
 }
+
+/// A `::map` / `::filter` callback that reads a `current` member the host
+/// lacks keeps the unknown-member code, as the editor and an interpolation
+/// report it, and the failure still names the collection entry it met.
+/// Every other callback failure keeps `dm.collection.callback_failed`.
+mod callback_unknown_current_member {
+    use super::*;
+    use darkmatter::markdown::compose::expression::unknown_current_member_in;
+
+    fn region(kind: &str, callback: &str) -> String {
+        any_items(json!([1, 2]), &format!("::{kind} data \"i => {callback}\"\n- {{{{ i }}}}\n::end-{kind}\n"))
+    }
+
+    fn assert_identity(kind: &str) {
+        let error = failed(&region(kind, "i > 0 && current.nosuch"));
+        let diagnostics = error_diagnostics(&error);
+        assert_eq!(codes(&error), ["dm.expression.unknown_current_member"], "{kind}: {error}");
+        assert_eq!(diagnostics[0].iteration_path().to_string(), "data[0]", "{kind}");
+        assert!(matches!(collection_error(&error), CollectionError::CallbackFailed { .. }), "{kind}");
+        assert_eq!(unknown_current_member_in(&error), Some("current.nosuch"), "{kind}");
+    }
+
+    fn assert_other_failure(kind: &str) {
+        let error = failed(&region(kind, "i / 0 > 1"));
+        assert_eq!(codes(&error), ["dm.collection.callback_failed"], "{kind}: {error}");
+        assert_eq!(unknown_current_member_in(&error), None, "{kind}");
+    }
+
+    #[test]
+    fn map_keeps_the_unknown_member_code() {
+        assert_identity("map");
+    }
+
+    #[test]
+    fn filter_keeps_the_unknown_member_code() {
+        assert_identity("filter");
+    }
+
+    #[test]
+    fn map_keeps_callback_failed_for_any_other_failure() {
+        assert_other_failure("map");
+    }
+
+    #[test]
+    fn filter_keeps_callback_failed_for_any_other_failure() {
+        assert_other_failure("filter");
+    }
+
+    #[test]
+    fn a_callback_that_succeeds_runs() {
+        assert_eq!(composed(&region("filter", "i > 1")), "- 2\n");
+    }
+}

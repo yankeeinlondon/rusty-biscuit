@@ -19,13 +19,18 @@
 //!                         └──installed, but changed meanwhile──────┘ (queued again)
 //! ```
 //!
-//! The [`RegistryQueue`] has three lanes: documents, startup phases, and
-//! one workspace slot. Document jobs, which requests wait on, always run
-//! before a pass starts, and a running pass (a startup phase or a workspace
-//! pass) runs any document job that arrives before each of its probes, so a
-//! request waits for at most the probe in progress. The worker runs one job
-//! at a time, so no two of its preparations overlap. The workspace lane is
-//! one slot:
+//! The [`RegistryQueue`] has four lanes: documents, startup phases, one
+//! workspace slot, and host presentations. Document jobs, which requests wait
+//! on, always run before a pass starts, and a running pass (a startup phase
+//! or a workspace pass) runs any document job that arrives before each of
+//! its probes, so a request waits for at most the probe in progress. The
+//! worker runs one job at a time, so no two of its preparations overlap.
+//!
+//! A presentation, what hover and completion text show of a registered host
+//! ([`PresentationJob`]), runs only when startup is done and no other job is
+//! queued, and nothing waits for one. Its lane holds one job per configuration, the newest.
+//!
+//! The workspace lane is one slot:
 //!
 //! ```text
 //! Idle ──schedule──▶ Queued ──worker starts the pass──▶ Running ──pass ends──▶ Idle
@@ -64,6 +69,7 @@ use lsp_server::RequestId;
 use lsp_types::Uri;
 
 use crate::index_build::Waiter;
+use crate::overlay::hosts::PresentationJob;
 use crate::overlay::{RegistryNeed, RegistrySummary};
 use crate::router::StartupEvent;
 
@@ -98,6 +104,8 @@ pub(crate) enum RegistryJob {
     Startup(StartupPhase),
     /// Prepare one document's registry.
     Document(Box<RegistryNeed>),
+    /// Prepare a configuration's host presentation.
+    Presentation(Box<PresentationJob>),
 }
 
 /// Where the workspace lane of a [`RegistryQueue`] is.
@@ -114,6 +122,7 @@ struct Lanes {
     documents: VecDeque<RegistryNeed>,
     startup: VecDeque<StartupPhase>,
     workspace: WorkspaceSlot,
+    presentations: VecDeque<PresentationJob>,
     closed: bool,
 }
 
@@ -133,6 +142,7 @@ impl RegistryQueue {
                 documents: VecDeque::new(),
                 startup: VecDeque::new(),
                 workspace: WorkspaceSlot::Idle,
+                presentations: VecDeque::new(),
                 closed: false,
             }),
             ready: Condvar::new(),
@@ -198,9 +208,30 @@ impl RegistryQueue {
         }
     }
 
+    /// Queues a host presentation, in place of one queued for the same
+    /// configuration.
+    ///
+    /// ## Returns
+    ///
+    /// Whether this added a job that will run: `false` when it replaced one,
+    /// or the queue is closed.
+    fn push_presentation(&self, job: PresentationJob) -> bool {
+        let mut lanes = self.lanes();
+        if lanes.closed {
+            return false;
+        }
+        if let Some(queued) = lanes.presentations.iter_mut().find(|queued| queued.same_configuration(&job)) {
+            *queued = job;
+            return false;
+        }
+        lanes.presentations.push_back(job);
+        self.ready.notify_one();
+        true
+    }
+
     /// The worker's next job, waiting for one: a queued document first, then
-    /// a queued startup phase, else a queued workspace pass, which this
-    /// marks running.
+    /// a queued startup phase, then a queued workspace pass, which this
+    /// marks running, else a queued presentation.
     ///
     /// ## Returns
     ///
@@ -220,6 +251,9 @@ impl RegistryQueue {
             if lanes.workspace == WorkspaceSlot::Queued {
                 lanes.workspace = WorkspaceSlot::Running;
                 return Some(RegistryJob::Workspace);
+            }
+            if let Some(job) = lanes.presentations.pop_front() {
+                return Some(RegistryJob::Presentation(Box::new(job)));
             }
             lanes = self.ready.wait(lanes).expect("registry queue lock poisoned");
         }
@@ -248,7 +282,10 @@ impl RegistryQueue {
 
     /// Stops the queue: the worker takes no further job.
     fn close(&self) {
-        self.lanes().closed = true;
+        let mut lanes = self.lanes();
+        lanes.closed = true;
+        lanes.presentations.clear();
+        drop(lanes);
         self.ready.notify_all();
     }
 }
@@ -302,17 +339,19 @@ pub(crate) struct PendingRegistries {
     /// workspace pass queued or running and its scheduled follow-up, and
     /// startup (one job for both phases, until it is ready).
     outstanding: usize,
+    /// Host presentations queued or running, which nothing waits for.
+    presentations: usize,
     /// `Some` from [`begin_startup`](Self::begin_startup) until startup is
     /// ready or the server shuts down.
     startup: Option<StartupProgress>,
     /// The [`StartupHooks::observer`](crate::StartupHooks::observer), told
-    /// of every change to `outstanding`.
+    /// of every change to `outstanding` and `presentations`.
     observer: Option<Sender<StartupEvent>>,
 }
 
 impl PendingRegistries {
     pub fn new(queue: Arc<RegistryQueue>, observer: Option<Sender<StartupEvent>>) -> Self {
-        Self { queue, pending: HashMap::new(), outstanding: 0, startup: None, observer }
+        Self { queue, pending: HashMap::new(), outstanding: 0, presentations: 0, startup: None, observer }
     }
 
     /// Queues startup's initial phase. Startup counts as one outstanding
@@ -399,6 +438,26 @@ impl PendingRegistries {
         }
     }
 
+    /// Queues a host presentation behind every other job.
+    pub fn queue_presentation(&mut self, job: PresentationJob) {
+        if self.queue.push_presentation(job) {
+            self.presentations += 1;
+            self.report_presentations();
+        }
+    }
+
+    /// Records that a presentation's result was handled.
+    pub fn presentation_finished(&mut self) {
+        self.presentations = self.presentations.saturating_sub(1);
+        self.report_presentations();
+    }
+
+    fn report_presentations(&self) {
+        if let Some(observer) = &self.observer {
+            let _ = observer.send(StartupEvent::PresentationJobsOutstanding(self.presentations));
+        }
+    }
+
     fn added(&mut self) {
         self.outstanding += 1;
         self.report();
@@ -458,6 +517,10 @@ impl PendingRegistries {
             self.outstanding = 0;
             self.report();
         }
+        if self.presentations > 0 {
+            self.presentations = 0;
+            self.report_presentations();
+        }
         self.pending.values_mut().flat_map(|pending| std::mem::take(&mut pending.waiters)).collect()
     }
 }
@@ -489,7 +552,8 @@ mod tests {
         let lanes = queue.lanes();
         let idle = lanes.documents.is_empty()
             && lanes.startup.is_empty()
-            && lanes.workspace != WorkspaceSlot::Queued;
+            && lanes.workspace != WorkspaceSlot::Queued
+            && lanes.presentations.is_empty();
         drop(lanes);
         if idle {
             return None;
@@ -498,7 +562,63 @@ mod tests {
             RegistryJob::Workspace => "workspace".to_string(),
             RegistryJob::Startup(phase) => format!("{phase:?}"),
             RegistryJob::Document(need) => need.path.file_name().unwrap().to_string_lossy().into_owned(),
+            RegistryJob::Presentation(job) => job.label(),
         })
+    }
+
+    /// The presentation of `version` of the configuration in `folder`.
+    fn presentation(folder: &str, version: u64) -> PresentationJob {
+        let folder = std::env::temp_dir().join("dmls-registry-queue").join(folder);
+        PresentationJob::sample(&FileResolutionContext::from_snapshot(&folder, None, HashMap::new()), version)
+    }
+
+    #[test]
+    fn a_presentation_runs_after_every_other_job_whatever_was_queued_first() {
+        let queue = RegistryQueue::new();
+        assert!(queue.push_presentation(presentation("a", 1)));
+        queue.schedule_workspace();
+        queue.push_startup(StartupPhase::Initial);
+        queue.push_document(need("doc.md"));
+
+        for expected in ["doc.md", "Initial", "workspace"] {
+            assert_eq!(take(&queue).as_deref(), Some(expected));
+        }
+        queue.finish_workspace();
+        assert_eq!(take(&queue).as_deref(), Some("a 1"));
+        assert_eq!(take(&queue), None);
+    }
+
+    #[test]
+    fn a_newer_presentation_replaces_the_one_queued_for_its_configuration_alone() {
+        let queue = RegistryQueue::new();
+        assert!(queue.push_presentation(presentation("a", 1)));
+        assert!(queue.push_presentation(presentation("b", 2)));
+        assert!(!queue.push_presentation(presentation("a", 3)), "it adds no job");
+        assert_eq!(take(&queue).as_deref(), Some("a 3"));
+        assert_eq!(take(&queue).as_deref(), Some("b 2"));
+        assert_eq!(take(&queue), None);
+
+        assert!(queue.push_presentation(presentation("a", 4)), "one already taken absorbs nothing");
+        assert_eq!(take(&queue).as_deref(), Some("a 4"));
+    }
+
+    #[test]
+    fn presentations_are_counted_apart_and_shutdown_drops_them() {
+        let (observer, events) = crossbeam_channel::unbounded();
+        let queue = Arc::new(RegistryQueue::new());
+        let mut pending = PendingRegistries::new(Arc::clone(&queue), Some(observer));
+        pending.queue_presentation(presentation("a", 1));
+        pending.queue_presentation(presentation("a", 2));
+        pending.queue_presentation(presentation("b", 3));
+        assert_eq!(take(&queue).as_deref(), Some("a 2"));
+        pending.presentation_finished();
+        assert!(pending.shut_down().is_empty());
+        assert!(queue.next().is_none(), "the queued presentation is dropped");
+        pending.queue_presentation(presentation("c", 4));
+
+        let counts: Vec<StartupEvent> = events.try_iter().collect();
+        assert_eq!(counts, [1, 2, 1, 0].map(StartupEvent::PresentationJobsOutstanding));
+        assert_eq!(pending.outstanding, 0, "never counted as a registry job");
     }
 
     #[test]

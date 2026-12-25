@@ -87,7 +87,7 @@ fn a_rewrite_that_breaks_the_source_fails_the_next_container_with_the_fresh_pars
     let dir = TempDir::new().unwrap();
     let source = source_with(dir.path(), 2, "v1");
     let fixture = Fixture::build(dir, &source).unwrap();
-    let broken = "---\nsequence: [unterminated\n---\n\nDocument body.\n".to_string();
+    let broken = "kind: sequence\nsequence: [unterminated\n".to_string();
     let shell = RewritingShell { trigger: "run-0", path: PathBuf::from(&source), replacement: broken };
     let recorder = Recorder::default();
     let fake = FakeTaskShell::default();
@@ -99,12 +99,7 @@ fn a_rewrite_that_breaks_the_source_fails_the_next_container_with_the_fresh_pars
     assert_eq!(outcome.status, TaskStatus::Failed);
     assert_eq!(recorder.events(), vec!["info:c0 v1"], "the second container never started");
     let path = &fixture.graph.steps[0].task.as_ref().unwrap().origin_path;
-    let fresh = CompositionError::MarkdownLoad {
-        path: path.clone(),
-        source: crate::composition::error::MarkdownLoadCause::Parse(Box::new(
-            darkmatter::markdown::Markdown::try_from(path.as_path()).unwrap_err(),
-        )),
-    };
+    let fresh = super::super::super::data::load_document(path).unwrap_err();
     let expected = TaskDiagnostic::from_composition(TaskStage::Primary, &fresh).message().to_string();
     assert!(failure_message(&outcome).contains(&expected), "{}\nexpected: {expected}", failure_message(&outcome));
 }

@@ -95,11 +95,19 @@ struct FakeHost {
     editor: Option<FakeEditor>,
     side_effects_attempted: std::cell::Cell<usize>,
     interrupted: bool,
+    /// The registry's catalog extends `current`.
+    extends_current: bool,
+    /// `prep` runs and records its target; otherwise it is unavailable.
+    runs_prep: bool,
+    prepped: RefCell<Vec<String>>,
 }
 
 impl LifecycleHost for FakeHost {
     fn registry(&self) -> &crate::lifecycle::registry::EventRegistry {
-        crate::lifecycle::registry::tests::agent_host()
+        match self.extends_current {
+            true => crate::lifecycle::registry::tests::agent_host_extending_current(),
+            false => crate::lifecycle::registry::tests::agent_host(),
+        }
     }
     fn bindings(&self) -> (Arc<BindingView>, HashMap<String, RuntimeBinding<'static>>) {
         (Arc::new(BindingView::baseline()), HashMap::new())
@@ -144,8 +152,12 @@ impl LifecycleHost for FakeHost {
     fn record_break(&self, _: Option<String>, _: u8) {
         unreachable!("the fake host is never in a loop");
     }
-    fn prep(&self, _: &PrepRequest<'_>) -> Result<(), PrepError> {
-        Err(PrepError::Unavailable)
+    fn prep(&self, request: &PrepRequest<'_>) -> Result<(), PrepError> {
+        if !self.runs_prep {
+            return Err(PrepError::Unavailable);
+        }
+        self.prepped.borrow_mut().push(request.target.to_string());
+        Ok(())
     }
     fn shell_exclusions(
         &self,
@@ -1538,3 +1550,81 @@ fn an_environment_expanded_absolute_target_is_judged_as_that_absolute_path() {
     assert!(!workspace.ws.join("prompts/specs").exists(), "never joined beside the document");
     assert!(!workspace.outside.join("env").exists(), "no parent was created outside");
 }
+
+/// An event's `current` admits the members its registry's catalog adds,
+/// answered by the invocation's provider; a registry without that catalog
+/// refuses the read as an unknown path.
+#[test]
+fn an_event_reads_current_extension_members_through_its_registry_catalog() {
+    use crate::markdown::compose::context::current::test_support::{ScriptedRefresh, authority};
+
+    let provider = ScriptedRefresh::new([("claudine_pid", json!(4242)), ("agent_pid", Value::Null)]);
+    let document = json!({ "success": [{ "info": "pid={{ current.claudine_pid }} child={{ current.agent_pid == null }}" }] });
+    let fm = SharedFrontmatter::default();
+
+    let mut fixture = Fixture::new();
+    fixture.host.extends_current = true;
+    let inputs = StackInputs { current: Some(authority(&provider).memoized()), ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&parse(document.clone()));
+    assert_eq!(outcome, LifecycleEventOutcome::default());
+    assert_eq!(fixture.effects.lines(), ["info pid=4242 child=true"]);
+    let mut calls = provider.calls();
+    calls.sort();
+    assert_eq!(calls, ["agent_pid", "claudine_pid"], "each member observed once, by the provider");
+
+    let fixture = Fixture::new();
+    let inputs = StackInputs { current: Some(authority(&provider).memoized()), ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&parse(document));
+    let error = outcome.evaluation_error.expect("an unknown member under a registry that does not extend `current`");
+    assert!(error.msg.contains("is not a member of the reserved `current` root"), "{}", error.msg);
+    assert!(fixture.effects.lines().is_empty());
+}
+
+#[test]
+fn a_nonzero_shell_exit_retains_one_classified_occurrence() {
+    struct ExitShell;
+    impl ShellRunner for ExitShell {
+        fn run(&self, command: &str) -> Result<i32, ShellRunError> { assert_eq!(command, "tool --check"); Ok(7) }
+        fn run_structured(&self, _: &FilledChain) -> Result<i32, ShellRunError> { panic!("the command is resolved bytes") }
+    }
+    let fixture = Fixture::new();
+    let fm = SharedFrontmatter::default();
+    let config = parse(json!({"success": [{"shell": "tool --check"}, {"info": "never reached"}]}));
+    let inputs = StackInputs { shell_runner: &ExitShell, ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&config);
+    assert!(outcome.evaluation_error.is_none());
+    assert!(fixture.effects.lines().is_empty(), "the failed command stops the stack");
+    let failure = outcome.action_error.unwrap();
+    let event = failure.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "shell/failed");
+    assert_eq!(event.facts().detail()["command"], "tool --check");
+    assert_eq!(event.facts().detail()["exit_code"], 7);
+    assert_eq!(event.facts().location.as_ref().unwrap().file, "doc.md");
+    let records = crate::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(&failure);
+    assert!(std::sync::Arc::ptr_eq(&event, &records[0].user_event().unwrap()));
+    assert_eq!(records[0].code, "dm.lifecycle.failure");
+}
+
+#[test]
+fn a_prep_request_debug_names_overlay_properties_but_never_a_value() {
+    const SECRET: &str = "sk-live-51H8xQ2zZzZzZ";
+    let overlay: IndexMap<String, Value> = IndexMap::from_iter([("api_token".to_string(), json!(SECRET))]);
+    let frontmatter = SharedFrontmatter::from(serde_json::Map::from_iter([("held_token".to_string(), json!(SECRET))]));
+    let files = biscuit_file::FileResolutionContext::new(std::env::temp_dir());
+    let request = PrepRequest {
+        target: "./target.md",
+        target_file: None,
+        overlay: &overlay,
+        overlay_files: &Default::default(),
+        frontmatter: &frontmatter,
+        caller: Path::new("/work/caller.md"),
+        file_resolution_context: &files,
+        property: "start[0].prep",
+    };
+    let rendered = format!("{request:?}");
+    assert!(!rendered.contains(SECRET), "{rendered}");
+    assert!(rendered.contains("api_token") && rendered.contains("./target.md"), "{rendered}");
+}
+
+mod call_form;
+mod file_values;

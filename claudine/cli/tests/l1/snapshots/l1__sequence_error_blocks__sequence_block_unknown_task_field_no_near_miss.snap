@@ -4,10 +4,10 @@ expression: plain(&err)
 ---
 ⤫ CompositionError: unknown task field
 ┃ 
-┃ zzz is not a field of a shell task; expected one of name, shell, when
+┃ zzz is not a field of a shell task
 ┃ 
 ┃ at: prompts/seq.md
 ┃ property: sequence[1].prompt
 ┃ task: review
 ┃ 
-┃ Remove zzz, or use one of name, shell, when.
+┃ Remove zzz.

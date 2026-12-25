@@ -7,7 +7,9 @@ description: |-
 $schema:
     kind: literal(namespace-schema; required) -> the document kind that claims this definition
     namespace: string(required) -> the global the namespace declares; case-sensitive
+    extend: boolean -> `true` adds the `$schema` members to an existing reserved root instead of declaring a new global; only a host's extension of `current` is accepted. Omitted or `false` is an ordinary declaration
     description: string -> what the namespace is for
+    categories: string[](not-empty) -> the namespace's display headings in order, each `Name` or `Name -> description`; when written, every `category(...)` the namespace's schema carries must name one of them exactly. Omitted or `null` leaves category names unrestricted. Each entry is a written YAML string; `- 5` is refused and `- "5"` is the name `5`
     $schema: schema(required) -> the namespace's value, written as one mapping (an object schema, not a table); `{}` declares no properties
     types: schema(mapping) -> named types local to this file; its `$schema` can name them, other files cannot import them
     $constraints: { closed: true }

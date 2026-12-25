@@ -135,6 +135,47 @@ pub struct ShellSuffixError {
     pub span: SourceSpan,
     /// The diagnostic message.
     pub message: String,
+    /// The rule the tail breaks; an event sends its token, never `message`.
+    pub rule: SuffixRule,
+    /// The rejected text as written: a suffix with its `::`, a timeout's
+    /// value, or the trailing text.
+    pub suffix: Option<String>,
+    /// The earlier suffix a duplicate or second result suffix conflicts with.
+    pub other: Option<String>,
+}
+
+/// The rule a `$( … )` suffix tail breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuffixRule {
+    /// The same suffix appears twice.
+    Duplicate,
+    /// Two result suffixes appear.
+    SecondResult,
+    /// Text that does not start with `::` follows the value.
+    TrailingText,
+    /// A `::` with nothing after it.
+    Empty,
+    /// `::timeout:0`.
+    TimeoutZero,
+    /// A `::timeout` value that is not a whole number of seconds.
+    TimeoutNotInteger,
+    /// A suffix that is not one of the known ones.
+    Unknown,
+}
+
+impl SuffixRule {
+    /// The token an event's `detail.suffix_failure` carries.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Duplicate => "duplicate",
+            Self::SecondResult => "second_result",
+            Self::TrailingText => "trailing_text",
+            Self::Empty => "empty",
+            Self::TimeoutZero => "timeout_zero",
+            Self::TimeoutNotInteger => "timeout_not_integer",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Parses the text after a `$( … )` value's closing parenthesis.
@@ -165,6 +206,9 @@ pub fn parse_frontmatter_shell_suffixes(
                     suffix.value.spelling(),
                     earlier.value.spelling()
                 ),
+                rule: SuffixRule::Duplicate,
+                suffix: Some(suffix.value.spelling().to_string()),
+                other: Some(earlier.value.spelling().to_string()),
             });
         }
         if suffix.value.result_kind().is_some()
@@ -179,6 +223,9 @@ pub fn parse_frontmatter_shell_suffixes(
                     earlier.value.spelling(),
                     suffix.value.spelling()
                 ),
+                rule: SuffixRule::SecondResult,
+                suffix: Some(suffix.value.spelling().to_string()),
+                other: Some(earlier.value.spelling().to_string()),
             });
         }
         offset += consumed;
@@ -223,19 +270,25 @@ fn next_suffix(
                  a suffix starts with `::` and is one of {}",
                 expected_suffixes()
             ),
+            rule: SuffixRule::TrailingText,
+            suffix: Some(rest.to_string()),
+            other: None,
         });
     };
     let item_len = body.find("::").unwrap_or(body.len());
     let item = &body[..item_len];
     let consumed = 2 + item_len;
     let span = offset..offset + consumed;
-    let reject = |message: String| ShellSuffixError {
+    let reject = |rule: SuffixRule, suffix: Option<&str>, message: String| ShellSuffixError {
         span: span.clone(),
         message,
+        rule,
+        suffix: suffix.map(str::to_string),
+        other: None,
     };
     let suffix = match item {
         "" => {
-            return Err(reject(format!(
+            return Err(reject(SuffixRule::Empty, None, format!(
                 "Empty suffix `::` on the frontmatter shell expression; expected one of {}",
                 expected_suffixes()
             )));
@@ -249,6 +302,8 @@ fn next_suffix(
             match digits.parse::<u64>() {
                 Ok(0) => {
                     return Err(reject(
+                        SuffixRule::TimeoutZero,
+                        None,
                         "Frontmatter shell timeout must be greater than zero".to_string(),
                     ));
                 }
@@ -256,7 +311,7 @@ fn next_suffix(
                     FrontmatterShellSuffix::Timeout(seconds)
                 }
                 _ => {
-                    return Err(reject(format!(
+                    return Err(reject(SuffixRule::TimeoutNotInteger, Some(digits), format!(
                         "Invalid ::timeout value `{digits}` in frontmatter shell expression; \
                          expected a positive integer number of seconds"
                     )));
@@ -264,7 +319,7 @@ fn next_suffix(
             }
         }
         other => {
-            return Err(reject(format!(
+            return Err(reject(SuffixRule::Unknown, Some(&rest[..consumed]), format!(
                 "Unrecognized suffix `::{other}` on the frontmatter shell expression; expected one of {}",
                 expected_suffixes()
             )));
@@ -287,6 +342,22 @@ mod tests {
 
     fn message(text: &str) -> String {
         parse_frontmatter_shell_suffixes(text, 0).unwrap_err().message
+    }
+
+    #[test]
+    fn each_refusal_carries_its_rule_and_operands() {
+        for (tail, rule, suffix, other) in [
+            ("::ok::ok", "duplicate", Some("::ok"), Some("::ok")),
+            ("::ok::result", "second_result", Some("::result"), Some("::ok")),
+            (" tail", "trailing_text", Some(" tail"), None),
+            ("::", "empty", None, None),
+            ("::timeout:0", "timeout_zero", None, None),
+            ("::timeout:soon", "timeout_not_integer", Some("soon"), None),
+            ("::bogus", "unknown", Some("::bogus"), None),
+        ] {
+            let error = parse_frontmatter_shell_suffixes(tail, 0).unwrap_err();
+            assert_eq!((error.rule.token(), error.suffix.as_deref(), error.other.as_deref()), (rule, suffix, other), "{tail}");
+        }
     }
 
     #[test]

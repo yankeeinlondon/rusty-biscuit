@@ -15,6 +15,10 @@ pub(super) struct PiProvider;
 pub(super) static PI_PROVIDER: PiProvider = PiProvider;
 
 impl ProviderBehavior for PiProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::PI
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         let _ = raw;
         // Pi has no native hooks, so it never delivers a raw hook payload for

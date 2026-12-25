@@ -356,23 +356,12 @@ pub(crate) fn take_first_recursive(
     vault_roots: &[PathBuf],
     ctx: &ResolutionContext,
 ) -> Result<Option<PathBuf>, GlobReferenceError> {
-    let pieces = if absolute {
-        let split = interpolated
-            .rfind(std::path::is_separator)
-            .map_or(0, |separator| separator + 1);
-        vec![
-            Piece::literal(&interpolated[..split]),
-            Piece::glob("**/"),
-            Piece::literal(&interpolated[split..]),
-        ]
-    } else {
-        let lead = leading_dot_hops(interpolated);
-        vec![
-            Piece::literal(&interpolated[..lead]),
-            Piece::glob("**/"),
-            Piece::literal(&interpolated[lead..]),
-        ]
-    };
+    let prefix = recursive_prefix(interpolated, absolute);
+    let pieces = vec![
+        Piece::literal(prefix),
+        Piece::glob("**/"),
+        Piece::literal(&interpolated[prefix.len()..]),
+    ];
     let pattern = prepare(
         PatternInput {
             authored: &parsed.authored,
@@ -392,6 +381,18 @@ pub(crate) fn take_first_recursive(
     .matches
     .into_iter()
     .next())
+}
+
+/// The part of a recursive payload that stays ahead of the `**/`: joined to a
+/// root of the reference, it names the folder the search walks.
+#[cfg(feature = "file-reference")]
+pub(crate) fn recursive_prefix(interpolated: &str, absolute: bool) -> &str {
+    let length = if absolute {
+        interpolated.rfind(std::path::is_separator).map_or(0, |separator| separator + 1)
+    } else {
+        leading_dot_hops(interpolated)
+    };
+    &interpolated[..length]
 }
 
 /// The byte length of the leading `./` and `../` hops of `text`.

@@ -76,13 +76,15 @@ fn compose_stderr(doc_body: &str, extra_args: &[&str]) -> String {
     strip_ansi(&String::from_utf8_lossy(&output.stderr))
 }
 
-/// A rendered `StatusBlock`, detected structurally: an error glyph line
-/// followed by a `┃` body line. The glyph alone is not enough — the wrapper
-/// prints ordinary status lines with it too.
+/// A report frame: a document entry or a standalone error header followed
+/// by its body gutter. Ordinary provider status lines have no body gutter.
 fn has_status_block(stderr: &str) -> bool {
     let lines: Vec<&str> = stderr.lines().collect();
-    lines.windows(2).any(|pair| {
-        pair[0].trim_start().starts_with('\u{292B}') && pair[1].trim_start().starts_with('\u{2503}')
+    lines.iter().enumerate().any(|(index, line)| {
+        (line.trim_start().starts_with("■ Error:") || line.trim_start().starts_with('\u{292B}'))
+            && lines[index + 1..].iter()
+                .take_while(|line| !line.trim_start().starts_with('■'))
+                .any(|line| line.trim_start().starts_with('\u{2503}'))
     })
 }
 
@@ -116,7 +118,7 @@ Body
     );
 
     assert!(
-        has_status_block(&stderr),
+        has_status_block(&stderr) && stderr.contains("(sequence/missing-file)"),
         "the motivating failure must render a StatusBlock; stderr:\n{stderr}"
     );
     assert!(
@@ -150,7 +152,7 @@ Body
         "the authoring document must be named; stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("does not exist"),
+        stderr.contains("no file exists there"),
         "the resolution failure must be stated; stderr:\n{stderr}"
     );
 
@@ -212,7 +214,7 @@ Body
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        has_status_block(&stderr),
+        has_status_block(&stderr) && stderr.contains("(sequence/missing-file)"),
         "the terminal-proxy failure must render a StatusBlock; stderr:\n{stderr}"
     );
     assert!(
@@ -267,37 +269,17 @@ fn status_block_is_plain_and_informative_when_piped() {
     );
 }
 
-/// The control: a genuinely unstructured error must **still** reach the generic
-/// fallback. That path stays valid (spec §D5), and if it starts rendering a
-/// block the walker has become too eager.
-///
-/// Argument-shape rejection is the honest unstructured case — it is authored
-/// prose with no typed error behind it. An `argv=` setter is one: `argv`
-/// holds positional arguments and cannot be set by name. (`--timeout not-a-duration` looks
-/// unstructured but is **not**: it carries a typed
-/// `HarnessError::InvalidTimeout`, and since Phase 5 it correctly renders a
-/// block. See `characterization_error_routes.rs` route 5.)
+/// A reserved positional-argument name is a command argument failure, and
+/// the classified entry says how to pass the values instead.
 #[test]
-fn unstructured_failure_still_uses_the_generic_fallback() {
+fn reserved_positional_setter_renders_a_command_argument_entry() {
     let stderr = compose_stderr("---\ntitle: t\n---\nBody\n", &["argv=x"]);
-    assert!(stderr.contains("reserved for positional arguments"), "stderr:\n{stderr}");
-
-    assert!(
-        has_generic_error_line(&stderr),
-        "an unstructured error must still reach the generic `Error:` line; \
-         stderr:\n{stderr}"
-    );
-    assert!(
-        !has_status_block(&stderr),
-        "an unstructured error must not render a StatusBlock; stderr:\n{stderr}"
-    );
+    assert!(stderr.contains("is reserved for the words after the file"), "stderr:\n{stderr}");
+    assert!(stderr.contains("(command/invalid-value)"), "stderr:\n{stderr}");
+    assert!(has_status_block(&stderr), "stderr:\n{stderr}");
+    assert!(!has_generic_error_line(&stderr), "stderr:\n{stderr}");
 }
 
-/// A typed error that merely *looks* unstructured still renders a block.
-///
-/// The counterpart to the control above, and the reason the control had to
-/// change: "no block" is a claim about the error's **type**, never about how
-/// incidental the failure feels.
 #[test]
 fn typed_argument_error_renders_a_block_not_the_generic_line() {
     let stderr = compose_stderr(
@@ -306,12 +288,76 @@ fn typed_argument_error_renders_a_block_not_the_generic_line() {
     );
 
     assert!(
-        has_status_block(&stderr),
-        "a typed `HarnessError::InvalidTimeout` must render a StatusBlock; \
+        has_status_block(&stderr) && stderr.contains("(command/invalid-value)"),
+        "a typed caller duration refusal must render a StatusBlock; \
          stderr:\n{stderr}"
     );
     assert!(
         stderr.contains("not-a-duration"),
         "the rejected value must be named; stderr:\n{stderr}"
     );
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn inline_document_failure_preserves_expression_and_proven_source() {
+    let fixture = CliProcessFixture::named("claudine-inline-document-entry");
+    fixture.install_fake_provider("goose");
+    let doc = fixture.cwd().join("inline.md");
+    write(&doc, "---\nprompt: \"Hello {{ toupper( }}.\"\n---\nBody\n");
+    let marker = fixture.workspace_path().join("launched");
+    let output = fixture.command()
+        .args(["inline-compose", "--goose", "--no-interactive", doc.to_str().unwrap()])
+        .env("PROVIDER_MARKER", &marker).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("(expression/malformed)").count(), 1, "{stderr}");
+    assert!(stderr.contains("`toupper(`"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.trim_end().ends_with("inline.md:2")), "the authored line: {stderr}");
+    assert!(stderr.contains("▶ prompt: \"Hello {{ toupper( }}.\""), "retained prompt source proves its authored line: {stderr}");
+    assert!(!stderr.lines().any(|line| line.trim_end().ends_with('^')), "the field location proves no column: {stderr}");
+    assert!(!marker.exists(), "document failure must stop before launch");
+    assert!(!stderr.split("(expression/malformed)").nth(1).unwrap().contains('\x1b'), "piped entry must be plain: {stderr}");
+
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn provider_runtime_failure_uses_one_agent_entry() {
+    let fixture = CliProcessFixture::named("claudine-inline-provider-entry");
+    fixture.install_fake_provider("goose");
+    let doc = fixture.cwd().join("inline.md");
+    write(&doc, "---\nprompt: Do it\n---\nBody\n");
+    let output = fixture.command()
+        .args(["inline-compose", "--goose", "--no-interactive", doc.to_str().unwrap()])
+        .env("FAKE_DIR", fixture.workspace_path().join("provider-runtime"))
+        .env("FAKE_PLAN", "fail").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(fixture.workspace_path().join("provider-runtime/launch-1.txt").exists(), "provider control must launch: {stderr}");
+    assert_eq!(stderr.matches("(agent/exited)").count(), 1, "{stderr}");
+    assert!(!stderr.contains("(expression/malformed)"), "runtime failure must retain its own classification: {stderr}");
+    assert!(!output.status.success(), "provider failure fails the command: {stderr}");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn an_early_document_entry_precedes_failure_and_finalize_once() {
+    let fixture = CliProcessFixture::named("claudine-early-document-entry");
+    fixture.install_fake_provider("goose");
+    let doc = fixture.cwd().join("early.md");
+    write(&doc, "---\ninitialize:\n  - when: \"missing_root() == true\"\n    then: {stderr: unreachable}\nfailure:\n  stderr: FAILURE_MARKER\nfinalize:\n  stderr: FINALIZE_MARKER\n---\nBody\n");
+    let marker = fixture.workspace_path().join("launched");
+    let output = fixture.command()
+        .args(["compose", "--goose", doc.to_str().unwrap()])
+        .env("PROVIDER_MARKER", &marker).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let header = "(expression/unknown)";
+    assert_eq!(stderr.matches(header).count(), 1, "{stderr}");
+    let error = stderr.find(header).unwrap();
+    let failure = stderr.find("FAILURE_MARKER").expect("failure runs");
+    let finalize = stderr.find("FINALIZE_MARKER").expect("finalize runs");
+    assert!(error < failure && failure < finalize, "{stderr}");
+    assert!(!marker.exists(), "initialize fails before launch");
+    assert!(output.stdout.is_empty(), "no preview on a failed live run");
 }

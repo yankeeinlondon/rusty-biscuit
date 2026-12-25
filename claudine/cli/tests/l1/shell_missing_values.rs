@@ -124,7 +124,7 @@ fn missing_shell_surface(index: usize) {
     let run = compose(&format!("shell-missing-{}", row.replace(' ', "-")), document);
     assert_ne!(run.code, Some(0), "{row}: {}", run.output);
     assert!(run.output.contains(command), "{row}: {}", run.output);
-    assert!(run.output.contains("which is missing"), "{row}: {}", run.output);
+    assert!(run.output.contains("which has no value when the command runs"), "{row}: {}", run.output);
     assert!(!run.ran, "{row}: a command ran before the missing value was reported");
 }
 

@@ -126,6 +126,7 @@ fn run_loop(
         initial_frontmatter,
         &initialize_frontmatter,
         None,
+        None,
         options,
         &LifecycleConfig::default(),
         &lifecycle_ctx,

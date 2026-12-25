@@ -2,10 +2,21 @@
 
 Part of the `rust-testing` skill; [SKILL.md](SKILL.md) is the index.
 
-An L1 test over 5 s is a failing test even when its assertions pass: hosted
+An L1 test at 5 s or longer is slow even when its assertions pass: hosted
 CI runners have 2–4 cores and run the whole package suite in parallel, so a
 test near the limit on a development host times out there. Aim for about
 2.5 s when run alone on a development host.
+
+## How far to go: two attempts, then report
+
+Bringing a slow test under 5 s is a best effort with a limit. An attempt is:
+find where the time goes, change the test or the code it exercises, and
+measure again, alone and inside its package run. Make at most two attempts
+for a slow test, or for a group of slow tests that share one cause. Then
+report each test that is still slow (its name, the operating system, its
+time before and after, and what each attempt changed) and move on. Do not
+make a third attempt or rerun a suite to re-measure. This holds on every
+operating system; a build host is not exempt and is not chased harder.
 
 ## Under load: the 10 s allowance
 
@@ -15,9 +26,9 @@ slow-test log records it, so read a loaded run this way:
 
 | Duration in a loaded run | Verdict |
 | --- | --- |
-| 5 s or less | passes |
-| over 5 s, under 10 s | re-measure alone; it fails only if it is over 5 s there |
-| 10 s or longer | fails, whatever it takes alone |
+| under 5 s | not slow |
+| 5 s or longer, under 10 s | re-measure alone; it is slow only if it is 5 s or longer there |
+| 10 s or longer | slow, whatever it takes alone |
 
 A host is under load when its load average is well above its core count
 (`uptime`), or when other heavy jobs are visibly running. A test that reaches
@@ -188,6 +199,15 @@ medians on an M4 Max under load (old and new binaries run side by side):
   `shipped_artifact_is_fresh` tests fail until you do. Under the
   `work-counters` feature, `ShippedRuntimePreparation` and the
   `ArtifactFallback*` counters show a fallback deterministically.
+- **A refused edited bundle costs one preparation per importer.** A
+  registration reports every refusal, and a failed import is never
+  memoized, so a broken library is prepared again (and replayed for error
+  order) by every trigger and library that imports it: about 0.5 s each in
+  debug, 4.5–5 s for Claudine's whole bundle. When the edit, not the
+  shipped corpus, is the subject, load only the edited file, the triggers
+  that judge the probes, and their imports, and keep one control against
+  the whole bundle (`reduced` and `walk_full_bundle_controls` in
+  `claudine/lib/tests/l1/claudine_schemas_matrix.rs`: cells 5 s → 1.4 s).
 
 What remains per process is not precompiled: compiling each effective
 schema into a validator (once per layered identity, and per document folder
@@ -306,3 +326,20 @@ what-if's configurations do not depend on the as-built build's timings. Split
 into that test and
 `a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile`,
 it went from 5.2 s alone on native Windows to 3.1 s and 2.7 s.
+
+### 13. A module's tests slow together on Windows, an empty test included
+
+When every test of one module takes 5-8 s in a package run on native
+Windows, even one that takes 0.03 s alone, the time may be in launching the
+processes, not in the tests. Print, at the first and last line of each test,
+the time since the process was created and its CPU time (`GetProcessTimes`),
+and compare with Nextest's figure: Darkmatter's `base_schema_end_to_end`
+bodies took 0.7 s or less, each process waited 0.2-0.5 s before its first
+line, and the launches came one after another, so each of twenty tests
+started together counted the launches ahead of it (the `os` skill's
+`windows.md`). Nothing in the tests was left to cut, so a Windows-only
+Nextest test group bounds the queue (`darkmatter-windows-base-schema`,
+`max-threads = 3`): 8.5 s → 2.2 s at most in the package run, same total.
+Run the module beside a cheap module that sorts before it and one after; a
+filtered run of the module alone cannot tell this from a slow start of the
+whole run.

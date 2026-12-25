@@ -1,0 +1,62 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/review.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/review.md",
+        "line": 3,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "markdown_sequence_without_action",
+        "document": "/work/review.md",
+        "property": "sequence",
+        "certain": true
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: tasks (`sequence` could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row.",
+          "source": {
+            "file": "/work/review.md",
+            "line": 3,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 1
+  },
+  "models": []
+}

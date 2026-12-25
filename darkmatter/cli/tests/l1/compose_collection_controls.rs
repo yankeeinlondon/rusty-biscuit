@@ -58,7 +58,7 @@ fn a_custom_visit_limit_is_applied() {
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty());
-    assert!(stderr.contains("dm.iteration.visit_limit") && stderr.contains("limit of 2"), "{stderr}");
+    assert!(stderr.contains("expression/runaway") && stderr.contains("allowance of 2 item visits"), "{stderr}");
 }
 
 /// Zero, negative, overflowing, and non-integer values are usage errors
@@ -131,7 +131,7 @@ macro_rules! recovery {
             assert_eq!(report["outcome"], "success");
             let diagnostics = report["diagnostics"].as_array().expect("an array");
             assert!(
-                diagnostics.iter().any(|diagnostic| diagnostic["code"] == $code && diagnostic["severity"] == "warning"),
+                diagnostics.iter().any(|diagnostic| diagnostic["code"] == $code && diagnostic["severity"] == "warn"),
                 "the warning carries its code: {report:#}"
             );
         }
@@ -143,7 +143,7 @@ recovery!(
     MAP,
     "untyped-map-variables",
     "untyped-filter-variables",
-    "dm.collection.untyped_map_source",
+    "collection/untyped-source",
     "- a\n- b\n- c"
 );
 recovery!(
@@ -151,7 +151,7 @@ recovery!(
     FILTER,
     "untyped-filter-variables",
     "untyped-map-variables",
-    "dm.collection.untyped_filter_source",
+    "collection/untyped-source",
     "- a\n- c"
 );
 
@@ -161,8 +161,8 @@ recovery!(
 fn a_recovered_source_warning_survives_a_later_static_rejection_in_the_report() {
     let recorder = Recorder::new("a_recovered_source_warning_survives_a_later_static_rejection_in_the_report");
     for (id, earlier, later, warning) in [
-        ("untyped-map-variables", "::map unknown\n- {{i}}\n::end-map\n", "::filter scalar\n- x\n::end-filter\n", "dm.collection.untyped_map_source"),
-        ("untyped-filter-variables", "::filter unknown\n- {{i}}\n::end-filter\n", "::map scalar\n- x\n::end-map\n", "dm.collection.untyped_filter_source"),
+        ("untyped-map-variables", "::map unknown\n- {{i}}\n::end-map\n", "::filter scalar\n- x\n::end-filter\n", "collection/untyped-source"),
+        ("untyped-filter-variables", "::filter unknown\n- {{i}}\n::end-filter\n", "::map scalar\n- x\n::end-map\n", "collection/untyped-source"),
     ] {
         recorder.document(&format!("---\n$schema:\n  scalar: number(required)\nunknown: [1]\nscalar: 2\n---\n{earlier}{later}"));
         let output = recorder.compose(&["--allow", id, "--output", "json"]);
@@ -175,7 +175,7 @@ fn a_recovered_source_warning_survives_a_later_static_rejection_in_the_report() 
             .iter()
             .map(|diagnostic| (diagnostic["code"].as_str().unwrap(), diagnostic["severity"].as_str().unwrap()))
             .collect();
-        assert_eq!(rows, [(warning, "warning"), ("dm.collection.invalid_source", "error")], "--allow {id}: {report:#}");
+        assert_eq!(rows, [(warning, "warn"), ("collection/not-iterable", "error")], "--allow {id}: {report:#}");
     }
 }
 
@@ -209,13 +209,13 @@ recovery_policy!(
     map_recovery_precedence_and_conflicts,
     MAP,
     "untyped-map-variables",
-    "dm.collection.untyped_map_source"
+    "collection/untyped-source"
 );
 recovery_policy!(
     filter_recovery_precedence_and_conflicts,
     FILTER,
     "untyped-filter-variables",
-    "dm.collection.untyped_filter_source"
+    "collection/untyped-source"
 );
 
 /// A recovery that is not granted fails before preflight finishes: a shell
@@ -249,7 +249,7 @@ fn a_recovered_source_still_needs_shell_approval() {
 
     let unapproved = recorder.compose(&["--allow", "untyped-map-variables"]);
     assert_ne!(unapproved.status.code(), Some(0));
-    assert!(stderr_of(&unapproved).contains("Approval required"), "{}", stderr_of(&unapproved));
+    assert!(stderr_of(&unapproved).contains("(shell/not-approved/non-interactive)"), "{}", stderr_of(&unapproved));
     assert!(recorder.runs().is_empty());
 
     recorder.whitelist(&template_rule("argv-recorder {{ p }}"));
@@ -303,3 +303,23 @@ macro_rules! wrong_verb {
 wrong_verb!(collection_blocks_cannot_be_allowed, "--allow", "collection-blocks");
 wrong_verb!(collection_blocks_cannot_be_denied, "--deny", "collection-blocks");
 wrong_verb!(a_recovery_cannot_be_disabled, "--disable", "untyped-map-variables");
+
+/// A guard keeps the object arm of a union stored once in the schema's
+/// definition table, as it does for the union written inline: `md compose`
+/// accepts both directives over the guarded source and renders its entry.
+#[test]
+fn a_guard_narrows_a_stored_named_union_for_both_directives() {
+    let recorder = Recorder::new("collection_controls_stored_union");
+    recorder.fixture.write_file(
+        "cwd/types.yaml",
+        "kind: schema\ntypes:\n  Choice:\n    - enum(disabled)\n    - \"{ age: number(required) }\"\n",
+    );
+    for kind in ["map", "filter"] {
+        recorder.document(&format!(
+            "---\n$schema:\n  target: Choice(required)@./types.yaml\ntarget: {{ age: 3 }}\n---\n::{kind} target when=\"is_object(target)\"\n- {{{{ i.value }}}}\n::end-{kind}\n"
+        ));
+        let output = recorder.compose(&[]);
+        assert_eq!(output.status.code(), Some(0), "{kind}: {}", stderr_of(&output));
+        assert_eq!(stdout_of(&output).trim_end(), "- 3", "{kind}");
+    }
+}

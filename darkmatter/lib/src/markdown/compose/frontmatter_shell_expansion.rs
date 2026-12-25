@@ -26,6 +26,7 @@
 //! `"$( file_exists('x') ? 'a' : 'b' )"` — is a user error and is rejected with a
 //! diagnostic suggesting `{{ … }}` interpolation instead.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use super::expression::absence::{MissingRoot, MissingRootObserver, Observation};
 use super::member_sites::{MemberCandidates, MemberSiteKey, ShellPiece};
 use super::expression::{
@@ -64,7 +65,7 @@ pub use assignment::{
 };
 pub use suffix::{
     FRONTMATTER_SHELL_SUFFIXES, FrontmatterShellSuffix, ShellResultKind, ShellSuffixDescriptor,
-    ShellSuffixError, describe_suffix, expected_suffixes, parse_frontmatter_shell_suffixes,
+    ShellSuffixError, SuffixRule, describe_suffix, expected_suffixes, parse_frontmatter_shell_suffixes,
 };
 
 /// One chain action of a spanned frontmatter `$(...)` pipeline (the segments
@@ -325,7 +326,7 @@ pub(crate) enum FrontmatterShellAst {
     /// whose authored text is a template with a placeholder. It has no
     /// resolved bytes and can run only in template mode; `reason` is the
     /// parse failure, reported when template mode is not available.
-    Unparsed { reason: String },
+    Unparsed { reason: String, syntax: ShellSyntax },
 }
 
 /// One side of a ternary in a frontmatter shell expression.
@@ -476,7 +477,16 @@ fn parse_shell_suffixes(
     ctx: &SourceContext,
 ) -> Result<ParsedSuffixes, ShellExpansionError> {
     let suffixes = parse_frontmatter_shell_suffixes(after_close, 0)
-        .map_err(|error| frontmatter_parse_error(key, ctx, error.message))?;
+        .map_err(|error| {
+            let mut syntax = ShellSyntax::of(ShellSyntaxRule::InvalidSuffix).with("suffix_failure", error.rule.token());
+            if let Some(suffix) = &error.suffix {
+                syntax = syntax.with("suffix", suffix.clone());
+            }
+            if let Some(other) = &error.other {
+                syntax = syntax.with("other_suffix", other.clone());
+            }
+            frontmatter_parse_error(key, ctx, error.message, syntax)
+        })?;
     let mut parsed = ParsedSuffixes::default();
     for suffix in suffixes {
         match suffix.value {
@@ -625,6 +635,7 @@ pub(crate) fn parse_shell_value(
                 key,
                 ctx,
                 "Frontmatter shell ternary condition must not be empty",
+                ShellSyntax::of(ShellSyntaxRule::TernaryConditionEmpty),
             ));
         }
 
@@ -663,6 +674,7 @@ pub(crate) fn parse_shell_value(
             key,
             ctx,
             "Frontmatter shell ternary missing ':' separator after '?'",
+            ShellSyntax::of(ShellSyntaxRule::TernaryMissingColon),
         ));
     }
 
@@ -832,6 +844,7 @@ fn parse_branch_from_original(
                 "Frontmatter shell ternary {} must be a command pipeline, an expression value, or an empty string literal",
                 position.name()
             ),
+            ShellSyntax::of(ShellSyntaxRule::TernaryBranchShape).with("branch", position.name()),
         ));
     }
 
@@ -875,6 +888,7 @@ fn reject_nested_ternary(
                 "Frontmatter shell ternary {} contains an additional separator-style '?'; nested ternaries are not supported",
                 position.name()
             ),
+            ShellSyntax::of(ShellSyntaxRule::TernaryNested).with("branch", position.name()),
         ));
     }
     Ok(())
@@ -1023,6 +1037,7 @@ fn no_command_diagnostic(key: &str, ctx: &SourceContext, inner: &str) -> ShellEx
              functions, or property references), not a shell pipeline. Did you mean to use \
              `{{{{ {trimmed} }}}}` interpolation instead of `$( … )`?"
         ),
+        ShellSyntax::of(ShellSyntaxRule::NoCommand),
     )
 }
 
@@ -1051,6 +1066,7 @@ fn validate_branch_no_executable_interpolation(
                     "Frontmatter shell executable may not come from interpolation in {} of ternary",
                     position.name()
                 ),
+                ShellSyntax::of(ShellSyntaxRule::ExecutableFromInterpolation).with("branch", position.name()),
             ));
         }
     }
@@ -1064,10 +1080,11 @@ fn remap_branch_parse_error(
     ctx: &SourceContext,
 ) -> ShellExpansionError {
     match error {
-        ShellExpansionError::ParseDirective { message, .. } => frontmatter_parse_error(
+        ShellExpansionError::ParseDirective { message, syntax, .. } => frontmatter_parse_error(
             key,
             ctx,
             format!("In {} of ternary: {message}", position.name()),
+            syntax.with("branch", position.name()),
         ),
         other => other,
     }
@@ -1164,6 +1181,7 @@ fn validate_pipeline_shape_preserved(
                 original.actions.len(),
                 resolved.actions.len(),
             ),
+            ShellSyntax::of(ShellSyntaxRule::InterpolationChangedShape).with("change", "action_count").with("count_before", original.actions.len() as u64).with("count_after", resolved.actions.len() as u64),
         ));
     }
 
@@ -1183,6 +1201,7 @@ fn validate_pipeline_shape_preserved(
                     operator_label(orig_action.operator),
                     operator_label(new_action.operator),
                 ),
+                ShellSyntax::of(ShellSyntaxRule::InterpolationChangedShape).with("change", "operator").with("action", idx as u64),
             ));
         }
         if orig_action.command.executable != new_action.command.executable {
@@ -1196,6 +1215,7 @@ fn validate_pipeline_shape_preserved(
                     orig_action.command.executable,
                     new_action.command.executable,
                 ),
+                ShellSyntax::of(ShellSyntaxRule::InterpolationChangedShape).with("change", "executable").with("action", idx as u64).with("before", orig_action.command.executable.clone()).with("after", new_action.command.executable.clone()),
             ));
         }
     }
@@ -1240,6 +1260,7 @@ fn validate_no_executable_interpolation(
                 key,
                 ctx,
                 "Frontmatter shell executable may not come from interpolation",
+                ShellSyntax::of(ShellSyntaxRule::ExecutableFromInterpolation),
             ));
         }
     }
@@ -1312,8 +1333,49 @@ fn split_at_chain_operators(input: &str) -> Vec<&str> {
 /// command's arguments since; it cannot have created the shape, and a data
 /// value is never a candidate however it reads.
 ///
+/// A candidate, or a failure, of a key a supplier won has no line
+/// ([`unplace_supplied`]).
+///
 /// [`authored_shell_candidate`]: super::value_origin::authored_shell_candidate
 pub(crate) fn scan_frontmatter(
+    frontmatter: &Frontmatter,
+    provenance: &FrontmatterProvenance,
+    ctx: &SourceContext,
+    exclude_keys: &std::collections::HashSet<String>,
+) -> Result<Vec<FrontmatterShellDirective>, ShellExpansionError> {
+    let mut directives = scan_authored_lines(frontmatter, provenance, ctx, exclude_keys).map_err(|mut error| {
+        unplace_supplied(&mut error, provenance);
+        error
+    })?;
+    for directive in &mut directives {
+        if provenance.is_supplied(&directive.key) {
+            directive.line = None;
+        }
+    }
+    Ok(directives)
+}
+
+/// Removes the line of a frontmatter failure on a key a supplier won: the
+/// document's line for that key holds the value the supplier displaced, so
+/// the failure names the file and the property alone.
+pub(crate) fn unplace_supplied(error: &mut ShellExpansionError, provenance: &FrontmatterProvenance) {
+    if let Some((_, ShellCommandOrigin::Frontmatter { key, line })) = error.location_mut()
+        && provenance.is_supplied(key)
+    {
+        *line = None;
+    }
+}
+
+/// [`unplace_supplied`] for a shell failure inside a [`MarkdownError`].
+pub(crate) fn unplaced_supplied(mut error: MarkdownError, provenance: &FrontmatterProvenance) -> MarkdownError {
+    if let MarkdownError::ShellExpansion(shell) = &mut error {
+        unplace_supplied(shell, provenance);
+    }
+    error
+}
+
+/// [`scan_frontmatter`] with every candidate located at its key.
+fn scan_authored_lines(
     frontmatter: &Frontmatter,
     provenance: &FrontmatterProvenance,
     ctx: &SourceContext,
@@ -1337,9 +1399,10 @@ pub(crate) fn scan_frontmatter(
                         ShellExpansionError::ParseDirective { message, .. } => message.clone(),
                         other => other.to_string(),
                     };
+                    let syntax = error.parse_syntax();
                     Some(
                         original
-                            .and_then(|authored| unparsed_template(authored, key, reason, ctx))
+                            .and_then(|authored| unparsed_template(authored, key, reason, syntax, ctx))
                             .ok_or(error)?,
                     )
                 }
@@ -1361,6 +1424,7 @@ fn unparsed_template(
     authored: &str,
     key: &str,
     reason: String,
+    syntax: ShellSyntax,
     ctx: &SourceContext,
 ) -> Option<FrontmatterShellDirective> {
     let (inner, template) = authored_shell_template(authored, key, ctx)?;
@@ -1377,7 +1441,7 @@ fn unparsed_template(
         no_cache: suffixes.no_cache,
         result: suffixes.result,
         pipeline: None,
-        ast: FrontmatterShellAst::Unparsed { reason },
+        ast: FrontmatterShellAst::Unparsed { reason, syntax },
         line: None,
     })
 }
@@ -1446,6 +1510,21 @@ pub(crate) fn execute_frontmatter_shell_expansion(
 /// before failing, and earlier commands' warnings.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_frontmatter_shell_expansion_into(
+    frontmatter: &mut Frontmatter,
+    options: &crate::markdown::compose::ComposeRequest,
+    runtime: &mut PipelineRuntime,
+    provenance: &mut FrontmatterProvenance,
+    ctx: &SourceContext,
+    templates: Option<&FrontmatterTemplates>,
+    members: Option<ShellMembers<'_>>,
+    warnings: &mut Vec<ComposeWarning>,
+) -> MarkdownResult<FrontmatterShellExpansionReport> {
+    expand_into(frontmatter, options, runtime, provenance, ctx, templates, members, warnings)
+        .map_err(|error| unplaced_supplied(error, provenance))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_into(
     frontmatter: &mut Frontmatter,
     options: &crate::markdown::compose::ComposeRequest,
     runtime: &mut PipelineRuntime,
@@ -1529,7 +1608,7 @@ pub(crate) fn execute_frontmatter_shell_expansion_into(
                 )?;
                 Pending::Execute(Box::new(prepared))
             }
-            FrontmatterShellAst::Unparsed { reason } => {
+            FrontmatterShellAst::Unparsed { reason, syntax } => {
                 let unread = ShellExpansionError::ParseDirective {
                     ctx: Box::new(ctx.clone()),
                     origin: ShellCommandOrigin::Frontmatter {
@@ -1537,6 +1616,7 @@ pub(crate) fn execute_frontmatter_shell_expansion_into(
                         line: candidate.line,
                     },
                     message: reason.clone(),
+                    syntax: syntax.clone(),
                 };
                 let prepared = prepare_site(Err(unread), site.as_ref(), options, &mut runtime.shell)?;
                 Pending::Execute(Box::new(prepared))
@@ -1982,6 +2062,7 @@ fn evaluate_ternary_condition<O: MissingRootObserver + Extend<MissingRoot>>(
             key,
             ctx,
             "Frontmatter shell ternary condition resolved to empty text",
+            ShellSyntax::of(ShellSyntaxRule::TernaryConditionEmpty).with("resolved", true),
         ));
     }
 
@@ -1993,6 +2074,7 @@ fn evaluate_ternary_condition<O: MissingRootObserver + Extend<MissingRoot>>(
                 "Frontmatter shell ternary condition failed to parse: {}",
                 err.message
             ),
+            ShellSyntax::of(ShellSyntaxRule::TernaryConditionUnparsed),
         )
     })?;
 
@@ -2219,6 +2301,7 @@ fn evaluate_value_branch<O: MissingRootObserver + Extend<MissingRoot>>(
                 position.name(),
                 err.message
             ),
+            ShellSyntax::of(ShellSyntaxRule::TernaryBranchUnparsed).with("branch", position.name()),
         )
     })?;
 
@@ -2318,6 +2401,7 @@ fn validate_no_whole_value_shell_leak(
                              expansion, so a surviving candidate (e.g. command output that reproduced \
                              `$( … )`) is rejected rather than leaked into the composed frontmatter."
                         ),
+                        ShellSyntax::of(ShellSyntaxRule::SurvivedExpansion),
                     ));
                 }
                 // A whole-value shape that fails the shared parser (malformed,
@@ -2411,6 +2495,7 @@ fn frontmatter_parse_error(
     key: &str,
     ctx: &SourceContext,
     message: impl Into<String>,
+    syntax: ShellSyntax,
 ) -> ShellExpansionError {
     ShellExpansionError::ParseDirective {
         ctx: Box::new(ctx.clone()),
@@ -2419,6 +2504,7 @@ fn frontmatter_parse_error(
             line: frontmatter_key_line(ctx, key),
         },
         message: message.into(),
+        syntax,
     }
 }
 
@@ -2451,7 +2537,7 @@ fn frontmatter_interpolation_error(
         MarkdownError::Interpolation { cause, .. } => {
             frontmatter_expression_error(key, ctx, message, *cause)
         }
-        _ => frontmatter_parse_error(key, ctx, message),
+        _ => frontmatter_parse_error(key, ctx, message, ShellSyntax::of(ShellSyntaxRule::Unparsed)),
     }
 }
 
@@ -2461,9 +2547,7 @@ fn remap_parse_error(
     ctx: &SourceContext,
 ) -> ShellExpansionError {
     match error {
-        ShellExpansionError::ParseDirective { message, .. } => {
-            frontmatter_parse_error(key, ctx, message)
-        }
+        ShellExpansionError::ParseDirective { message, syntax, .. } => frontmatter_parse_error(key, ctx, message, syntax),
         other => other,
     }
 }
@@ -2478,6 +2562,7 @@ fn find_unquoted_closing_paren(
             key,
             ctx,
             "Missing closing ')' in frontmatter shell expression",
+            ShellSyntax::of(ShellSyntaxRule::MissingClosingParen),
         )
     })
 }

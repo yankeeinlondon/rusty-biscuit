@@ -75,13 +75,12 @@ use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::context::catalog::CONTEXT_VARIABLE_DESCRIPTORS;
 use crate::markdown::compose::expression::absence::{AbsenceScope, MissingRoot, Observation};
 use crate::markdown::compose::expression::{
-    EvaluationLookup, Expr, ExpressionError, evaluate_observed, is_member_selector, observe_missing, scalar_string,
+    EvaluationLookup, Expr, ExpressionError, is_member_selector, observe_missing, scalar_string,
 };
 use crate::markdown::compose::member_sites::{MemberCandidates, MemberFrame};
 use std::sync::Arc;
 use std::cell::RefCell;
 use serde_json::Value;
-use std::collections::HashMap;
 use tracing::{debug, trace};
 
 /// Result of evaluating an expression.
@@ -208,13 +207,51 @@ impl EvalValue {
 /// an [`EvaluationLookup`] implementation to produce string output.
 pub struct Evaluator<'a, L: EvaluationLookup> {
     state: &'a L,
-    presentation_values: Option<&'a HashMap<String, Value>>,
     /// Unhandled reads of absent document properties, when the surface observes them.
     /// Stage-local and uncontended: one evaluator serves one stage.
     missing_roots: Option<RefCell<Vec<MissingRoot>>>,
     /// The document's undeclared-member candidates and how this surface names
     /// its sites, when it reports member reads.
     member_sites: Option<MemberSiteView<'a>>,
+    /// Where the text being scanned lies in the text the surface's sites
+    /// describe (see [`ScanSite`]).
+    scan_site: std::cell::Cell<ScanSite>,
+}
+
+/// Where the text an [`Evaluator`] is scanning lies in the text its sites
+/// (member keys, missing-root spans) are counted in.
+///
+/// A directive target is evaluated from its decoded token, not from the body
+/// the surface describes, so its spans are shifted to the token's place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ScanSite {
+    /// The scanned text is the described text.
+    #[default]
+    Described,
+    /// The scanned text starts at this offset of the described text, byte
+    /// for byte.
+    At(usize),
+    /// The scanned text stands for this range of the described text but does
+    /// not copy it byte for byte (an escaped token): a missing root is placed
+    /// at the whole range and no member read is reported.
+    Within { start: usize, end: usize },
+}
+
+impl ScanSite {
+    fn place_root(self, span: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        match self {
+            Self::Described => span.clone(),
+            Self::At(offset) => span.start + offset..span.end + offset,
+            Self::Within { start, end } => start..end,
+        }
+    }
+
+    fn place_member(self, span: &std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+        match self {
+            Self::Within { .. } => None,
+            _ => Some(self.place_root(span)),
+        }
+    }
 }
 
 /// What an evaluator that reports member reads keeps.
@@ -231,10 +268,16 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     pub fn new(state: &'a L) -> Self {
         Self {
             state,
-            presentation_values: None,
             missing_roots: None,
             member_sites: None,
+            scan_site: std::cell::Cell::new(ScanSite::Described),
         }
+    }
+
+    /// Places the spans of the expressions evaluated next (see [`ScanSite`]);
+    /// [`ScanSite::Described`] restores the default.
+    pub(crate) fn set_scan_site(&self, site: ScanSite) {
+        self.scan_site.set(site);
     }
 
     /// Records the member selectors each evaluation reaches, so
@@ -268,7 +311,7 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
             return Vec::new();
         };
         let reached = sites.reached.take();
-        match sites.frame.key(span) {
+        match self.scan_site.get().place_member(span).and_then(|span| sites.frame.key(&span)) {
             Some(key) => sites.candidates.warnings(&key, expression, &reached),
             None => Vec::new(),
         }
@@ -289,11 +332,20 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     }
 
     /// Attributes every root recorded since `mark` to `span` of the scanned text.
+    /// A span of the scanned text is placed by the current [`ScanSite`].
     pub(crate) fn locate_missing_roots(&self, mark: usize, span: Option<std::ops::Range<usize>>) {
+        let span = span.map(|span| self.scan_site.get().place_root(&span));
         if let Some(roots) = &self.missing_roots {
             for root in roots.borrow_mut().iter_mut().skip(mark) {
                 root.span = span.clone();
             }
+        }
+    }
+
+    /// Forgets the roots recorded since `mark`.
+    pub(crate) fn discard_missing_roots_since(&self, mark: usize) {
+        if let Some(roots) = &self.missing_roots {
+            roots.borrow_mut().truncate(mark);
         }
     }
 
@@ -316,6 +368,11 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     }
 
     fn evaluate(&self, expr: &Expr) -> Result<Value, ExpressionError> {
+        self.evaluate_tracked(expr).map(crate::markdown::compose::EvaluatedValue::into_value)
+    }
+
+    fn evaluate_tracked(&self, expr: &Expr) -> Result<crate::markdown::compose::EvaluatedValue, ExpressionError> {
+        use crate::markdown::compose::expression::evaluate_observed_with_bindings as evaluate_observed;
         if let Some(sites) = &self.member_sites {
             let mut observation = Observation::default();
             let result = evaluate_observed(expr, self.state, &mut observation);
@@ -336,13 +393,6 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
         }
     }
 
-    /// Supplies alternate values for side-effect-free path string rendering.
-    /// All other expression evaluation continues to use the native lookup values.
-    pub(crate) fn with_presentation_values(mut self, values: &'a HashMap<String, Value>) -> Self {
-        self.presentation_values = Some(values);
-        self
-    }
-
     /// Evaluates an expression to a string result.
     ///
     /// ## Returns
@@ -359,23 +409,17 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     /// - Comparison expressions (`a == b`, `a > b`, etc.)
     /// - Function calls (`length()`, `number()`, `round()`)
     pub fn eval(&self, expr: &Expr) -> EvalResult {
+        self.eval_bound(expr).0
+    }
+
+    /// [`Self::eval`], with the evaluated value when a file is bound to any
+    /// of its string leaves: the files the text it returns carries, from
+    /// this one evaluation.
+    pub(crate) fn eval_bound(&self, expr: &Expr) -> (EvalResult, Option<crate::markdown::compose::EvaluatedValue>) {
         trace!(expr = ?expr, "interpolation: evaluating expression");
         // The variable fast path below reads the lookup without going through
         // `evaluate`, so this surface opens the expression scope itself (Q2).
         self.state.begin_expression_scope();
-
-        if let Some(value) = self.presentation_value(expr) {
-            // A presented value is a constant access chain, read whole.
-            if let Some(sites) = &self.member_sites {
-                let selectors = crate::markdown::compose::expression::member_check::expr_nodes(expr)
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, node)| is_member_selector(node))
-                    .map(|(ordinal, _)| ordinal);
-                sites.reached.borrow_mut().extend(selectors);
-            }
-            return EvalResult::Value(scalar_string(&value));
-        }
 
         // Preserve debug/trace logging for variable resolution
         if let Expr::Variable(name) = expr {
@@ -391,83 +435,36 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
             let binding = match self.state.resolve(name) {
                 Ok(binding) => binding,
                 Err(error) => {
-                    return EvalResult::Error {
-                        error,
-                        original: expr.to_string(),
-                    };
+                    return (EvalResult::Error { error, original: expr.to_string() }, None);
                 }
             };
             if let Err(error) = crate::markdown::compose::passive::check_read(self.state, name, &binding) {
-                return EvalResult::Error {
-                    error,
-                    original: expr.to_string(),
-                };
+                return (EvalResult::Error { error, original: expr.to_string() }, None);
             }
             if let Some(roots) = &self.missing_roots {
                 observe_missing(name, &binding, AbsenceScope::default(), &mut *roots.borrow_mut());
             }
-            let value = binding
-                .into_value()
-                .map(|value| self.state.format_resolved(name, &value))
-                .unwrap_or_default();
+            let raw = binding.into_value();
+            let value = raw.as_ref().map(|value| self.state.format_resolved(name, value)).unwrap_or_default();
+            let bound = raw
+                .filter(|raw| matches!(raw, Value::String(_) | Value::Array(_) | Value::Object(_)))
+                .map(|raw| crate::markdown::compose::EvaluatedValue::new(raw, self.state.file_bindings(name)))
+                .filter(|bound| !bound.bindings().is_empty());
             if value.is_empty() {
                 debug!(variable = %name, "interpolation: unresolved variable");
             } else {
                 trace!(result = %value, "interpolation: resolved");
             }
-            return EvalResult::Value(value);
+            return (EvalResult::Value(value), bound);
         }
 
-        match self.evaluate(expr) {
-            Ok(value) => EvalResult::Value(scalar_string(&value)),
-            Err(error) => EvalResult::Error {
-                error,
-                original: expr.to_string(),
-            },
-        }
-    }
-
-    fn presentation_value(&self, expr: &Expr) -> Option<Value> {
-        match expr {
-            Expr::Variable(path) => self.presentation_path_value(path),
-            Expr::Paren(inner) => self.presentation_value(inner),
-            Expr::MemberAccess { base, name } => {
-                let mut value = self.presentation_value(base)?;
-                for segment in name.split('.') {
-                    value = value.as_object()?.get(segment)?.clone();
-                }
-                Some(value)
+        match self.evaluate_tracked(expr) {
+            Ok(value) => {
+                let text = scalar_string(value.value());
+                (EvalResult::Value(text), (!value.bindings().is_empty()).then_some(value))
             }
-            Expr::Index { base, index } => {
-                let value = self.presentation_value(base)?;
-                match (value, static_selector(index)?) {
-                    (Value::Array(values), StaticSelector::Array(index)) => {
-                        select_array_value(&values, index)
-                    }
-                    (Value::Object(values), StaticSelector::Object(key)) => {
-                        values.get(key).cloned()
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
+            Err(error) => (EvalResult::Error { error, original: expr.to_string() }, None),
         }
-    }
-
-    fn presentation_path_value(&self, path: &str) -> Option<Value> {
-        use crate::markdown::compose::expression::{FmPath, fm_namespace_path};
-        let path = match fm_namespace_path(path) {
-            Some(FmPath::Member(path)) => path,
-            Some(FmPath::Whole) => return None,
-            None => path,
-        };
-        let mut segments = path.split('.');
-        let first = segments.next()?;
-        let mut value = self.presentation_values?.get(first)?;
-        for segment in segments {
-            value = value.as_object()?.get(segment)?;
-        }
-        Some(value.clone())
     }
 
     /// Evaluates an expression to a value (for truthiness checks).
@@ -503,6 +500,14 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
         self.evaluate(expr)
     }
 
+    /// [`Self::eval_json`], keeping the files bound to the result.
+    pub(crate) fn eval_json_with_bindings(
+        &self,
+        expr: &Expr,
+    ) -> Result<crate::markdown::compose::EvaluatedValue, ExpressionError> {
+        self.evaluate_tracked(expr)
+    }
+
     /// Collects warnings for `ctx.*` references that don't resolve to a known
     /// runtime context variable.
     ///
@@ -519,11 +524,16 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
                 return;
             }
             let mut message = format!("unknown context variable '{}'", raw);
-            if let Some(descriptor) = suggest(&CONTEXT_VARIABLE_DESCRIPTORS, name, 1).first() {
+            let suggestion = suggest(&CONTEXT_VARIABLE_DESCRIPTORS, name, 1).first().copied();
+            if let Some(descriptor) = suggestion {
                 message.push_str("\n  did you mean: ");
-                message.push_str(&describe_for_error(*descriptor));
+                message.push_str(&describe_for_error(descriptor));
             }
-            warnings.push(ComposeWarning::unknown_context_variable(warning_stage, message, name));
+            let warning = ComposeWarning::unknown_context_variable(warning_stage, message, name);
+            crate::markdown::compose::report_diagnostics::document_events::defer_unknown_context_variable(
+                &warning, raw, suggestion.map(crate::catalog::Described::key),
+            );
+            warnings.push(warning);
         });
         warnings
     }
@@ -579,44 +589,6 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     }
 }
 
-enum StaticSelector<'a> {
-    Array(i64),
-    Object(&'a str),
-}
-
-fn static_selector(expr: &Expr) -> Option<StaticSelector<'_>> {
-    match expr {
-        Expr::NumberLiteral(value) => integer_literal(*value).map(StaticSelector::Array),
-        Expr::UnaryMinus(inner) => match inner.as_ref() {
-            Expr::NumberLiteral(value) => integer_literal(-*value).map(StaticSelector::Array),
-            _ => None,
-        },
-        Expr::StringLiteral(value) => Some(StaticSelector::Object(value)),
-        _ => None,
-    }
-}
-
-fn integer_literal(value: f64) -> Option<i64> {
-    (value.is_finite()
-        && value.fract() == 0.0
-        && value >= i64::MIN as f64
-        && value <= i64::MAX as f64)
-        .then_some(value as i64)
-}
-
-fn select_array_value(values: &[Value], index: i64) -> Option<Value> {
-    let len = i64::try_from(values.len()).ok()?;
-    let index = if index < 0 {
-        len.checked_add(index)?
-    } else {
-        index
-    };
-    usize::try_from(index)
-        .ok()
-        .and_then(|index| values.get(index))
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,7 +597,6 @@ mod tests {
     use crate::markdown::compose::EffectiveStateBuilder;
     use crate::markdown::compose::ComposeContext;
     use serde_json::json;
-    use std::collections::HashMap;
 
     fn test_context() -> ComposeContext {
         ComposeContext::fixed_for_testing()
@@ -656,7 +627,7 @@ mod tests {
         #[test]
         fn unwrap_or_original_error() {
             let result = EvalResult::Error {
-                error: ExpressionError::Parse("test error".to_string()),
+                error: ExpressionError::Parse("test error".into()),
                 original: "foo || bar".to_string(),
             };
             assert_eq!(result.unwrap_or_original(), "{{ foo || bar }}");
@@ -666,7 +637,7 @@ mod tests {
         fn is_value() {
             let value = EvalResult::Value("x".to_string());
             let error = EvalResult::Error {
-                error: ExpressionError::Parse("e".to_string()),
+                error: ExpressionError::Parse("e".into()),
                 original: "o".to_string(),
             };
 
@@ -777,68 +748,6 @@ mod tests {
 
     mod eval_simple_variable {
         use super::*;
-
-        #[test]
-        fn presentation_values_apply_only_to_string_rendering() {
-            let state = create_test_state(json!({
-                "path": r"C:\work\spec.md",
-                "unrelated": r"C:\work\spec.md",
-                "files": [r"C:\work\first.md", r"C:\work\second.md"],
-                "unrelated_files": [r"C:\work\first.md", r"C:\work\second.md"],
-                "records": [{"path": r"C:\work\first.md"}],
-                "mapping": {"primary": r"C:\work\first.md"},
-                "index": 0,
-            }));
-            let presentation = HashMap::from([
-                ("path".to_string(), json!("C:/work/spec.md")),
-                (
-                    "files".to_string(),
-                    json!(["C:/work/first.md", "C:/work/second.md"]),
-                ),
-                (
-                    "records".to_string(),
-                    json!([{"path": "C:/work/first.md"}]),
-                ),
-                (
-                    "mapping".to_string(),
-                    json!({"primary": "C:/work/first.md"}),
-                ),
-            ]);
-            let evaluator = Evaluator::new(&state).with_presentation_values(&presentation);
-            let direct = parse("path").unwrap();
-            let fallback = parse(r#"path || "missing""#).unwrap();
-            let unrelated = parse("unrelated").unwrap();
-            let unrelated_fallback = parse(r#"unrelated || "missing""#).unwrap();
-            let first_file = parse("files[0]").unwrap();
-            let last_file = parse("files[-1]").unwrap();
-            let unrelated_file = parse("unrelated_files[0]").unwrap();
-            let dynamic_index = parse("files[index]").unwrap();
-            let member_path = parse("records[0].path").unwrap();
-            let string_index = parse(r#"mapping["primary"]"#).unwrap();
-            let render = |expr| match evaluator.eval(expr) {
-                EvalResult::Value(value) => value,
-                EvalResult::Error { error, .. } => panic!("unexpected evaluation error: {error}"),
-            };
-
-            assert_eq!(
-                evaluator.eval_json(&direct).unwrap(),
-                json!(r"C:\work\spec.md")
-            );
-            assert_eq!(render(&direct), "C:/work/spec.md");
-            assert_eq!(render(&fallback), r"C:\work\spec.md");
-            assert_eq!(render(&unrelated), r"C:\work\spec.md");
-            assert_eq!(render(&unrelated_fallback), r"C:\work\spec.md");
-            assert_eq!(render(&first_file), "C:/work/first.md");
-            assert_eq!(render(&last_file), "C:/work/second.md");
-            assert_eq!(
-                evaluator.eval_json(&first_file).unwrap(),
-                json!(r"C:\work\first.md")
-            );
-            assert_eq!(render(&unrelated_file), r"C:\work\first.md");
-            assert_eq!(render(&dynamic_index), r"C:\work\first.md");
-            assert_eq!(render(&member_path), "C:/work/first.md");
-            assert_eq!(render(&string_index), "C:/work/first.md");
-        }
 
         #[test]
         fn resolves_string_variable() {

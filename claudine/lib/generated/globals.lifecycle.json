@@ -1,5 +1,5 @@
 {
-  "catalog_hash": "b90f1b4e3d36a9dc6ea1910fb5cdc983871392e4f5e40434e5cc9b0e20efec58",
+  "catalog_hash": "a5a0a75e5006288a26d7f6c814b44e64f0316f7a00fe12b2d829d0ac3986596f",
   "effects": [
     "air-reverse-burst",
     "air-woosh",
@@ -89,6 +89,3244 @@
     "switch-1",
     "switch-2",
     "two-tone"
+  ],
+  "errors": [
+    {
+      "code": "agent/exited",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "task",
+        "target",
+        "iteration",
+        "exit_reason",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/launch-failed",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "operation",
+        "activation",
+        "os_error",
+        "task",
+        "target",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/malformed",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "count",
+        "failure",
+        "field",
+        "expected_type",
+        "event"
+      ]
+    },
+    {
+      "code": "agent/missing",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "property",
+        "env_vars",
+        "provider_origin",
+        "mode",
+        "installed",
+        "favorite_agent",
+        "frontmatter_agent_present",
+        "task",
+        "document",
+        "step_agent",
+        "suggestion",
+        "inputs_file",
+        "real_run",
+        "consulted",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/not-authorized",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "auth_kind",
+        "expired"
+      ]
+    },
+    {
+      "code": "agent/not-authorized/forbidden",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "auth_kind",
+        "expired"
+      ]
+    },
+    {
+      "code": "agent/not-authorized/invalid-key",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "auth_kind",
+        "expired"
+      ]
+    },
+    {
+      "code": "agent/not-authorized/logged-out",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "auth_kind",
+        "expired"
+      ]
+    },
+    {
+      "code": "agent/not-authorized/missing-key",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "auth_kind",
+        "expired"
+      ]
+    },
+    {
+      "code": "agent/not-installed",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "executable",
+        "url",
+        "property",
+        "task",
+        "providers",
+        "unrecognized",
+        "real_run",
+        "consulted",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/out-of-credit",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "url"
+      ]
+    },
+    {
+      "code": "agent/plan-capped",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "scope",
+        "reset_at",
+        "limit_ms",
+        "retry_after_ms"
+      ]
+    },
+    {
+      "code": "agent/plan-capped/5-hour",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "scope",
+        "reset_at",
+        "limit_ms",
+        "retry_after_ms"
+      ]
+    },
+    {
+      "code": "agent/plan-capped/weekly",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "scope",
+        "reset_at",
+        "limit_ms",
+        "retry_after_ms"
+      ]
+    },
+    {
+      "code": "agent/rate-limited",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "status_code",
+        "reset_at",
+        "retry_after_ms",
+        "iteration",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/unknown",
+      "detail": [
+        "reason",
+        "provider",
+        "count",
+        "value",
+        "property",
+        "task",
+        "suggestion",
+        "real_run",
+        "consulted",
+        "certain"
+      ]
+    },
+    {
+      "code": "agent/unsupported",
+      "detail": [
+        "reason",
+        "provider",
+        "version",
+        "supported",
+        "activation",
+        "selector",
+        "option",
+        "argument",
+        "failure",
+        "provider_command",
+        "setter",
+        "minimum",
+        "count",
+        "interactive_source",
+        "interactive_origin",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/ambiguous-symbol",
+      "detail": [
+        "entry",
+        "path",
+        "side",
+        "candidates"
+      ]
+    },
+    {
+      "code": "blast-radius/git-observation-failed",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-base",
+      "detail": [
+        "requested",
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-document-root",
+      "detail": [
+        "root",
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-symbol-query",
+      "detail": [
+        "query",
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/listing-invalid",
+      "detail": [
+        "launch_directory",
+        "reason",
+        "location"
+      ]
+    },
+    {
+      "code": "blast-radius/malformed-entry",
+      "detail": [
+        "entry",
+        "path",
+        "reason"
+      ]
+    },
+    {
+      "code": "blast-radius/missing-path",
+      "detail": [
+        "entry",
+        "path"
+      ]
+    },
+    {
+      "code": "blast-radius/missing-symbol",
+      "detail": [
+        "entry",
+        "path"
+      ]
+    },
+    {
+      "code": "blast-radius/no-checkout",
+      "detail": [
+        "path",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/outdated-entry",
+      "detail": [
+        "entry",
+        "path",
+        "side"
+      ]
+    },
+    {
+      "code": "blast-radius/symbol-index-unavailable",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/uncheckable-entry",
+      "detail": [
+        "entry",
+        "path",
+        "reason"
+      ]
+    },
+    {
+      "code": "body/empty",
+      "detail": [
+        "reason",
+        "blocks",
+        "input",
+        "overrides",
+        "certain"
+      ]
+    },
+    {
+      "code": "changes/missing",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message"
+      ]
+    },
+    {
+      "code": "changes/unexpected",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message"
+      ]
+    },
+    {
+      "code": "code-block/unknown",
+      "detail": [
+        "reason",
+        "name",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "collection/invalid-type",
+      "detail": [
+        "reason",
+        "failure",
+        "role",
+        "field",
+        "entry_type",
+        "certain"
+      ]
+    },
+    {
+      "code": "collection/not-iterable",
+      "detail": [
+        "reason",
+        "directive",
+        "reference",
+        "actual_type",
+        "declared",
+        "certain"
+      ]
+    },
+    {
+      "code": "collection/untyped-source",
+      "detail": [
+        "reason",
+        "directive",
+        "reference",
+        "certain"
+      ]
+    },
+    {
+      "code": "command/invalid-type",
+      "detail": [
+        "reason",
+        "reference",
+        "option",
+        "expected_type",
+        "actual_type",
+        "certain"
+      ]
+    },
+    {
+      "code": "command/invalid-value",
+      "detail": [
+        "reason",
+        "command",
+        "option",
+        "value",
+        "property",
+        "properties",
+        "actual_type",
+        "count",
+        "minimum",
+        "maximum",
+        "position",
+        "reference",
+        "key",
+        "kind",
+        "provider",
+        "provider_command",
+        "failure",
+        "readings",
+        "parser_message",
+        "duration_fault",
+        "unit",
+        "rule",
+        "certain"
+      ]
+    },
+    {
+      "code": "command/malformed",
+      "detail": [
+        "reason",
+        "key",
+        "property",
+        "value",
+        "via",
+        "file",
+        "option",
+        "parser_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "command/malformed-url",
+      "detail": [
+        "reason",
+        "scheme",
+        "url",
+        "operation",
+        "parser_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "composition.cancelled",
+      "detail": [
+        "group",
+        "leg",
+        "cause"
+      ]
+    },
+    {
+      "code": "condition/always-false",
+      "detail": [
+        "directive",
+        "certain"
+      ]
+    },
+    {
+      "code": "condition/undefined-untyped",
+      "detail": [
+        "name",
+        "member",
+        "declared_type",
+        "suggestion",
+        "site",
+        "consequence",
+        "certain"
+      ]
+    },
+    {
+      "code": "config/invalid-value",
+      "detail": [
+        "reason",
+        "revision",
+        "property",
+        "name",
+        "value",
+        "expanded",
+        "failure",
+        "glob_error",
+        "rule",
+        "actual_type",
+        "minimum",
+        "minimum_items",
+        "pattern",
+        "missing_key",
+        "replacement",
+        "entry_kind",
+        "os_error",
+        "path",
+        "validator_message",
+        "keyword",
+        "parser_message",
+        "reference",
+        "target",
+        "consequence",
+        "provider",
+        "from",
+        "to",
+        "other",
+        "candidates",
+        "providers",
+        "real_run",
+        "certain"
+      ]
+    },
+    {
+      "code": "config/malformed",
+      "detail": [
+        "reason",
+        "revision",
+        "property",
+        "reference",
+        "target",
+        "parser_message",
+        "rule",
+        "number",
+        "provider",
+        "policy_source",
+        "value",
+        "real_run",
+        "certain"
+      ]
+    },
+    {
+      "code": "config/malformed-path",
+      "detail": [
+        "reason",
+        "revision",
+        "property",
+        "value",
+        "path",
+        "path_fault",
+        "position",
+        "reference",
+        "target",
+        "next",
+        "git_error",
+        "link_failure",
+        "link",
+        "validator_message",
+        "keyword",
+        "real_run",
+        "certain"
+      ]
+    },
+    {
+      "code": "config/missing-file",
+      "detail": [
+        "reason",
+        "revision",
+        "property",
+        "reference",
+        "target",
+        "file",
+        "real_run",
+        "certain"
+      ]
+    },
+    {
+      "code": "data/ambiguous",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "contract",
+        "name",
+        "object_arm",
+        "list_arm",
+        "element",
+        "arm",
+        "certain"
+      ]
+    },
+    {
+      "code": "data/invalid-option",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "option",
+        "name",
+        "value",
+        "item",
+        "expected_type",
+        "actual_type",
+        "format",
+        "certain"
+      ]
+    },
+    {
+      "code": "data/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "contract",
+        "name",
+        "file",
+        "format",
+        "expected_type",
+        "actual_type",
+        "violation",
+        "constraint",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "data/malformed",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "file",
+        "format",
+        "parser_error",
+        "names",
+        "fields",
+        "line",
+        "columns",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "data/not-allowed",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "contract",
+        "type_name",
+        "name",
+        "certain"
+      ]
+    },
+    {
+      "code": "data/unsupported",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "file",
+        "extension",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/invalid-option",
+      "detail": [
+        "reason",
+        "directive",
+        "option",
+        "value",
+        "reference",
+        "actual_type",
+        "expected_type",
+        "parser_message",
+        "property",
+        "name",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/malformed",
+      "detail": [
+        "reason",
+        "directive",
+        "failure",
+        "option",
+        "other_option",
+        "expected",
+        "found",
+        "syntax",
+        "parser_message",
+        "text",
+        "value",
+        "property",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/not-allowed",
+      "detail": [
+        "reason",
+        "directive",
+        "option",
+        "reference",
+        "value",
+        "base_dir",
+        "property",
+        "name",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/unclosed",
+      "detail": [
+        "reason",
+        "directive",
+        "opening",
+        "property",
+        "name",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/unknown",
+      "detail": [
+        "reason",
+        "name",
+        "property",
+        "certain"
+      ]
+    },
+    {
+      "code": "directive/unopened",
+      "detail": [
+        "reason",
+        "directive",
+        "property",
+        "name",
+        "certain"
+      ]
+    },
+    {
+      "code": "expression/arguments/ambiguous",
+      "detail": [
+        "reason",
+        "name",
+        "signatures",
+        "exact",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "event",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/arguments/invalid-type",
+      "detail": [
+        "reason",
+        "name",
+        "signatures",
+        "arguments",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "event",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/arguments/invalid-value",
+      "detail": [
+        "reason",
+        "name",
+        "action",
+        "rule",
+        "subject",
+        "parameters",
+        "value",
+        "actual_type",
+        "count",
+        "minimum",
+        "maximum",
+        "accepted",
+        "fault",
+        "parameter",
+        "position",
+        "expected_type",
+        "allowed",
+        "conflicts_with",
+        "identifier_form",
+        "duration_fault",
+        "unit",
+        "defect",
+        "analysis_incomplete",
+        "stage",
+        "probe",
+        "target",
+        "scope",
+        "path",
+        "repository",
+        "branch",
+        "host_error",
+        "os_error",
+        "git_error",
+        "provider_error",
+        "reference",
+        "parser_message",
+        "argument_count",
+        "signatures",
+        "arguments",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/arguments/missing",
+      "detail": [
+        "reason",
+        "name",
+        "argument_count",
+        "minimum",
+        "maximum",
+        "signatures",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "event",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/arguments/too-many",
+      "detail": [
+        "reason",
+        "name",
+        "argument_count",
+        "minimum",
+        "maximum",
+        "signatures",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "event",
+        "mapping_options",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/invalid-type",
+      "detail": [
+        "reason",
+        "name",
+        "expected_type",
+        "actual_type",
+        "property",
+        "expression",
+        "event",
+        "task",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/malformed",
+      "detail": [
+        "reason",
+        "expression",
+        "property",
+        "name",
+        "action",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "syntax",
+        "expected",
+        "found",
+        "failure",
+        "binding",
+        "protected",
+        "field",
+        "entry_type",
+        "value",
+        "actual_type",
+        "event",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/not-allowed",
+      "detail": [
+        "reason",
+        "name",
+        "reference",
+        "base_dir",
+        "permission",
+        "consequence",
+        "property",
+        "expression",
+        "literal",
+        "suggestion",
+        "group",
+        "scope",
+        "value",
+        "expected_type",
+        "actual_type",
+        "os_error",
+        "event",
+        "command",
+        "task",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/runaway",
+      "detail": [
+        "reason",
+        "limit_kind",
+        "limit",
+        "used",
+        "requested",
+        "expression",
+        "property",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "expression/unknown",
+      "detail": [
+        "reason",
+        "name",
+        "suggestion",
+        "member",
+        "root",
+        "host_registered",
+        "property",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain",
+        "list"
+      ]
+    },
+    {
+      "code": "frontmatter/malformed",
+      "detail": [
+        "reason",
+        "parser_message",
+        "rule",
+        "number",
+        "alias",
+        "value",
+        "key",
+        "property",
+        "indent",
+        "cause",
+        "os_error",
+        "certain"
+      ]
+    },
+    {
+      "code": "heading/conflict",
+      "detail": [
+        "reason",
+        "count",
+        "name",
+        "slug",
+        "certain"
+      ]
+    },
+    {
+      "code": "heading/invalid-value",
+      "detail": [
+        "reason",
+        "name",
+        "position",
+        "level",
+        "root_level",
+        "previous_level",
+        "target",
+        "count",
+        "would_become",
+        "certain"
+      ]
+    },
+    {
+      "code": "image/empty",
+      "detail": [
+        "reason",
+        "construct",
+        "reference",
+        "certain"
+      ]
+    },
+    {
+      "code": "image/malformed-url",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "failure",
+        "parser_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "image/missing-file",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "failure",
+        "literal_glob",
+        "base",
+        "resolved",
+        "searched",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "image/unsupported",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "failure",
+        "certain"
+      ]
+    },
+    {
+      "code": "integration/always-true",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "property",
+        "certain"
+      ]
+    },
+    {
+      "code": "integration/ambiguous",
+      "detail": [
+        "reason",
+        "hosts",
+        "certain"
+      ]
+    },
+    {
+      "code": "integration/conflict",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "property",
+        "host",
+        "manifests",
+        "function",
+        "declared_name",
+        "functions",
+        "certain"
+      ]
+    },
+    {
+      "code": "integration/malformed",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "property",
+        "importer",
+        "value",
+        "other",
+        "companion",
+        "os_error",
+        "catalog",
+        "callable",
+        "callable_other",
+        "grammar",
+        "construct",
+        "inner",
+        "type_name",
+        "option",
+        "grammar_other",
+        "grammar_name",
+        "count",
+        "actual_type",
+        "expected",
+        "found",
+        "limit",
+        "position",
+        "parser_message",
+        "validator_message",
+        "keyword",
+        "bundle",
+        "field",
+        "absent",
+        "version",
+        "expected_digest",
+        "actual_digest",
+        "link",
+        "kinds",
+        "rows_property",
+        "namespace",
+        "member_name",
+        "owned_key",
+        "root",
+        "host",
+        "recorded",
+        "functions",
+        "cause",
+        "failure",
+        "certain"
+      ]
+    },
+    {
+      "code": "integration/missing-file",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "property",
+        "value",
+        "certain"
+      ]
+    },
+    {
+      "code": "internal/bug",
+      "detail": [
+        "invariant",
+        "operation",
+        "name",
+        "expression",
+        "command",
+        "property",
+        "group",
+        "certain"
+      ]
+    },
+    {
+      "code": "interpolate/not-allowed",
+      "detail": [
+        "reason",
+        "name",
+        "host",
+        "certain"
+      ]
+    },
+    {
+      "code": "interpolate/undefined-untyped",
+      "detail": [
+        "name",
+        "member",
+        "declared_type",
+        "suggestion",
+        "site",
+        "consequence",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/conflict",
+      "detail": [
+        "reason",
+        "property",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/failed",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "target",
+        "edit_failure",
+        "editor",
+        "event",
+        "iteration",
+        "authored_message",
+        "action_failure",
+        "command",
+        "reference",
+        "actual_type",
+        "failure",
+        "reference_failure",
+        "variable",
+        "scheme",
+        "name",
+        "declaration",
+        "os_error",
+        "exit_code",
+        "stage",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "name",
+        "actual_type",
+        "rule",
+        "subject",
+        "parameters",
+        "count",
+        "maximum",
+        "accepted",
+        "value",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-value",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-value/call-shape",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-value/duration",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain",
+        "duration_fault",
+        "unit"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-value/set-destination",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed/resume",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain",
+        "changed"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed/resume-setting",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain",
+        "provider",
+        "settings"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed/shell",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed/shell-call",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain",
+        "name"
+      ]
+    },
+    {
+      "code": "lifecycle/removed",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "rule",
+        "action",
+        "replacement",
+        "owner",
+        "value",
+        "certain"
+      ]
+    },
+    {
+      "code": "lifecycle/unknown",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "action",
+        "suggestion",
+        "expected",
+        "event",
+        "host",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/deprecated",
+      "detail": [
+        "reason",
+        "reference",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/empty",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/malformed",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "failure",
+        "anchor",
+        "file",
+        "ignored",
+        "consequence",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/malformed-url",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "failure",
+        "parser_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/missing-anchor",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "anchor",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/missing-file",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "anchor",
+        "failure",
+        "literal_glob",
+        "base",
+        "resolved",
+        "searched",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "link/not-portable",
+      "detail": [
+        "reason",
+        "reference",
+        "consequence",
+        "certain"
+      ]
+    },
+    {
+      "code": "list/cycle",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "trail",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/empty",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "row",
+        "id",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "row",
+        "id",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/invalid-value",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "row",
+        "id",
+        "document",
+        "position",
+        "validator_message",
+        "keyword",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/malformed",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/missing",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "row",
+        "id",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/not-allowed",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "row",
+        "id",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/runaway",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "trail",
+        "limit",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "list/unknown",
+      "detail": [
+        "reason",
+        "property",
+        "file",
+        "key",
+        "suggestion",
+        "certain",
+        "data_location"
+      ]
+    },
+    {
+      "code": "loop/never-ends",
+      "detail": [
+        "reason",
+        "limit",
+        "iteration",
+        "certain"
+      ]
+    },
+    {
+      "code": "output/empty",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "output/invalid-value",
+      "detail": [
+        "reason",
+        "problems",
+        "cause",
+        "property",
+        "key",
+        "form",
+        "failure",
+        "agent_edit",
+        "parser_message",
+        "label",
+        "renderer_message",
+        "feature",
+        "target",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "output/missing",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message"
+      ]
+    },
+    {
+      "code": "output/required-property",
+      "detail": [
+        "property",
+        "problem",
+        "certainty"
+      ]
+    },
+    {
+      "code": "output/unchanged",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "parameters/ambiguous",
+      "detail": [
+        "reason",
+        "property",
+        "value",
+        "via",
+        "reference",
+        "suggestions",
+        "file",
+        "certain"
+      ]
+    },
+    {
+      "code": "parameters/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "expected_type",
+        "actual_type",
+        "value",
+        "name",
+        "command",
+        "operation",
+        "file",
+        "parent",
+        "validator_message",
+        "pointer",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/invalid-value",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "value",
+        "name",
+        "command",
+        "expected_type",
+        "actual_type",
+        "option",
+        "provider",
+        "exit_code",
+        "native_line",
+        "line_shown",
+        "forwarded",
+        "variable",
+        "suggestions",
+        "limit",
+        "length",
+        "reference",
+        "file",
+        "placement",
+        "minimum",
+        "minimum_items",
+        "pattern",
+        "missing_key",
+        "validator_message",
+        "pointer",
+        "keyword",
+        "hash_failure",
+        "hash_field",
+        "hash_value",
+        "hash_kind",
+        "expected_count",
+        "count",
+        "parser_message",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/malformed-path",
+      "detail": [
+        "reason",
+        "property",
+        "reference",
+        "validator_message",
+        "failure",
+        "resolver",
+        "variable",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "pointer",
+        "value",
+        "expected_type",
+        "event",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/missing",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "pointer",
+        "expected_type",
+        "description",
+        "name",
+        "command",
+        "option",
+        "provider",
+        "exit_code",
+        "native_line",
+        "line_shown",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/missing-file",
+      "detail": [
+        "reason",
+        "property",
+        "reference",
+        "failure",
+        "resolver",
+        "variable",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "pointer",
+        "suggestions",
+        "payload",
+        "searched",
+        "choice",
+        "literal_glob",
+        "setter",
+        "resolution",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/removed",
+      "detail": [
+        "reason",
+        "property",
+        "option",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "pointer",
+        "value",
+        "replacement",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "parameters/unknown",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "setter_argument",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "edit_path",
+        "consequence",
+        "stage",
+        "pointer",
+        "value",
+        "offending_properties",
+        "suggestions",
+        "certain",
+        "schema_path",
+        "schema_default",
+        "data_location",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "schema/conflict",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "file",
+        "key",
+        "expression",
+        "schema_path",
+        "field",
+        "certain",
+        "triggers"
+      ]
+    },
+    {
+      "code": "schema/cycle",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "reference",
+        "file",
+        "key",
+        "expression",
+        "chain",
+        "limit",
+        "certain"
+      ]
+    },
+    {
+      "code": "schema/empty",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "file",
+        "key",
+        "expression",
+        "certain"
+      ]
+    },
+    {
+      "code": "schema/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "file",
+        "key",
+        "expression",
+        "expected_type",
+        "actual_type",
+        "certain"
+      ]
+    },
+    {
+      "code": "schema/malformed",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "reference",
+        "file",
+        "key",
+        "expression",
+        "schema_path",
+        "field",
+        "value",
+        "suggestion",
+        "rule",
+        "additive",
+        "keys",
+        "allowed",
+        "missing_key",
+        "expected_type",
+        "actual_type",
+        "count",
+        "children",
+        "failure",
+        "glob_error",
+        "others",
+        "cause",
+        "catalog",
+        "callable",
+        "callable_other",
+        "grammar",
+        "construct",
+        "inner",
+        "type_name",
+        "option",
+        "other",
+        "expected",
+        "found",
+        "limit",
+        "position",
+        "parser_message",
+        "validator_message",
+        "refusals",
+        "keyword",
+        "via",
+        "importer",
+        "certain",
+        "validation_problems"
+      ]
+    },
+    {
+      "code": "schema/malformed-path",
+      "detail": [
+        "reason",
+        "reference",
+        "property",
+        "name",
+        "file",
+        "key",
+        "suggestion",
+        "event",
+        "certain",
+        "resolution"
+      ]
+    },
+    {
+      "code": "schema/missing-file",
+      "detail": [
+        "reason",
+        "reference",
+        "property",
+        "name",
+        "file",
+        "key",
+        "os_error",
+        "literal_glob",
+        "event",
+        "certain",
+        "resolution"
+      ]
+    },
+    {
+      "code": "schema/not-allowed",
+      "detail": [
+        "reason",
+        "reference",
+        "property",
+        "name",
+        "field",
+        "constraint",
+        "schema_path",
+        "suggestion",
+        "expression",
+        "file",
+        "key",
+        "certain"
+      ]
+    },
+    {
+      "code": "schema/not-approved",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "expression",
+        "property",
+        "file",
+        "key",
+        "remedy",
+        "certain",
+        "grants_needed"
+      ]
+    },
+    {
+      "code": "schema/not-approved/non-interactive",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "expression",
+        "property",
+        "file",
+        "key",
+        "remedy",
+        "certain",
+        "grants_needed"
+      ]
+    },
+    {
+      "code": "schema/not-approved/rejected",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "expression",
+        "property",
+        "file",
+        "key",
+        "remedy",
+        "certain",
+        "grants_needed"
+      ]
+    },
+    {
+      "code": "schema/not-readable",
+      "detail": [
+        "reason",
+        "reference",
+        "property",
+        "name",
+        "file",
+        "key",
+        "os_error",
+        "event",
+        "certain",
+        "resolution"
+      ]
+    },
+    {
+      "code": "schema/unknown",
+      "detail": [
+        "reason",
+        "name",
+        "property",
+        "category",
+        "namespace_file",
+        "reference",
+        "schema_path",
+        "file",
+        "key",
+        "certain"
+      ]
+    },
+    {
+      "code": "sequence/conflict",
+      "detail": [
+        "reason",
+        "property",
+        "step",
+        "executables",
+        "group",
+        "target",
+        "tasks",
+        "chain",
+        "limit",
+        "catalog",
+        "certain"
+      ]
+    },
+    {
+      "code": "sequence/invalid-type",
+      "detail": [
+        "reason",
+        "property",
+        "executable",
+        "reference",
+        "target",
+        "class",
+        "actual_type",
+        "step",
+        "offset",
+        "operator",
+        "item",
+        "group",
+        "catalog",
+        "task",
+        "value",
+        "rule",
+        "subject",
+        "expression",
+        "certain"
+      ]
+    },
+    {
+      "code": "sequence/missing",
+      "detail": [
+        "reason",
+        "property",
+        "step",
+        "task",
+        "offset",
+        "failed_at",
+        "actual_type",
+        "operator",
+        "field",
+        "item",
+        "expression",
+        "document",
+        "yaml_source",
+        "group",
+        "catalog",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "sequence/missing-file",
+      "detail": [
+        "reason",
+        "property",
+        "executable",
+        "reference",
+        "event",
+        "failure",
+        "resolved",
+        "base",
+        "searched",
+        "suggestions",
+        "resolution",
+        "literal_glob",
+        "certain"
+      ]
+    },
+    {
+      "code": "sequence/not-allowed",
+      "detail": [
+        "reason",
+        "property",
+        "key",
+        "step",
+        "option",
+        "executable",
+        "inline",
+        "allowed",
+        "suggestion",
+        "reference",
+        "operator",
+        "value",
+        "expected_count",
+        "argument_count",
+        "target",
+        "format",
+        "rule",
+        "subject",
+        "other",
+        "actual_type",
+        "document",
+        "source",
+        "row",
+        "name",
+        "task",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/conflict",
+      "detail": [
+        "reason",
+        "interactive_source",
+        "option",
+        "interactive_origin",
+        "timeout_origin",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/context/low",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message"
+      ]
+    },
+    {
+      "code": "session/incomplete",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "taint",
+        "limit",
+        "prompt",
+        "incomplete_count"
+      ]
+    },
+    {
+      "code": "session/interrupted",
+      "detail": [
+        "reason",
+        "operation",
+        "path",
+        "signal",
+        "exit_code",
+        "provider",
+        "provider_message",
+        "line_shown",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/runaway",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "pattern",
+        "scope",
+        "cycle_len",
+        "repeats",
+        "lines",
+        "bytes",
+        "task",
+        "command",
+        "trip",
+        "observed",
+        "limit",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/runaway/exit-pattern",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "pattern",
+        "scope",
+        "cycle_len",
+        "repeats",
+        "lines",
+        "bytes",
+        "task",
+        "command",
+        "trip",
+        "observed",
+        "limit",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/runaway/repeating",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "pattern",
+        "scope",
+        "cycle_len",
+        "repeats",
+        "lines",
+        "bytes",
+        "task",
+        "command",
+        "trip",
+        "observed",
+        "limit",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/runaway/too-much-output",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "pattern",
+        "scope",
+        "cycle_len",
+        "repeats",
+        "lines",
+        "bytes",
+        "task",
+        "command",
+        "trip",
+        "observed",
+        "limit",
+        "certain"
+      ]
+    },
+    {
+      "code": "session/timed-out",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "limit_ms"
+      ]
+    },
+    {
+      "code": "session/timed-out/silence",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "limit_ms"
+      ]
+    },
+    {
+      "code": "session/timed-out/wall-clock",
+      "detail": [
+        "reason",
+        "provider",
+        "model",
+        "session_id",
+        "exit_code",
+        "provider_message",
+        "line_shown",
+        "limit_ms"
+      ]
+    },
+    {
+      "code": "shell/allowlist/malformed",
+      "detail": [
+        "reason",
+        "revision",
+        "property",
+        "target",
+        "value",
+        "failure",
+        "shape_failure",
+        "grammar",
+        "character",
+        "placeholder_type",
+        "name",
+        "validator_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "shell/failed",
+      "detail": [
+        "reason",
+        "command",
+        "exit_code",
+        "stderr",
+        "os_error",
+        "property",
+        "via",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "shell/malformed",
+      "detail": [
+        "reason",
+        "command",
+        "syntax",
+        "quote",
+        "accepted",
+        "target",
+        "stream",
+        "operator",
+        "option",
+        "count",
+        "value",
+        "change",
+        "count_before",
+        "count_after",
+        "action",
+        "before",
+        "after",
+        "branch",
+        "resolved",
+        "suggestion",
+        "pair",
+        "pairing",
+        "closer",
+        "opening",
+        "found",
+        "suffix_failure",
+        "suffix",
+        "other_suffix",
+        "grammar",
+        "target_failure",
+        "program",
+        "path",
+        "extension",
+        "os_error",
+        "name",
+        "dependency",
+        "property",
+        "via",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "shell/not-approved",
+      "detail": [
+        "reason",
+        "command",
+        "property",
+        "via",
+        "suggested_rules",
+        "save_target",
+        "approved",
+        "resolved",
+        "changed",
+        "exclusion",
+        "provider",
+        "provider_message",
+        "certain",
+        "provider_bypass_requested"
+      ]
+    },
+    {
+      "code": "shell/not-approved/non-interactive",
+      "detail": [
+        "reason",
+        "command",
+        "property",
+        "via",
+        "suggested_rules",
+        "save_target",
+        "approved",
+        "resolved",
+        "changed",
+        "exclusion",
+        "provider",
+        "provider_message",
+        "certain",
+        "provider_bypass_requested"
+      ]
+    },
+    {
+      "code": "shell/not-approved/rejected",
+      "detail": [
+        "reason",
+        "command",
+        "property",
+        "via",
+        "suggested_rules",
+        "save_target",
+        "approved",
+        "resolved",
+        "changed",
+        "exclusion",
+        "provider",
+        "provider_message",
+        "certain",
+        "provider_bypass_requested"
+      ]
+    },
+    {
+      "code": "shell/timed-out",
+      "detail": [
+        "reason",
+        "command",
+        "timeout_ms",
+        "recovery",
+        "property",
+        "via",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/conflict",
+      "detail": [
+        "reason",
+        "property",
+        "first",
+        "second",
+        "via",
+        "argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/deprecated",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "argument",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/empty",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/invalid-type",
+      "detail": [
+        "reason",
+        "reference",
+        "name",
+        "actual_type",
+        "property",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/invalid-value",
+      "detail": [
+        "reason",
+        "property",
+        "value",
+        "expected_type",
+        "actual_type",
+        "first",
+        "second",
+        "name",
+        "key",
+        "rule",
+        "allowed",
+        "parser_message",
+        "reference",
+        "file",
+        "via",
+        "argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "style/unknown",
+      "detail": [
+        "reason",
+        "property",
+        "via",
+        "argument",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/file/not-allowed",
+      "detail": [
+        "reason",
+        "operation",
+        "path",
+        "root",
+        "io_kind",
+        "os_error",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/file/not-readable",
+      "detail": [
+        "reason",
+        "operation",
+        "path",
+        "stream",
+        "io_kind",
+        "os_error",
+        "database_error",
+        "git_error",
+        "reference",
+        "construct",
+        "failure",
+        "consequence",
+        "stage",
+        "pointer",
+        "real_run",
+        "via",
+        "setter_argument",
+        "property",
+        "name",
+        "revision",
+        "target",
+        "directive",
+        "schema_path",
+        "validation_problems",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/file/not-writable",
+      "detail": [
+        "reason",
+        "operation",
+        "path",
+        "rule",
+        "root",
+        "stream",
+        "save_failure",
+        "write_failure",
+        "io_kind",
+        "os_error",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/file/unrepresentable-reference",
+      "detail": [
+        "destination",
+        "property",
+        "reference"
+      ]
+    },
+    {
+      "code": "system/network/error-response",
+      "detail": [
+        "reason",
+        "url",
+        "host",
+        "status_code",
+        "redirect_location",
+        "header",
+        "operation",
+        "construct",
+        "attempts",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/network/failed",
+      "detail": [
+        "reason",
+        "url",
+        "host",
+        "operation",
+        "construct",
+        "status_code",
+        "attempts",
+        "exit_code",
+        "provider",
+        "provider_message",
+        "line_shown",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/network/slow",
+      "detail": [
+        "reason",
+        "url",
+        "host",
+        "timeout_ms",
+        "operation",
+        "construct",
+        "attempts",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/network/unreachable",
+      "detail": [
+        "reason",
+        "url",
+        "host",
+        "operation",
+        "construct",
+        "via",
+        "attempts",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "system/program/launch-failed",
+      "detail": [
+        "reason",
+        "operation",
+        "step",
+        "variable",
+        "command",
+        "editor",
+        "requested",
+        "exit_code",
+        "path",
+        "io_kind",
+        "os_error",
+        "provider",
+        "provider_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/conflict",
+      "detail": [
+        "reason",
+        "property",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/cycle",
+      "detail": [
+        "reason",
+        "chain",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/invalid-option",
+      "detail": [
+        "reason",
+        "option",
+        "value",
+        "file",
+        "construct",
+        "binary",
+        "parser_message",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/malformed-path",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "scheme",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/malformed-url",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "parser_message",
+        "provider_message",
+        "remote_failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/missing",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "directive",
+        "failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/missing-file",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "variable",
+        "os_error",
+        "literal_glob",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "base",
+        "resolved",
+        "searched",
+        "suggestions",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/not-approved",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "host",
+        "permission",
+        "operation",
+        "provider_message",
+        "remote_failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/not-approved/non-interactive",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "host",
+        "permission",
+        "operation",
+        "provider_message",
+        "remote_failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/not-approved/rejected",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "failure",
+        "targets",
+        "host",
+        "permission",
+        "operation",
+        "provider_message",
+        "remote_failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/not-readable",
+      "detail": [
+        "reason",
+        "reference",
+        "construct",
+        "name",
+        "expression",
+        "via",
+        "list",
+        "property",
+        "directive",
+        "option",
+        "file",
+        "failure",
+        "targets",
+        "os_error",
+        "provider_message",
+        "remote_failure",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "certain"
+      ]
+    },
+    {
+      "code": "transclude/not-ready",
+      "detail": [
+        "reason",
+        "reference",
+        "property",
+        "name",
+        "expression",
+        "via",
+        "supplier",
+        "supplier_action",
+        "supplier_key",
+        "supplier_event",
+        "setter_argument",
+        "list",
+        "directive",
+        "failure",
+        "targets",
+        "variable",
+        "certain"
+      ]
+    }
   ],
   "events": [
     {
@@ -327,7 +3565,7 @@
       "role": "iteration-gate"
     }
   ],
-  "format_version": 2,
+  "format_version": 3,
   "global_catalog": true,
   "host": "claudine",
   "host_globals": [

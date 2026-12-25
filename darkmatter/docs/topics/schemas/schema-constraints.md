@@ -12,6 +12,20 @@ how Darkmatter treats constraints whose values come from data. The complete
 list of constraints, and which types accept each, is in
 [`SimplifiedSchema` Constraints](../../../../simplified-schema/docs/topics/language/types.md#universal-constraints).
 
+## Keeping a property local
+
+Write `audience: string(isolated)` in a Simplified Schema property
+declaration. The exported JSON Schema property carries
+`"x-darkmatter-isolated": true`. Darkmatter uses the annotation to
+exclude the key from implicit parent-to-child inheritance. The
+property remains optional or required as declared.
+
+For example, use `audience: string(required; isolated)` when the
+author must supply the audience for this document. An included
+document can still author its own audience or get a value from
+`::file ./child.md set.audience="readers"`. See
+[frontmatter transclusion](darkmatter/docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
+
 ## Constraints that take a slot
 
 Most constraints are written as literal values, but a few can take their value

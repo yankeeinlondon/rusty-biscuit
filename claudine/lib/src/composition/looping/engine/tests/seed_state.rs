@@ -333,7 +333,7 @@ fn seeded_loop_fm_namespace_condition_retains_readonly_control_value() {
 #[test]
 fn loop_seed_read_honors_the_deferred_schema_verdict() {
     let source = make_source(&[
-        ("$schema", json!({"count": "number(required)"})),
+        ("$schema", json!({"count": "number(required; eager)"})),
         ("phase", json!(1)),
         (
             "initialize",

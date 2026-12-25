@@ -18,11 +18,13 @@
 //! are final, so a blocking undeclared read stops the document there.
 
 use super::context::report::{CandidateLocus, UnknownRootCandidate};
+use super::expression::DiagnosticExcerpt;
 use super::schema_validation::PreparedSchemas;
-use super::shell_expansion::types::frontmatter_key_line;
+use super::shell_expansion::types::authored_key_line;
 use super::util::abbreviate_path;
 use super::{ComposeReport, ComposeSource, ComposeWarning, EffectiveState};
 use crate::markdown::Markdown;
+use biscuit_terminal::components::prose::Prose;
 
 /// Reconciles `report`'s candidates for `markdown` into warnings.
 ///
@@ -99,6 +101,9 @@ pub(crate) fn undeclared_warnings(
     let home = options.resolution_context().home_dir();
     let display = document.as_deref().map(|path| abbreviate_path(path, home));
     let source = markdown.full_source_context_for_errors();
+    // Built only when a warning has a line to show.
+    let full = std::cell::LazyCell::new(|| biscuit_file::SourcePositions::new(&*source.content));
+    let loaded = std::cell::LazyCell::new(|| markdown.loaded_source().map(|loaded| biscuit_file::SourcePositions::new(&*loaded.text)));
 
     let mut warnings = Vec::new();
     for candidate in unknown {
@@ -108,21 +113,42 @@ pub(crate) fn undeclared_warnings(
         {
             continue;
         }
-        let (line, key) = match &candidate.locus {
-            CandidateLocus::Line(line) => (Some(*line), None),
+        // The line's text is read from the text that proved the line: the
+        // loaded file for a directive's line, the source the key was found in.
+        let (line, key, text) = match &candidate.locus {
+            CandidateLocus::Line(line) => (Some(*line), None, (*loaded).as_ref()),
             CandidateLocus::FrontmatterKey(key) => {
-                (frontmatter_key_line(&source, key), Some(key.as_str()))
+                (authored_key_line(markdown, &source, key), Some(key.as_str()), Some(&*full))
             }
-            CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None),
+            CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None, None),
         };
+        // The loaded file is retained around the line whenever that line
+        // of it is the text that proved the position; a line proven only in
+        // the reconstructed source stays one line.
+        let excerpt = line.zip(text).and_then(|(line, text)| {
+            let proven = text.line(line)?;
+            let authored = markdown.loaded_source()
+                .and_then(|loaded| DiagnosticExcerpt::anchored_line(document.clone(), &loaded.text, line, None, None))
+                .filter(|excerpt| excerpt.text() == proven.trim_end_matches(['\r', '\n']));
+            Some(authored.unwrap_or_else(|| DiagnosticExcerpt::of_line(document.clone(), proven, line, None, None)))
+        });
         let message = message(&candidate.root, display.as_deref(), line, key);
-        warnings.push(ComposeWarning::undeclared_property(
-            candidate.stage,
-            message,
-            &candidate.root,
-            document.clone(),
-            line,
-        ));
+        let mut warning = ComposeWarning::undeclared_property(candidate.stage, message, &candidate.root, document.clone(), line)
+            .with_excerpt(excerpt);
+        candidate.event.get_or_init(|| {
+            use crate::user_events::interpolation::{UndefinedValue, ValueSite};
+            let site = if candidate.stage == "condition" { ValueSite::Condition } else { ValueSite::Interpolation };
+            let location = document.as_ref().map(|file| crate::user_events::EventLocation {
+                file: biscuit_file::to_forward_slash_string(file),
+                line: line.and_then(std::num::NonZeroUsize::new), column: None, section: None,
+            });
+            UndefinedValue {
+                name: candidate.root.clone(), suggestion: None, member: None, declared_type: None,
+                site, consequence: Some(crate::user_events::interpolation::ReadConsequence::Null), certain: true,
+            }.occurrence(location).with_evidence(warning.display.clone())
+        });
+        warning.event = candidate.event.clone();
+        warnings.push(warning);
     }
     warnings
 }
@@ -164,25 +190,17 @@ pub(crate) fn unique_authored_line(loaded: &str, text: &str) -> Option<usize> {
     }
 }
 
-/// The advisory text. The CLI renders only a warning's message, so the
-/// location is part of it. Messages are Prose markup (both `md` and Claudine
-/// render them through `Prose`), so every author-controlled part outside a code
-/// span is escaped: a path such as `prompts/_add/_workflow.md` would otherwise
-/// lose its underscores to emphasis. The root is an identifier, which a code
-/// span shows verbatim.
+/// The published advisory includes its location. Paths and keys retain the
+/// escaping from the original Prose report as part of the message contract.
 fn message(root: &str, document: Option<&str>, line: Option<usize>, key: Option<&str>) -> String {
-    use biscuit_terminal::components::prose::Prose;
     let document = document.map(Prose::escape_text);
-    let document = document.as_deref();
-    let key = key.map(Prose::escape_text);
-    let key = key.as_deref();
-    let mut location = match (document, line) {
+    let mut location = match (document.as_deref(), line) {
         (Some(document), Some(line)) => format!(" at {document}:{line}"),
         (Some(document), None) => format!(" in {document}"),
         (None, Some(line)) => format!(" at line {line}"),
         (None, None) => String::new(),
     };
-    if let Some(key) = key {
+    if let Some(key) = key.map(Prose::escape_text) {
         location.push_str(&format!(" (frontmatter key '{key}')"));
     }
     format!(
@@ -220,9 +238,11 @@ mod tests {
     }
 
     #[test]
-    fn message_escapes_author_controlled_markup() {
+    fn message_preserves_the_published_path_and_key_escaping() {
         let text = message("a_b", Some("prompts/_add/_workflow.md"), Some(2), Some("k_y"));
         assert!(text.starts_with(r"`a_b` at prompts/\_add/\_workflow.md:2"), "{text}");
         assert!(text.contains(r"(frontmatter key 'k\_y')"), "{text}");
+        let windows = message("x", Some(r"C:\Temp\doc.md"), Some(5), None);
+        assert!(windows.starts_with(r"`x` at C:\\Temp\\doc.md:5"), "{windows}");
     }
 }

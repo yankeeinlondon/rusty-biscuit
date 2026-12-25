@@ -956,6 +956,7 @@ fn relocate_claudine(root: &Path, destination: &Path, folder: bool) -> PathBuf {
 /// A scope where Claudine's file already holds [`BLOCK`] and Darkmatter's
 /// file sets `permissions` as `darkmatter` spells it, so the repair only
 /// writes the reference. The repository scope has the user scope handed off.
+#[cfg(unix)]
 fn reference_only_scope(repository: bool, darkmatter: &str) -> (Fixture, PathBuf) {
     let fixture = if repository { Fixture::in_repository() } else { Fixture::new() };
     fixture.user(CLAUDINE, &format!("# mine\n{BLOCK}"));
@@ -972,6 +973,7 @@ fn reference_only_scope(repository: bool, darkmatter: &str) -> (Fixture, PathBuf
 
 /// The Darkmatter settings the planner reads as a reference-only handoff:
 /// an omitted setting, an explicit `null`, and an equal inline block.
+#[cfg(unix)]
 const REFERENCE_ONLY: [(&str, &str); 3] =
     [("omitted", "register: []\n"), ("null", "permissions: null\nregister: []\n"), ("equal", BLOCK)];
 
@@ -1119,7 +1121,7 @@ fn a_refused_candidate_reaches_the_report_without_its_refusal_text() {
     let shown = |path: &Path| path.display().to_string();
     let edited = |path: &Path| format!("{}: set `permissions`", path.display());
     let refusals = [
-        HandoffCommitError::Claudine(crate::error::ClaudineError::ConfigValidation("`network: SECRET-value` is invalid".into())),
+        HandoffCommitError::Claudine(crate::error::ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).text("`network: SECRET-value` is invalid"))),
         HandoffCommitError::Darkmatter(Box::new(InitError::Write(ConfigWriteError::ValidationFailed {
             path: darkmatter.clone(),
             refusal: darkmatter::config::write::ValidationRefusal::new("expected a mapping, found `SECRET-value`"),

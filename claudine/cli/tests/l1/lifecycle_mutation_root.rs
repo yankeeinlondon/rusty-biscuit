@@ -108,7 +108,7 @@ impl CrossRepo {
     fn compose(&self, doc_body: &str) -> String {
         let (status, stderr) = self.run(doc_body);
         assert!(
-            !stderr.contains("outside the mutation root"),
+            !stderr.contains("outside the folder this run may change"),
             "lifecycle writes into the launch repo must not be refused; stderr was:\n{stderr}"
         );
         assert!(
@@ -136,15 +136,15 @@ fn a_relative_write_from_a_prompt_in_another_repo_is_refused_and_creates_nothing
 
     assert!(!status.success(), "the refused write fails the run; stderr was:\n{stderr}");
     let prose = stderr.replace('┃', " ").split_whitespace().collect::<String>();
-    assert!(prose.contains("outsidethemutationroot"), "stderr was:\n{stderr}");
+    assert!(prose.contains("isoutsidethefolderthisrunmaychange"), "stderr was:\n{stderr}");
     assert!(prose.contains("events.log"), "names the target; stderr was:\n{stderr}");
     // The status line carries the complete message, so the root survives to
     // its last component. Only that component is compared: the root's full
     // spelling (short names, prefixes) is the host's, and the library tests
     // pin it.
     let root_name = staged.fixture.cwd().file_name().unwrap().to_string_lossy().into_owned();
-    assert!(prose.contains("(root:"), "names the root; stderr was:\n{stderr}");
-    assert!(prose.contains(&format!("{root_name})")), "keeps the root's end; stderr was:\n{stderr}");
+    assert!(prose.contains("maychange(`"), "names the root; stderr was:\n{stderr}");
+    assert!(prose.contains(&format!("{root_name}`)")), "keeps the root's end; stderr was:\n{stderr}");
     assert!(!prose.contains('…'), "nothing is shortened; stderr was:\n{stderr}");
     assert!(!staged.library.join("prompts/events.log").exists(), "nothing beside the prompt");
     assert!(!staged.library.join("events.log").exists(), "nothing at the library root");
@@ -176,7 +176,7 @@ fn initialize_ensure_file_into_launch_repo_is_allowed_from_foreign_prompt_repo()
 /// `target`, relative to the sequence document.
 fn sequence_writing(target: &str) -> String {
     format!(
-        "---\n\
+        "kind: sequence\n\
          initialize:\n  \
            - append_line: [\"{target}\", \"initialize\"]\n\
          sequence:\n  \
@@ -184,8 +184,7 @@ fn sequence_writing(target: &str) -> String {
              side_effect:\n      \
                append_line:\n        \
                  - {target}\n        \
-                 - task\n\
-         ---\n"
+                 - task\n"
     )
 }
 
@@ -195,11 +194,11 @@ fn sequence_writing(target: &str) -> String {
 #[test]
 fn a_sequence_in_a_subdirectory_writes_to_the_launch_root_from_initialize_and_a_task() {
     let staged = CrossRepo::stage();
-    let sequence = staged.fixture.cwd().join("sequences").join("seq.md");
+    let sequence = staged.fixture.cwd().join("sequences").join("seq.yaml");
     let (status, output) = staged.sequence(&sequence, &sequence_writing("../events.log"));
 
     assert!(status.success(), "the run succeeds; output was:\n{output}");
-    assert!(!output.contains("outside the mutation root"), "output was:\n{output}");
+    assert!(!output.contains("outside the folder this run may change"), "output was:\n{output}");
     let log = fs::read_to_string(staged.fixture.cwd().join("events.log")).expect("the launch root holds the log");
     assert_eq!(log.lines().collect::<Vec<_>>(), ["initialize", "task"]);
     assert!(!staged.fixture.cwd().join("sequences/events.log").exists());
@@ -212,15 +211,15 @@ fn a_sequence_in_a_subdirectory_writes_to_the_launch_root_from_initialize_and_a_
 #[test]
 fn a_foreign_sequence_cannot_write_beside_itself_from_initialize() {
     let staged = CrossRepo::stage();
-    let sequence = staged.library.join("prompts").join("seq.md");
+    let sequence = staged.library.join("prompts").join("seq.yaml");
 
     let (status, output) = staged.sequence(&sequence, &sequence_writing("events.log"));
 
     assert!(!status.success(), "the refused container write fails the run; output was:\n{output}");
     let prose = prose(&output);
-    assert!(prose.contains("sequencefailed:refusingtowriteoutsidethemutationroot"), "output was:\n{output}");
+    assert!(prose.contains("sequencefailed:") && prose.contains("isoutsidethefolderthisrunmaychange"), "output was:\n{output}");
     assert!(prose.contains("events.log"), "names the target; output was:\n{output}");
-    assert!(prose.contains("(root:"), "names the root; output was:\n{output}");
+    assert!(prose.contains("maychange(`"), "names the root; output was:\n{output}");
     assert!(!staged.library.join("prompts/events.log").exists(), "nothing beside the sequence");
     assert!(!staged.fixture.cwd().join("events.log").exists(), "never root-joined in the caller");
 }
@@ -230,20 +229,19 @@ fn a_foreign_sequence_cannot_write_beside_itself_from_initialize() {
 #[test]
 fn a_foreign_sequence_cannot_write_beside_itself_from_a_task() {
     let staged = CrossRepo::stage();
-    let sequence = staged.library.join("prompts").join("seq.md");
-    let task_only = "---\n\
+    let sequence = staged.library.join("prompts").join("seq.yaml");
+    let task_only = "kind: sequence\n\
          sequence:\n  \
            - name: first\n    \
              side_effect:\n      \
                append_line:\n        \
                  - events.log\n        \
-                 - task\n\
-         ---\n";
+                 - task\n";
 
     let (status, output) = staged.sequence(&sequence, task_only);
 
     assert!(!status.success(), "the refused task write fails the run; output was:\n{output}");
-    assert!(prose(&output).contains("outsidethemutationroot"), "output was:\n{output}");
+    assert!(prose(&output).contains("isoutsidethefolderthisrunmaychange"), "output was:\n{output}");
     assert!(!staged.library.join("prompts/events.log").exists(), "nothing beside the sequence");
     assert!(!staged.fixture.cwd().join("events.log").exists(), "never root-joined in the caller");
 }
@@ -276,9 +274,9 @@ fn outside_a_repository_the_launch_directory_bounds_a_prompt_from_inside_one() {
     );
     assert!(!status.success(), "the refused write fails the run; stderr was:\n{stderr}");
     let refusal = prose(&stderr);
-    assert!(refusal.contains("outsidethemutationroot"), "stderr was:\n{stderr}");
+    assert!(refusal.contains("isoutsidethefolderthisrunmaychange"), "stderr was:\n{stderr}");
     assert!(refusal.contains("events.log"), "names the target; stderr was:\n{stderr}");
-    assert!(refusal.contains("(root:"), "names the root; stderr was:\n{stderr}");
+    assert!(refusal.contains("maychange(`"), "names the root; stderr was:\n{stderr}");
     assert!(!staged.library.join("prompts/events.log").exists(), "nothing beside the prompt");
     assert!(!cwd.join("events.log").exists(), "never root-joined in the launch directory");
 
@@ -322,7 +320,7 @@ fn inline_compose_creates_bare_and_nested_relative_targets_beside_a_document_at_
          ---\n",
     );
 
-    assert!(!stderr.contains("outside the mutation root"), "stderr was:\n{stderr}");
+    assert!(!stderr.contains("outside the folder this run may change"), "stderr was:\n{stderr}");
     assert!(status.success(), "inline-compose failed ({status:?}); stderr was:\n{stderr}");
     assert_eq!(fs::read_to_string(cwd.join("notes.md")).unwrap(), "x");
     assert_eq!(fs::read_to_string(cwd.join("a/b/c.md")).unwrap(), "y");
@@ -439,8 +437,8 @@ macro_rules! a_failed_launch_discovery_stops_the_run {
 
             assert!(!status.success(), "the run must fail; output was:\n{output}");
             let prose = prose(&output);
-            assert!(prose.contains("lifecycleactionscannotrun"), "output was:\n{output}");
-            assert!(prose.contains("repositorydiscoveryatthelaunchdirectory"), "output was:\n{output}");
+            assert!(prose.contains("(system/file/not-readable)"), "output was:\n{output}");
+            assert!(prose.contains("Therepositoryaround`") && prose.contains("couldnotberead(thediscover-repositorystepfailed)"), "output was:\n{output}");
             assert!(!first.exists(), "no file action ran; output was:\n{output}");
             assert!(!second.exists(), "no file action ran; output was:\n{output}");
         }
@@ -456,6 +454,6 @@ a_failed_launch_discovery_stops_the_run! {
         "---\nprompt: Summarize.\ninitialize:\n  - ensure_file: '{first}'\nstart:\n  - ensure_file: '{second}'\n---\n";
     a_looping_compose_stops_before_its_first_pass: "compose", "loop.md",
         "---\nloop:\n  max: 1\n  until: 'loop.count >= 1'\ninitialize:\n  - ensure_file: '{first}'\nstart:\n  - ensure_file: '{second}'\n---\nBody\n";
-    a_sequence_stops_before_initialize_and_its_task: "sequence", "seq.md",
-        "---\ninitialize:\n  - ensure_file: '{first}'\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: '{second}'\n---\n";
+    a_sequence_stops_before_initialize_and_its_task: "sequence", "seq.yaml",
+        "kind: sequence\ninitialize:\n  - ensure_file: '{first}'\nsequence:\n  - name: first\n    side_effect:\n      ensure_file: '{second}'\n";
 }

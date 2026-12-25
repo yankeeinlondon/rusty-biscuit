@@ -11,7 +11,7 @@ use crate::invocation_context::InvocationContext;
 use darkmatter::markdown::compose::RequestSnapshot;
 
 /// A canonical temp root holding `flows/` and the authoring directory, with
-/// the sequence at `flows/seq.md` whose one step is `step`.
+/// the sequence at `flows/seq.yaml` whose one step is `step`.
 struct Tree {
     root: PathBuf,
     fixture: Fixture,

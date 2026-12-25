@@ -59,6 +59,7 @@ fn run_recorded(config: &LoopConfig, lifecycle: &LifecycleConfig, max: Option<us
         initial.clone(),
         &initial,
         None,
+        None,
         LoopExecutionOptions { max_iterations: max, ..LoopExecutionOptions::default() },
         lifecycle,
         &lifecycle_ctx,

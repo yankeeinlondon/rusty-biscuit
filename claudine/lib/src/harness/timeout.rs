@@ -31,6 +31,7 @@ pub fn parse_timeout(input: &str, source_path: &Path) -> Result<Duration, Harnes
             source_path: source_path.to_path_buf(),
             raw: input.to_string(),
             detail: "timeout must be greater than zero".to_string(),
+            site: None,
         });
     }
     Ok(Duration::from_secs_f64(total_secs))
@@ -83,6 +84,7 @@ fn parse_duration_secs(input: &str, source_path: &Path) -> Result<f64, HarnessEr
         source_path: source_path.to_path_buf(),
         raw: input.to_string(),
         detail: error.detail,
+        site: None,
     })
 }
 

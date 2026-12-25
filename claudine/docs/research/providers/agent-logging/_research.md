@@ -34,7 +34,7 @@ success:
           - message: "🎉  the **Agent Logging** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Agent Logging research on **{{seq.name}}** failed to complete!"
-    warn: "The Agent Logging research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Agent Logging research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Agent Logging Research on {{seq.name}}
 

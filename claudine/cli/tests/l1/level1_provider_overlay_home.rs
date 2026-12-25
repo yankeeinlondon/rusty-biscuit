@@ -286,7 +286,7 @@ fn antigravity_refuses_only_the_repo_mode() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "--repo must not launch:\n{stderr}");
-    assert!(stderr.contains("provider.overlay_unsupported"), "{stderr}");
+    assert!(stderr.contains("agent/unsupported"), "{stderr}");
     assert!(stderr.contains("--repo"), "the refusal names the mode:\n{stderr}");
     assert!(!stderr.to_lowercase().contains("credential"), "{stderr}");
     assert!(!args_file.exists(), "the provider was spawned despite the refusal");
@@ -320,7 +320,7 @@ fn a_failed_overlay_stops_the_launch_without_a_null_home() {
 
     assert!(!output.status.success(), "a failed overlay must not launch:\n{stderr}");
     assert!(recorded.is_none(), "the provider was spawned despite the failure");
-    assert!(stderr.contains("provider.overlay_failed"), "{stderr}");
+    assert!(stderr.contains("agent/launch-failed"), "{stderr}");
     assert!(!stderr.contains("/dev/null"), "{stderr}");
     assert!(!stderr.contains("shadow HOME"), "{stderr}");
     assert!(!stderr.to_lowercase().contains("credential"), "{stderr}");
@@ -344,7 +344,7 @@ fn a_missing_explicit_source_root_stops_the_launch_before_building_storage() {
 
     assert!(!output.status.success(), "{stderr}");
     assert!(recorded(&fixture).is_none(), "the provider was spawned despite the failure");
-    assert!(stderr.contains("provider.overlay_failed"), "{stderr}");
+    assert!(stderr.contains("agent/launch-failed"), "{stderr}");
     assert!(!fixture.home().join(".claudine").join("overlays").exists());
     assert!(!named.exists(), "the named source root was created");
 }
@@ -382,6 +382,7 @@ const RECORD_MCP: &str = r#"#!/bin/sh
   printf 'GEMINI_CLI_HOME=%s\n' "${GEMINI_CLI_HOME-<unset>}"
   printf 'OPENCODE_CONFIG_DIR=%s\n' "${OPENCODE_CONFIG_DIR-<unset>}"
   printf 'ARGS=%s\n' "$*"
+  printf 'MODEL=%s\n' "${MODEL-<unset>}"
   if [ -n "$CODEX_HOME" ]; then
     for state in "$CODEX_HOME"/*.sqlite*; do
       if [ -e "$state" ]; then printf 'OVERLAY_STATE=%s\n' "$(basename "$state")"; fi
@@ -453,6 +454,7 @@ fn codex_mcp_injects_servers_into_the_config_codex_home_names() {
             child.contains("model = \"fixture\""),
             "attempt {attempt}: injection must keep the user's Codex settings:\n{child}"
         );
+        assert!(child.contains("--model fixture") && child.contains("MODEL=fixture\n"), "{child}");
         assert_eq!(
             fs::read_to_string(&user_config).unwrap(),
             "model = \"fixture\"\n",
@@ -618,13 +620,32 @@ fn kilo_mcp_injects_inline_without_an_overlay() {
     assert!(!overlays.exists(), "Kilo MCP built overlay storage at {}", overlays.display());
 }
 
+#[test]
+fn compose_codex_mcp_forwards_the_configured_model_without_repo_mode() {
+    let fixture = CliProcessFixture::named("overlay-home-compose-codex-mcp");
+    fixture.seed_user_config();
+    write(&fixture.home().join(".codex/config.toml"), "model = \"configured-codex\"\n");
+    seed_mcp_catalog(&fixture, &["linear"]);
+    write_executable(&fixture.bin_dir().join("codex"), RECORD_MCP);
+    write(&fixture.cwd().join("task.md"), "---\nagent: codex\n---\nUse #linear for this task.\n");
+
+    let (output, recorded) = launch(&fixture, &["compose", "task.md", "--mcp"]);
+    success(&output);
+    let recorded = recorded.expect("Codex was not spawned");
+    assert_home_preserved(&fixture, &recorded);
+    let child = &recorded.child;
+    launch_root(&fixture, child, "CODEX_HOME", "codex");
+    assert!(child.contains("[mcp_servers.linear]"), "{child}");
+    assert!(child.contains("--model configured-codex") && child.contains("MODEL=configured-codex\n"), "{child}");
+}
+
 /// The composition route hands the injector the same provider-visible root:
 /// `compose --gemini --mcp` lands its settings where `GEMINI_CLI_HOME` points.
 #[test]
 fn compose_gemini_mcp_injects_servers_under_the_gemini_cli_home_root() {
     let fixture = CliProcessFixture::named("overlay-home-compose-gemini-mcp");
     fixture.seed_user_config();
-    write(&fixture.home().join(".gemini").join("settings.json"), "{}");
+    write(&fixture.home().join(".gemini").join("settings.json"), r#"{"model":{"name":"configured-gemini"}}"#);
     seed_mcp_catalog(&fixture, &["linear"]);
     write_executable(&fixture.bin_dir().join("gemini"), RECORD_MCP);
     let document = fixture.cwd().join("task.md");
@@ -639,10 +660,32 @@ fn compose_gemini_mcp_injects_servers_under_the_gemini_cli_home_root() {
     assert_home_preserved(&fixture, &recorded);
     let child = &recorded.child;
     launch_root(&fixture, child, "GEMINI_CLI_HOME", "gemini");
+    assert!(child.contains("MODEL=configured-gemini\n"), "{child}");
+    assert!(child.contains("--model configured-gemini"), "{child}");
     assert!(
         child.contains("GEMINI_SETTINGS<<") && child.contains("\"linear\""),
         "Gemini must read the injected server from $GEMINI_CLI_HOME/.gemini:\n{child}"
     );
+}
+
+#[test]
+fn opencode_requires_a_configured_model_for_a_noninteractive_composition() {
+    let fixture = CliProcessFixture::named("compose-opencode-configured");
+    fixture.seed_user_config();
+    seed_mcp_catalog(&fixture, &["linear"]);
+    write_executable(&fixture.bin_dir().join("opencode"), RECORD_MCP);
+    write(&fixture.cwd().join("doc.md"), "---\nagent: opencode\n---\nUse #linear with {{ ctx.model }}.\n");
+    let args = ["compose", "doc.md", "--mcp", "--silent"];
+    let (refused, recorded) = launch(&fixture, &args);
+    assert!(!refused.status.success());
+    assert!(recorded.is_none(), "a missing model reached a child");
+    write(&fixture.cwd().join("opencode.jsonc"), r#"{"model":"example/configured"}"#);
+    let (output, recorded) = launch(&fixture, &args);
+    success(&output);
+    let child = recorded.expect("OpenCode launched").child;
+    assert!(child.contains("--model example/configured"), "{child}");
+    assert!(child.contains("MODEL=example/configured\n"), "{child}");
+    assert!(child.contains("OPENCODE_CONFIG_CONTENT="), "{child}");
 }
 
 // -- provider transitions (Invariant 7) ----------------------------------------------
@@ -906,7 +949,7 @@ fn codex_repo_perf_output_names_the_provider_overlay_not_a_home() {
 /// A stripped API-key variable and an overlay problem stay two distinguishable
 /// causes. On a successful `--repo` launch the removed key is reported as a
 /// removed variable with the `--include` remedy, separately from the overlay
-/// line. When the overlay fails, the diagnostic is `provider.overlay_failed`
+/// line. When the overlay fails, the diagnostic is `agent/launch-failed`
 /// and says nothing about the key. The key's value is never printed.
 #[test]
 fn a_removed_api_key_and_an_overlay_failure_are_distinct_diagnostics() {
@@ -945,7 +988,7 @@ fn a_removed_api_key_and_an_overlay_failure_are_distinct_diagnostics() {
     assert!(!failed.status.success(), "a failed overlay must not launch");
     assert!(!args_file.exists(), "the provider was spawned despite the failure");
     let text = flattened(&failed);
-    assert!(text.contains("provider.overlay_failed"), "{text}");
+    assert!(text.contains("agent/launch-failed"), "{text}");
     for unrelated in ["ANTHROPIC_API_KEY", "--include", SECRET] {
         assert!(!text.contains(unrelated), "{unrelated:?} in the overlay failure:\n{text}");
     }
@@ -1337,7 +1380,7 @@ fn every_refused_provider_and_reason_fails_before_the_provider_is_spawned() {
                 .unwrap();
             let text = flattened(&refused);
             assert!(!refused.status.success(), "{provider} {route}: --repo launched:\n{text}");
-            assert!(text.contains("provider.overlay_unsupported"), "{provider} {route}:\n{text}");
+            assert!(text.contains("agent/unsupported"), "{provider} {route}:\n{text}");
             assert!(!text.to_lowercase().contains("credential"), "{provider} {route}:\n{text}");
             assert!(!args_file.exists(), "{provider} {route}: spawned despite the refusal");
             assert!(
@@ -1362,12 +1405,12 @@ fn every_refused_provider_and_reason_fails_before_the_provider_is_spawned() {
     // not an overlay refusal, and no overlay storage is built for it.
     let text = flattened(&output);
     assert!(text.contains("claudine mcp export claude --apply"), "{text}");
-    assert!(!text.contains("provider.overlay_unsupported"), "{text}");
+    assert!(!text.contains("agent/unsupported"), "{text}");
     assert!(!fixture.home().join(".claudine").join("overlays").exists());
 }
 
 /// Contract 9 with an unwritable storage root rather than a file in the way:
-/// the launch stops with `provider.overlay_failed`, nothing is spawned, and no
+/// the launch stops with `agent/launch-failed`, nothing is spawned, and no
 /// null home is ever handed out.
 #[test]
 fn an_unwritable_storage_root_stops_the_launch_with_the_typed_diagnostic() {
@@ -1396,7 +1439,7 @@ fn an_unwritable_storage_root_stops_the_launch_with_the_typed_diagnostic() {
     let text = flattened(&output);
     assert!(!output.status.success(), "an unwritable overlay must not launch:\n{text}");
     assert!(recorded.is_none(), "the provider was spawned despite the failure");
-    assert!(text.contains("provider.overlay_failed"), "{text}");
+    assert!(text.contains("agent/launch-failed"), "{text}");
     for forbidden in ["/dev/null", "shadow", "credential"] {
         assert!(!text.to_lowercase().contains(forbidden), "{forbidden:?} in:\n{text}");
     }

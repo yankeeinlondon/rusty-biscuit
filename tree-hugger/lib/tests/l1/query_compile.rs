@@ -9,7 +9,7 @@ use tree_sitter::Query;
 /// `lint.scm` and `comments.scm` were covered, which let semantic analysis
 /// silently fail for PHP, Perl, and Zsh.
 fn assert_query_compiles(language: ProgrammingLanguage, kind: QueryKind) {
-    let grammar = language.tree_sitter_language();
+    let grammar = language.tree_sitter_language().expect("grammar compiled in");
     let grammar_ref = GrammarRef {
         language,
         grammar: &grammar,
@@ -18,7 +18,7 @@ fn assert_query_compiles(language: ProgrammingLanguage, kind: QueryKind) {
     assert!(query_for(grammar_ref, kind).is_ok(), "{language} {kind} query should compile");
 }
 fn test_query_compiles(language: ProgrammingLanguage, query_text: &str) {
-    let ts_language = language.tree_sitter_language();
+    let ts_language = language.tree_sitter_language().expect("grammar compiled in");
     let result = Query::new(&ts_language, query_text);
 
     match &result {

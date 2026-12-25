@@ -1,0 +1,99 @@
+{
+ "spawn_to_initialize_ms": 4.0,
+ "first_open_to_diagnostics_ms": 178.0,
+ "spawn_to_first_diagnostics_ms": 183.6,
+ "startup_listing_end_ms": 240.2,
+ "cpu_after_startup_s": 0.61,
+ "rss_after_startup": {
+  "VmHWM": 111,
+  "VmRSS": 111
+ },
+ "doc_bytes": 23261,
+ "doc_lines": 398,
+ "body_edit_1_open": {
+  "n": 30,
+  "med": 16.6,
+  "p90": 16.6,
+  "max": 18.0,
+  "cpu_ms_per_edit": 16.3
+ },
+ "frontmatter_comment_edit_1_open": {
+  "n": 30,
+  "med": 16.8,
+  "p90": 16.9,
+  "max": 17.1,
+  "cpu_ms_per_edit": 16.7
+ },
+ "hover_frontmatter": {
+  "n": 15,
+  "med": 11.3,
+  "p90": 11.4,
+  "max": 11.4,
+  "cpu_ms_per_req": 11.3
+ },
+ "hover_body": {
+  "n": 15,
+  "med": 11.6,
+  "p90": 11.7,
+  "max": 13.8,
+  "cpu_ms_per_req": 12.0
+ },
+ "completion_frontmatter": {
+  "n": 15,
+  "med": 3.2,
+  "p90": 3.3,
+  "max": 3.3,
+  "cpu_ms_per_req": 3.3
+ },
+ "semantic_tokens_full": {
+  "n": 15,
+  "med": 2.5,
+  "p90": 2.6,
+  "max": 2.7,
+  "cpu_ms_per_req": 2.7
+ },
+ "document_symbol": {
+  "n": 15,
+  "med": 1.7,
+  "p90": 1.8,
+  "max": 1.8,
+  "cpu_ms_per_req": 2.0
+ },
+ "document_link": {
+  "n": 15,
+  "med": 2.0,
+  "p90": 2.1,
+  "max": 2.1,
+  "cpu_ms_per_req": 2.0
+ },
+ "folding_range": {
+  "n": 15,
+  "med": 1.5,
+  "p90": 1.6,
+  "max": 1.6,
+  "cpu_ms_per_req": 1.3
+ },
+ "code_action": {
+  "n": 15,
+  "med": 9.9,
+  "p90": 10.0,
+  "max": 10.0,
+  "cpu_ms_per_req": 10.0
+ },
+ "burst_20": {
+  "to_last_diag_ms": 336.0,
+  "publishes": 20,
+  "cpu_ms": 350.0
+ },
+ "cpu_before_index_s": 2.65,
+ "rss_before_index": {
+  "VmHWM": 112,
+  "VmRSS": 112
+ },
+ "cpu_total_s": 2.65,
+ "rss_end": {
+  "VmHWM": 112,
+  "VmRSS": 112
+ },
+ "wall_s": 5.3
+}

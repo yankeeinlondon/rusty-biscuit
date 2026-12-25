@@ -274,16 +274,29 @@ fn single_action_dictionaries_take_long_forms_as_the_md_parser_does() {
     }
 }
 
-/// Every `x-darkmatter-suggest` list under `fragment`.
-fn suggestions(fragment: &serde_json::Value, found: &mut BTreeSet<Vec<String>>) {
+/// Every `x-darkmatter-suggest` list under `fragment`, following each
+/// `#/$defs/…` reference into `root`'s table once: a structured type the
+/// baseline reaches is stored there and referenced.
+fn suggestions<'a>(
+    fragment: &'a serde_json::Value,
+    root: &'a serde_json::Value,
+    visited: &mut BTreeSet<&'a str>,
+    found: &mut BTreeSet<Vec<String>>,
+) {
     match fragment {
         serde_json::Value::Object(map) => {
             if let Some(list) = map.get("x-darkmatter-suggest").and_then(serde_json::Value::as_array) {
                 found.insert(list.iter().filter_map(|value| value.as_str().map(str::to_string)).collect());
             }
-            map.values().for_each(|value| suggestions(value, found));
+            if let Some(key) = map.get("$ref").and_then(serde_json::Value::as_str).and_then(|pointer| pointer.strip_prefix("#/$defs/"))
+                && visited.insert(key)
+            {
+                let body = root["$defs"].get(key).unwrap_or_else(|| panic!("`#/$defs/{key}` resolves"));
+                suggestions(body, root, visited, found);
+            }
+            map.values().for_each(|value| suggestions(value, root, visited, found));
         }
-        serde_json::Value::Array(items) => items.iter().for_each(|value| suggestions(value, found)),
+        serde_json::Value::Array(items) => items.iter().for_each(|value| suggestions(value, root, visited, found)),
         _ => {}
     }
 }
@@ -303,9 +316,10 @@ fn the_bare_verb_suggestions_are_the_md_parsers_bare_verbs() {
             .is_ok()
         })
         .collect();
+    let root = darkmatter_base_json_schema_ref();
     let mut found = BTreeSet::new();
     for event in registry().authored_event_keys() {
-        suggestions(&darkmatter_base_json_schema_ref()["properties"][event], &mut found);
+        suggestions(&root["properties"][event], root, &mut BTreeSet::new(), &mut found);
     }
     let lists: Vec<BTreeSet<String>> = found.into_iter().map(|list| list.into_iter().collect()).collect();
     assert!(!lists.is_empty(), "the stacks suggest bare verbs");

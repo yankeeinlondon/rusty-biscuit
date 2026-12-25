@@ -1,5 +1,6 @@
 //! Type definitions for shell blocks.
 
+use crate::markdown::compose::shell_expansion::syntax::ShellSyntax;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -113,10 +114,15 @@ pub enum ShellBlockError {
         source_file: Option<PathBuf>,
         /// Another line the reason refers to, counted like `line` (such as
         /// where a block a closer misses was opened).
-        note: Option<String>,
+        // A boxed slice, like the two boxes below, keeps this variant
+        // within the size clippy admits for an `Err`.
+        note: Option<Box<str>>,
         /// Where `line` was written in `source_file`, when proven: the
         /// position a diagnostic publishes. Boxed to keep the error small.
         authored: Option<Box<crate::markdown::types::AuthoredSpan>>,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
     },
 
     /// EOF reached with an unclosed shell block. `line` and `authored` are
@@ -219,17 +225,17 @@ impl ShellBlockError {
                     _ => Self::Command { block_start_line, command_line, partial_output, excerpt, source, source_file },
                 }
             }
-            Self::Parse { mut line, message, mut excerpt, source_file, mut note, mut authored } => {
+            Self::Parse { mut line, message, mut excerpt, source_file, mut note, mut authored, syntax } => {
                 if let Some(placed) = site(line) {
                     if note.is_some() {
                         note = crate::markdown::compose::site_scope::scan_note(markdown, data, line - line_offset, |note_line| match placed {
                             DirectiveSite::Body => Some(note_line + line_offset),
                             _ => DirectiveSite::file_line(markdown, origin, note_line),
-                        });
+                        }).map(Into::into);
                     }
                     place_parse(&placed, &mut line, &mut excerpt, &mut authored);
                 }
-                Self::Parse { line, message, excerpt, source_file, note, authored }
+                Self::Parse { line, message, excerpt, source_file, note, authored, syntax }
             }
             Self::Unterminated { mut line, opening_text, mut excerpt, source_file, mut authored } => {
                 if let Some(placed) = site(line) {
@@ -271,11 +277,27 @@ fn opened_at(line: usize) -> String {
     if line == 0 { String::new() } else { format!(" opened at line {line}") }
 }
 
-impl biscuit_terminal::errors::BlockError for ShellBlockError {
-    fn status_block(
+impl ShellBlockError {
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`. A failed command's is its
+    /// command failure's.
+    pub fn remedy(&self) -> crate::markdown::errors::Remedy {
+        use crate::markdown::errors::Remedy;
+        match self {
+            ShellBlockError::Parse { .. } => {
+                Remedy::fix("shell block parameters use `key=\"value\"` syntax, not `--flag` syntax")
+            }
+            ShellBlockError::Unterminated { .. } => Remedy::fix("add `::end-block` to close the block"),
+            ShellBlockError::Command { source, .. } => source.remedy(),
+        }
+    }
+
+    /// The block of this failure without its remedy.
+    fn bare_block(
         &self,
         term: &biscuit_terminal::terminal::Terminal,
     ) -> biscuit_terminal::components::status_block::StatusBlock {
+        use biscuit_terminal::errors::BlockError as _;
         use biscuit_terminal::components::status::StatusState;
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
@@ -314,7 +336,6 @@ impl biscuit_terminal::errors::BlockError for ShellBlockError {
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ShellBlockError", "parse failed"))
                     .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-                    .hint("Shell block parameters use <cyan>key=\"value\"</cyan> syntax, not <cyan>--flag</cyan> syntax.")
             }
 
             ShellBlockError::Unterminated {
@@ -345,7 +366,6 @@ impl biscuit_terminal::errors::BlockError for ShellBlockError {
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ShellBlockError", "unterminated block"))
                     .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
-                    .hint("Add <cyan>::end-block</cyan> to close the block.")
             }
 
             ShellBlockError::Command {
@@ -425,7 +445,6 @@ impl biscuit_terminal::errors::BlockError for ShellBlockError {
                     StatusBlock::new(StatusState::Error)
                         .error_header(ErrorHeader::new("ShellBlockError", "command failed"))
                         .body(body)
-                        .hint("Run the command directly to reproduce the failure.")
                 } else if matches!(source.as_ref(), ShellExpansionError::NotPreApproved { .. }) {
                     // A broken pre-flight invariant, not a failed command: its
                     // own block names the unapproved command and says so.
@@ -455,37 +474,26 @@ impl biscuit_terminal::errors::BlockError for ShellBlockError {
                             }
                         }
                     }
-                    let mut block = StatusBlock::new(StatusState::Error)
+                    StatusBlock::new(StatusState::Error)
                         .error_header(ErrorHeader::new("ShellBlockError", "command failed"))
-                        .body(Prose::new(body).with_line_breaks(LineBreaks::Hard));
-
-                    let hint = match source.as_ref() {
-                        ShellExpansionError::ParseDirective { .. } => "Check the command syntax.",
-                        ShellExpansionError::ExpressionEvaluation { .. } => {
-                            "Check the directive's expressions."
-                        }
-                        ShellExpansionError::CommandNotFound { .. } => {
-                            "Install the binary or update <cyan>$PATH</cyan>."
-                        }
-                        ShellExpansionError::Blacklisted { .. } => {
-                            "The built-in blacklist cannot be overridden."
-                        }
-                        ShellExpansionError::ApprovalRequired { .. } => {
-                            "Approve it when prompted or add a <cyan>shell-commands</cyan> rule."
-                        }
-                        ShellExpansionError::Denied { .. } => {
-                            "The user declined to approve this shell command."
-                        }
-                        ShellExpansionError::Timeout { .. } => {
-                            "Raise the timeout, or pass <cyan>--allow shell-timeout</cyan> to warn instead of fail."
-                        }
-                        ShellExpansionError::ExecutionFailed { .. } => unreachable!(),
-                        _ => "Check the command and its error handling options.",
-                    };
-                    block = block.hint(hint);
-                    block
+                        .body(Prose::new(body).with_line_breaks(LineBreaks::Hard))
                 }
             }
+        }
+    }
+
+}
+
+impl biscuit_terminal::errors::BlockError for ShellBlockError {
+    fn status_block(
+        &self,
+        term: &biscuit_terminal::terminal::Terminal,
+    ) -> biscuit_terminal::components::status_block::StatusBlock {
+        let block = self.bare_block(term);
+        match self {
+            // The unapproved command's own block already says why.
+            ShellBlockError::Command { source, .. } if matches!(source.as_ref(), ShellExpansionError::NotPreApproved { .. }) => block,
+            _ => self.remedy().apply(block),
         }
     }
 
@@ -826,6 +834,7 @@ mod tests {
                 source_file: Some(std::path::PathBuf::from("/tmp/doc.md")),
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(crate::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
             },
             &["Source:", "Line: 1", "Message:", "Context:", ">    1 |", "2 |"],
         );

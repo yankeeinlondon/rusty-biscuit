@@ -44,6 +44,42 @@ $schema:
 
 Arm-level constraints stay arm-local. Arm descriptions (`-> ...`) annotate that arm in the generated JSON Schema.
 
+#### `isolated` on a Union
+
+An optional union can carry isolation even when its schema admits
+`null`. The annotation belongs to the property outside the union,
+so a caller can read it independently of which arm validates.
+
+[`isolated`](types.md#universal-constraints) is property-level too. Marking
+any one arm marks the whole property, and the mark is written once, on the
+property's schema, never on an arm. Marking one arm and marking every arm
+therefore produce the same JSON Schema:
+
+```yaml
+$schema:
+    prologue:                    # the convention: mark the first arm
+      - string(isolated)
+      - string[]
+    epilogue:                    # the same schema as `prologue`
+      - string(isolated)
+      - string[](isolated)
+```
+
+```json
+{
+  "anyOf": [
+    { "type": "null" },
+    { "type": "string" },
+    { "type": "array", "items": { "type": "string" } }
+  ],
+  "x-darkmatter-isolated": true
+}
+```
+
+A named union takes it at the use site (`U(isolated)`, `U[](isolated)`) or on
+any arm of its definition, with the same result. `isolated` never makes the
+property required or optional; `required` on an arm keeps its usual meaning.
+
 A property-level union may mix a `literal` arm with any other atom — something `enum` cannot do, because `enum` members are homogeneous strings:
 
 ```yaml
@@ -393,16 +429,54 @@ $schema:
 The bare (`step[]`), `@this` (`step[]@this`), and cross-file
 (`step[]@./types.yaml`) forms of a reference behave identically.
 
+#### How a stored union keeps its alternatives
+
+`step` has an object arm, so it is a structured type and is
+[stored once](objects-and-named-types.md#shared-named-types) in the root
+`$defs`, even when only one property uses it. Each use is written as a
+reference, and the alternatives a consumer sees stay the same ordered list a
+copy would give:
+
+```json
+{
+  "properties": {
+    "setup": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/step" }] },
+    "main":  { "$ref": "#/$defs/step", "description": "The main step" }
+  },
+  "required": ["main"],
+  "$defs": {
+    "step": { "anyOf": [
+      { "type": "string", "description": "A shell command" },
+      { "type": "object", "properties": { … }, "required": ["run"] }
+    ] }
+  }
+}
+```
+
+- The required `main` is the bare reference; its alternatives are the string
+  and the object, in that order.
+- The optional `setup` wraps the reference with a `null` arm, so it accepts a
+  missing value, `null`, a string, or an object, in that order. Validation,
+  conversion, defaults, and DMLS open the wrapper and the reference and
+  choose among those alternatives exactly as for an inline union; an
+  alternative-specific problem reports the same arm as before.
+- A named union written as an arm of another union is not referenced as a
+  whole: its arms join the enclosing union's list in order. With
+  `action: [step, "{ skip: boolean }"]`, `action` has three alternatives (the
+  string, the `run` object, and the `skip` object). An arm that names a
+  structured type with no markers, such as an object `bundle` inside `step`,
+  can still be one of those alternatives by reference.
+
 #### What a reference may add
 
 | Use site | Meaning |
 |---|---|
 | `U` | The union, inlined: its arms become the property's arms. |
-| `U(required)`, `U(generated)`, `U(eager)`, or a combination | The union, with the marker applied to the property as a whole, exactly as on a [property-level union](#property-level-unions). `eager` does not imply `required`. |
+| `U(required)`, `U(generated)`, `U(isolated)`, `U(eager)`, or a combination | The union, with the marker applied to the property as a whole, exactly as on a [property-level union](#property-level-unions). `eager` does not imply `required`. |
 | `U -> text` | The union, described as a whole. Each arm keeps its own description. |
 | `U[]` | A list whose every item is one of `U`'s arms. Each item is judged on its own and may match a different arm. |
-| `U[](min(n); max(n); unique; required; generated; eager)` | That list, with the constraints applied to the list itself. `default(...)` and `example(...)` are accepted after `[]` as on [any other array](types.md#array-constraints). |
-| `U(required)[]`, `U(generated)[]`, `U(eager)[]`, or with a list after `[]` too | Exactly the same list as the marker written after `[]`: `step(eager)[]` and `step[](eager)` are one schema. The markers belong to the property, so their side of `[]` does not matter. |
+| `U[](min(n); max(n); unique; required; generated; isolated; eager)` | That list, with the constraints applied to the list itself. `default(...)` and `example(...)` are accepted after `[]` as on [any other array](types.md#array-constraints). |
+| `U(required)[]`, `U(generated)[]`, `U(isolated)[]`, `U(eager)[]`, or with a list after `[]` too | Exactly the same list as the marker written after `[]`: `step(eager)[]` and `step[](eager)` are one schema. The markers belong to the property, so their side of `[]` does not matter. |
 
 Anything else is rejected with `SchemaError::UnionReference`, rather than being
 copied into every arm. The error names the property, the union, what was

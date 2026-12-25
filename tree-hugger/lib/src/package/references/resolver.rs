@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::config::{ConfigLimit, PackageConfig};
+use crate::blast_radius::{TestPlacement, UnplacedReason};
 use super::inventory::{PackageInventory, PackageScope};
 use crate::file::source_file::SourceFile;
 use crate::shared::{FileSymbolIndex, Occurrence, ProgrammingLanguage, SymbolRecord, SymbolRef, TextSpan};
@@ -214,6 +215,83 @@ pub(crate) enum Lookup {
     Limited(ResolutionLimit),
 }
 
+/// One module placement in one test target. The numbers are the
+/// resolver's own and mean nothing outside the resolver that issued them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PlacementKey {
+    pub target: usize,
+    pub module: usize,
+}
+
+/// A placement of a runnable test declaration; `key` is `Some` exactly for
+/// a known module placement in a test target (placed or not).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestPlacementFact {
+    pub key: Option<PlacementKey>,
+    pub placement: TestPlacement,
+}
+
+/// A use context the placement model does not cover: in `target` when the
+/// route is known to be in that target, else anywhere in the package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct UnresolvedContext {
+    pub target: Option<usize>,
+    pub reason: UnplacedReason,
+}
+
+/// One proven step between placements: a use in `using` binds to the
+/// declaration `target` in `endpoint`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PlacedEdge {
+    pub using: PlacementKey,
+    pub endpoint: PlacementKey,
+    pub target: Target,
+}
+
+/// A lookup for a test search: the ordinary answer, unchanged, and the
+/// per-placement evidence behind it. Every definite module context of the
+/// site is resolved on its own, so contexts that disagree (which make the
+/// ordinary answer limited) still contribute their edges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LookupResult {
+    pub lookup: Lookup,
+    pub edges: Vec<PlacedEdge>,
+    /// The use placements whose own module context binds nothing
+    /// ([`Lookup::Missing`] there), whatever the other contexts answer.
+    pub absent: Vec<PlacementKey>,
+    /// The use placements whose own module context the resolver could not
+    /// decide (a [`Lookup::Limited`] answer there, or a declaration it
+    /// cannot place), whatever the other contexts answer.
+    pub undecided: Vec<PlacementKey>,
+    pub unresolved: Vec<UnresolvedContext>,
+}
+
+/// What a module placement is, comparable across the resolvers of two
+/// checkouts of one package (a [`PlacementKey`] is not): the Cargo target
+/// (kind, name, root file) and the authored route from its crate root,
+/// as each module's declared name, file and, where its parent declares
+/// that name more than once (`cfg` twins), the declaration's written
+/// attributes and position among the same-named declarations with those
+/// attributes. Nothing in it is a file-wide index, so editing an unrelated
+/// module keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacementIdentity {
+    pub kind: crate::package::manifest::CargoTargetKind,
+    pub name: Option<String>,
+    pub root: PathBuf,
+    pub route: Vec<(String, PathBuf, Option<Twin>)>,
+}
+
+/// The written attributes of one of several same-named `mod` declarations
+/// in one module, and its position among those with the same attributes.
+pub(crate) type Twin = (String, usize);
+
+/// The one unknown context of every use in a language without a placement
+/// model.
+fn unsupported_language() -> Vec<UnresolvedContext> {
+    vec![UnresolvedContext { target: None, reason: UnplacedReason::UnsupportedLanguage }]
+}
+
 /// A positive Rust impl's trait and self type, read together from its header.
 #[derive(Debug, Clone)]
 pub(crate) struct ImplClause {
@@ -225,6 +303,12 @@ pub(crate) struct ImplClause {
 
 /// A package resolver for one language family and side.
 pub(crate) trait PackageResolver: Send + Sync {
+    /// The Rust resolver behind this one, for the cross-package layer
+    /// (`rust::workspace`), which needs Rust-only lookups.
+    fn as_rust(&self) -> Option<&super::rust::RustResolver> {
+        None
+    }
+
     /// The binding of one file-local occurrence of `site`, a field-use
     /// occurrence included (proven from the receiver's written type).
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup;
@@ -263,6 +347,98 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// scoping binds it, and the member's name finds the alias.
     fn module_locals(&self, _site: &UseSite<'_>) -> Vec<(String, Option<String>)> {
         Vec::new()
+    }
+
+    /// [`resolve`](Self::resolve) with the placement evidence a test search
+    /// needs (see [`resolve_capturing`](Self::resolve_capturing)).
+    #[cfg(test)]
+    fn resolve_scoped(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> LookupResult {
+        self.resolve_capturing(site, &mut || self.resolve(site, occurrence))
+    }
+
+    /// `lookup`, one of this resolver's answers for a use in `site`, with
+    /// the placement evidence of every module context it resolved. A
+    /// resolver without a placement model proves no edge, and every use it
+    /// answers is in an unknown placement.
+    fn resolve_capturing(&self, _site: &UseSite<'_>, lookup: &mut dyn FnMut() -> Lookup) -> LookupResult {
+        LookupResult {
+            lookup: lookup(),
+            edges: Vec::new(),
+            absent: Vec::new(),
+            undecided: Vec::new(),
+            unresolved: unsupported_language(),
+        }
+    }
+
+    /// The placements of the code at `byte` of `site`: one key per definite
+    /// module context in each test target, and the contexts no key covers.
+    fn site_placements(&self, _site: &UseSite<'_>, _byte: u32) -> (Vec<PlacementKey>, Vec<UnresolvedContext>) {
+        (Vec::new(), unsupported_language())
+    }
+
+    /// The placement pairs of a use at `use_byte` that the file's own
+    /// lexical scope binds to the declaration at `decl_byte` of the same
+    /// file: (use, declaration) in each authored route into the file, so
+    /// two routes into one shared file never pair with each other.
+    fn lexical_pairs(
+        &self, _site: &UseSite<'_>, _use_byte: u32, _decl_byte: u32,
+    ) -> (Vec<(PlacementKey, PlacementKey)>, Vec<UnresolvedContext>) {
+        (Vec::new(), unsupported_language())
+    }
+
+    /// Whether a name-only use in placement `using` may bind a declaration
+    /// in placement `endpoint`: the same target, or a binding through the
+    /// package library's crate name.
+    fn name_only_compatible(&self, _using: PlacementKey, _endpoint: PlacementKey) -> bool {
+        false
+    }
+
+    /// The identity of `key`, one of this resolver's placements; `None`
+    /// for a resolver without a placement model.
+    fn placement_identity(&self, _key: PlacementKey) -> Option<PlacementIdentity> {
+        None
+    }
+
+    /// Whether `key`'s module route passes through a declaration gated by
+    /// `#[cfg(test)]`, so its code is test code of its target.
+    fn placement_test_gated(&self, _key: PlacementKey) -> bool {
+        false
+    }
+
+    /// Whether a library, proc-macro or binary target may compile the file
+    /// of `site` outside `#[cfg(test)]` through a module route that could not
+    /// be proved. `false` for a file no such route could reach.
+    fn may_ship_unproven(&self, _site: &UseSite<'_>) -> bool {
+        false
+    }
+
+    /// Whether two placements of code in one file are the same authored
+    /// route into that file in the same target (their modules may differ
+    /// by the file's inline modules).
+    fn same_file_route(&self, _left: PlacementKey, _right: PlacementKey) -> bool {
+        false
+    }
+
+    /// Whether the code at `byte` of `site` is inside an import declaration
+    /// (`use …;`).
+    fn in_import(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
+        false
+    }
+
+    /// Whether the declaration named at `byte` of `site` can be used by code
+    /// that never writes its name where the search looks: a trait
+    /// implementation's method (`format!("{page}")` calls `fmt`), a module
+    /// (an import reaches into it), an exported macro.
+    fn used_implicitly(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
+        false
+    }
+
+    /// Every placement of the runnable test `record` declared in `site`.
+    fn test_placements(&self, _site: &UseSite<'_>, _record: &SymbolRecord) -> Vec<TestPlacementFact> {
+        vec![TestPlacementFact {
+            key: None,
+            placement: TestPlacement::Unplaced { reason: UnplacedReason::UnsupportedLanguage, nextest: None },
+        }]
     }
 
     /// Configuration that limited this resolver.

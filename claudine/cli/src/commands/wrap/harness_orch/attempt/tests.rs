@@ -101,7 +101,10 @@ fn attempt_warnings_and_interrupt_status_after_a_stall_do_not_wait_on_the_termin
         let term = crate::log::terminal();
         warn_unenforced_budget("step_timeout", &term);
         warn_unenforced_budget("stall_timeout", &term);
-        crate::log::message(&crate::output::format_user_interrupt_status());
+        let event = claudine::diagnostics::user_events::from_runtime_kind("interrupted", serde_json::json!({
+            "reason":"user interrupted the run",
+        }), chrono::Utc::now()).unwrap();
+        crate::log::message(&crate::output::format_user_interrupt_status(&event));
     });
 
     assert!(returned, "a harness status write waited on a stalled terminal");

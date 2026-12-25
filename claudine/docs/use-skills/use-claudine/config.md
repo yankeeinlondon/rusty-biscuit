@@ -22,7 +22,7 @@
     "<event>": [ … ]              # hook actions; a written list needs at least one
   matchers:
     "<event>": "expr or regex"
-  preferred_agent: claude         # `favorite_agent` is accepted too
+  preferred_agent: claude         # initial provider highlighted in review
   canonical_provider: claude      # the provider whose skills/commands/agents are the source of truth
   prompt_for_missing: false       # ask on a TTY for missing required document values
   steering:
@@ -40,6 +40,33 @@
   `steering` reads as `{ automatic: { enabled: true } }`.
 - **Empty values are errors**: an event list `[]`, a blank matcher `""`, or
   a blank TTS `provider`. Leave the key out instead.
+- **How a bad file is reported.** A configuration problem is `config/*`
+  (`config/invalid-value`, `config/malformed`, `config/malformed-path`,
+  `config/missing-file`), located at the problem. Match its
+  `detail.reason` token, never the message: `unknown_setting`,
+  `invalid_setting`, `syntax`, `yaml_parse`, `json5_parse`,
+  `config_not_found`, `mcp_server_not_found`, and so on, with typed facts such as `property`
+  (the JSON pointer) and a quoted `parser_message` or `validator_message`.
+  An `invalid_setting` record also names the broken rule in `detail.rule`
+  (`type_mismatch`, `constraint_violation`, `missing_required`,
+  `no_form_matches`, `exclusive_settings`, `requires_one_of`, `flat_entry`,
+  and so on) with its operands as facts: `actual_type`, the masked `value`,
+  and the limit that applies (`minimum`, `minimum_items`, `pattern`,
+  `missing_key`, `replacement`), or `name` and `other` for a pair of
+  settings.
+  A YAML file that does not parse is `config/malformed` with
+  `reason: yaml_syntax` and the YAML parser's own words in
+  `parser_message`.
+  A check made after the schema passes (an unknown active messenger
+  configuration, a command that is not on `PATH`, an exit-expression scope
+  naming an unknown agent, …) sends its own `detail.rule` token, such as
+  `messenger_active_unknown`, with `detail.name` and `detail.value`. In a
+  `--dry-run` report, `detail.real_run` says what
+  a real run would do (`refuses_permission` or `refuses_file`).
+
+`preferred_agent` (also spelled `favorite_agent`) seeds provider
+review. For headless selection, supply `agent` through frontmatter,
+a setter or an applicable default.
 
 ### Repository overrides
 
@@ -214,8 +241,10 @@ registration carries.
     - ~/.claudine/registrations/darkmatter/manifest.yaml
 ```
 
-- **Setup order and upgrades.** Setup publishes the format 3 bundle first
-  (upgrading an older format 1 or format 2 installation in place, writing
+- **Setup order and upgrades.** Setup publishes the bundle first, in the
+  installed format (a format 4 bundle stays format 4; a fresh home gets
+  format 3), upgrading an older format 1 or format 2 installation in place
+  to format 3 (writing
   `manifest.yaml` last; a failed publish stops setup before anything else is
   written), then writes Claudine's config and the `permissions` handshake,
   then adds the `register` entry (replacing the old
@@ -224,9 +253,8 @@ registration carries.
   `~/.claudine/darkmatter-host*` files. It never edits a repository's
   `.darkmatter.yaml`.
 - **Don't edit the published files.** `md` and DMLS check each member (and
-  any derived `.facts.json` companion) against the format 3 manifest's
-  digest; one edited, missing, or half-written file makes them refuse the
-  whole registration with a `dm.host.registration` warning. `claudine doctor`
+  any derived `.facts.json` companion) against the manifest's digest; one edited, missing, or half-written file makes them refuse the
+  whole registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning. `claudine doctor`
   reports a missing file or companion (or an unsupported manifest format
   version) as an `error` and a modified file or companion as a `warn`;
   `claudine doctor --fix` restores them in place. `claudine` runs are
@@ -236,9 +264,12 @@ registration carries.
   (`kind`, `filepath`, 16-digit XXH64 `hash`, and optional `name`), covering
   `manifest`, `lifecycle`, `schema-trigger`, `schema`, `yaml-schema`,
   `namespace-schema`, `expression-schema`, `mutation-schema`, and
-  `expression-facts`. `claudine registrations publish` rewrites only the
-  files that differ, writes `manifest.yaml` last, prints the file list as
-  JSON, and never edits `~/.darkmatter.yaml`. `just install` runs it for
+  `expression-facts`. `claudine registrations publish` installs format 4
+  (the `kind: sequence` definition also declares `list-rendering`, so `md`
+  and DMLS can read a sequence file as a list; a Darkmatter that reads only
+  format 3 refuses it whole), rewrites only the files that differ, writes
+  `manifest.yaml` last, prints the file list as JSON, and never edits
+  `~/.darkmatter.yaml`. `just install` runs it for
   you. If the `register` entry itself is gone, run `claudine doctor --fix`
   or add it back by hand.
 - **Change a Claudine key's type** with a `kind: schema-trigger` file in a
@@ -246,3 +277,5 @@ registration carries.
   with the document's own `$schema`. Both apply above Claudine's schemas. A
   same-named copy of a Claudine file there is just another trigger: it
   doesn't replace Claudine's.
+
+::file ../../topics/default-models.md interpolate=false

@@ -218,8 +218,8 @@ const ROWS: &[Row] = &[
         name: "sequence prompt task in a subdirectory, document-relative read",
         files: &[
             (
-                "seq-task.md",
-                "---\nsequence:\n    - name: first\n      prompt: \"./docs/task.md\"\n---\n",
+                "seq-task.yaml",
+                "kind: sequence\nsequence:\n    - name: first\n      prompt: \"./docs/task.md\"\n",
             ),
             ("docs/task.md", "::file ./task-part.md\n"),
             (
@@ -228,7 +228,7 @@ const ROWS: &[Row] = &[
             ),
             ("docs/note.md", "note\n"),
         ],
-        args: &["sequence", "--claude", "seq-task.md"],
+        args: &["sequence", "--claude", "seq-task.yaml"],
         value: "true",
         executes: true,
     },
@@ -313,7 +313,7 @@ fn an_untaken_branch_is_discovered_without_executing() {
         .expect("the table carries an untaken-branch row");
     let result = run(&fixture, untaken.files, &[], untaken.args);
     assert_ne!(result.code, Some(0), "{}", result.output);
-    assert!(result.collapsed().contains("requires approval"), "{}", result.output);
+    assert!(result.collapsed().contains("needs approval, and this run could not ask for it"), "{}", result.output);
     assert!(result.collapsed().contains("ran/skipped"), "{}", result.output);
 }
 
@@ -344,7 +344,7 @@ fn assert_loop_refused_beyond_first_iteration(name: &str, document: &'static str
     let refused = fixture("preflight-parity-loop-refused");
     let result = run(&refused, &loop_files(document), &[command_for("0")], &["compose", "--claude", "loop.md"]);
     assert_ne!(result.code, Some(0), "{name}: {}", result.output);
-    assert!(result.collapsed().contains("requires approval"), "{name}: {}", result.output);
+    assert!(result.collapsed().contains("needs approval, and this run could not ask for it"), "{name}: {}", result.output);
     assert!(result.collapsed().contains("ran/1"), "{name}: {}", result.output);
     assert!(!result.output.contains("pre-approved"), "{name}: {}", result.output);
 }
@@ -382,7 +382,7 @@ fn an_unknowable_command_fails_preparation_despite_when_error_and_no_error() {
         &["compose", "--claude", "target.md"],
     );
     assert_ne!(result.code, Some(0), "{}", result.output);
-    assert!(result.collapsed().contains("does not observe"), "{}", result.output);
+    assert!(result.collapsed().contains("is not evaluated when shell commands are approved before the run"), "{}", result.output);
     assert!(!result.output.contains("Could not transclude"), "{}", result.output);
     assert!(
         !result.output.contains("ran/false") && !result.output.contains("ran/true"),
@@ -415,8 +415,41 @@ fn a_lifecycle_no_error_shell_does_not_absorb_an_unapproved_command() {
     assert!(!fixture.cwd().join("made-1").exists(), "{}", result.output);
     assert_ne!(result.code, Some(0), "{}", result.output);
     let collapsed = result.collapsed();
-    assert!(collapsed.contains("requires approval"), "{}", result.output);
+    assert!(collapsed.contains("needs approval, and this run could not ask for it"), "{}", result.output);
     // The terminal may break the command after its hyphen, so the refused
     // bytes are matched with every space removed.
     assert!(collapsed.replace(' ', "").contains("made-1"), "{}", result.output);
 }
+
+/// A Markdown `kind: task` file whose inline list holds a body step, and
+/// which no task calls with `prompt:`: the body step composes the task file,
+/// so pre-flight discovers its `::shell` as the run composes it (R1-F2.43).
+/// The `$schema` keeps the run's `agent` setter a declared input of the file.
+const TASK_FILE_BODY: [(&str, &str); 2] = [
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: list\n    task: ./box.md\n"),
+    (
+        "box.md",
+        "---\nkind: task\n$schema:\n  note: string\nsequence:\n  - name: inner\n---\nBODY\n\n::shell git check-ref-format --branch ran/literal\n",
+    ),
+];
+
+#[test]
+fn a_task_files_inline_body_step_runs_its_approved_command() {
+    let fixture = fixture("preflight-parity-task-file-body");
+    let result = run(&fixture, &TASK_FILE_BODY, &[command_for("literal")], &["sequence", "--claude", "seq.yaml"]);
+    assert_eq!(result.code, Some(0), "{}", result.output);
+    assert!(result.output.contains("ran/literal"), "{}", result.output);
+    assert!(!result.output.contains("pre-approved"), "{}", result.output);
+}
+
+#[test]
+fn a_task_files_inline_body_step_refuses_an_unapproved_command_before_the_run() {
+    let fixture = fixture("preflight-parity-task-file-body-refused");
+    let result = run(&fixture, &TASK_FILE_BODY, &[], &["sequence", "--claude", "seq.yaml"]);
+    assert_ne!(result.code, Some(0), "{}", result.output);
+    let collapsed = result.collapsed();
+    assert!(collapsed.contains("needs approval, and this run could not ask for it"), "{}", result.output);
+    assert!(collapsed.contains("ran/literal"), "{}", result.output);
+    assert!(!result.output.contains("pre-approved") && !result.output.contains("internal"), "{}", result.output);
+}
+

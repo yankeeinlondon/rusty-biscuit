@@ -1,0 +1,70 @@
+kind: sequence
+description: |-
+    Takes a planned specification from implementation to a production-ready
+    review, then writes a summary of the whole process.
+
+    ```sh
+    claudine sequence @prompts/implement.yaml spec=<path to spec.md>
+    ```
+
+    1. **Implementation**: every phase of the plan beside the spec
+       (`_implement/implement-plan.md`), skipped when the spec is already
+       marked `implemented`
+    2. **Review / Fix Cycle**: `fix.yaml`
+    3. **Reporting and Lessons Learned**: `_implement/summarize.md`
+
+    The run is resumable: a rerun continues at the next unimplemented phase,
+    or in the review/fix cycle, according to the plan's and the spec's
+    frontmatter. A run that stops at a hold on the plan fails, so that a chain
+    of runs does not continue past an unfinished spec.
+
+    Choose other providers with setters, for example
+    `implement-agent=codex implement-model=gpt-6.2-sol`.
+$schema:
+    spec: file(required;eager;match(**/*spec*.md)) -> the specification file for what's being implemented
+    implement-agent: string(required) -> the provider that implements the plan, repairs review findings, and writes the summary
+    implement-model: string(required) -> the model that provider runs
+    review-agent: string(required) -> the provider that reviews the implementation
+    review-model: string(required) -> the model that provider runs
+    spec-path: string(isolated) -> the absolute path of `spec`, written in `initialize` for the task guards and the `success` event
+implement-agent: claude
+implement-model: opus
+review-agent: codex
+review-model: gpt-6.1-sol
+
+# The spec's `implemented` and `ready` change while this runs, and a property
+# derived from them is not what a task's `when:` reads, so each guard reads
+# the spec's file.
+initialize:
+    # A task's `when:` reads a relative `spec=` setter as it was typed and then
+    # fails to find the file, so the guards and the `success` event read this
+    # prepared (absolute) copy. Writing it back to `spec` itself would leave a
+    # dry run unable to evaluate the properties `fix.yaml` derives from `spec`.
+    - set: { spec-path: "{{ spec }}" }
+
+sequence:
+    - name: "Implementation"
+      when: "frontmatter(spec-path, 'implemented') != true"
+      compose: ./_implement/implement-plan.md
+      with:
+          agent: "{{ implement-agent }}"
+          model: "{{ implement-model }}"
+    # The implementation can end without an implemented spec and without
+    # failing: a hold on the plan (`stop-before-phase`) stops it early.
+    - name: "Review / Fix Cycle"
+      when: "frontmatter(spec-path, 'implemented') == true"
+      sequence: ./fix.yaml
+    - name: "Reporting and Lessons Learned"
+      when: "frontmatter(spec-path, 'ready') == true"
+      compose: ./_implement/summarize.md
+      with:
+          agent: "{{ implement-agent }}"
+          model: "{{ implement-model }}"
+
+success:
+    - when: "frontmatter(spec-path, 'implemented') != true"
+      then:
+          - message: "⏸️ the implementation of `{{ parent_dir(spec) }}` stopped before the spec was marked implemented; the review/fix cycle did not run"
+          # A hold ends the implementation task successfully; failing here
+          # stops a chain of runs from continuing past an unfinished spec.
+          - error: "`{{ parent_dir(spec) }}` is not marked as implemented, so the review/fix cycle and the summary did not run; see the plan and the implementation log beside the spec"

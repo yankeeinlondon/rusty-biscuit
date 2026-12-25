@@ -234,3 +234,30 @@ fn shipped_claudine_triggers_select_the_recorded_documents() {
         actual.iter().map(|(label, selected)| format!("    ({label:?}, &{selected:?}),\n")).collect();
     assert_eq!(actual, expected, "actual table:\n{rendered}");
 }
+
+/// A `kind: list` document is a data list the shared list contract judges:
+/// none of Claudine's triggers selects it, whatever Claudine key it writes,
+/// so a stray `sequence:` gets a list diagnostic, not a sequence schema. A
+/// document claiming another kind with the same keys is still selected.
+#[test]
+fn a_list_document_selects_no_claudine_trigger() {
+    let documents: Vec<(String, String)> = [
+        ("list+sequence", "kind: list\nsequence: [a]\nlist: [a]\n"),
+        ("list+prompt", "kind: list\nprompt: Hello\nlist: [a]\n"),
+        ("list+agent", "kind: list\nagent: claude\nlist: [a]\n"),
+        ("list+inline", "kind: list\nprompt: Hello\nsequence: [a]\n"),
+        ("other+sequence", "kind: other\nsequence: [a]\n"),
+        ("other+prompt", "kind: other\nprompt: Hello\n"),
+    ]
+    .into_iter()
+    .map(|(label, frontmatter)| (label.to_string(), frontmatter.to_string()))
+    .collect();
+
+    let actual = selections(&documents);
+
+    for label in ["list+sequence", "list+prompt", "list+agent", "list+inline"] {
+        assert_eq!(actual[label], Vec::<String>::new(), "{label}");
+    }
+    assert_eq!(actual["other+sequence"], ["composition.yaml", "sequence-document.yaml"]);
+    assert_eq!(actual["other+prompt"], ["inline-composition.yaml"]);
+}

@@ -19,3 +19,4 @@ mod real_opencode_yolo_subagent;
 mod real_pi_interactive_startup;
 mod real_pi_managed_rpc;
 mod real_pi_steering;
+mod real_resume_permissions;

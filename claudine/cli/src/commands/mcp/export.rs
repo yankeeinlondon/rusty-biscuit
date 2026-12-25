@@ -2,7 +2,7 @@ use claudine::mcp::catalog::McpCatalogStore;
 use claudine::mcp::defaults;
 use claudine::mcp::export::McpExporter;
 use claudine::mcp::state::{McpProviderStateStore, Scope};
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 use serde_json::json;
 
 use crate::log;
@@ -15,7 +15,7 @@ pub(super) fn run_export(args: ExportArgs, json_output: bool) -> Result<()> {
 
     let scope = match args.scope {
         ExportScopeArg::Repo => {
-            Scope::Repo(current_repo_root()?.ok_or_else(|| eyre!("failed to resolve repo root"))?)
+            Scope::Repo(current_repo_root()?.ok_or(super::RepoScopeRequired { command: "mcp export", option: "--scope repo" })?)
         }
         ExportScopeArg::User => Scope::User,
     };

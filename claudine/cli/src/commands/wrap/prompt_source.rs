@@ -1,4 +1,4 @@
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 use std::io::IsTerminal;
 
 use crate::log;
@@ -29,7 +29,7 @@ where
         FnOnce(&str, &str) -> std::result::Result<Option<String>, darkmatter::editor::EditorError>,
 {
     if !terminal_ready || matches!(prompt_source, super::profile::PromptSource::InheritStdin) {
-        return Err(eyre!("--edit requires an interactive terminal"));
+        return Err(super::flags::WrapperArgumentError::InteractiveTerminalRequired { option: "--edit" }.into());
     }
 
     let seed = match prompt_source {

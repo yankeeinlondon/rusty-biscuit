@@ -103,7 +103,7 @@ the same rules as `md compose`: a data file committed in the schema's repository
 read without asking, any other read is asked about on a terminal, and a data output
 never asks. A read nobody approved leaves the schema's constraints unavailable, so
 the document is never reported clean: the run fails (exit 1) with the slot's
-`dm.schema.slot_approval_required` diagnostic, which names the `grants_needed`, and
+`schema/not-approved/non-interactive` diagnostic, which names the `grants_needed`, and
 `--save` writes nothing.
 
 Each formatting flag overrides only its own rule, for this run. A rule with no
@@ -136,9 +136,36 @@ output prints the [version-1 envelope](#version-1-json-envelope) instead.
 - Prints report-only findings to stderr, in two sections: "frontmatter
   suggestions (not applied)" and "markdown cleanup" (`clean.invalid-rules`,
   `clean.fidelity-fallback`). Findings do not change the exit code
-- Prints one warning row on stderr for each schema trigger skipped because it
+- Prints one warning on stderr, as a [log entry](../errors/README.md#log-entries),
+  for each schema trigger skipped because it
   [failed to load](../topics/schemas/schema-triggers.md#invalid-discovered-triggers);
-  cleanup continues with the valid triggers
+  cleanup continues with the valid triggers:
+
+  ```text
+  ■ Warning: Malformed Schema (schema/malformed)
+  ┃ This schema-trigger file holds keys the trigger grammar does not declare:
+  ┃
+  ┃ - `title`
+  ┃ - `notes`
+  ┃
+  ┃ Only these keys may be written there:
+  ┃
+  ┃ - `kind`
+  ┃ - `name`
+  ┃ - `description`
+  ┃ - `match`
+  ┃ - `$schema`
+  ┃ - `types`
+  ┃
+  ┃ Remove each unknown key, or correct its spelling.
+  ┃
+  ┃ schemas/memory.yaml
+  ```
+
+- A file that cannot be loaded or parsed is one error entry on stderr, the
+  same one every command prints for its document (see
+  [File reference failures](../errors/file-reference-failures.md#where-the-class-appears)),
+  and the exit status is 1
 
 **Save mode (`--save`)**
 
@@ -302,7 +329,7 @@ A Markdown link title that is a JSON or JSON5 object is structured data: Darkmat
 reads its `class`, `style`, `target`, `title`, `prompt`, `data-*`, and `qp` keys.
 Any other title is a plain tooltip. That includes the legacy `key=value` syntax,
 which is not interpreted: a link that uses it renders with that text as its tooltip
-and raises a `dm.link.legacy_structured_title` warning naming the link.
+and raises a `link/deprecated` warning naming the link.
 
 `md clean` rewrites those titles to JSON5:
 
@@ -323,7 +350,7 @@ Three cases do not migrate that way:
 | an image's title, or a reference definition an image also uses | leaves it, because image titles keep their own syntax |
 
 A title that starts with `{` but does not parse is left alone and raises
-`dm.link.malformed_structured_title`. Both codes can be made blocking with
+`link/malformed`. Both codes can be made blocking with
 [`--deny`](./policy.md) on `md compose` and `md render`.
 
 ### Version-1 JSON Envelope
@@ -401,7 +428,7 @@ file, or `null` for a trigger embedded in a host program:
 "warnings": [
   {
     "source": "darkmatter.schema",
-    "code": "dm.schema.invalid_trigger",
+    "code": "schema/malformed",
     "path": "/repo/schemas/memory.yaml",
     "message": "ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes"
   }

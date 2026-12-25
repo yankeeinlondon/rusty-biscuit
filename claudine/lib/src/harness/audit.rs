@@ -72,50 +72,23 @@ pub fn audit_shell_commands(
             );
 
             match result {
-                Ok(_) => {
-                    debug!(command = %cmd.raw, "audit approved");
+                Ok(_) => ShellAuditOutcome {
+                    command: cmd.clone(), passed: true,
+                    message: format!("<green-500>{}</green-500> approved", prose_escape(&cmd.raw)),
+                    failure: None,
+                },
+                Err(error) => {
+                    let message = match &error {
+                        HarnessError::ShellCommandDenied { .. } | HarnessError::ShellApprovalUnavailable { .. } =>
+                            format!("<red-500>{}</red-500> denied by policy", prose_escape(&cmd.raw)),
+                        HarnessError::ShellCommandBlacklisted { reason, .. } =>
+                            format!("<red-500>{}</red-500> blacklisted: {}", prose_escape(&cmd.raw), prose_escape(reason)),
+                        other => format!("<red-500>{}</red-500> audit error: {}", prose_escape(&cmd.raw), prose_escape(&other.to_string())),
+                    };
+                    let failure = crate::composition::CompositionError::PreFlightShellAuditFailed { source: error }.capture_user_event();
                     ShellAuditOutcome {
-                        command: cmd.clone(),
-                        passed: true,
-                        message: format!(
-                            "<green-500>{}</green-500> approved",
-                            prose_escape(&cmd.raw)
-                        ),
-                    }
-                }
-                Err(HarnessError::ShellCommandDenied { .. }) => {
-                    debug!(command = %cmd.raw, "audit denied by policy");
-                    ShellAuditOutcome {
-                        command: cmd.clone(),
-                        passed: false,
-                        message: format!(
-                            "<red-500>{}</red-500> denied by policy",
-                            prose_escape(&cmd.raw)
-                        ),
-                    }
-                }
-                Err(HarnessError::ShellCommandBlacklisted { reason, .. }) => {
-                    debug!(command = %cmd.raw, reason = %reason, "audit blacklisted");
-                    ShellAuditOutcome {
-                        command: cmd.clone(),
-                        passed: false,
-                        message: format!(
-                            "<red-500>{}</red-500> blacklisted: {}",
-                            prose_escape(&cmd.raw),
-                            prose_escape(&reason),
-                        ),
-                    }
-                }
-                Err(e) => {
-                    debug!(command = %cmd.raw, error = %e, "audit error");
-                    ShellAuditOutcome {
-                        command: cmd.clone(),
-                        passed: false,
-                        message: format!(
-                            "<red-500>{}</red-500> audit error: {}",
-                            prose_escape(&cmd.raw),
-                            prose_escape(&e.to_string()),
-                        ),
+                        command: cmd.clone(), passed: false, message,
+                        failure: Some(std::sync::Arc::new(failure)),
                     }
                 }
             }
@@ -203,6 +176,14 @@ mod tests {
         assert!(report.outcomes[0].message.contains("blacklisted"));
         assert!(!report.all_passed());
         assert_eq!(report.failures().len(), 1);
+        let refused = report.failures()[0];
+        let failure = refused.failure.as_ref().expect("the original refusal survives the audit");
+        let event = failure.user_event_occurrence().unwrap().finished();
+        let info = <crate::composition::LifecycleErrorInfo as crate::composition::LifecycleErrorInfoExt>::from_composition_error(failure);
+        assert_eq!(info.to_value(), serde_json::to_value(event.as_ref()).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&event, &info.user_event().unwrap()));
+        assert_eq!(event.facts().detail()["command"], refused.command.raw);
+
     }
 
     #[test]
@@ -228,6 +209,14 @@ mod tests {
         assert!(!report.outcomes[1].passed);
         assert!(!report.all_passed());
         assert_eq!(report.failures().len(), 1);
+        let refused = report.failures()[0];
+        let failure = refused.failure.as_ref().expect("the original refusal survives the audit");
+        let event = failure.user_event_occurrence().unwrap().finished();
+        let info = <crate::composition::LifecycleErrorInfo as crate::composition::LifecycleErrorInfoExt>::from_composition_error(failure);
+        assert_eq!(info.to_value(), serde_json::to_value(event.as_ref()).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&event, &info.user_event().unwrap()));
+        assert_eq!(event.facts().detail()["command"], refused.command.raw);
+
     }
 
     #[test]
@@ -246,6 +235,14 @@ mod tests {
         );
         assert!(!report.all_passed());
         assert_eq!(report.failures().len(), 1);
+        let refused = report.failures()[0];
+        let failure = refused.failure.as_ref().expect("the original refusal survives the audit");
+        let event = failure.user_event_occurrence().unwrap().finished();
+        let info = <crate::composition::LifecycleErrorInfo as crate::composition::LifecycleErrorInfoExt>::from_composition_error(failure);
+        assert_eq!(info.to_value(), serde_json::to_value(event.as_ref()).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&event, &info.user_event().unwrap()));
+        assert_eq!(event.facts().detail()["command"], refused.command.raw);
+
     }
 
     #[test]

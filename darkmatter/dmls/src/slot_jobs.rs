@@ -65,6 +65,7 @@ use std::time::Instant;
 use lsp_types::Uri;
 use simplified_schema::SchemaError;
 use simplified_schema::resolve::buffers::SourceBuffers;
+use simplified_schema::resolve::observed;
 
 use crate::DmlsConfig;
 
@@ -121,6 +122,9 @@ pub(crate) struct SlotJob {
     /// The cache root remote reads are answered under (a test's temporary
     /// root); `None` is the document's base folder, as `md compose` uses.
     pub cache_root: Option<PathBuf>,
+    /// The symbol index generation published when the job was demanded,
+    /// which its stored-only symbol queries read at.
+    pub symbol_generation: u64,
 }
 
 /// One observation pass's installed result: what completion, hover, and
@@ -134,7 +138,9 @@ pub struct PropertyView {
     /// The destination schema's verdict on each eligible observed value;
     /// empty when no schema was assembled.
     pub verdicts: std::collections::BTreeMap<String, ObservedVerdict>,
-    /// The shape of each observed value, for completion and hover.
+    /// The shape of each observed value, for completion and hover, and of
+    /// each eligible property that is one uncontracted read of a list, typed
+    /// by its declaration ([`Self::list_facts`]).
     pub shapes: std::collections::BTreeMap<String, darkmatter::markdown::compose::expression::scope::Shape>,
     /// Each observed value with its direct-load source, for data positions.
     pub origins: std::collections::BTreeMap<String, darkmatter::markdown::ExpressionMetadata>,
@@ -143,6 +149,12 @@ pub struct PropertyView {
     /// that returned more distinct values than are kept is left out, so it
     /// stays provisional.
     pub calls: Vec<(simplified_schema::expression::ast::Expr, darkmatter::markdown::compose::expression::scope::Shape)>,
+    /// The declaration-only rows type of each uncontracted literal-file
+    /// `load_data` call that read a list. A list is never rendered here, so
+    /// such a call has no entry in [`Self::calls`]; unlike observed values,
+    /// these facts also type diagnostics.
+    pub list_facts: darkmatter::markdown::lists::ListFacts,
+    pub(crate) sequence: crate::overlay::sequence_states::SequenceObservation,
 }
 
 impl PropertyView {
@@ -176,6 +188,12 @@ pub(crate) struct SlotResult {
     pub remote_expiry: Option<SystemTime>,
     pub input_generation: u64,
     pub dispatched: (SystemTime, Instant),
+    /// The refresh of each scope the slots' symbol queries answered from
+    /// ([`crate::symbol_jobs`]); `None` when the job served the installed
+    /// pins, whose queries did not run again.
+    pub slot_symbols: Option<Vec<darkmatter::blast_radius::SymbolRefresh>>,
+    /// The same for the property observation.
+    pub property_symbols: Vec<darkmatter::blast_radius::SymbolRefresh>,
 }
 
 /// A path a resolution depended on, with what `stat` said after it ran.
@@ -184,6 +202,9 @@ pub(crate) struct WatchedRead {
     /// In [`SourceBuffers::key`] form.
     pub path: PathBuf,
     pub stat: Option<FileStat>,
+    /// `path` is a folder a recursive (`%`) reference searched: any change
+    /// below it can change what the search selects, and no `stat` shows that.
+    pub searched: bool,
 }
 
 /// The `stat` facts the rescan fallback compares.
@@ -204,8 +225,23 @@ impl FileStat {
 impl WatchedRead {
     fn now(path: PathBuf) -> Self {
         let stat = FileStat::of(&path);
-        Self { path, stat }
+        Self { path, stat, searched: false }
     }
+
+    fn searched(path: PathBuf) -> Self {
+        Self { path, stat: None, searched: true }
+    }
+
+    fn differs(&self) -> bool {
+        !self.searched && FileStat::of(&self.path) != self.stat
+    }
+}
+
+/// Whether a change at `path` can change what `reads` resolved to.
+fn touched(reads: &[WatchedRead], path: &Path) -> bool {
+    let paths = |searched| reads.iter().filter(move |read| read.searched == searched).map(|read| read.path.as_path());
+    let roots: Vec<PathBuf> = paths(true).map(Path::to_path_buf).collect();
+    paths(false).any(|read| read == path) || crate::overlay::found_by_search(path, &roots, paths(false))
 }
 
 /// What a request serves for one document.
@@ -285,6 +321,8 @@ struct Inner {
     /// The changes since the oldest job in flight: the generation each made
     /// and its paths (`None`: everything).
     changes: Vec<(u64, Option<Vec<PathBuf>>)>,
+    /// Advanced by every published symbol refresh ([`SlotSnapshots::publish_symbols`]).
+    symbol_generation: u64,
 }
 
 impl Inner {
@@ -309,7 +347,7 @@ impl Inner {
     fn changed_since(&self, generation: u64, reads: &[WatchedRead]) -> bool {
         self.changes.iter().filter(|(made, _)| *made > generation).any(|(_, paths)| match paths {
             None => true,
-            Some(paths) => reads.iter().any(|read| paths.contains(&read.path)),
+            Some(paths) => paths.iter().any(|path| touched(reads, path)),
         })
     }
 }
@@ -455,6 +493,7 @@ impl SlotSnapshots {
         let slot_demand = inputs.templated && (pins_missed || stale || pinned.is_none());
         let dispatched = self.clock().pair();
         let cache_root = self.cache_root.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let symbol_generation = inner.symbol_generation;
         inner.demands.push(SlotJob {
             uri: inputs.uri,
             path: path.to_path_buf(),
@@ -478,6 +517,7 @@ impl SlotSnapshots {
             input_generation,
             dispatched,
             cache_root,
+            symbol_generation,
         });
         true
     }
@@ -526,7 +566,7 @@ impl SlotSnapshots {
             let (dispatched_wall, dispatched_mono) = result.dispatched;
             dispatched_mono + expiry.duration_since(dispatched_wall).unwrap_or_default()
         });
-        let changed = result.reads.iter().any(|read| FileStat::of(&read.path) != read.stat);
+        let changed = result.reads.iter().any(WatchedRead::differs);
         entry.installed = Some(Installed {
             uri: result.uri,
             session: result.session,
@@ -574,60 +614,87 @@ impl SlotSnapshots {
         due
     }
 
-    /// Marks stale every entry that read one of `paths`.
+    /// Marks stale every entry that read one of `paths`, or whose recursive
+    /// searches one of them can affect.
     ///
     /// ## Returns
     ///
-    /// Whether any entry was marked.
-    pub fn invalidate_paths(&self, paths: &[PathBuf]) -> bool {
+    /// The documents marked.
+    pub fn invalidate_paths(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
         if paths.is_empty() {
-            return false;
+            return Vec::new();
         }
         let keys: Vec<PathBuf> = paths.iter().map(|path| SourceBuffers::key(path)).collect();
-        let mut marked = false;
+        let mut marked = Vec::new();
         let mut inner = self.inner();
         inner.note_change(Some(keys.clone()));
-        for entry in inner.entries.values_mut() {
+        for (document, entry) in &mut inner.entries {
             let reads = entry.installed.as_ref().map(|installed| installed.reads.as_slice()).unwrap_or_default();
-            if reads.iter().any(|read| keys.contains(&read.path)) {
+            if keys.iter().any(|key| touched(reads, key)) {
                 entry.stale = true;
                 entry.generation += 1;
-                marked = true;
+                marked.push(document.clone());
             }
         }
         marked
     }
 
+    /// Publishes a finished symbol refresh of a scope rooted at `roots`:
+    /// advances the symbol generation the next jobs read at, and marks stale
+    /// every entry whose resolution or observation recorded a listing of one
+    /// of them (a stored-only symbol query records its scope's roots),
+    /// outdating a job in flight that did.
+    ///
+    /// ## Returns
+    ///
+    /// The documents marked.
+    pub(crate) fn publish_symbols(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
+        self.inner().symbol_generation += 1;
+        self.invalidate_paths(roots)
+    }
+
+    /// The symbol generation the next demanded job reads at.
+    #[cfg(test)]
+    pub(crate) fn symbol_generation(&self) -> u64 {
+        self.inner().symbol_generation
+    }
+
     /// Marks every entry stale (a refresh command, a grant, a configuration
     /// change).
-    pub fn invalidate_all(&self) {
+    ///
+    /// ## Returns
+    ///
+    /// The documents marked.
+    pub fn invalidate_all(&self) -> Vec<PathBuf> {
         let mut inner = self.inner();
         inner.note_change(None);
         for entry in inner.entries.values_mut() {
             entry.stale = true;
             entry.generation += 1;
         }
+        inner.entries.keys().cloned().collect()
     }
 
     /// The rescan fallback: re-`stat`s every path an installed resolution
-    /// read and marks stale each entry with a difference. File contents are
+    /// read and marks stale each entry with a difference, and each that
+    /// searched a folder recursively. File contents are
     /// not compared, so a rewrite that keeps a file's size and timestamp goes
     /// unnoticed until something else refreshes it.
     ///
     /// ## Returns
     ///
-    /// Whether any entry was marked.
-    pub fn recheck_stats(&self) -> bool {
-        let mut marked = false;
-        for entry in self.inner().entries.values_mut() {
+    /// The documents marked.
+    pub fn recheck_stats(&self) -> Vec<PathBuf> {
+        let mut marked = Vec::new();
+        for (document, entry) in &mut self.inner().entries {
             let changed = entry
                 .installed
                 .as_ref()
-                .is_some_and(|installed| installed.reads.iter().any(|read| FileStat::of(&read.path) != read.stat));
+                .is_some_and(|installed| installed.reads.iter().any(|read| read.searched || read.differs()));
             if changed {
                 entry.stale = true;
                 entry.generation += 1;
-                marked = true;
+                marked.push(document.clone());
             }
         }
         marked
@@ -635,11 +702,20 @@ impl SlotSnapshots {
 
     /// Every path the installed resolutions read, for the slot watches.
     pub fn watched_paths(&self) -> BTreeSet<PathBuf> {
+        self.installed_paths(false)
+    }
+
+    /// Every folder the installed resolutions searched recursively.
+    pub(crate) fn search_roots(&self) -> BTreeSet<PathBuf> {
+        self.installed_paths(true)
+    }
+
+    fn installed_paths(&self, searched: bool) -> BTreeSet<PathBuf> {
         self.inner()
             .entries
             .values()
             .filter_map(|entry| entry.installed.as_ref())
-            .flat_map(|installed| installed.reads.iter().map(|read| read.path.clone()))
+            .flat_map(|installed| installed.reads.iter().filter(|read| read.searched == searched).map(|read| read.path.clone()))
             .collect()
     }
 
@@ -716,12 +792,20 @@ pub(crate) fn spawn_slot_worker(
 pub(crate) fn run_job(job: SlotJob) -> SlotResult {
     let started = std::time::Instant::now();
     let data = DataRuntime::new();
-    let session = Arc::new(
-        SlotSession::for_context(data.clone(), &job.context)
-            .with_run_grants(job.once_grants.iter().cloned())
-            .with_cancel(Arc::clone(&job.cancel))
-            .with_slot_limits(DMLS_SLOT_LIMITS),
-    );
+    // A symbol query answers from the stored index alone, at the generation
+    // published when the job was demanded; each scope it answered from is
+    // verified in the background ([`crate::symbol_jobs`]).
+    let mut session = SlotSession::for_context(data.clone(), &job.context)
+        .with_run_grants(job.once_grants.iter().cloned())
+        .with_cancel(Arc::clone(&job.cancel))
+        .with_slot_limits(DMLS_SLOT_LIMITS)
+        .with_symbol_reading(darkmatter::blast_radius::SymbolReading::stored_only(job.symbol_generation));
+    // A registered host's list kind is a list for every read this job makes,
+    // as it is for a composition of the same document.
+    if let Some(hosts) = &job.registered_hosts {
+        session = session.with_registered_hosts(Arc::clone(hosts));
+    }
+    let session = Arc::new(session);
     // A job that does not resolve slots must never read a slot's inputs:
     // it serves the installed session's pins, which evaluate nothing.
     let slot_use = match (&job.pinned, job.templated, job.slot_demand) {
@@ -730,7 +814,7 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         _ => crate::overlay::schema::SlotUse::None,
     };
     let resolves = matches!(slot_use, crate::overlay::schema::SlotUse::Resolve(_));
-    let assembled = simplified_schema::resolve::buffers::with(&job.buffers, || {
+    let (assembled, selected) = observed::collect(|| simplified_schema::resolve::buffers::with(&job.buffers, || {
         crate::overlay::resolve_slot_templates(
             &job.path,
             &job.text,
@@ -741,25 +825,26 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
             &job.context,
             slot_use,
         )
-    });
+    }));
     let (bundle, error) = match assembled {
         Ok(bundle) => (bundle, None),
-        Err(error) => (None, Some(Arc::new(error))),
+        Err(error) => (None, Some(error)),
     };
     let (session_out, error, slot_reads) = if resolves {
-        (Arc::clone(&session), error, slot_reads(&data, job.context.repository_root()))
+        (Arc::clone(&session), error, slot_reads(&data, job.context.repository_root(), selected))
     } else {
         let served = job.pinned.clone().filter(|_| job.templated).unwrap_or_else(|| Arc::clone(&session));
         let error = if job.templated { job.pinned_error.clone() } else { error };
         (served, error, job.pinned_reads.clone())
     };
-    let properties = (!job.property_sites.is_empty() && !job.cancel.load(Ordering::Acquire)).then(|| {
-        observe(&job, &session, bundle.as_ref())
+    let slot_symbols = (resolves || !job.templated).then(|| data.take_symbol_refreshes());
+    let (properties, selected) = observed::collect(|| {
+        if job.cancel.load(Ordering::Acquire) { None } else { observe(&job, &session, bundle.as_ref()) }
     });
     let canceled = job.cancel.load(Ordering::Acquire) || properties.as_ref().is_some_and(|view| view.observations.canceled);
     let mut reads = slot_reads.clone();
     if !resolves || properties.is_some() {
-        for read in self::slot_reads(&data, job.context.repository_root()) {
+        for read in self::slot_reads(&data, job.context.repository_root(), selected) {
             if !reads.contains(&read) {
                 reads.push(read);
             }
@@ -795,18 +880,25 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         remote_expiry,
         input_generation: job.input_generation,
         dispatched: job.dispatched,
+        slot_symbols,
+        property_symbols: data.take_symbol_refreshes(),
     }
 }
 
 /// Observes `job`'s properties with `session` and judges the eligible
 /// observed values against `bundle`'s effective schema (no verdict without
 /// one: the observations still type completion and hover).
-fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::overlay::schema::SchemaBundle>) -> PropertyView {
+fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::overlay::schema::SchemaBundle>) -> Option<PropertyView> {
     let markdown: darkmatter::markdown::Markdown = job.text.as_str().into();
     let seed = match darkmatter::markdown::schemas::frontmatter_as_json(&markdown) {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
+    let has_sequence = job.registered_hosts.is_some()
+        && seed.get("sequence").and_then(serde_json::Value::as_str).is_some();
+    if job.property_sites.is_empty() && !has_sequence {
+        return None;
+    }
     let request = ObserveRequest {
         document: job.path.clone(),
         context: job.context.clone(),
@@ -843,7 +935,7 @@ fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::ove
         Some(bundle) if !replacements.is_empty() => {
             let mut verdicts = bundle
                 .effective
-                .validate_observed_frontmatter(&serde_json::Value::Object(seed), &replacements)
+                .validate_observed_frontmatter(&serde_json::Value::Object(seed.clone()), &replacements)
                 .properties;
             verdicts.retain(|key, _| eligible.contains(key));
             verdicts
@@ -851,14 +943,62 @@ fn observe(job: &SlotJob, session: &Arc<SlotSession>, bundle: Option<&crate::ove
         _ => std::collections::BTreeMap::new(),
     };
     let calls = observed_call_shapes(&observations);
-    PropertyView { observations, eligible, verdicts, shapes, origins, calls }
+    let mut list_facts = darkmatter::markdown::lists::ListFacts::new();
+    for call in observations.properties.iter().flat_map(|property| &property.calls) {
+        if let Some(rows) = &call.list_rows {
+            list_facts.insert(call.call.clone(), rows.clone());
+        }
+    }
+    // A property that is one such read is pending (a list is never rendered
+    // here), so its declaration is the only type a reference to it can get.
+    for site in job.property_sites.iter().filter(|site| site.eligible) {
+        if let Some(rows) = direct_list_read(&site.expression, &list_facts) {
+            shapes.insert(site.key.clone(), rows.clone());
+        }
+    }
+    let sequence = {
+        use darkmatter::config::registration::{HostSelection, select};
+        use crate::overlay::sequence_states;
+
+        let root = serde_json::Value::Object(request.seed);
+        if sequence_states::has_literal_source(&root)
+            && let HostSelection::Registered(profile) =
+                select(job.registered_hosts.as_deref(), &root, Some(&job.path), &job.context).selection
+            && let serde_json::Value::Object(root) = root
+        {
+            simplified_schema::resolve::buffers::with(&job.buffers, || {
+                sequence_states::observe_markdown(&job.path, &job.text, &root, &profile, &job.context, session, job.dispatched.0)
+            })
+        } else {
+            sequence_states::SequenceObservation::default()
+        }
+    };
+    Some(PropertyView { observations, eligible, verdicts, shapes, origins, calls, list_facts, sequence })
+}
+
+/// The rows type of `expression` when it is, inside any parentheses, one
+/// `load_data` call `facts` types.
+fn direct_list_read<'f>(
+    expression: &str,
+    facts: &'f darkmatter::markdown::lists::ListFacts,
+) -> Option<&'f darkmatter::markdown::compose::expression::scope::Shape> {
+    use simplified_schema::expression::ast::Expr;
+    if facts.is_empty() {
+        return None;
+    }
+    let mut expr = simplified_schema::expression::parse_spanned(expression).ok()?.erase();
+    while let Expr::Paren(inner) = expr {
+        expr = *inner;
+    }
+    matches!(expr, Expr::FunctionCall { .. }).then(|| facts.get(&expr)).flatten()
 }
 
 /// The shape each `load_data` call (as written) returned across every
 /// observed property: the union of its distinct values' shapes, with
 /// `unknown[][]` for any execution that was a headerless uncontracted read
 /// (whose cells are never typed from what it loaded), or nothing when,
-/// together, more than eight distinct values were returned.
+/// together, more than eight distinct values were returned, or when it read
+/// a list (its declaration types it instead: [`PropertyView::list_facts`]).
 fn observed_call_shapes(
     observations: &darkmatter::markdown::schemas::slots::observe::PropertyObservations,
 ) -> Vec<(simplified_schema::expression::ast::Expr, darkmatter::markdown::compose::expression::scope::Shape)> {
@@ -869,19 +1009,27 @@ fn observed_call_shapes(
         values: Vec<serde_json::Value>,
         overflow: bool,
         headerless: bool,
+        list: bool,
     }
     let mut grouped: Vec<Group> = Vec::new();
     for call in observations.properties.iter().flat_map(|property| &property.calls) {
         let index = match grouped.iter().position(|group| group.call == call.call) {
             Some(index) => index,
             None => {
-                grouped.push(Group { call: call.call.clone(), values: Vec::new(), overflow: false, headerless: false });
+                grouped.push(Group {
+                    call: call.call.clone(),
+                    values: Vec::new(),
+                    overflow: false,
+                    headerless: false,
+                    list: false,
+                });
                 grouped.len() - 1
             }
         };
         let group = &mut grouped[index];
         group.overflow |= call.overflow;
         group.headerless |= call.headerless_uncontracted;
+        group.list |= call.list_rows.is_some();
         for value in &call.values {
             if !group.values.contains(value) {
                 group.values.push(value.clone());
@@ -892,7 +1040,7 @@ fn observed_call_shapes(
     let unknown_rows = Shape::array_of(&Shape::array_of(&Shape::Unknown { non_null: false }));
     grouped
         .into_iter()
-        .filter(|group| !group.overflow)
+        .filter(|group| !group.overflow && !group.list)
         .filter_map(|group| {
             let headerless = group.headerless.then(|| unknown_rows.clone());
             let shape = group.values.iter().map(Shape::observed).chain(headerless).reduce(|left, right| left.union(&right))?;
@@ -902,11 +1050,12 @@ fn observed_call_shapes(
 }
 
 /// Every local path the resolution observed (content reads, existence
-/// answers, missing probes, listings), plus, for a document in a
-/// repository, that repository's index and `HEAD`: its `permissions` decided
-/// every read and count only as committed at `HEAD` (the commit rule), so a
-/// commit can admit a read the resolution was refused and never observed.
-fn slot_reads(data: &DataRuntime, repository: Option<&Path>) -> Vec<WatchedRead> {
+/// answers, missing probes, listings) and every folder it searched
+/// (`selected`), plus, for a document in a repository, that repository's
+/// index and `HEAD`: its `permissions` decided every read and count only as
+/// committed at `HEAD` (the commit rule), so a commit can admit a read the
+/// resolution was refused and never observed.
+fn slot_reads(data: &DataRuntime, repository: Option<&Path>, selected: observed::Observed) -> Vec<WatchedRead> {
     let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
     for observation in data.observations_since(Default::default()) {
         let local = matches!(
@@ -923,7 +1072,8 @@ fn slot_reads(data: &DataRuntime, repository: Option<&Path>) -> Vec<WatchedRead>
         paths.insert(SourceBuffers::key(&git_dir.join("index")));
         paths.insert(SourceBuffers::key(&git_dir.join("HEAD")));
     }
-    paths.into_iter().map(WatchedRead::now).collect()
+    let roots = crate::overlay::keyed_roots(selected.search_roots);
+    paths.into_iter().map(WatchedRead::now).chain(roots.into_iter().map(WatchedRead::searched)).collect()
 }
 
 /// The repository at `root`'s `HEAD` and the ref it names (a branch's ref
@@ -1100,6 +1250,34 @@ mod tests {
     }
 
     #[test]
+    fn a_published_symbol_refresh_stales_only_entries_that_listed_its_scope_and_advances_the_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (listed, other) = (dir.path().join("a"), dir.path().join("b"));
+        let store = SlotSnapshots::default();
+        let (doc, unrelated) = (dir.path().join("doc.md"), dir.path().join("other.md"));
+        for (document, read) in [(&doc, &listed), (&unrelated, &other)] {
+            store.demand(document, 1, true, || inputs(dir.path()));
+            let job = store.take_demands().pop().unwrap();
+            assert_eq!(job.symbol_generation, 0);
+            let mut result = run_job(job);
+            result.reads = vec![WatchedRead::now(SourceBuffers::key(read))];
+            assert!(store.install(result));
+        }
+        // A job in flight that read the scope is outdated by the publication.
+        store.invalidate_all();
+        assert!(store.demand(&doc, 1, false, || inputs(dir.path())));
+        let in_flight = store.take_demands().pop().unwrap();
+        let mut outdated = run_job(in_flight);
+        outdated.reads = vec![WatchedRead::now(SourceBuffers::key(&listed))];
+
+        assert_eq!(store.publish_symbols(std::slice::from_ref(&listed)), std::slice::from_ref(&doc));
+        assert_eq!(store.symbol_generation(), 1);
+        assert_eq!(store.install_checked(outdated), InstallOutcome::Outdated);
+        assert!(store.demand(&doc, 1, false, || inputs(dir.path())));
+        assert_eq!(store.take_demands().pop().unwrap().symbol_generation, 1, "the next job reads the published generation");
+    }
+
+    #[test]
     fn the_rescan_fallback_marks_an_entry_stale_when_a_read_file_changes_size() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("values.yaml");
@@ -1111,9 +1289,9 @@ mod tests {
         let mut result = run_job(job);
         result.reads = vec![WatchedRead::now(SourceBuffers::key(&data))];
         assert!(store.install(result));
-        assert!(!store.recheck_stats(), "nothing changed");
+        assert!(store.recheck_stats().is_empty(), "nothing changed");
         std::fs::write(&data, "- a\n- b\n").unwrap();
-        assert!(store.recheck_stats());
+        assert_eq!(store.recheck_stats(), std::slice::from_ref(&doc));
         assert!(store.view(&doc).refreshing);
     }
 
@@ -1129,7 +1307,8 @@ mod tests {
         assert_eq!(result.reads[0].stat, None);
         store.install(result);
         std::fs::write(&data, "- a\n").unwrap();
-        assert!(store.invalidate_paths(std::slice::from_ref(&data)));
+        assert!(store.invalidate_paths(&[dir.path().join("other.yaml")]).is_empty());
+        assert_eq!(store.invalidate_paths(std::slice::from_ref(&data)), std::slice::from_ref(&doc));
         assert!(store.view(&doc).refreshing);
     }
 
@@ -1407,5 +1586,54 @@ mod tests {
         assert!(store.install(result));
         let view = store.view(&doc);
         assert!(view.refreshing && view.properties.is_none());
+    }
+
+    /// A nearer file that appears below a searched folder leaves the entry
+    /// stale, whether it was reported while the job ran or after.
+    #[test]
+    fn a_report_that_moves_a_search_marks_the_entry_stale() {
+        let (_temp, dir) = canonical_dir();
+        let store = SlotSnapshots::default();
+        let doc = dir.join("doc.md");
+        let nearer = dir.join("lib/types.yaml");
+        for during in [true, false] {
+            store.demand(&doc, 1, true, || inputs(&dir));
+            let mut result = run_job(store.take_demands().pop().unwrap());
+            result.reads = vec![WatchedRead::searched(dir.join("lib"))];
+            if during {
+                store.invalidate_paths(std::slice::from_ref(&nearer));
+            }
+            store.install(result);
+            assert_eq!(store.view(&doc).refreshing, during);
+        }
+        assert!(store.invalidate_paths(&[dir.join("elsewhere.yaml")]).is_empty());
+        assert_eq!(store.invalidate_paths(std::slice::from_ref(&nearer)), std::slice::from_ref(&doc));
+        assert!(store.view(&doc).refreshing);
+        assert_eq!(store.search_roots(), BTreeSet::from([dir.join("lib")]));
+        assert!(!store.watched_paths().contains(&dir.join("lib")));
+        assert_eq!(store.recheck_stats(), [doc], "no stat shows what a search would find");
+    }
+
+    /// A `load_data` contract that searches is checked again after a change
+    /// below the folder it searched.
+    #[test]
+    fn a_template_job_watches_the_folders_its_contract_searched() {
+        let (_temp, dir) = canonical_dir();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/types.yaml"), "kind: schema\ntypes:\n  names: string[]\n").unwrap();
+        std::fs::write(dir.join("os.yaml"), "- linux\n").unwrap();
+        let text = "---\n$schema:\n  os: enum({{ load_data('./os.yaml', 'names@%types.yaml') }})\n---\n";
+        let store = SlotSnapshots::default();
+        for admitted in [dir.clone(), dir.join("os.yaml"), dir.join("lib/types.yaml")] {
+            store.add_once(Grant {
+                decision: darkmatter::markdown::schemas::slots::grants::GrantDecision::Allow,
+                target: darkmatter::markdown::schemas::slots::grants::GrantTarget::File(admitted),
+                scope: darkmatter::markdown::schemas::slots::grants::GrantScope::Once,
+            });
+        }
+        store.demand(&dir.join("doc.md"), 1, true, || JobInputs { text: text.to_string(), ..inputs(&dir) });
+        let result = run_job(store.take_demands().pop().unwrap());
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(result.reads.contains(&WatchedRead::searched(dir.clone())), "{:?}", result.reads);
     }
 }

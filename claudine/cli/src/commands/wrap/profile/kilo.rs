@@ -2,6 +2,7 @@ use claudine::provider::Provider;
 use color_eyre::eyre::{Result, bail};
 
 use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 
 /// Wrapper profile for Kilo Code.
 ///
@@ -107,5 +108,21 @@ impl WrapperProfile for KiloWrapper {
             "--session".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// `--auto` comes from the structured-stream producer and is repeated
+    /// whether or not the bypass applied. MCP travels in the Kilo config
+    /// overlay through the child environment.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--auto", Replay::AfterTail),
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--format", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

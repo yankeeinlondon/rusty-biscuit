@@ -16,9 +16,6 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use indexmap::IndexMap;
-use serde_json::Value;
-
 use super::super::error::CompositionError;
 use super::control::{MAX_PROXY_HOPS, proxy_handoff_allowed};
 use crate::diagnostics::DiagnosticSnapshot;
@@ -28,8 +25,14 @@ use crate::diagnostics::DiagnosticSnapshot;
 pub struct PrepCall<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
-    /// The evaluated `with:` overlay: data, never templates.
-    pub overlay: &'a IndexMap<String, Value>,
+    /// The selected file the target expression copied whole, whose entry the
+    /// call opens; `None` for a target that is only text.
+    pub target_file: Option<&'a darkmatter::markdown::compose::FileValue>,
+    /// The inputs the target receives, captured from the caller's state as
+    /// the directive fired: its `with:` values, the caller's live state
+    /// beneath the target's own frontmatter, the fallbacks, and the
+    /// invocation's setters.
+    pub inputs: &'a Arc<crate::composition::CallerInputLayers>,
     /// The document that authored the directive; the target resolves
     /// relative to it.
     pub caller: &'a Path,
@@ -39,28 +42,19 @@ pub struct PrepCall<'a> {
     pub property: &'a str,
 }
 
-impl PrepCall<'_> {
-    /// The overlay as the target's caller values: every string a template
-    /// could read is a stored literal token, so the target reads it as data
-    /// and never evaluates a produced `{{ … }}` or `$( … )` again.
-    pub fn overlay_as_data(&self) -> Value {
-        Value::Object(
-            self.overlay
-                .iter()
-                .map(|(key, value)| (key.clone(), crate::composition::closure::persisted_data(value)))
-                .collect(),
-        )
-    }
-}
-
 /// Why a target did not return successfully.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrepFailure {
     /// What the target reported: its error, or the non-zero status it ended
     /// with.
     pub message: String,
+    /// The non-zero status the target's own run ended with, when it ended
+    /// without an error (a root `break` code).
+    pub exit_code: Option<i32>,
     /// The failure's own diagnostic identity, when its error chain carried one.
     pub snapshot: Option<Box<DiagnosticSnapshot>>,
+    /// The selected occurrence before the target's concrete error is erased.
+    pub event: darkmatter::user_events::catalog::EventAttachment,
 }
 
 /// Runs a `prep` target as an invocation of its own and reports how it ended.

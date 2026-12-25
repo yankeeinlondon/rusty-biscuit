@@ -10,22 +10,22 @@ description: >-
     - if there are any related docs such as a `spec`, `design`, or `review` document that the plan was based on then this review will try to identify those files and give the reviewing agent the context which these supplemental docs provide.
     - you may also explicitly pass in file references to these docs if the naming convention is non-standard
 # Sibling documents, found by the naming convention when they were not passed in.
-spec-doc: "{{ spec ? spec : file_exists(dirname(plan) + '/spec.md') ? dirname(plan) + '/spec.md' : null }}"
-design-doc: "{{ design ? design : file_exists(dirname(plan) + '/design.md') ? dirname(plan) + '/design.md' : null }}"
+spec-doc: "{{ spec ? spec : file_exists(dirname(absolute(plan)) + '/spec.md') ? dirname(absolute(plan)) + '/spec.md' : null }}"
+design-doc: "{{ design ? design : file_exists(dirname(absolute(plan)) + '/design.md') ? dirname(absolute(plan)) + '/design.md' : null }}"
 review-doc: |-
     {{
         review
             ? review
             : contains(basename(plan), 'review-plan-')
-                ? dirname(plan) + '/' + replace(basename(plan), 'review-plan-', 'review-')
-                : file_exists(dirname(plan) + '/review.md') ? dirname(plan) + '/review.md' : null
+                ? dirname(absolute(plan)) + '/' + replace(basename(plan), 'review-plan-', 'review-')
+                : file_exists(dirname(absolute(plan)) + '/review.md') ? dirname(absolute(plan)) + '/review.md' : null
     }}
 start:
     message: "🧐 reviewing the plan `{{parent_dir(plan)}}/{{basename(plan)}}` before it is executed"
 success:
     message: "✅ the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` has completed"
 failure:
-    message: "💥 the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` failed to complete ({{err.msg}})"
+    message: "💥 the plan review of `{{parent_dir(plan)}}/{{basename(plan)}}` failed to complete ({{err.message}})"
 ---
 
 # Review a Plan Before Execution

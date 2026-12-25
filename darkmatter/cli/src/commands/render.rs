@@ -10,9 +10,9 @@ use crate::args::{Cli, PreparedRenderOptions, RenderOptions, setter_hint};
 use crate::artifact::{OutputArtifact, html_page, open_output_artifact};
 use crate::commands::trigger_findings::{emit_warnings, finding_diagnostic};
 use crate::io::{DocumentArgumentError, OpenedArgument, load_opened_document};
-use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
+use crate::output::report::{ClassifiedFailure, InDocument, ReportSink, ReportedExit};
 use crate::output::{
-    OutputEnvironment, ResolvedOutput, output_diagnostic, resolve_output, stderr_terminal, stderr_warning, write_stdout,
+    OutputEnvironment, ResolvedOutput, emit_document_entries, output_diagnostic, resolve_output, stderr_warning, write_stdout,
 };
 use crate::render::{PageInputs, PagePresentation, document_style, terminal_page};
 use crate::render_style::{
@@ -28,7 +28,7 @@ use darkmatter::markdown::block::scan_inline_hr_warnings;
 use darkmatter::markdown::cleanup::rules::{Indentation, Leaf, MarkdownRuleOverrides};
 use darkmatter::markdown::compose::expression::{Diagnostic, DiagnosticSource, Severity};
 use darkmatter::markdown::compose::policy::{BlockingPolicy, STYLE_DEPRECATED_CODE};
-use darkmatter::markdown::compose::report_diagnostics::INPUT_READ_CODE;
+use darkmatter::markdown::compose::report_diagnostics::{INPUT_READ_CODE, warning_diagnostics, with_document_fallback};
 use darkmatter::markdown::output::command::{CommandValue, DocumentOutput, document_markdown, empty_document};
 use darkmatter::style::{StylePreparationPolicy, StyleWarning, StyleWarningKind};
 use renderable::Width;
@@ -87,7 +87,9 @@ pub fn run_render(options: &PreparedRenderOptions, output: &ResolvedOutput, requ
 fn no_input(options: &PreparedRenderOptions, output: &ResolvedOutput) -> Result<()> {
     if output.target.is_data() {
         let message = "no input: give a Markdown file, `-` for stdin, or pipe the document";
-        let failure = ClassifiedFailure::report(eyre!(message), vec![output_diagnostic(INPUT_READ_CODE, Severity::Error, message)]);
+        let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, message);
+        darkmatter::user_events::document::attach(&mut record, "command/invalid-value", serde_json::json!({"reason": "no_input"}), true);
+        let failure = ClassifiedFailure::report(eyre!(message), vec![record]);
         return ReportSink::new(output, None, options.show, false).finish(Err(failure));
     }
     eprint!("{}", Cli::command().render_help());
@@ -122,13 +124,24 @@ impl Render<'_> {
     fn run(&self, sink: Option<&ReportSink>) -> Result<()> {
         debug!("rendering document");
         let input = self.options.input.as_ref();
-        let (mut md, opened) = load_opened_document(input, self.request).map_err(|error| with_setter_hint(error, input))?;
+        let (md, opened) = load_opened_document(input, self.request).map_err(|error| with_setter_hint(error, input))?;
+        if let Some(sink) = sink {
+            sink.composes(md.source().as_ref());
+            return self.run_loaded(md, opened, Some(sink));
+        }
+        let document = md.source().as_ref().and_then(darkmatter::markdown::compose::ComposeSource::document_path);
+        self.run_loaded(md, opened, None).map_err(|error| InDocument::wrap(error, document.as_deref()))
+    }
+
+    /// Whether stderr's log entries are pinned plain: `--output plain`.
+    fn plain(&self) -> bool {
+        self.output.target == OutputTarget::Plain
+    }
+
+    fn run_loaded(&self, mut md: Markdown, opened: Option<OpenedArgument>, sink: Option<&ReportSink>) -> Result<()> {
         // Page-relative assets (images, `style:` files) resolve beside the file
         // the argument opened, not beside its spelling (`@doc.md` has no parent).
         let resolved = opened.as_ref().map(|opened| opened.path().to_path_buf());
-        if let Some(sink) = sink {
-            sink.composes(md.source().as_ref());
-        }
 
         // Before cleanup: a rewritten body has no authored position to report.
         let link_warnings = md.link_title_warnings();
@@ -137,9 +150,10 @@ impl Render<'_> {
         }
         super::compose::blocked_diagnostics(&self.blocking, &link_warnings, &[])?;
         if sink.is_none() {
-            for warning in &link_warnings {
-                eprintln!("{}", warning_row(warning));
-            }
+            let mut records = warning_diagnostics(&link_warnings);
+            let document = md.source().as_ref().and_then(darkmatter::markdown::compose::ComposeSource::document_path);
+            with_document_fallback(&mut records, document.as_deref());
+            emit_document_entries(&records, Some(self.request.launch_dir()), self.plain());
         }
 
         // Also before cleanup, so the document's style keeps its positions;
@@ -169,7 +183,7 @@ impl Render<'_> {
         let read = read_cli_style_inputs(md, opened, &options.styles, &options.setters, self.request);
         match sink {
             Some(sink) => sink.diagnostics(read.inputs.trigger_findings.iter().map(finding_diagnostic).collect()),
-            None => emit_warnings(&read.inputs.trigger_findings, &stderr_terminal()),
+            None => emit_warnings(&read.inputs.trigger_findings, Some(self.request.launch_dir()), self.plain()),
         }
         let context = match opened {
             Some(opened) => opened.document_context(self.request)?,
@@ -181,7 +195,7 @@ impl Render<'_> {
         let style = match prepare_read_render_style(read, layer, policy, page) {
             Ok(style) => style,
             Err(failure) => {
-                Self::report_style_warnings(failure.warnings.iter(), sink, page);
+                self.report_style_warnings(failure.warnings.iter(), sink, page);
                 return Err(failure.error);
             }
         };
@@ -191,27 +205,31 @@ impl Render<'_> {
             scan_inline_hr_warnings(md.content()).iter().map(|warning| inline_rule_record(warning, document.as_deref())).collect();
         let denied = self.stop_if_denied(&style, &inline_rules);
         let reported = style.warnings.iter().filter(|warning| denied.is_ok() || !self.blocks(&warning.record));
-        Self::report_style_warnings(reported, sink, page);
+        self.report_style_warnings(reported, sink, page);
         denied?;
         Ok(style)
     }
 
-    /// Reports `warnings` to the data output's `sink`, or on stderr.
-    fn report_style_warnings<'w>(warnings: impl Iterator<Item = &'w StyleWarningRecord>, sink: Option<&ReportSink>, page: bool) {
+    /// Reports `warnings` to the data output's `sink`, or on stderr as log
+    /// entries of the same records.
+    fn report_style_warnings<'w>(&self, warnings: impl Iterator<Item = &'w StyleWarningRecord>, sink: Option<&ReportSink>, page: bool) {
+        let Some(sink) = sink else {
+            // A formatted source output builds no page, so it shows only the
+            // CLI layers' warnings.
+            let records: Vec<Diagnostic> =
+                warnings.filter(|warning| page || !warning.from_document).map(|warning| warning.record.clone()).collect();
+            emit_document_entries(&records, Some(self.request.launch_dir()), self.plain());
+            return;
+        };
         for warning in warnings {
-            match sink {
-                Some(sink) => sink.diagnostics(vec![warning.record.clone()]),
-                // A formatted source output builds no page, so it shows only
-                // the CLI layers' warnings.
-                None if page || !warning.from_document => stderr_warning(&warning.record.message),
-                None => {}
-            }
+            sink.diagnostics(vec![warning.record.clone()]);
         }
     }
 
     /// Whether the policy makes the style warning `record` an error.
     fn blocks(&self, record: &Diagnostic) -> bool {
-        self.deny_style || self.blocking.blocks(Some(&record.code), Severity::Warning)
+        let classification = record.event.occurrence().map(|event| event.facts().classification.as_str());
+        self.deny_style || self.blocking.blocks_classified(Some(&record.code), classification, record.severity)
     }
 
     /// Fails when the policy blocks a style warning: `--deny style` blocks the
@@ -232,7 +250,10 @@ impl Render<'_> {
             record.severity = Severity::Error;
         }
         let denied = if self.deny_style { "style" } else { first.code.as_str() };
-        Err(ClassifiedFailure::located(eyre!("the style was rejected by `--deny {denied}`: {}", first.message), records))
+        Err(ClassifiedFailure::about_document(ClassifiedFailure::located(
+            eyre!("the style was rejected by `--deny {denied}`: {}", first.message),
+            records,
+        )))
     }
 
     fn write(&self, md: &Markdown, input: Option<&Path>, opened: Option<&OpenedArgument>, style: &RenderStyle) -> Result<()> {
@@ -305,6 +326,9 @@ fn inline_rule_record(warning: &StyleWarning, document: Option<&Path>) -> Diagno
     };
     let mut record = output_diagnostic(STYLE_DEPRECATED_CODE, Severity::Warning, &message);
     record.source = document.map(|document| DiagnosticSource::file_only(Some(document.to_path_buf())));
+    let mut detail = serde_json::json!({"reason": "deprecated_key", "property": warning.path, "via": "body"});
+    if let StyleWarningKind::Deprecated { replacement } = &warning.kind { detail["suggestions"] = serde_json::json!([replacement]); }
+    darkmatter::user_events::document::attach(&mut record, "style/deprecated", detail, true);
     record
 }
 
@@ -358,15 +382,22 @@ pub(crate) fn document_value<D>(
     })
 }
 
-fn warning_row(warning: &darkmatter::markdown::compose::ComposeWarning) -> String {
-    use biscuit_terminal::components::prose::{LineBreaks, Prose};
-    use biscuit_terminal::components::renderable::TerminalRenderable as _;
-    use biscuit_terminal::prelude::{Status, StatusState};
-    let location = warning.path.as_ref().zip(warning.line_number).map_or_else(String::new, |(path, line)| {
-        format!("{}:{line}: ", biscuit_file::to_forward_slash_string(path))
-    });
-    Status::from_prose(format!("{location}{}", Prose::escape_text_outside_code_spans(&warning.message)))
-        .with_line_breaks(LineBreaks::Hard)
-        .state(StatusState::Warning)
-        .render(&stderr_terminal())
+#[cfg(test)]
+mod inline_rule_tests {
+    use super::*;
+
+    #[test]
+    fn an_inline_rule_deprecation_sends_the_key_and_its_replacement() {
+        let warning = StyleWarning::new("style.code_block", StyleWarningKind::Deprecated { replacement: "code-block".into() });
+        let record = inline_rule_record(&warning, Some(Path::new("doc.md")));
+        let occurrence = record.event.occurrence().expect("a classified deprecation");
+        assert_eq!(occurrence.facts().classification.as_str(), "style/deprecated");
+        assert_eq!(occurrence.facts().detail()["reason"], "deprecated_key");
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.inline_rule", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        assert_eq!(occurrence.facts().detail()["suggestions"], serde_json::json!(["code-block"]));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), "style/deprecated", "the template did not prepare: {:#?}", event.facts());
+        assert!(!event.message().contains(&record.message), "the native message is quoted: {}", event.message());
+    }
 }

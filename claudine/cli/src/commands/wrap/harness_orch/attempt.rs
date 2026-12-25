@@ -38,7 +38,7 @@ pub(crate) fn execute_harness_attempt(
     env_context: &EnvironmentContext,
     dispatch_context: &HashMap<String, serde_json::Value>,
     term: &Terminal,
-    child_spawned: &mut bool,
+    observation: &mut super::super::exec::SpawnObservation,
     prompt_timing: Option<claudine::stream::prompt_timing::PromptTimingContext>,
     task_frame_writer: Option<claudine::render::TaskFrameWriter>,
 ) -> Result<(
@@ -236,7 +236,7 @@ pub(crate) fn execute_harness_attempt(
                     runtime_context,
                     content_early_rx,
                 },
-                child_spawned,
+                observation,
             )?
         } else {
             super::super::exec::run_child_stream_semantic(
@@ -250,7 +250,7 @@ pub(crate) fn execute_harness_attempt(
                 stream_verbosity != Verbosity::Silent,
                 launch.stdin_seed.as_deref(),
                 build_parser,
-                child_spawned,
+                observation,
                 live_metrics,
                 stream_output,
                 stderr_bridge,
@@ -332,6 +332,7 @@ pub(crate) fn execute_harness_attempt(
         };
 
         let mut iteration_summary_signals = IterationSummarySignals::from_summary(&summary);
+        iteration_summary_signals.apply_observed_events(&stream_result.signals);
         iteration_summary_signals.apply_projected_rate_limit(
             claudine::signals::project::rate_limit_info(&stream_result.signals),
         );
@@ -394,7 +395,7 @@ pub(crate) fn execute_harness_attempt(
                 stderr_noise_prefixes: stderr_noise,
                 stdin_seed: launch.stdin_seed.as_deref(),
             },
-            child_spawned,
+            observation,
             // Capture path gets the per-run volume cap only (F3).
             Some(runaway_guards.capture_volume_cap.clone()),
             // Provider-attributed hub so exit-source records and bespoke
@@ -482,7 +483,7 @@ pub(crate) fn execute_harness_attempt(
                 stderr_noise_prefixes: &[],
                 stdin_seed: launch.stdin_seed.as_deref(),
             },
-            child_spawned,
+            observation,
         )?;
         let perf = Some(result.telemetry.into_agent_perf(None));
         let termination = result.termination;

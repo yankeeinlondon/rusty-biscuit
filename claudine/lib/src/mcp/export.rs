@@ -76,7 +76,7 @@ impl<'a> McpExporter<'a> {
         let config_path = info.mcp.native_config_path(scope).ok_or_else(|| {
             ClaudineError::McpProviderNotSupported {
                 provider,
-                reason: "no config path for scope".into(),
+                reason: crate::error::McpUnsupported::NoConfigPath,
             }
         })?;
         let existing = info.mcp.read_existing_native_servers(&config_path)?;

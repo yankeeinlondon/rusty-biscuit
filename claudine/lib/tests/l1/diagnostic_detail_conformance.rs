@@ -75,11 +75,11 @@ fn claudine_representatives() -> Vec<ClaudineError> {
             path: PathBuf::from("/x/lock"),
         },
         // io.write_failed (linking)
-        ClaudineError::LinkingError("link failed".to_string()),
+        ClaudineError::LinkingError(claudine::error::Refusal::of(claudine::error::Check::LinkDestinationWithoutParent).text("link failed")),
         // io.network
         ClaudineError::UrlError(url::ParseError::EmptyHost),
         // config.invalid (string)
-        ClaudineError::ConfigValidation("bad field".to_string()),
+        ClaudineError::ConfigValidation(claudine::error::Refusal::of(claudine::error::Check::SessionNotFound).text("bad field")),
         // config.invalid (typed parse source)
         ClaudineError::ConfigNotFound(PathBuf::from("/x/config.toml")),
         // config.invalid (policy native parse, carries field)
@@ -97,7 +97,7 @@ fn claudine_representatives() -> Vec<ClaudineError> {
         // usage.unsupported (mcp)
         ClaudineError::McpProviderNotSupported {
             provider: Provider::Goose,
-            reason: "no MCP".to_string(),
+            reason: claudine::error::McpUnsupported::NoMcp,
         },
         // usage.unsupported (config creation)
         ClaudineError::ConfigCreationNotSupported {
@@ -125,6 +125,7 @@ fn composition_representatives() -> Vec<CompositionError> {
         },
         // composition.schema_load
         CompositionError::SchemaLoad {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("p.md"),
             message: "load failed".to_string(),
         },
@@ -137,6 +138,7 @@ fn composition_representatives() -> Vec<CompositionError> {
         },
         // composition.schema_parse
         CompositionError::SchemaParse {
+            diagnostics: Vec::new(),
             source_path: PathBuf::from("p.md"),
             property: Some("spec".to_string()),
             message: "parse failed".to_string(),
@@ -147,6 +149,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             source_path: PathBuf::from("p.md"),
             message: "validation failed".to_string(),
             problems: vec!["/spec".to_string()],
+            violations: Vec::new(),
             failures: Vec::new(),
         },
         // composition.missing_properties
@@ -180,7 +183,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             source: std::io::Error::other("x"),
         },
         // composition.lifecycle_invalid
-        CompositionError::LifecycleInvalid {
+        CompositionError::LifecycleInvalid { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::LoopType),
             property: "success".to_string(),
             message: "bad".to_string(),
             source_file: PathBuf::from("p.md"),
@@ -205,6 +208,41 @@ fn composition_representatives() -> Vec<CompositionError> {
         CompositionError::LifecycleActionOrder {
             source_path: PathBuf::from("p.md"),
             property: "start".to_string(),
+        },
+        // composition.task_option_invalid
+        CompositionError::SequenceTaskOptionInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::OptionNotRead),
+            option: "with".to_string(),
+            executable: Some(claudine::composition::ExecutableField::Task),
+            inline: false,
+            hint: "write it inside the task file".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].with")),
+        },
+        // composition.operation_mismatch
+        CompositionError::SequenceOperationMismatch {
+            executable: claudine::composition::ExecutableField::Compose,
+            reference: "./i.md".to_string(),
+            target: PathBuf::from("i.md"),
+            class: Some(claudine::composition::DocumentClass::InlineCompose),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].compose")),
+        },
+        // composition.default_values_invalid
+        CompositionError::SequenceDefaultValuesInvalid {
+            problem: "`default-values` must be a mapping, got number".to_string(),
+            key: None,
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].default-values")),
+        },
+        // composition.task_with_reserved
+        CompositionError::SequenceTaskWithReserved {
+            task: "review".to_string(),
+            key: "seq".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].with.seq")),
+        },
+        // composition.task_target_invalid
+        CompositionError::SequenceTaskTargetInvalid {
+            executable: claudine::composition::ExecutableField::Prompt,
+            authored: "./a.md -> rows".to_string(),
+            problem: "takes no suffix".to_string(),
+            site: Box::new(claudine::composition::SequenceSite::at(std::path::Path::new("s.yaml"), "sequence[0].prompt")),
         },
         // composition.failed (catch-all)
         CompositionError::NoRunnableProviders,

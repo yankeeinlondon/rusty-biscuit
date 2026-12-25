@@ -2,14 +2,18 @@
 # sections, its stored hash, and its content-change date. Hand-maintained; see
 # claudine/docs/topics/schemas.md. shared.yaml's `common-attributes`,
 # composition.yaml, and inline-composition.yaml import these types, so every
-# Claudine trigger declares the same metadata.
+# Claudine trigger declares the same metadata. Every type is `isolated`: a
+# parent document never passes it to a child implicitly. A scalar type carries
+# the marker here and an importer inherits it; the `hash` union is marked
+# where it is used (shared.yaml), since an alternative holding a property
+# marker could no longer be stored once for its several uses.
 kind: schema
 types:
-    prompt: "string(no-coerce) -> the prompt sent to the agent; inline-compose requires it once caller overlays are applied; a number or boolean is not prompt text"
-    sections: "object -> the prompt as sections: each key is a heading and its value that section's content"
+    prompt: "string(no-coerce; isolated) -> the prompt sent to the agent; inline-compose requires it once caller overlays are applied; a number or boolean is not prompt text"
+    sections: "object(isolated) -> the prompt as sections: each key is a heading and its value that section's content"
     hash:
         - "string -> stored shorthand hash; managed by Darkmatter and Claudine's completion"
         - kind: "enum(fm, body, simple, structured, detailed; default(simple)) -> hash resolution stored in longhand form"
           value: "unknown -> stored hash payload"
           ignored: "string[] -> extra frontmatter keys ignored during hash computation"
-    last_updated: "date -> managed content-change date in YYYY-MM-DD form; stamped by Claudine's completion"
+    last_updated: "date(isolated) -> managed content-change date in YYYY-MM-DD form; stamped by Claudine's completion"

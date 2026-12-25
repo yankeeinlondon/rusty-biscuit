@@ -39,6 +39,9 @@ impl claudine::composition::lifecycle::LifecycleEmitter for CancellingInitialize
     fn emit_warn(&self, text: &str, _: &Terminal) {
         self.warnings.lock().unwrap().push(text.into());
     }
+    fn emit_user_event(&self, _: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, _: &biscuit_terminal::terminal::Terminal) {
+        self.warnings.lock().unwrap().push(occurrence.finished().message().to_string());
+    }
 }
 
 fn cancelled_initialize_route(control: serde_json::Value, cleanup: serde_json::Value) {
@@ -71,7 +74,7 @@ fn cancelled_initialize_route(control: serde_json::Value, cleanup: serde_json::V
     let mut guard = LifecycleRunGuard::new(&config, &runtime, &emitter);
     let resolution = biscuit_file::FileResolutionContext::new(dir.path());
     let engine = EffectEngine::builder().mutation_root(dir.path()).auto_rehash(false).build();
-    let init = StackExecutionContext {
+    let init = StackExecutionContext { sender: None,
         seq: None, signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.as_object().unwrap().clone()), live_frontmatter: None,
         runtime_state: None, err: None, timing: None, current: None, group: None,

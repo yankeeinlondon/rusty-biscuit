@@ -14,6 +14,12 @@ report there costs another full round-trip to learn the second failure.
   arguments are all consumed as selectors, so `just test claudine` inherits
   it and cannot override it. Inside a package area the arguments reach
   nextest, so an area `just test` fails fast and you can override per run.
+- **After a change that can break many tests, take the whole list first.**
+  A renamed code or field, a changed output format, or a switched contract
+  breaks tests in bulk. Run the area once with `just test --no-fail-fast`,
+  with no `--max-fail`, group the failures by cause, and fix from that list.
+  One implementation capped its runs at 20 failures and met about 1,200
+  failing tests in batches over several hours.
 - **Non-vacuous proofs at multi-package scope need the full list.** When you
   neuter a guard to confirm its tests go red, a truncated failure list looks
   like a narrow blast radius. Against a single package, fail-fast is fine.

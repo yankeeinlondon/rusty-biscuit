@@ -1,9 +1,9 @@
 //! A schema trigger discovery skips as invalid is a warning in Claudine's
-//! ordinary launch, never a fatal `CompositionError: schema load failed`
+//! ordinary launch, never a stopping prompt failure
 //! blamed on the prompt.
 //!
 //! The incident: a prompt with no `$schema` beside an unfinished
-//! `schemas/memory.yaml` (unsupported `name`/`description` keys, null
+//! `schemas/memory.yaml` (unsupported `title`/`notes` keys, null
 //! `match:`) failed before any provider launched. Each test places that
 //! trigger in the fixture home's `~/schemas` root and runs the real
 //! `claudine` binary with the compiled `claudine-fake-goose`, which records
@@ -18,8 +18,8 @@ use common::{CliProcessFixture, strip_ansi};
 /// The trigger from the original incident.
 const MEMORY_TRIGGER: &str = "kind: schema-trigger\ntitle: Memory Trigger\nnotes: TODO\nmatch:\n";
 
-/// The start of every row Darkmatter words for a skipped trigger.
-const WARNING: &str = "ignoring invalid schema trigger";
+/// The classified warning header for a rejected trigger definition.
+const WARNING: &str = "Warning: Malformed Schema (schema/malformed)";
 
 struct Run {
     code: Option<i32>,
@@ -58,11 +58,12 @@ fn write_doc(fixture: &CliProcessFixture, name: &str, content: &str) -> PathBuf 
 
 fn run(fixture: &CliProcessFixture, subcommand: &str, doc: &Path) -> Run {
     let marker = fixture.cwd().join("provider-launched.txt");
-    let output = fixture
-        .command()
-        .env("PROVIDER_MARKER", &marker)
-        // An inline run expects its agent to write the body.
-        .env("FAKE_INLINE_DOCUMENT", doc)
+    let mut command = fixture.command();
+    command.env("PROVIDER_MARKER", &marker);
+    if subcommand == "inline-compose" {
+        command.env("FAKE_INLINE_DOCUMENT", doc);
+    }
+    let output = command
         .args([subcommand, "--goose", doc.to_str().unwrap()])
         .output()
         .unwrap();
@@ -84,10 +85,10 @@ fn assert_incident_warning(run: &Run, trigger: &Path, prompt: &str) {
     assert_eq!(run.warnings(), 1, "the trigger is reported exactly once:\n{}", run.stderr);
     let file_name = trigger.file_name().unwrap().to_str().unwrap();
     assert!(run.stderr.contains(file_name), "names the trigger file:\n{}", run.stderr);
-    assert!(run.stderr.contains("found unknown keys: title, notes"), "names the reason:\n{}", run.stderr);
+    assert!(run.stderr.contains("holds keys the trigger grammar does not declare"), "names the reason:\n{}", run.stderr);
     assert!(!run.stderr.contains("schema load failed"), "never a schema-load error:\n{}", run.stderr);
     let warning_row = &run.stderr[run.stderr.find(WARNING).unwrap()..];
-    let warning_row = &warning_row[..warning_row.find(" found unknown keys").unwrap()];
+    let warning_row = &warning_row[..warning_row.find("holds keys the trigger grammar").unwrap()];
     assert!(!warning_row.contains(prompt), "never attributed to the prompt:\n{}", run.stderr);
 }
 
@@ -100,7 +101,7 @@ fn compose_launches_beside_the_incident_trigger_and_warns_once() {
 
     assert_eq!(run.code, Some(0), "the prompt launches:\n{}", run.stderr);
     assert_eq!(run.launches, 1, "the provider ran once:\n{}", run.stderr);
-    assert!(!run.stderr.contains("CompositionError"), "no composition error:\n{}", run.stderr);
+    assert!(!run.stderr.contains("■ Error:"), "no composition error:\n{}", run.stderr);
     assert_incident_warning(&run, &trigger, "merge-conflicts.md");
 }
 
@@ -144,15 +145,15 @@ fn a_sequence_launches_every_task_beside_the_incident_trigger_and_warns_once() {
     write_doc(&fixture, "second.md", "Do the second step.\n");
     let doc = write_doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: first\n    prompt: first.md\n  - name: second\n    prompt: second.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: first\n    prompt: first.md\n  - name: second\n    prompt: second.md\n",
     );
 
     let run = run(&fixture, "sequence", &doc);
 
     assert_eq!(run.code, Some(0), "the sequence completes:\n{}", run.stderr);
     assert_eq!(run.launches, 2, "each task launched once:\n{}", run.stderr);
-    assert!(!run.stderr.contains("CompositionError"), "no composition error:\n{}", run.stderr);
+    assert!(!run.stderr.contains("■ Error:"), "no composition error:\n{}", run.stderr);
     assert_incident_warning(&run, &trigger, "first.md");
 }
 

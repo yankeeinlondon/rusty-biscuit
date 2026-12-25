@@ -6,6 +6,7 @@ $schema:
     plan: file -> if you want to have the "message" be that these commits are related to a plan than you can include a file reference to the plan
     phase: number -> if you've provided a plan to explain these commits then you can specify the specific phase which these commits belong to
     lessons-learned: file
+    file: file -> specify a single file to commit instead of commiting all staged files
 lessons-learned: "@.claudine/memory/commits.md"
 timeout: 30m
 step_timeout: 12m
@@ -37,9 +38,14 @@ failure:
     message: |-
         💥  the staged files in {{ctx.area || ctx.repo }}'s **{{ctx.branch}} branch failed to commit as requested on `{{ctx.hostname}}`! The error was:
 
-        {{err.msg}}
+        {{err.message}}
 ---
+::block when="file"
+## Commit File
 
+You are being asked to commit the file: `{{file}}` using the **Conventional Commits** naming convention.
+::end-block
+::block when="!file"
 # Commit Staged Files
 
 ## Context
@@ -57,6 +63,7 @@ You are being asked to commit files to git using the **Conventional Commits** na
 - The staged files are:
 
     {{ as_unordered_list(ctx.staged_files) }}
+::end-block
 
 ### Conventional Commits
 
@@ -75,6 +82,7 @@ The valid operations we use include: fix, docs, chore, feat, refactor, style, pe
 - `refactor` is reserved for commits that include source code.
 - `feat` is reserved for code that ships; a new spec under `features/` is not a `feat`.
 
+::block when="!file"
 ### The `planning` operation
 
 `planning(<area>)` covers every change to a feature or fix's lifecycle artifacts (`spec.md`, `plan.md`, `design.md`, `implementation-log.md`, `review-N.md`, spikes, and the directory itself) when no code ships in the same group. The scope is the spec's frontmatter `area`; a repo-wide spec is `planning(repo)`.
@@ -83,6 +91,8 @@ The valid operations we use include: fix, docs, chore, feat, refactor, style, pe
 - One lifecycle event is one commit. Artifacts that reference each other land together: a spec with the plan and spike it cites; a superseded spec with its successor; a review that flips `implemented: true` with the review that opens the next cycle. Such commits may have zero source diff; that is normal.
 - A planning commit that names files in its frontmatter lists (`source_files_during_phase_N`, `docs_created_during_phase_N`) lands **after** the commits that ship those files, so the claim is true at HEAD.
 - Do not paraphrase in a close body; quote what the staged text says.
+::end-block
+
 
 ### Agent Skills
 

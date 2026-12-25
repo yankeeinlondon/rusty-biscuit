@@ -167,6 +167,23 @@ features their tier requires.
   decoding rejects padding and stray trailing bits, so each string has exactly
   one token. Darkmatter keeps its own `base64` dependency for SVG sanitizing.
 
+## Tree Hugger
+
+- `tree-hugger` (path dependency, `default-features = false`,
+  `features = ["core"]`) supplies the code facts behind the repository
+  blast-radius report (`darkmatter::blast_radius`) and the symbol expression
+  functions. Only the Core grammar tier is compiled in: Rust, Python, Bash,
+  JavaScript, TypeScript, Lua, and Go, about 6 MB of grammar tables against
+  about 30 MB for every grammar. A file in any other recognized language is
+  still reported as changed; its declarations are not analyzed
+  (`tree-hugger/docs/grammar-tiers.md`).
+- It brings `tree-sitter` and the seven Core grammar crates, `rusqlite` 0.31
+  with `libsqlite3-sys` 0.28 (`bundled`), `zstd`, `postcard`, and
+  `gix-imara-diff` into `md`, DMLS, and Claudine. DMLS and Claudine already
+  link the same `rusqlite`/`libsqlite3-sys` pair, and Cargo allows one
+  `libsqlite3-sys` per binary, so those packages must move their `rusqlite`
+  versions together.
+
 ## SimplifiedSchema
 
 - `simplified-schema` (path dependency, `terminal` feature) owns the

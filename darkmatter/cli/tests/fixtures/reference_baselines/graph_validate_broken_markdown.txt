@@ -14,16 +14,49 @@ exit: 1
 
 **[docs/root.md](<WS>/cwd/docs/root.md)**
 
-|  |  |  |
-| :-- | :-- | :-- |
-| file not found _in hyperlink_ | `./gone.md` | [root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }') |
-| file not found _in image_ | `./image.png` | [root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }') |
+■ Error: Missing File for Link: ./gone.md (link/missing-file)
+
+
+
+
+> No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
+>
+> [docs/root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }')\
+> &#32; # Root\
+> \
+> ▶ \[gone\](./gone.md)\
+> &#32; ^\
+> \
+> &#32; ::file child.md
+
+■ Error: Missing File for Image: ./image.png (image/missing-file)
+
+
+
+
+> No file exists at the image source `./image.png`. Add the image file, or correct the source.
+>
+> [docs/root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }')\
+> &#32; ::file child.md\
+> \
+> ▶ !\[image\](./image.png)\
+> &#32; ^\
+> &#32; \[mail\](mailto:a@example.com)
 
 **[docs/child.md](<WS>/cwd/docs/child.md)** (transcluded at root.md:5)
 
-|  |  |  |
-| :-- | :-- | :-- |
-| file not found _in hyperlink_ | `./child-gone.md` | [child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }') |
+■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+
+
+
+
+> No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
+>
+> [docs/child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }')\
+> &#32; # Child\
+> \
+> ▶ \[gone\](./child-gone.md)\
+> &#32; ^
 
 Checked 5 references across 2 documents: 2 ok, **3 broken**
 --- stderr

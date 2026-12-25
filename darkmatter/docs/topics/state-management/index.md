@@ -59,8 +59,10 @@ capture and the explicit host hook for choosing body provider identity.
 
 ## Fresh observations: `current`
 
-`current` has the same keys as `ctx`, but refreshable facts are observed when
-an expression reads them. For example, `ctx.branch` is captured context and
+`current` has every key `ctx` has, but refreshable facts are observed when
+an expression reads them. A registered host can add members of its own, so
+under that host `current` is a superset of `ctx`; without one the two list
+the same keys, and `ctx` is never extended. For example, `ctx.branch` is captured context and
 `current.branch` asks for the branch at evaluation time. Repeated reads in
 one evaluation agree; a later evaluation may observe a change. Repository
 identity, directory anchors, and document identity stay fixed even through

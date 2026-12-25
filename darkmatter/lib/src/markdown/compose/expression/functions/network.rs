@@ -10,6 +10,7 @@ use sniff::network::icmp::{PingVerdict, ProbeBudget};
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext, required_text};
 use crate::markdown::compose::context::ContextGroup;
 use crate::markdown::compose::expression::ExpressionError;
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 /// `ping`'s per-attempt timeout when the caller supplies none.
 const DEFAULT_PING_TIMEOUT_MS: f64 = 100.0;
@@ -125,9 +126,12 @@ fn ping_under_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Result<Va
 /// `ip-address` pattern admitted a spelling the parser does not.
 fn target(function: &'static str, call: &BoundCall<'_>) -> Result<ScopedIpAddr, ExpressionError> {
     let text = required_text(function, call, 0)?;
-    text.parse().map_err(|error| ExpressionError::ContractViolation {
-        function: function.to_string(),
-        message: format!("`{text}` is not an IP address literal: {error}"),
+    text.parse().map_err(|error: <ScopedIpAddr as std::str::FromStr>::Err| {
+        ExpressionError::violated(
+            function,
+            format!("`{text}` is not an IP address literal: {error}"),
+            FunctionFault::new(FunctionRule::InvalidAddress).with("value", text),
+        )
     })
 }
 
@@ -142,10 +146,7 @@ fn budget(
     attempts: f64,
 ) -> Result<ProbeBudget, ExpressionError> {
     ProbeBudget::from_millis(timeout_ms, attempts).map_err(|error| {
-        ExpressionError::ContractViolation {
-            function: function.to_string(),
-            message: error.to_string(),
-        }
+        ExpressionError::violated(function, error.to_string(), crate::markdown::compose::icmp::probe_fault(&error))
     })
 }
 

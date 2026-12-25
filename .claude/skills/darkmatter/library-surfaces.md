@@ -47,7 +47,7 @@ behavior.
   callers that know it). Test seams: `config::write::test_hooks` under
   `effects-instrumentation`. User docs: `docs/topics/config-writes.md`.
 - `config::schema` holds the shipped configuration schema
-  (`darkmatter/schemas/darkmatter-config.yaml`, in `embedded::SHIPPED`,
+  (`darkmatter/registration/darkmatter-config.yaml`, in `embedded::SHIPPED`,
   served as `Name@darkmatter:config` through `SHIPPED_ALIASES`; the alias
   pairs are the artifact's preparation `configuration`). A host program
   prepares its own compiled-in config schema (Claudine's
@@ -79,10 +79,10 @@ behavior.
 - Expression descriptors are typed catalogs used by both library callers and
   CLI documentation. Add a function once in the registry and keep parsing,
   evaluation, descriptors, and completion aligned.
-- Author functions in `schemas/partials/functions.yaml` (a `kind: expression-schema`
+- Author functions in `registration/partials/functions.yaml` (a `kind: expression-schema`
   callable catalog: `categories:` plus one `function(...)` type, or a list of them for
   overloads, per `types:` entry) and `ctx.*` in the `context` type of
-  `schemas/partials/context-variables.yaml`. The loader in
+  `registration/partials/context-variables.yaml`. The loader in
   `expression/catalog/mod.rs` embeds the file and its
   `function-examples/*.yaml` files with `include_str!`; a new file-form
   example must be added to its `EXAMPLE_FILES` table. The function registry
@@ -91,9 +91,9 @@ behavior.
 - A new catalog function also reaches these hand-kept or generated copies,
   and each fails a test until updated: `just regen-expr-doc` (the function
   table in `docs/topics/darkmatter-expressions.md`), `just
-  regen-lifecycle-schema` (verb types in `schemas/partials/lifecycle.yaml`,
+  regen-lifecycle-schema` (verb types in `registration/partials/lifecycle.yaml`,
   plus the verb count in `lifecycle_schema_generation.rs`), the two verb
-  pattern lists in `schemas/partials/md-lifecycle.yaml`, Claudine's mirrored
+  pattern lists in `registration/partials/md-lifecycle.yaml`, Claudine's mirrored
   `expression` category in `claudine/registration/{action,lifecycle-events}.yaml`, a row
   in `tests/l1/function_binding_registry.rs`, an alias row in
   `function_catalog_parity.rs`, the recursive-schema goldens
@@ -103,12 +103,12 @@ behavior.
   (only the Claudine suite fails; Darkmatter's `just test` stays green).
 - A binding whose failed argument binding means a domain error registers
   `FunctionBinding::refining_binding_errors` (`load_data`: a scalar `as`
-  is `dm.data.not_a_container`, not a type error); a passive per-function
+  is `data/invalid-type`, not a type error); a passive per-function
   verdict a literal call can prove belongs on `CallCheck::data_problem`, so
   composition and DMLS publish its code from `CallCheck::diagnostics`.
 - A runtime `ExpressionError::Data` is projected only in
   `compose/report_diagnostics.rs`: `DataError::code()`, `data_location` for
-  `dm.data.malformed`/`dm.data.contract_mismatch` (positions from
+  `data/malformed`/`data/invalid-type` (positions from
   `expression/data/locate.rs`, records from simplified-schema's
   `ConversionError::located_failures`, never interpreted in darkmatter),
   capped at `CONTRACT_RECORD_CAP` plus one overflow record. Every
@@ -163,7 +163,7 @@ behavior.
   `prepare_yaml_contract`; the built-ins are recognized by path identity
   only). Semantic failures are `CatalogError::Invalid` → `SchemaError::CallableCatalog`
   (byte span plus `CatalogRelated` locations), code `CALLABLE_CATALOG_CODE`
-  (`dm.schema.callable_catalog`); shape and grammar stay kind-contract problems.
+  (`schema/invalid-type`); shape and grammar stay kind-contract problems.
 - Non-function `types:` entries are named helper types that signatures use:
   `ip-address` (IPv4, IPv6, or a scoped `fe80::1%en0` literal; no DNS),
   `agentic-cli` (an `enum(...)` that a test pins to
@@ -180,7 +180,8 @@ behavior.
   names as strings, so a stale table cannot block building the generator
   (claudine-gen depends on this crate).
 - `reserved_root_descriptors()` lists exactly `fm`, `ctx`, `env`, and the lazy
-  mirror `current` (of `ctx`). The evaluator reserves all four:
+  root `current` (every `ctx` key, plus the selected host's extension
+  members when it has one). The evaluator reserves all four:
   `context/current.rs` resolves the lazy root ahead of frontmatter,
   external state, and injected globals. Public surface:
   `CurrentProvider`/`CurrentRefresh` (the invocation's per-key capability),
@@ -188,6 +189,16 @@ behavior.
   `EffectiveStateBuilder::with_current_authority`, and `DeferredCapabilities`
   with `ComposePreflightReport::deferred_context`.
 - Every cataloged `ctx.*` key has exactly one owning `ContextGroup`.
+- Display categories are separate from capture groups: each
+  `ContextVariableDescriptor` carries the `category` its `category(...)`
+  annotation names (the old `subsection` field and
+  `CONTEXT_VARIABLE_GROUPING` table are gone).
+  `context_variable_descriptors()` is in declaration order;
+  `context_variable_groups()` gives the `ctx.yaml` `categories:` order as
+  groups (`category`, `members`), which `md schema about` and the generated
+  block of `darkmatter/docs/topics/state-management/context-variables.md`
+  render. `GlobalDeclaration::categories()` returns any namespace's list. A
+  category never changes what demand-driven capture collects.
 - File arguments resolve through the shared document-backed
   `FileResolutionContext`. Shape/probe helpers must agree with actual
   resolution.
@@ -234,7 +245,7 @@ directly: `darkmatter::markdown::schemas` does not re-export them.
   Darkmatter's `schemas::effective_property_shape` (`schemas/frontmatter_shape.rs`,
   which layers Darkmatter's baseline) are the passive authority for which property
   definition governs a frontmatter key path and which values are
-  Expression-typed. DMLS completion, hover, and `dm.expression.*` diagnostics
+  Expression-typed. DMLS completion, hover, and classified expression diagnostics
   and the corpus gate share them; do not re-derive arm selection or the
   Expression check elsewhere. Trigger payloads and pattern-dictionary keys
   contribute no definitions here.

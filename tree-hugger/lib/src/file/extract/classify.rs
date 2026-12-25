@@ -1265,7 +1265,7 @@ mod tests {
     use super::*;
 
     fn parse(language: ProgrammingLanguage, file_name: &str, source: &str) -> tree_sitter::Tree {
-        let (grammar, _) = language.grammar_for_path(Path::new(file_name));
+        let (grammar, _) = language.grammar_for_path(Path::new(file_name)).expect("grammar compiled in");
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&grammar).expect("grammar");
         parser.parse(source, None).expect("parse")

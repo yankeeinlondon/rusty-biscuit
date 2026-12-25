@@ -1,0 +1,339 @@
+{
+  "budget_s": 90,
+  "empty_advisory": {
+    "ms": 0.1,
+    "pending_empty": true
+  },
+  "first_use": {
+    "first_scope_batches": [
+      {
+        "at_ms": 484.4,
+        "batch": 0,
+        "files": 32,
+        "ms": 83.0,
+        "suggestions": 74
+      },
+      {
+        "at_ms": 660.4,
+        "batch": 1,
+        "files": 32,
+        "ms": 175.9,
+        "suggestions": 74
+      },
+      {
+        "at_ms": 769.3,
+        "batch": 2,
+        "files": 32,
+        "ms": 108.9,
+        "suggestions": 74
+      },
+      {
+        "at_ms": 853.0,
+        "batch": 3,
+        "files": 32,
+        "ms": 83.7,
+        "suggestions": 74
+      },
+      {
+        "at_ms": 966.2,
+        "batch": 4,
+        "files": 32,
+        "ms": 113.2,
+        "suggestions": 74
+      },
+      {
+        "at_ms": 1081.8,
+        "batch": 5,
+        "files": 32,
+        "ms": 115.6,
+        "suggestions": 638
+      },
+      {
+        "at_ms": 1255.4,
+        "batch": 6,
+        "files": 32,
+        "ms": 173.5,
+        "suggestions": 788
+      },
+      {
+        "at_ms": 1628.1,
+        "batch": 7,
+        "files": 32,
+        "ms": 372.6,
+        "suggestions": 1210
+      },
+      {
+        "at_ms": 1883.6,
+        "batch": 8,
+        "files": 32,
+        "ms": 255.4,
+        "suggestions": 1369
+      },
+      {
+        "at_ms": 2211.8,
+        "batch": 9,
+        "files": 32,
+        "ms": 328.0,
+        "suggestions": 1371
+      },
+      {
+        "at_ms": 2386.4,
+        "batch": 10,
+        "files": 32,
+        "ms": 174.4,
+        "suggestions": 1603
+      },
+      {
+        "at_ms": 2566.2,
+        "batch": 11,
+        "files": 32,
+        "ms": 179.7,
+        "suggestions": 1716
+      },
+      {
+        "at_ms": 2722.2,
+        "batch": 12,
+        "files": 32,
+        "ms": 155.8,
+        "suggestions": 1935
+      },
+      {
+        "at_ms": 2926.8,
+        "batch": 13,
+        "files": 32,
+        "ms": 204.4,
+        "suggestions": 2196
+      },
+      {
+        "at_ms": 3087.4,
+        "batch": 14,
+        "files": 32,
+        "ms": 160.3,
+        "suggestions": 2505
+      },
+      {
+        "at_ms": 3249.5,
+        "batch": 15,
+        "files": 32,
+        "ms": 161.8,
+        "suggestions": 2827
+      },
+      {
+        "at_ms": 3401.8,
+        "batch": 16,
+        "files": 32,
+        "ms": 151.9,
+        "suggestions": 3046
+      },
+      {
+        "at_ms": 3556.9,
+        "batch": 17,
+        "files": 32,
+        "ms": 154.8,
+        "suggestions": 3146
+      },
+      {
+        "at_ms": 3710.2,
+        "batch": 18,
+        "files": 32,
+        "ms": 152.9,
+        "suggestions": 3165
+      },
+      {
+        "at_ms": 3869.8,
+        "batch": 19,
+        "files": 32,
+        "ms": 159.2,
+        "suggestions": 3217
+      },
+      {
+        "at_ms": 4049.2,
+        "batch": 20,
+        "files": 32,
+        "ms": 179.0,
+        "suggestions": 3586
+      },
+      {
+        "at_ms": 4283.8,
+        "batch": 21,
+        "files": 32,
+        "ms": 234.1,
+        "suggestions": 3957
+      },
+      {
+        "at_ms": 4484.6,
+        "batch": 22,
+        "files": 32,
+        "ms": 200.3,
+        "suggestions": 4961
+      },
+      {
+        "at_ms": 4728.7,
+        "batch": 23,
+        "files": 32,
+        "ms": 243.5,
+        "suggestions": 5000
+      },
+      {
+        "at_ms": 5042.5,
+        "batch": 24,
+        "files": 32,
+        "ms": 313.1,
+        "suggestions": 5000
+      },
+      {
+        "at_ms": 5283.6,
+        "batch": 25,
+        "files": 32,
+        "ms": 240.5,
+        "suggestions": 5000
+      },
+      {
+        "at_ms": 5540.2,
+        "batch": 26,
+        "files": 19,
+        "ms": 255.8,
+        "suggestions": 5000
+      }
+    ],
+    "first_useful": {
+      "batch": 0,
+      "ms": 484.4,
+      "names": 74,
+      "scope": "claudine/lib"
+    },
+    "full_declaration_publication_ms": 11636.8,
+    "scopes": [
+      {
+        "capture_ms": 335.4,
+        "declarations": 92819,
+        "files": 851,
+        "public_names": 6521,
+        "published_at_ms": 6355.9,
+        "reexport_resolution_ms": 815.1,
+        "route_limits": 80,
+        "scope": "claudine/lib",
+        "suggestions": 5000,
+        "unfollowed_reexports": 258
+      },
+      {
+        "capture_ms": 4.1,
+        "declarations": 561,
+        "files": 15,
+        "public_names": 129,
+        "published_at_ms": 6628.5,
+        "reexport_resolution_ms": 16.1,
+        "route_limits": 1,
+        "scope": "claudine/catalog-types",
+        "suggestions": 129,
+        "unfollowed_reexports": 0
+      },
+      {
+        "capture_ms": 308.1,
+        "declarations": 79006,
+        "files": 793,
+        "public_names": 0,
+        "published_at_ms": 10905.4,
+        "reexport_resolution_ms": 72.8,
+        "route_limits": 0,
+        "scope": "claudine/cli",
+        "suggestions": 0,
+        "unfollowed_reexports": 0
+      },
+      {
+        "capture_ms": 3.7,
+        "declarations": 558,
+        "files": 11,
+        "public_names": 5,
+        "published_at_ms": 11170.0,
+        "reexport_resolution_ms": 20.3,
+        "route_limits": 0,
+        "scope": "claudine/contract",
+        "suggestions": 5,
+        "unfollowed_reexports": 0
+      },
+      {
+        "capture_ms": 14.2,
+        "declarations": 5038,
+        "files": 62,
+        "public_names": 564,
+        "published_at_ms": 11455.2,
+        "reexport_resolution_ms": 62.5,
+        "route_limits": 16,
+        "scope": "claudine/gen",
+        "suggestions": 481,
+        "unfollowed_reexports": 0
+      },
+      {
+        "capture_ms": 40.0,
+        "declarations": 2780,
+        "files": 39,
+        "public_names": 0,
+        "published_at_ms": 11628.5,
+        "reexport_resolution_ms": 2.0,
+        "route_limits": 0,
+        "scope": "claudine",
+        "suggestions": 0,
+        "unfollowed_reexports": 0
+      }
+    ],
+    "work": {
+      "base_source_reads": 1776,
+      "definition_captures": 2710,
+      "inventory_source_reads": 0,
+      "occurrence_resolutions": 1771,
+      "package_occurrence_loads": 0,
+      "package_search_seeds": 0,
+      "parser_constructions": 2710
+    }
+  },
+  "stored_reads": {
+    "median_ms": 6.6,
+    "plans": {
+      "alias": [
+        "SEARCH p USING PRIMARY KEY (capture_id=? AND spelling=?)"
+      ],
+      "dependants": [
+        "SEARCH trial_reference_site USING INDEX trial_reference_site_target (capture_id=?)"
+      ],
+      "depends_on": [
+        "SEARCH trial_reference_site USING INDEX trial_reference_site_owner (capture_id=? AND owner_instance_id>?)"
+      ],
+      "exact_name": [
+        "SEARCH i USING INDEX trial_symbol_instance_qualified (qualified_name=?)",
+        "SEARCH c USING COVERING INDEX trial_capture_file_version (file_version_id=? AND capture_id=?)"
+      ],
+      "flags": [
+        "SEARCH i USING INTEGER PRIMARY KEY (rowid=?)",
+        "SEARCH v USING INTEGER PRIMARY KEY (rowid=?)",
+        "SEARCH f USING PRIMARY KEY (analysis_key=? AND revision=? AND kind=? AND qualified_name=? AND ordinal=?)"
+      ],
+      "glob_prefix": [
+        "SEARCH c USING PRIMARY KEY (capture_id=?)",
+        "SEARCH i USING COVERING INDEX sqlite_autoindex_trial_symbol_instance_1 (file_version_id=?)"
+      ],
+      "suggestions": [
+        "SEARCH s USING PRIMARY KEY (capture_id=?)",
+        "SEARCH i USING INTEGER PRIMARY KEY (rowid=?)",
+        "SEARCH v USING INTEGER PRIMARY KEY (rowid=?)"
+      ]
+    },
+    "returned": 5000,
+    "runs_ms": [
+      7.5,
+      6.6,
+      6.8,
+      6.6,
+      6.6
+    ],
+    "source_work": {
+      "base_source_reads": 0,
+      "definition_captures": 0,
+      "inventory_source_reads": 0,
+      "occurrence_resolutions": 0,
+      "package_occurrence_loads": 0,
+      "package_search_seeds": 0,
+      "parser_constructions": 0
+    }
+  }
+}

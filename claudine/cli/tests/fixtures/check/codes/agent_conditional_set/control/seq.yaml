@@ -1,0 +1,4 @@
+default-values: {agent: claude}
+sequence:
+  - name: run
+    prompt: ./ask.md

@@ -1,14 +1,15 @@
-//! How a committed handoff's `with:` overlay layers into the target document,
-//! and how a `retry.with:` overlay layers over it for one retried read.
+//! How a committed handoff's inputs reach the target document, and how a
+//! `retry.with:` overlay layers over them for one retried read.
 //!
-//! The coordinator installs the overlay; `load_overlaid_source` merges it into
-//! the target's *authored* frontmatter at every read; the caller's `--set`
-//! rides on the compose options and lands on top. These tests pin that
-//! ordering, the shallow replacement semantics, and the overlay's lifetime,
-//! through the real `materialize_harness_prompt` — the same function the
-//! bootstrap read, the stabilized reread, and every retry/resume refresh call.
+//! The coordinator installs the inputs the handoff captured as the target's
+//! layers: the invocation's setters, then the directive's `with:`, above the
+//! target's own frontmatter; the source's state beneath it. These tests pin
+//! that ordering, the shallow replacement semantics, and the inputs'
+//! lifetime, through the real `materialize_harness_prompt` — the same
+//! function the bootstrap read, the stabilized reread, and every retry/resume
+//! refresh call.
 //!
-//! What the overlay *contains* is settled before it gets here: evaluation and
+//! What `with:` *contains* is settled before it gets here: evaluation and
 //! its typed-value/no-surviving-span rules are covered by
 //! `composition::lifecycle::executor::tests::proxy_with_evaluation`.
 
@@ -16,19 +17,19 @@ use super::*;
 
 use claudine::composition::{ActionLocation, EvaluatedProxyRequest, ProxyProvenance};
 
-/// A request for `target` carrying `overlay`, authored by `source`'s
-/// `initialize` stack.
-fn request_with(
+/// A request for `target` whose `with:` is `overlay`, authored by
+/// `source`'s `initialize` stack while `source` held `sender` as its state
+/// and `received` as its own inputs.
+fn request_from(
     source: &Path,
     target: &Path,
+    received: &claudine::composition::CallerInputLayers,
+    sender: &[(&str, serde_json::Value)],
     overlay: &[(&str, serde_json::Value)],
 ) -> EvaluatedProxyRequest {
     EvaluatedProxyRequest::new(
         target.display().to_string(),
-        overlay
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), value.clone()))
-            .collect(),
+        call_inputs(received, sender, overlay),
         ProxyProvenance::new(
             source.to_path_buf(),
             ActionLocation::new(LifecycleSignal::Initialize, claudine::composition::LifecyclePath::root("initialize").index(0).field("proxy")),
@@ -53,6 +54,11 @@ impl OverlayFixture {
     /// The guard is built and dropped inside: nothing here marks the source
     /// started or launched, so its `Drop` net synthesizes nothing.
     fn adopt(&self, state: &mut HarnessPromptState, overlay: &[(&str, serde_json::Value)]) {
+        self.adopt_from(state, &[], overlay);
+    }
+
+    /// [`Self::adopt`] from a source holding `sender` as its state.
+    fn adopt_from(&self, state: &mut HarnessPromptState, sender: &[(&str, serde_json::Value)], overlay: &[(&str, serde_json::Value)]) {
         let emitter = RecordingEmitter::default();
         let ctx = LifecycleRuntimeContext {
             settings: &self.fx.settings,
@@ -66,7 +72,7 @@ impl OverlayFixture {
         let mut guard = dispatch_guard(&self.fx.config, &ctx, &emitter);
         coordinator(&self.fx.source_path)
             .adopt(
-                request_with(&self.fx.source_path, &self.target, overlay),
+                request_from(&self.fx.source_path, &self.target, &state.input_layers.clone(), sender, overlay),
                 state,
                 &mut guard,
                 &mut claudine::composition::ActiveDocumentState::initial(),
@@ -150,9 +156,9 @@ fn caller_set_override_beats_a_conflicting_with_key() {
         "and does so in the effective frontmatter, not only in the body"
     );
     assert_eq!(
-        state.overlay.values().get("phase"),
-        Some(&serde_json::json!(2)),
-        "losing the precedence contest does not rewrite the stored overlay"
+        state.input_layers.value_tiers.get("phase"),
+        Some(&darkmatter::markdown::compose::SourceTier::Invocation),
+        "the target is handed the value as the invocation's, not as the router's"
     );
 }
 
@@ -201,8 +207,10 @@ fn overlay_object_replaces_rather_than_deep_merging() {
     );
 }
 
+/// A null `with:` value clears the target's own value: the key reads as
+/// null, as it does for every other kind of call.
 #[test]
-fn overlay_null_removes_the_targets_authored_property() {
+fn overlay_null_clears_the_targets_authored_property() {
     let fx = overlay_fixture("---\nphase: 1\nkeep: retained\n---\nbody\n");
     let mut state = prompt_state(&fx.fx.source_path);
 
@@ -211,21 +219,21 @@ fn overlay_null_removes_the_targets_authored_property() {
 
     assert_eq!(
         effective(&materialized, "phase"),
-        None,
-        "a null overlay value removes the property rather than storing a null"
+        Some(serde_json::Value::Null),
+        "a null `with:` value masks the authored one"
     );
     assert_eq!(
         effective(&materialized, "keep"),
         Some(serde_json::json!("retained")),
-        "removal is per-key: untouched authored properties survive"
+        "clearing is per-key: untouched authored properties survive"
     );
 }
 
-/// A caller override restores a key the overlay removed — the caller is the top
-/// layer for removal exactly as it is for replacement. `dropped` is the control:
-/// nothing restores it, so it stays gone.
+/// A caller override restores a key `with:` cleared — the caller is the top
+/// layer for clearing exactly as it is for replacement. `dropped` is the
+/// control: nothing restores it, so it stays cleared.
 #[test]
-fn a_caller_override_restores_a_key_the_overlay_removed() {
+fn a_caller_override_restores_a_key_the_overlay_cleared() {
     let fx = overlay_fixture("---\nphase: 1\ndropped: authored\n---\nbody\n");
     let mut state = prompt_state(&fx.fx.source_path);
     state.input_layers.set_overrides = Some(serde_json::json!({ "phase": 7 }));
@@ -242,12 +250,12 @@ fn a_caller_override_restores_a_key_the_overlay_removed() {
     assert_eq!(
         effective(&materialized, "phase"),
         Some(serde_json::json!(7)),
-        "the caller's --set restores the key the overlay removed"
+        "the caller's --set restores the key `with:` cleared"
     );
     assert_eq!(
         effective(&materialized, "dropped"),
-        None,
-        "a removal the caller did not restore stays removed"
+        Some(serde_json::Value::Null),
+        "a key the caller did not restore stays cleared"
     );
 }
 
@@ -465,9 +473,9 @@ fn schema_coercion_shapes_effective_frontmatter_but_not_the_stored_overlay() {
         "the schema coerces the overlay's number into the declared string"
     );
     assert_eq!(
-        state.overlay.values().get("phase"),
+        supplied(&state.input_layers, "phase"),
         Some(&serde_json::json!(2)),
-        "the stored overlay stays pre-schema — coercion never writes back"
+        "the handed inputs stay pre-schema — coercion never writes back"
     );
 }
 
@@ -479,7 +487,7 @@ fn refreshing_the_same_target_reapplies_the_same_overlay() {
     let fx = overlay_fixture("---\nphase: 1\n---\nphase={{ phase }}\n");
     let mut state = prompt_state(&fx.fx.source_path);
     fx.adopt(&mut state, &[("phase", serde_json::json!(2))]);
-    let stored = state.overlay.clone();
+    let stored = state.input_layers.set_overrides.clone();
 
     let first = fx.materialize(&mut state).expect("first preparation");
     assert_eq!(
@@ -506,60 +514,58 @@ fn refreshing_the_same_target_reapplies_the_same_overlay() {
         "and so is the effective frontmatter"
     );
     assert_eq!(
-        state.overlay, stored,
-        "preparation never mutates the stored overlay"
+        state.input_layers.set_overrides, stored,
+        "preparation never mutates the handed inputs"
     );
 }
 
 // ── lifetime across hops ──────────────────────────────────────────────────
 
-/// Forwarding is explicit. A hop whose `with:` was omitted installs an empty
-/// overlay rather than inheriting the one its source was running under.
+/// A hop whose `with:` was omitted still passes its source's state down: the
+/// target reads it beneath its own frontmatter, so a value the target authors
+/// wins and one it does not is inherited.
 #[test]
-fn a_hop_that_omits_with_installs_an_empty_overlay_rather_than_forwarding() {
-    let fx = overlay_fixture("---\nphase: 1\n---\nphase={{ phase }}\n");
+fn a_hop_that_omits_with_passes_its_state_beneath_the_targets_own() {
+    let fx = overlay_fixture("---
+phase: 1
+---
+phase={{ phase }} extra={{ extra }}
+");
     let mut state = prompt_state(&fx.fx.source_path);
-    state.overlay = claudine::composition::AnchoredOverlay::new(
-        [("phase".to_string(), serde_json::json!(5))].into_iter().collect(),
-        state.file_resolution_context(),
-    );
 
-    fx.adopt(&mut state, &[]);
+    fx.adopt_from(&mut state, &[("phase", serde_json::json!(5)), ("extra", serde_json::json!("carried"))], &[]);
 
-    assert!(
-        state.overlay.is_empty(),
-        "the source's overlay is discarded with the rest of its state"
-    );
+    assert!(state.input_layers.supplied_keys().is_empty(), "no `with:` supplies no override");
     let materialized = fx.materialize(&mut state).expect("the target materializes");
     assert_eq!(
         materialized.prompt.trim(),
-        "phase=1",
-        "the target falls back to its own authored value, not the source's overlay"
+        "phase=1 extra=carried",
+        "the target's own value wins; the source's other state is inherited"
     );
 }
 
-/// A second hop's overlay replaces the first's rather than merging with it, so
-/// a middle document in a chain cannot leak a key into the third.
+/// A value an earlier hop handed the middle document is part of that
+/// document's state, so the next target reads it at inherited priority: under
+/// its own frontmatter, and under the second hop's own `with:`.
 #[test]
-fn a_second_hop_replaces_the_overlay_rather_than_merging_it() {
-    let fx = overlay_fixture("---\ntitle: t\n---\nbody\n");
+fn a_first_hops_values_reach_the_next_target_at_inherited_priority() {
+    let fx = overlay_fixture("---
+owned: target
+---
+first={{ from_first_hop }} owned={{ owned }} second={{ from_second_hop }}
+");
     let mut state = prompt_state(&fx.fx.source_path);
-    state.overlay = claudine::composition::AnchoredOverlay::new(
-        [("from_first_hop".to_string(), serde_json::json!("leaked"))].into_iter().collect(),
-        state.file_resolution_context(),
+
+    fx.adopt_from(
+        &mut state,
+        &[("from_first_hop", serde_json::json!("carried")), ("owned", serde_json::json!("middle")), ("from_second_hop", serde_json::json!("middle"))],
+        &[("from_second_hop", serde_json::json!("own"))],
     );
 
-    fx.adopt(&mut state, &[("from_second_hop", serde_json::json!("own"))]);
-
-    assert_eq!(
-        state.overlay.values().get("from_second_hop"),
-        Some(&serde_json::json!("own"))
-    );
-    assert_eq!(
-        state.overlay.values().get("from_first_hop"),
-        None,
-        "the previous document's overlay must not survive into the next"
-    );
+    assert_eq!(supplied(&state.input_layers, "from_second_hop"), Some(&serde_json::json!("own")));
+    assert_eq!(supplied(&state.input_layers, "from_first_hop"), None, "the first hop's value is not an override at the next target");
+    let materialized = fx.materialize(&mut state).expect("the target materializes");
+    assert_eq!(materialized.prompt.trim(), "first=carried owned=target second=own");
 }
 
 /// An overlay is not part of document identity: cycle detection and the hop
@@ -584,11 +590,7 @@ fn an_overlay_does_not_create_a_distinct_identity_for_cycle_detection() {
 
     coord
         .adopt(
-            request_with(
-                &fx.fx.source_path,
-                &fx.target,
-                &[("phase", serde_json::json!(1))],
-            ),
+            request_from(&fx.fx.source_path, &fx.target, &state.input_layers.clone(), &[], &[("phase", serde_json::json!(1))]),
             &mut state,
             &mut guard,
             &mut claudine::composition::ActiveDocumentState::initial(),
@@ -600,7 +602,7 @@ fn an_overlay_does_not_create_a_distinct_identity_for_cycle_detection() {
     // would be a fresh document and the chain would never close.
     let error = coord
         .adopt(
-            request_with(&fx.target, &fx.target, &[("phase", serde_json::json!(2))]),
+            request_from(&fx.target, &fx.target, &state.input_layers.clone(), &[], &[("phase", serde_json::json!(2))]),
             &mut state,
             &mut guard,
             &mut claudine::composition::ActiveDocumentState::initial(),
@@ -618,9 +620,9 @@ fn an_overlay_does_not_create_a_distinct_identity_for_cycle_detection() {
         "a different overlay does not buy a second visit to the same document"
     );
     assert_eq!(
-        state.overlay.values().get("phase"),
+        supplied(&state.input_layers, "phase"),
         Some(&serde_json::json!(1)),
-        "a refused hop leaves the active document's overlay untouched"
+        "a refused hop leaves the active document's inputs untouched"
     );
 }
 
@@ -708,7 +710,8 @@ fn a_file_valued_overlay_property_resolves_from_the_router_that_authored_it() {
 
     assert_eq!(
         effective(&materialized, "spec"),
-        Some(serde_json::json!(router_dir.join("spec.md").display().to_string())),
+        // Outside any checkout the spelling is the absolute path, `/`-separated.
+        Some(serde_json::json!(biscuit_file::to_forward_slash_string(&router_dir.join("spec.md")))),
         "the overlay's relative reference resolves from the file that authored it"
     );
     let presentation_path = router_dir
@@ -810,6 +813,7 @@ impl OverlayFixture {
         assert!(guard.record_event_emission(LifecycleSignal::Failure));
         let attempt = active.iteration().attempt().number();
         dispatch_terminal_control(
+            LifecycleSignal::Failure,
             &outcome_with(control),
             attempt,
             active.iteration_mut(),
@@ -830,11 +834,12 @@ fn retry_with(overlay: &[(&str, serde_json::Value)]) -> StackControl {
     StackControl::Retry {
         max_attempts: 5,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: overlay
             .iter()
             .map(|(key, value)| ((*key).to_string(), value.clone()))
             .collect(),
+        overlay_files: Default::default(),
     }
 }
 
@@ -901,7 +906,7 @@ fn a_resume_never_sees_a_retry_overlay() {
         &mut active,
         StackControl::Resume {
             message: "keep going".to_string(),
-            max_attempts: 3,
+            max_attempts: 3, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
         },
     );
     assert!(matches!(action, TerminalControlAction::Continue), "{action:?}");
@@ -911,11 +916,11 @@ fn a_resume_never_sees_a_retry_overlay() {
     assert_eq!(effective(&resumed, "reason"), Some(serde_json::json!("authored")));
 }
 
-/// On a proxy-owned active document the retained proxy overlay stays beneath
-/// the retry overlay: the retry wins a shared key, the proxy's other keys
-/// survive, and the next read is back to the proxy overlay alone.
+/// On a proxy-owned active document the handed `with:` values stay beneath
+/// the retry overlay: the retry wins a shared key, the handoff's other keys
+/// survive, and the next read is back to the handed inputs alone.
 #[test]
-fn a_retry_overlay_layers_over_the_retained_proxy_overlay() {
+fn a_retry_overlay_layers_over_the_retained_handed_inputs() {
     let fx = overlay_fixture(
         "---\nphase: 1\nreason: authored\n---\nphase={{ phase }} reason={{ reason }}\n",
     );
@@ -925,12 +930,12 @@ fn a_retry_overlay_layers_over_the_retained_proxy_overlay() {
         &mut state,
         &[("phase", serde_json::json!(2)), ("reason", serde_json::json!("routed"))],
     );
-    let proxy_overlay = state.overlay.clone();
+    let handed = state.input_layers.set_overrides.clone();
 
     fx.dispatch(&mut state, &mut active, retry_with(&[("reason", serde_json::json!("flaky"))]));
     let retried = fx.materialize(&mut state).expect("the retried target materializes");
     assert_eq!(retried.prompt.trim(), "phase=2 reason=flaky");
-    assert_eq!(state.overlay, proxy_overlay, "the retained proxy overlay is not rewritten");
+    assert_eq!(state.input_layers.set_overrides, handed, "the handed inputs are not rewritten");
 
     let refreshed = fx.materialize(&mut state).expect("a later read materializes");
     assert_eq!(refreshed.prompt.trim(), "phase=2 reason=routed");
@@ -942,8 +947,10 @@ fn a_retry_overlay_layers_over_the_retained_proxy_overlay() {
 fn proxy_adoption_drops_an_unconsumed_retry_overlay() {
     let fx = overlay_fixture("---\nreason: authored\n---\nreason={{ reason }}\n");
     let mut state = prompt_state(&fx.fx.source_path);
-    state.pending_retry_overlay =
-        Some(std::iter::once(("reason".to_string(), serde_json::json!("flaky"))).collect());
+    state.pending_retry_overlay = Some(claudine::composition::RetryOverlay::new(
+        std::iter::once(("reason".to_string(), serde_json::json!("flaky"))).collect(),
+        state.file_resolution_context(),
+    ));
 
     fx.adopt(&mut state, &[]);
     assert_eq!(state.pending_retry_overlay, None);
@@ -1184,7 +1191,7 @@ fn run_staged_boot(route: BootRoute, initial: &str, stabilized: &str, approve_sh
     match route {
         BootRoute::StabilizeOnly => coordinator.arm_stabilization(),
         BootRoute::Adopted => coordinator
-            .adopt(request_with(&fx.source_path, &root, &[]), &mut state, &mut guard, &mut active)
+            .adopt(request_from(&fx.source_path, &root, &state.input_layers.clone(), &[], &[]), &mut state, &mut guard, &mut active)
             .expect("the target is resolvable"),
     }
 
@@ -1247,7 +1254,7 @@ fn run_staged_boot(route: BootRoute, initial: &str, stabilized: &str, approve_sh
     std::fs::write(&root, stabilized).unwrap();
 
     let attempt = control.active.iteration().attempt().number();
-    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, control.coordinator.bootstrap_pending())
+    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, control.coordinator.bootstrap_pending(), false)
         .expect("the fresh-document preflight passes");
     let mut document = materialize_attempt_prompt_phase(
         &mut prompt,
@@ -1275,7 +1282,7 @@ fn run_staged_boot(route: BootRoute, initial: &str, stabilized: &str, approve_sh
         Ok(Some(_)) => run.boot_error = Some("the boot ended the run".to_string()),
         Ok(None) => {
             run.prompt = Some(document.materialized.prompt.clone());
-            match prepare_harness_plan_phase(&mut prompt, &mut lifecycle, &control, &document.materialized) {
+            match prepare_harness_plan_phase(&mut prompt, &mut lifecycle, &control, &document) {
                 Err(error) => run.plan_error = Some(format!("{error:#}")),
                 Ok(_) => {
                     run.start_dispatched = true;

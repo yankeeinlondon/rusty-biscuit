@@ -143,7 +143,7 @@ fn an_index_that_does_not_exist_is_the_same_case_for_every_command() {
     for path in ["items.2", "items.01", "items.-1", "items.-", "items.1234567890123456789012345678901234567890"] {
         assert_eq!(get(&fixture, path), json!(""), "{path}");
         let stderr = refused(&fixture, &["set", "doc.md", path, "x", "--save"]);
-        assert!(stderr.contains("2 element"), "set {path}: {stderr}");
+        assert!(stderr.contains("holds 2 item(s)"), "set {path}: {stderr}");
         refused(&fixture, &["rm", "doc.md", path]);
         let setter = format!("{path}=x");
         // `items.-1` is not a setter's key, so it reads as a file that does not exist.
@@ -151,7 +151,7 @@ fn an_index_that_does_not_exist_is_the_same_case_for_every_command() {
         if path.ends_with("-1") || path.ends_with('-') {
             assert!(stderr.contains(&setter) || stderr.contains("path"), "compose {path}: {stderr}");
         } else {
-            assert!(stderr.contains("2 element"), "compose {path}: {stderr}");
+            assert!(stderr.contains("holds 2 items"), "compose {path}: {stderr}");
         }
     }
 }
@@ -193,12 +193,15 @@ fn a_rejected_value_names_its_place_whether_a_number_was_an_index_or_a_key() {
         assert_eq!(set["property"], path);
         let setter = format!("{path}=abc");
         let compose = failure(&["compose", "doc.md", &setter, "--output", "json"]);
+        assert_eq!(compose["diagnostics"][0]["detail"]["via"], "setter", "{compose:#}");
         let message = compose["diagnostics"][0]["message"].as_str().unwrap();
-        assert!(message.contains(&setter) && message.contains(&format!("`{path}`")), "{message}");
+        let pointer = format!("/{}", path.replace('.', "/"));
+        assert_eq!(compose["diagnostics"][0]["detail"]["property"], pointer.as_str(), "{compose:#}");
+        assert!(message.contains(&format!("The setter was written as `{setter}`.")) && message.contains(&format!("`{pointer}`")), "{message}");
         for report in [&set, &compose] {
             let diagnostic = &report["diagnostics"][0];
-            assert_eq!(diagnostic["code"], "dm.schema.type_mismatch", "{report:#}");
-            assert_eq!(diagnostic["source"]["line"], Value::Null, "{report:#}");
+            assert_eq!(diagnostic["code"], "parameters/invalid-type", "{report:#}");
+            assert_eq!(diagnostic["location"]["line"], Value::Null, "{report:#}");
         }
         succeed(&fixture, &["set", "doc.md", path, "5", "--save"]);
         assert_eq!(get(&fixture, path), json!(5), "the control: the type accepts a number at this place");

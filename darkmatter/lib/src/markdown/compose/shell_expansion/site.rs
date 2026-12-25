@@ -758,7 +758,7 @@ mod acceptance_tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(ShellExpansionError::PolicyIo {
-                    path: std::path::PathBuf::from("approval-handler"), source: std::io::Error::other("prompt failed"),
+                    target: super::super::PolicyIoTarget::ApprovalOutput, source: std::io::Error::other("prompt failed"),
                 })
             }
         }

@@ -25,7 +25,7 @@ use crate::log;
 /// - required + valid:   `<green>✓</green>`
 /// - required + missing: `<red>⍉</red>`
 /// - required + invalid: `!`
-/// - required + deferred (inline launch only): `<blue>…</blue>`
+/// - required + deferred (a prompt's launch only): `<blue>…</blue>`
 /// - optional + valid:   `<green>✓</green>` (dim)
 /// - optional + missing: `<grey>⍉</grey>` (dim)
 /// - optional + invalid: `<yellow>!</yellow>` (dim)

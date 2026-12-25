@@ -1,0 +1,46 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "shell/not-approved/rejected",
+      "type": "shell",
+      "subtype": "not-approved",
+      "kind": "rejected",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md"
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "blacklisted",
+        "command": "dd if=doc.md of=ran.txt",
+        "certain": true
+      },
+      "title": "Shell Command Is Never Allowed",
+      "message": "The shell command \\`dd if=doc.md of=ran.txt\\` is on the built-in list of dangerous commands, so it never runs. No setting or approval overrides that list; remove the command, or do the work another way."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

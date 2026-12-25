@@ -221,17 +221,23 @@ impl LifecycleSourceMap {
         self.entries.insert(path, authored);
     }
 
-    /// A stack or `then`/`else` body: a list of items or a dictionary.
+    /// A stack or `then`/`else` body: a list of items or a dictionary, or a
+    /// root written as one call. A call scalar, whole or as an item, is
+    /// recorded once at its own path, the path its action and every one of
+    /// its operands carry.
     fn record_stack(&mut self, path: &LifecyclePath, value: &Value, at: &[AuthoredSegment]) {
         match value {
             Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    if let Value::Object(item) = item {
-                        self.record_item(&path.index(index), item, &child_index(at, index));
+                    match item {
+                        Value::Object(item) => self.record_item(&path.index(index), item, &child_index(at, index)),
+                        Value::String(_) => self.record(path.index(index), Some(item), &child_index(at, index)),
+                        _ => {}
                     }
                 }
             }
             Value::Object(map) => self.record_dictionary(path, map, at),
+            Value::String(_) => self.record(path.clone(), Some(value), at),
             _ => {}
         }
     }

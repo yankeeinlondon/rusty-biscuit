@@ -74,6 +74,7 @@ impl StoredHash {
                     "expected a string or an object, found {}",
                     json_type_name(other)
                 ),
+                StoredHashFault::of(StoredHashRule::ValueType).found(json_type_name(other)),
             )),
         }
     }
@@ -82,25 +83,26 @@ impl StoredHash {
         let kind = match map.get("kind") {
             Some(Value::String(token)) => token
                 .parse::<MdHashKind>()
-                .map_err(|err| malformed(property, err.to_string()))?,
+                .map_err(|err| malformed(property, err.to_string(), StoredHashFault::of(StoredHashRule::UnknownKind).value(token)))?,
             Some(other) => {
                 return Err(malformed(
                     property,
                     format!("'kind' must be a string, found {}", json_type_name(other)),
+                    StoredHashFault::of(StoredHashRule::FieldType).field("kind").found(json_type_name(other)),
                 ));
             }
-            None => return Err(malformed(property, "missing required field 'kind'")),
+            None => return Err(malformed(property, "missing required field 'kind'", StoredHashFault::of(StoredHashRule::MissingField).field("kind"))),
         };
 
         let raw_value = map
             .get("value")
-            .ok_or_else(|| malformed(property, "missing required field 'value'"))?;
+            .ok_or_else(|| malformed(property, "missing required field 'value'", StoredHashFault::of(StoredHashRule::MissingField).field("value")))?;
 
         let value = match kind {
             MdHashKind::Detailed => {
                 let detailed: DetailedValue =
                     serde_json::from_value(raw_value.clone()).map_err(|err| {
-                        malformed(property, format!("invalid 'detailed' value: {err}"))
+                        malformed(property, format!("invalid 'detailed' value: {err}"), StoredHashFault::of(StoredHashRule::DetailedShape).quoting(err.to_string()))
                     })?;
                 validate_detailed(&detailed, property)?;
                 StoredHashValue::Detailed(detailed)
@@ -117,6 +119,7 @@ impl StoredHash {
                             "'{kind}' value must be a string, found {}",
                             json_type_name(other)
                         ),
+                        StoredHashFault::of(StoredHashRule::FieldType).field("value").found(json_type_name(other)).kind(kind),
                     ));
                 }
             },
@@ -136,6 +139,7 @@ impl StoredHash {
                                     "'ignored' entries must be strings, found {}",
                                     json_type_name(other)
                                 ),
+                                StoredHashFault::of(StoredHashRule::IgnoredEntryType).field("ignored").found(json_type_name(other)),
                             ));
                         }
                     }
@@ -150,6 +154,7 @@ impl StoredHash {
                         "'ignored' must be a list of strings, found {}",
                         json_type_name(other)
                     ),
+                    StoredHashFault::of(StoredHashRule::FieldType).field("ignored").found(json_type_name(other)),
                 ));
             }
         };
@@ -240,6 +245,7 @@ fn validate_flat(flat: &str, kind: MdHashKind, property: &str) -> MarkdownResult
                 "expected {expected} '-'-joined hash components for kind '{kind}', found {}",
                 parts.len()
             ),
+            StoredHashFault::of(StoredHashRule::ComponentCount).kind(kind).counts(expected, parts.len()),
         ));
     }
     for part in parts {
@@ -247,6 +253,7 @@ fn validate_flat(flat: &str, kind: MdHashKind, property: &str) -> MarkdownResult
             return Err(malformed(
                 property,
                 format!("'{part}' is not a 16-digit lowercase hex hash"),
+                StoredHashFault::of(StoredHashRule::NotAHash).value(part),
             ));
         }
     }
@@ -264,6 +271,7 @@ fn validate_detailed(detailed: &DetailedValue, property: &str) -> MarkdownResult
             Err(malformed(
                 property,
                 format!("{label} '{value}' is not a 16-digit lowercase hex hash"),
+                StoredHashFault::of(StoredHashRule::NotAHash).field(label).value(value),
             ))
         }
     };
@@ -281,6 +289,7 @@ fn validate_detailed(detailed: &DetailedValue, property: &str) -> MarkdownResult
                     "sections[{index}].level {} is not a heading level 1-6",
                     section.level
                 ),
+                StoredHashFault::of(StoredHashRule::SectionLevel).field(&format!("sections[{index}].level")).value(&section.level.to_string()),
             ));
         }
         check(&format!("sections[{index}].content_hash"), &section.content_hash)?;
@@ -289,10 +298,105 @@ fn validate_detailed(detailed: &DetailedValue, property: &str) -> MarkdownResult
 }
 
 /// Constructs a [`MarkdownError::MalformedStoredHash`] for `property`.
-pub(super) fn malformed(property: &str, reason: impl Into<String>) -> MarkdownError {
+pub(super) fn malformed(property: &str, reason: impl Into<String>, fault: StoredHashFault) -> MarkdownError {
     MarkdownError::MalformedStoredHash {
         property: property.to_string(),
         reason: reason.into(),
+        fault: Box::new(fault),
+    }
+}
+
+/// The rule a stored hash breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredHashRule {
+    /// The property is neither a string nor a mapping.
+    ValueType,
+    /// `kind` names no hash kind.
+    UnknownKind,
+    /// A field has the wrong type.
+    FieldType,
+    /// An `ignored` entry is not a string.
+    IgnoredEntryType,
+    /// A required field is absent.
+    MissingField,
+    /// A `detailed` value does not decode; the JSON reader is quoted.
+    DetailedShape,
+    /// A flat value has the wrong number of components for its kind.
+    ComponentCount,
+    /// A component is not a 16-digit lowercase hex hash.
+    NotAHash,
+    /// A section's heading level is outside 1 to 6.
+    SectionLevel,
+    /// A hand-built stored hash whose value shape disagrees with its kind.
+    ShapeMismatch,
+}
+
+impl StoredHashRule {
+    /// The token an event's `detail.hash_failure` carries.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::ValueType => "value_type",
+            Self::UnknownKind => "unknown_kind",
+            Self::FieldType => "field_type",
+            Self::IgnoredEntryType => "ignored_entry_type",
+            Self::MissingField => "missing_field",
+            Self::DetailedShape => "detailed_shape",
+            Self::ComponentCount => "component_count",
+            Self::NotAHash => "not_a_hash",
+            Self::SectionLevel => "section_level",
+            Self::ShapeMismatch => "shape_mismatch",
+        }
+    }
+}
+
+/// Why a stored hash is refused, as the rule and the operands an event
+/// sends in place of the reader's sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredHashFault {
+    #[allow(missing_docs)]
+    pub rule: StoredHashRule,
+    /// The field inside the stored hash the rule is about.
+    pub field: Option<String>,
+    /// The offending text as stored.
+    pub value: Option<String>,
+    /// The JSON type found where another was needed.
+    pub actual_type: Option<&'static str>,
+    /// The hash kind the value was read as.
+    pub kind: Option<String>,
+    /// How many components the kind takes, and how many are stored.
+    pub counts: Option<(usize, usize)>,
+    /// The JSON reader's own words, for [`StoredHashRule::DetailedShape`].
+    pub parser_message: Option<String>,
+}
+
+impl StoredHashFault {
+    #[allow(missing_docs)]
+    pub fn of(rule: StoredHashRule) -> Self {
+        Self { rule, field: None, value: None, actual_type: None, kind: None, counts: None, parser_message: None }
+    }
+    pub(super) fn field(mut self, field: &str) -> Self { self.field = Some(field.to_string()); self }
+    pub(super) fn value(mut self, value: &str) -> Self { self.value = Some(value.to_string()); self }
+    /// `actual_type` is a [`json_type_name`]; the fact is the bare type name.
+    pub(super) fn found(mut self, actual_type: &'static str) -> Self {
+        self.actual_type = Some(actual_type.trim_start_matches("an ").trim_start_matches("a "));
+        self
+    }
+    pub(super) fn kind(mut self, kind: MdHashKind) -> Self { self.kind = Some(kind.to_string()); self }
+    pub(super) fn counts(mut self, expected: usize, found: usize) -> Self { self.counts = Some((expected, found)); self }
+    pub(super) fn quoting(mut self, parser_message: String) -> Self { self.parser_message = Some(parser_message); self }
+
+    /// Write the fault's facts into an event's `detail`.
+    pub fn write_facts(&self, detail: &mut Value) {
+        detail["hash_failure"] = self.rule.token().into();
+        if let Some(field) = &self.field { detail["hash_field"] = field.clone().into(); }
+        if let Some(value) = &self.value { detail["hash_value"] = value.clone().into(); }
+        if let Some(actual_type) = self.actual_type { detail["actual_type"] = actual_type.into(); }
+        if let Some(kind) = &self.kind { detail["hash_kind"] = kind.clone().into(); }
+        if let Some((expected, found)) = self.counts {
+            detail["expected_count"] = expected.into();
+            detail["count"] = found.into();
+        }
+        if let Some(message) = &self.parser_message { detail["parser_message"] = message.clone().into(); }
     }
 }
 

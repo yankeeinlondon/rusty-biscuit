@@ -73,7 +73,8 @@ fn conditional(indent: &str, branch: &str, text: &str) -> String {
 
 /// Either boundary may report the span first: the launch's passive schema
 /// verdict names the operand by JSON pointer (`/failure/0/else/0/info`), the
-/// lifecycle parser by its lifecycle path (`failure[0].else[0].info.text`).
+/// lifecycle parser by the action's lifecycle path (`failure[0].else[0].info`;
+/// callers pass the long-form operand, `failure[0].else[0].info.text`).
 fn assert_rejected(run: &Run, path: &str) {
     assert_ne!(run.code, Some(0), "{}", run.output);
     assert_eq!(run.launches, 0, "the provider must not launch\n{}", run.output);
@@ -82,8 +83,10 @@ fn assert_rejected(run: &Run, path: &str) {
         "/{}",
         path.trim_end_matches(".text").replace('[', ".").replace(']', "").replace('.', "/")
     );
-    let by_parser = collapsed.contains("invalid lifecycle action") && collapsed.contains(&format!("`{path}`"));
-    let by_schema = collapsed.contains("malformed template") && collapsed.contains(&format!("`{pointer}`"));
+    let action = path.trim_end_matches(".text");
+    let by_parser = collapsed.contains(&format!("Malformed Expression: {action} (expression/malformed)"))
+        && collapsed.contains(&format!("action at `{action}` holds an expression that is not valid syntax"));
+    let by_schema = collapsed.contains("malformed template") && collapsed.contains(&format!("property: {pointer}"));
     assert!(by_parser || by_schema, "neither `{path}` nor `{pointer}` was rejected: {collapsed}");
 }
 
@@ -134,14 +137,14 @@ fn inline_compose_rejects_a_malformed_mixed_span_before_launch() {
 #[test]
 fn sequence_rejects_a_malformed_mixed_span_in_its_own_stack_before_any_step() {
     let sequence = format!(
-        "---\npick: other\nstart:\n{}sequence:\n  - name: only\n    prompt: \"./step.md\"\n---\n",
+        "kind: sequence\npick: other\nstart:\n{}sequence:\n  - name: only\n    prompt: \"./step.md\"\n",
         conditional("  ", "else", BAD)
     );
     let run = run(
         "mixed-span-sequence",
-        &[("sequence.md", &sequence), ("step.md", "---\ntitle: step\n---\nstep body\n")],
+        &[("sequence.yaml", &sequence), ("step.md", "---\ntitle: step\n---\nstep body\n")],
         "sequence",
-        "sequence.md",
+        "sequence.yaml",
     );
     assert_rejected(&run, "start[0].else[0].info.text");
 }
@@ -156,12 +159,12 @@ macro_rules! task_stack_rejects {
             let run = run(
                 stringify!($test),
                 &[
-                    ("sequence.md", "---\nsequence:\n  - name: only\n    task: ./task.yaml\n---\n"),
+                    ("sequence.yaml", "kind: sequence\nsequence:\n  - name: only\n    task: ./task.yaml\n"),
                     ("task.yaml", task),
                     ("step.md", &prompt),
                 ],
                 "sequence",
-                "sequence.md",
+                "sequence.yaml",
             );
             // A failed step reports one truncated line, so it names the action;
             // the library table asserts the operand path for task stacks.

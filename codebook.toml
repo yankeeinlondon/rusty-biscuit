@@ -237,4 +237,4 @@ words = [
     "xhigh",
     "zmdi",
 ]
-ignore_paths = ["biscuit-tui/docs/style-guide/style-guide.yaml"]
+ignore_paths = ["biscuit-tui/docs/style-guide/style-guide.yaml", "darkmatter/features/2026-11-30-log-entries/mappings/alt-mapping.yaml"]

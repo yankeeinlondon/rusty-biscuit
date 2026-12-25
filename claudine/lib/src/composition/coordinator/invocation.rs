@@ -76,7 +76,6 @@ pub struct InvocationInputsDraft {
     /// Where the final active document's output goes.
     pub output_policy: CommandOutputPolicy,
     /// Provider fixed by `--claude` / `--codex` / ….
-    pub explicit_provider: Option<Provider>,
     /// Model fixed by `--model`.
     pub model: Option<String>,
     /// Arguments forwarded to the provider binary.
@@ -140,7 +139,6 @@ impl InvocationInputsDraft {
                 quiet: false,
                 silent: false,
             },
-            explicit_provider: None,
             model: None,
             provider_tail: crate::composition::ProviderTail::default(),
             excluded: BTreeSet::new(),

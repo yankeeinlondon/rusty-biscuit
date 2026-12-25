@@ -10,7 +10,7 @@ A Rust library and CLI for working with files and file formats.
 - **Read Markdown frontmatter** -- Extract and convert the YAML or TOML metadata block from Markdown files
 - [**Analyze and repair YAML source**](./lib/README.md#yaml-source-analysis-and-repair) -- produce span-aware diagnostics, inspect certainty, and safely apply deterministic edits
 - **Detect file types** -- Automatically identify files using extensions and magic bytes
-- [**Read JSON Lines and CSV/TSV**](./docs/topics/data-readers.md) -- parse one JSON value per line, or strictly read delimited rows (opt-in `delimited` feature), keeping every record's line and byte offsets
+- [**Read JSON Lines and CSV/TSV**](./docs/topics/data-readers.md) -- parse one JSON value per line, or strictly read delimited rows (opt-in `delimited` feature), keeping every record's line and byte offsets. Reuse source positions across diagnostics in one file.
 - [**Fetch remote content**](./docs/topics/fetch.md) -- one HTTP(S) primitive with deny-all host consent (`FetchPolicy`), blanket consent as an explicit `allow_all()` mode, and redirects never followed (opt-in `fetch` feature)
 - [**File Resolution**](./docs/topics/file-references.md) -- resolves the file path of a passed in file using a set of smart and consistent path based logic
 - [**Glob references**](./docs/topics/file-references.md#glob-references-globreference) -- match a set of files with a file-reference prefix plus a glob, most local first (`GlobReference::new(["^**/*spec*.md", "!&**/_completed/**"])`)

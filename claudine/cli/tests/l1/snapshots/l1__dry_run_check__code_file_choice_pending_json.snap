@@ -7,28 +7,44 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.file_choice_pending",
-      "severity": "warning",
-      "message": "`spec=spec` names no file, so an interactive run asks which file to use; 1 file matches",
-      "source": {
-        "file": "/work/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "code": "parameters/ambiguous",
+      "type": "parameters",
+      "subtype": "ambiguous",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "caller",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass the file's path, such as `spec=deep/spec.md`, to run without the choice",
-      "notes": [
-        "deep/spec.md"
-      ]
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "file_choice_pending",
+        "suggestions": [
+          "deep/spec.md"
+        ],
+        "via": "caller",
+        "reference": "spec",
+        "property": "spec",
+        "certain": false
+      },
+      "title": "Ambiguous Parameter: spec",
+      "message": "`spec` names no file, so an interactive run asks which file to use. Pass the file's path to run without the choice.\n\nThe candidates are:\n\n- `deep/spec.md`\n\nThe value comes from the caller."
     }
   ],
   "summary": {
     "errors": 0,
     "warnings": 1,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

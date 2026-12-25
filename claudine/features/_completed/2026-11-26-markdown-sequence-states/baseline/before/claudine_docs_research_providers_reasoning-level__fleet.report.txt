@@ -1,0 +1,203 @@
+Dry run of claudine/docs/research/providers/reasoning-level/_fleet.md (no commands run)
+
+task Claude Code (sequence[0])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Codex CLI (sequence[1])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Gemini CLI (sequence[2])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Goose CLI (sequence[3])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Kimi Code CLI (sequence[4])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task OpenCode CLI (sequence[5])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Qwen CLI (sequence[6])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Pi (sequence[7])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Kilo Code (sequence[8])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+task Antigravity (sequence[9])
+  ✗ cannot select a provider from `agent` because it reads `env.AGENT`, which
+    is the identity it selects
+      at claudine/docs/research/providers/reasoning-level/_research.md:12:8
+      hint: Name the provider in that `agent`, or pass --claude, --codex,
+            etc. so the hint is not read.
+  ✗ interpolation of `seq.index % 3 == 1 ? 'opencode' : (seq.index % 3 == 2 ?
+    'claude' : 'codex')` failed: Remainder requires numeric operands
+      at claudine/docs/research/providers/reasoning-level/_research.md:7:12
+      hint: review the expression and the values it references
+  ℹ not checked: model requirement (no provider)
+  ℹ not checked: interpolation, frontmatter value (reads `env.AGENT`, which the
+    run writes before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `contract`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `relations`, which the run writes
+    before this point, so it is known only at launch)
+  ℹ not checked: `::block` condition (reads `update`, which is not known until
+    the document runs)
+
+Dry run found 20 errors and 0 warnings; 60 checks not run. Previewed 10 of 10 tasks.

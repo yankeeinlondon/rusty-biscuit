@@ -1,0 +1,17 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: "serde_json::to_string_pretty(&normalized_value(&typed, &fixture)).unwrap()"
+---
+{
+  "schema_version": 1,
+  "category": "composition",
+  "code": "composition.expression_invalid",
+  "disposition": "correctable",
+  "origin": "author",
+  "severity": "error",
+  "detail": {
+    "expression": "upper(name",
+    "message": "parse error: Expected ')', found '<EOF>' at position 10"
+  },
+  "message": "compose failed: interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10"
+}

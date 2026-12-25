@@ -126,38 +126,51 @@ fn lifecycle_reference_loop_example_runs_as_written() {
     );
 }
 
-/// A read of a retired `_loop_*` name — in the loop condition, a gate
-/// concern, or a body span — is removed grammar: the run stops before the
-/// provider launches and names the authored place and the replacement.
-#[test]
-fn a_retired_loop_read_stops_compose_before_launch() {
-    for (document, place, removed, replacement) in [
-        (
-            "---\ncounter: 0\nloop:\n    until: \"_loop_count >= 2\"\n    action: increment(counter)\n---\nCounter\n",
-            "loop.until",
-            "_loop_count",
-            "loop.count",
-        ),
-        (
-            "---\ncounter: 0\nloop:\n    until: \"counter >= 1\"\n    action: increment(counter)\n    gate:\n        - info: \"pass {{ fm['_loop_is_last'] }}\"\n---\nCounter\n",
-            "loop.gate[0].info.text",
-            "_loop_is_last",
-            "loop.is_last",
-        ),
-        (
-            "---\ncounter: 0\nloop:\n    until: \"counter >= 1\"\n    action: increment(counter)\n---\nCounter {{ counter }}\n\nLast: {{ _loop_last_output }}\n",
-            "body:9",
-            "_loop_last_output",
-            "loop.last_output",
-        ),
-    ] {
-        let (success, calls, stderr) = run_compose(document);
-        assert!(!success, "a retired read must fail the run:\n{stderr}");
-        assert_eq!(calls, 0, "the provider never launches\n{stderr}");
-        for needle in [place, removed, replacement] {
-            assert!(stderr.contains(needle), "stderr names `{needle}`:\n{stderr}");
+/// A read of a retired `_loop_*` name is removed grammar wherever it is
+/// written: the run stops before the provider launches and names the authored
+/// place and the replacement. One test per place, so each waits on one run.
+macro_rules! retired_loop_reads {
+    ($($name:ident: $document:literal, $place:literal, $removed:literal, $replacement:literal;)+) => {
+        /// The authored place each case reads a retired name from.
+        const RETIRED_READ_PLACES: &[&str] = &[$($place),+];
+
+        mod a_retired_loop_read_stops_compose_before_launch {
+            $(
+                #[test]
+                fn $name() {
+                    super::a_retired_read_stops_compose($document, $place, $removed, $replacement);
+                }
+            )+
         }
+    };
+}
+
+retired_loop_reads! {
+    in_the_loop_condition:
+        "---\ncounter: 0\nloop:\n    until: \"_loop_count >= 2\"\n    action: increment(counter)\n---\nCounter\n",
+        "loop.until", "_loop_count", "loop.count";
+    in_a_gate_concern:
+        "---\ncounter: 0\nloop:\n    until: \"counter >= 1\"\n    action: increment(counter)\n    gate:\n        - info: \"pass {{ fm['_loop_is_last'] }}\"\n---\nCounter\n",
+        "loop.gate[0].info.text", "_loop_is_last", "loop.is_last";
+    in_a_body_span:
+        "---\ncounter: 0\nloop:\n    until: \"counter >= 1\"\n    action: increment(counter)\n---\nCounter {{ counter }}\n\nLast: {{ _loop_last_output }}\n",
+        "body:9", "_loop_last_output", "loop.last_output";
+}
+
+fn a_retired_read_stops_compose(document: &str, place: &str, removed: &str, replacement: &str) {
+    let (success, calls, stderr) = run_compose(document);
+    assert!(!success, "a retired read must fail the run:\n{stderr}");
+    assert_eq!(calls, 0, "the provider never launches\n{stderr}");
+    for needle in [place, removed, replacement] {
+        assert!(stderr.contains(needle), "stderr names `{needle}`:\n{stderr}");
     }
+}
+
+/// The three places a document can read a loop value from each have a case:
+/// the loop condition, a gate concern, and a body span.
+#[test]
+fn every_place_a_retired_loop_name_can_be_read_has_a_case() {
+    assert_eq!(RETIRED_READ_PLACES, ["loop.until", "loop.gate[0].info.text", "body:9"]);
 }
 
 /// Text that only names a retired spelling is data and runs.

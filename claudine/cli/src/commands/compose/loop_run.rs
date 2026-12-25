@@ -6,6 +6,7 @@
 //! warning helpers are shared by both compose entrypoints.
 
 use claudine::composition::TriggerFindings;
+use claudine::composition::report_diagnostics::{composition_warning_diagnostics, trigger_warning_diagnostic};
 use darkmatter::markdown::compose::ComposeWarning;
 
 use super::interrupt::USER_INTERRUPT_EXIT_CODE;
@@ -27,10 +28,12 @@ pub(crate) fn record_prep_substage(
     }
 }
 
-/// Emits non-fatal Darkmatter compose warnings to stderr, unless `--silent` is set.
+/// Emits non-fatal Darkmatter compose warnings to stderr as log entries,
+/// unless `--silent` is set.
 ///
-/// A tolerated file-reference failure keeps its stable `failure: <class>`
-/// row, as `md` renders it. Skipped schema triggers are shown through the
+/// Each warning is the record `md` and a dry run report for it
+/// ([`composition_warning_diagnostics`]), with its authored position, source
+/// line, and hint. Skipped schema triggers are shown through the
 /// invocation's `trigger_findings` record instead ([`emit_trigger_warnings`]),
 /// so a loop iteration, retry, or proxy target that discovers the same
 /// trigger again never repeats its warning.
@@ -44,31 +47,17 @@ pub(crate) fn emit_compose_warnings(
     if silent {
         return;
     }
-    for warning in warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()) {
-        let mut message = warning.message.clone();
-        if let Some(line) = warning.line_number {
-            message = format!("[{}] line {line}: {message}", warning.stage);
-        } else {
-            message = format!("[{}] {message}", warning.stage);
-        }
-        if let Some(failure) = warning.resolution_failure {
-            message = format!(
-                "{message}\nfailure: {}",
-                darkmatter::markdown::errors::resolution_failure_name(failure)
-            );
-        }
-        crate::log::warn(&message);
-    }
+    crate::output::error_walker::emit_document_entries(&composition_warning_diagnostics(warnings));
 }
 
 /// Emits the skipped schema triggers this invocation has not shown yet, each
-/// as one warning naming the trigger and why it was skipped; unless
+/// as one warning entry naming the trigger and why it was skipped; unless
 /// `--silent` is set, which still marks them shown.
 pub(crate) fn emit_trigger_warnings(trigger_findings: &TriggerFindings, silent: bool) {
-    for warning in trigger_findings.take_undelivered() {
-        if !silent {
-            crate::log::warn(&format!("[schema_validation] {}", warning.message));
-        }
+    let undelivered = trigger_findings.take_undelivered();
+    if !silent {
+        let records: Vec<_> = undelivered.iter().map(trigger_warning_diagnostic).collect();
+        crate::output::error_walker::emit_document_entries(&records);
     }
 }
 
@@ -93,15 +82,15 @@ impl Drop for TriggerWarningDrain {
     }
 }
 
-/// Render a `LoopRateLimited` error inline so the user sees the styled
-/// halt notice before the wrapper exits with `EX_TEMPFAIL`.
-pub(crate) fn emit_rate_limit_halt(error: &claudine::composition::CompositionError) {
-    use biscuit_terminal::errors::BlockError;
-    let term = crate::log::terminal();
-    let rendered = error.report_block_error(&term);
-    crate::log::message("");
-    crate::log::message(&rendered);
-    crate::log::message("");
+/// Deliver the `LoopRateLimited` occurrence before exiting with `EX_TEMPFAIL`,
+/// returning the delivered occurrence so a caller that forwards it shares its
+/// delivery claim.
+pub(crate) fn emit_rate_limit_halt(
+    error: &claudine::composition::CompositionError,
+) -> darkmatter::user_events::catalog::EventAttachment {
+    let Some(occurrence) = error.user_event_occurrence() else { return Default::default() };
+    crate::output::error_walker::emit_user_event(&occurrence, &crate::log::stderr_terminal());
+    occurrence.into()
 }
 
 /// Translate a [`SingleCompositionOutcome`] into a
@@ -163,6 +152,7 @@ pub(crate) fn build_loop_iteration_output(
             (None, None) => "provider exited non-zero".to_string(),
         };
         let error = claudine::composition::CompositionError::LoopIterationFailed {
+            event: signals.event.clone(),
             iteration,
             prompt_path: prompt_path.to_path_buf(),
             exit_code: outcome.exit_code,
@@ -188,14 +178,15 @@ pub(crate) fn build_loop_iteration_output(
 ///
 /// The provider ran and every terminal event fired, so this is the loop's
 /// "prompt run failed" case, which ends the loop before its gate, not an
-/// iteration that could not run. The authored `error` carries no classifiable
-/// code, so there is no snapshot to project.
+/// iteration that could not run. The original lifecycle occurrence remains the
+/// failure reported to lifecycle handlers and display readers.
 pub(crate) fn downgraded_loop_iteration_output(
     iteration: usize,
     prompt_path: &std::path::Path,
     downgrade: &crate::commands::wrap::harness_orch::UnrecoveredLifecycleDowngrade,
 ) -> claudine::composition::LoopIterationOutput {
     let error = claudine::composition::CompositionError::LoopIterationFailed {
+        event: downgrade.error.user_event_occurrence().map(Into::into).unwrap_or_default(),
         iteration,
         prompt_path: prompt_path.to_path_buf(),
         exit_code: 1,
@@ -222,6 +213,7 @@ pub(crate) fn run_loop_with_overrides<F>(
     initial_frontmatter: serde_json::Map<String, serde_json::Value>,
     initialize_frontmatter: &serde_json::Map<String, serde_json::Value>,
     runtime_state: &claudine::composition::RuntimeState,
+    sender: &claudine::composition::CallSender,
     options: claudine::composition::LoopExecutionOptions,
     lifecycle_config: &claudine::composition::LifecycleConfig,
     lifecycle_ctx: &claudine::composition::LifecycleRuntimeContext<'_>,
@@ -303,6 +295,7 @@ where
         initial_frontmatter,
         initialize_frontmatter,
         Some(runtime_state),
+        Some(sender),
         options,
         lifecycle_config,
         lifecycle_ctx,

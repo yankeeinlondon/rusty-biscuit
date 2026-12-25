@@ -3,43 +3,11 @@ use claudine::system_prompt::{PreparedSystemPrompt, SystemPromptMode};
 use color_eyre::eyre::{Result, bail};
 use std::path::Path;
 
-use super::{ConfiguredModel, PromptDelivery, WrapperProfile};
+use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
-use std::path::PathBuf;
 
 pub(crate) struct OpencodeWrapper;
-
-/// OpenCode's global config file names in its own precedence order: the
-/// current `opencode.jsonc` / `opencode.json`, then the legacy `config.json`
-/// older installs still carry. A later file is consulted only when an earlier
-/// one names no model.
-const GLOBAL_CONFIG_FILES: [&str; 3] = ["opencode.jsonc", "opencode.json", "config.json"];
-
-/// `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode` — the directory
-/// OpenCode reads its global config from.
-fn opencode_config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| biscuit_file::home_dir().map(|home| home.join(".config")))
-        .map(|config| config.join("opencode"))
-}
-
-/// The `model` entry of the first global config file under `dir` that names
-/// one. Files are JSONC (comments, trailing commas), so they are parsed as
-/// JSON5; an unreadable or malformed file is skipped, not an error.
-pub(crate) fn configured_default_model_in(dir: &std::path::Path) -> Option<ConfiguredModel> {
-    GLOBAL_CONFIG_FILES.iter().find_map(|name| {
-        let path = dir.join(name);
-        let text = std::fs::read_to_string(&path).ok()?;
-        let json = biscuit_file::Json5::from_str(&text).ok()?;
-        let model = json.value().get("model")?.as_str()?.trim();
-        (!model.is_empty()).then(|| ConfiguredModel {
-            model: model.to_string(),
-            path,
-        })
-    })
-}
 
 impl WrapperProfile for OpencodeWrapper {
     fn provider(&self) -> Provider {
@@ -112,10 +80,6 @@ impl WrapperProfile for OpencodeWrapper {
             }
         }
         Ok(app)
-    }
-
-    fn configured_default_model(&self) -> Option<ConfiguredModel> {
-        configured_default_model_in(&opencode_config_dir()?)
     }
 
     fn prompt_delivery(
@@ -193,12 +157,34 @@ impl WrapperProfile for OpencodeWrapper {
         ])
     }
 
+    /// MCP, append instructions, and the permission and write overlays are
+    /// folded into `OPENCODE_CONFIG_CONTENT`, which reaches the resumed launch
+    /// through the child environment. `run --session` has no option that
+    /// replaces the system prompt (OpenCode 2.3.2 `run --help`; selecting a
+    /// custom agent replaces one prompt layer and changes the agent), so a
+    /// replacement prompt refuses the resume.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--format", Replay::AfterTail),
+            ResumeOption::switch("--print-logs", Replay::AfterTail),
+            ResumeOption::value("--log-level", Replay::AfterTail),
+            ResumeOption::value("--system", Replay::Unsupported("system_prompt")),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
+    }
+
     // Kept as an override (ratified 2026-07-04): these flags bundle the
-    // stderr log-promotion contract (--print-logs --log-level INFO) with
+    // stderr log-promotion contract (--print-logs --log-level info) with
     // the stream selector — behavior, not catalog data.
     fn apply_structured_stream(&self, args: &mut Vec<String>) {
         // OpenCode uses --format json (cataloged) plus --print-logs and
-        // --log-level INFO for reliable structured streaming. INFO provides
+        // --log-level info for reliable structured streaming. The value is
+        // lowercase because OpenCode 2.x rejects `INFO`. Info provides
         // enough signal (sessions, LLM calls, step loops, HTTP responses)
         // for the stderr bridge to detect progress during NDJSON silence
         // windows, while the aggressive `service=bus` filter in the bridge
@@ -207,7 +193,7 @@ impl WrapperProfile for OpencodeWrapper {
         args.push("json".to_string());
         args.push("--print-logs".to_string());
         args.push("--log-level".to_string());
-        args.push("INFO".to_string());
+        args.push("info".to_string());
     }
 }
 
@@ -238,55 +224,4 @@ mod tests {
         );
     }
 
-    fn write(dir: &std::path::Path, name: &str, text: &str) {
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-
-    #[test]
-    fn configured_default_reads_jsonc_with_comments_and_trailing_comma() {
-        let dir = tempfile::tempdir().unwrap();
-        write(
-            dir.path(),
-            "opencode.jsonc",
-            "{\n  // global default\n  \"model\": \"zai-coding-plan/glm-5.2\",\n}\n",
-        );
-        let configured = configured_default_model_in(dir.path()).expect("model");
-        assert_eq!(configured.model, "zai-coding-plan/glm-5.2");
-        assert_eq!(configured.path, dir.path().join("opencode.jsonc"));
-    }
-
-    #[test]
-    fn configured_default_prefers_current_file_names_over_legacy_config_json() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "config.json", "{\"model\": \"legacy/model\"}");
-        write(dir.path(), "opencode.json", "{\"model\": \"json/model\"}");
-        assert_eq!(
-            configured_default_model_in(dir.path()).unwrap().model,
-            "json/model"
-        );
-        write(dir.path(), "opencode.jsonc", "{\"model\": \"jsonc/model\"}");
-        assert_eq!(
-            configured_default_model_in(dir.path()).unwrap().model,
-            "jsonc/model"
-        );
-    }
-
-    #[test]
-    fn configured_default_falls_through_files_that_name_no_model() {
-        let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "opencode.jsonc", "{\"model\": \"\"}");
-        write(dir.path(), "opencode.json", "{\"theme\": \"dark\"}");
-        write(dir.path(), "config.json", "{\"model\": \"legacy/model\"}");
-        let configured = configured_default_model_in(dir.path()).unwrap();
-        assert_eq!(configured.model, "legacy/model");
-        assert_eq!(configured.path, dir.path().join("config.json"));
-    }
-
-    #[test]
-    fn configured_default_is_none_without_a_config_directory_or_model() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(configured_default_model_in(&dir.path().join("missing")).is_none());
-        write(dir.path(), "opencode.json", "not json at all");
-        assert!(configured_default_model_in(dir.path()).is_none());
-    }
 }

@@ -21,6 +21,7 @@ use super::storage::records::{
 };
 use super::storage::evidence::{StoredImports, StoredReferenceEvidence};
 use super::storage::comparison::StoredComparison;
+use super::storage::input_reads::StoredInputReads;
 use super::storage::{self, Frame};
 use super::store::{self, AnalysisKey, Coverage, SectionKind, StoredCoverage};
 
@@ -35,6 +36,7 @@ pub fn section_name(kind: SectionKind) -> &'static str {
         SectionKind::Comparison => "comparison",
         SectionKind::Docs => "docs",
         SectionKind::Metrics => "metrics",
+        SectionKind::InputReads => "input_reads",
     }
 }
 
@@ -112,6 +114,7 @@ fn decode_value(kind: SectionKind, frame: &Frame) -> Value {
         SectionKind::Comparison => to_json::<StoredComparison>(frame),
         SectionKind::Docs => to_json::<StoredDocsSection>(frame),
         SectionKind::Metrics => to_json::<StoredMetricsSection>(frame),
+        SectionKind::InputReads => to_json::<StoredInputReads>(frame),
     }
 }
 
@@ -129,6 +132,7 @@ fn encode_value(kind: SectionKind, value: &Value) -> Frame {
         SectionKind::Comparison => from_json::<StoredComparison>(value),
         SectionKind::Docs => from_json::<StoredDocsSection>(value),
         SectionKind::Metrics => from_json::<StoredMetricsSection>(value),
+        SectionKind::InputReads => from_json::<StoredInputReads>(value),
     }
 }
 
@@ -355,6 +359,7 @@ pub fn query_i64(db: &Path, sql: &str) -> i64 {
 /// - `diagnostics` and `diagnostics_section_fingerprint`, only when that
 ///   section exists
 /// - `comparison`, the stored comparison section, only when it exists
+/// - `input_reads`, the stored input reads section, only when it exists
 pub fn read_entry(db: &Path) -> Value {
     flatten(&read_analysis(db, &only_analysis_key(db)))
 }
@@ -366,8 +371,8 @@ pub fn read_entry(db: &Path) -> Value {
 /// objects) go to the `Docs` section and their `metrics` to the `Metrics` section, with the
 /// identity digests recomputed. Each of those two exists when a record
 /// carries its key (or, with no records, when the coverage names its
-/// capability); the evidence, diagnostics and comparison sections exist
-/// exactly when their keys are present.
+/// capability); the evidence, diagnostics, comparison and input reads
+/// sections exist exactly when their keys are present.
 pub fn write_entry(db: &Path, entry: &Value) {
     write_analysis(db, &only_analysis_key(db), &unflatten(entry));
 }
@@ -441,6 +446,9 @@ fn flatten(analysis: &Value) -> Value {
     }
     if let Some(comparison) = analysis.get("comparison") {
         entry["comparison"] = comparison.clone();
+    }
+    if let Some(reads) = analysis.get("input_reads") {
+        entry["input_reads"] = reads.clone();
     }
     entry
 }
@@ -530,6 +538,9 @@ fn unflatten(entry: &Value) -> Value {
     }
     if let Some(comparison) = entry.get("comparison") {
         analysis["comparison"] = comparison.clone();
+    }
+    if let Some(reads) = entry.get("input_reads") {
+        analysis["input_reads"] = reads.clone();
     }
     analysis
 }

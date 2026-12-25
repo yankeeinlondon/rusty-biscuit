@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::common;
 use common::{CliProcessFixture, strip_ansi, write};
 
-/// Text unique to the literal-glob hint.
+/// Text unique to the literal-glob remedy.
 const HINT: &str = "::file-links";
 
 /// The first diagnostic of the `claudine compose --dry-run --json` report on
@@ -28,8 +28,10 @@ fn check_failure(fixture: &CliProcessFixture, reference: &str) -> Value {
     report["diagnostics"][0].clone()
 }
 
+/// The row's message, which carries the literal-glob remedy when its
+/// `detail.literal_glob` is set.
 fn hint(diagnostic: &Value) -> &str {
-    diagnostic["hint"].as_str().unwrap_or_default()
+    diagnostic["message"].as_str().unwrap_or_default()
 }
 
 /// A `claude` on the fixture `PATH`, which the check only looks up.
@@ -50,8 +52,9 @@ fn a_composition_source_that_looks_like_a_glob_hints_at_glob_forms() {
     write(&fixture.cwd().join("docs/a.md"), "Alpha body\n");
 
     let miss = check_failure(&fixture, "docs/*.md");
-    assert_eq!(miss["code"], "dm.reference.missing_document", "{miss:#}");
-    assert_eq!(miss["failure"], "no-match", "{miss:#}");
+    assert_eq!(miss["code"], "parameters/missing-file", "{miss:#}");
+    assert_eq!(miss["detail"]["failure"], "no-match", "{miss:#}");
+    assert_eq!(miss["detail"]["literal_glob"], true, "{miss:#}");
     assert!(hint(&miss).contains(HINT), "{miss:#}");
 
     // A bare glob-looking name is reported with the hint rather than handed
@@ -60,11 +63,11 @@ fn a_composition_source_that_looks_like_a_glob_hints_at_glob_forms() {
     assert!(hint(&miss).contains(HINT), "{miss:#}");
 
     let miss = check_failure(&fixture, "docs/missing.md");
-    assert_eq!(miss["failure"], "no-match", "{miss:#}");
+    assert_eq!(miss["detail"]["failure"], "no-match", "{miss:#}");
     assert!(!hint(&miss).contains(HINT), "a plain miss has no glob hint: {miss:#}");
 
     let escape = check_failure(&fixture, "../*.md");
-    assert_ne!(escape["failure"], "no-match", "{escape:#}");
+    assert_ne!(escape["detail"]["failure"], "no-match", "{escape:#}");
     assert!(!hint(&escape).contains(HINT), "a failure other than a miss has no glob hint: {escape:#}");
 
     install_claude(&fixture);

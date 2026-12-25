@@ -26,13 +26,13 @@
     "language": "Bash",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -74,6 +74,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -82,7 +83,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -121,13 +122,13 @@
     "language": "Bash",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -181,6 +182,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -189,7 +191,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -229,13 +231,13 @@
     "language": "Bash",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -289,6 +291,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -297,7 +300,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -355,13 +358,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -415,6 +418,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -423,7 +427,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -465,13 +469,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -513,6 +517,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -521,7 +526,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -563,13 +568,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -611,6 +616,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -619,7 +625,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -655,13 +661,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -703,6 +709,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -711,7 +718,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -748,13 +755,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -796,6 +803,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "ModulePrivate"
@@ -804,7 +812,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -855,13 +863,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -927,6 +935,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -935,7 +944,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -975,13 +984,13 @@
     "language": "C",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -1047,6 +1056,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1055,7 +1065,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1088,13 +1098,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -1148,6 +1158,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -1156,7 +1167,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1218,13 +1229,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -1278,6 +1289,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1286,7 +1298,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1328,13 +1340,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -1376,6 +1388,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Private"
@@ -1384,7 +1397,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1426,13 +1439,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -1474,6 +1487,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1482,7 +1496,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1535,13 +1549,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -1607,6 +1621,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1615,7 +1630,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1662,13 +1677,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -1734,6 +1749,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1742,7 +1758,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1777,13 +1793,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -1837,6 +1853,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1845,7 +1862,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1887,13 +1904,13 @@
     "language": "CSharp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -1947,6 +1964,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -1955,7 +1973,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -1988,13 +2006,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -2036,6 +2054,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -2044,7 +2063,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2106,13 +2125,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -2166,6 +2185,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -2174,7 +2194,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2235,13 +2255,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -2295,6 +2315,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -2303,7 +2324,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2345,13 +2366,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -2417,6 +2438,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -2425,7 +2447,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2467,13 +2489,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -2515,6 +2537,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Private"
@@ -2523,7 +2546,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2565,13 +2588,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -2613,6 +2636,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Private"
@@ -2621,7 +2645,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2683,13 +2707,13 @@
     "language": "Cpp",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -2755,6 +2779,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -2763,7 +2788,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2814,13 +2839,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -2874,6 +2899,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -2882,7 +2908,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -2924,13 +2950,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -2972,6 +2998,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Private"
@@ -2980,7 +3007,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3032,13 +3059,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3092,6 +3119,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3100,7 +3128,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3142,13 +3170,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3214,6 +3242,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3222,7 +3251,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3269,13 +3298,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3341,6 +3370,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3349,7 +3379,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3382,13 +3412,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -3442,6 +3472,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Package"
@@ -3450,7 +3481,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3492,13 +3523,13 @@
     "language": "Java",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3552,6 +3583,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3560,7 +3592,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3593,13 +3625,13 @@
     "language": "JavaScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -3653,6 +3685,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3661,7 +3694,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3712,13 +3745,13 @@
     "language": "JavaScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3772,6 +3805,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3780,7 +3814,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3821,13 +3855,13 @@
     "language": "JavaScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -3881,6 +3915,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3889,7 +3924,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -3929,13 +3964,13 @@
     "language": "JavaScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -3989,6 +4024,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -3997,7 +4033,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4030,13 +4066,13 @@
     "language": "JavaScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4078,6 +4114,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -4086,7 +4123,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4119,13 +4156,13 @@
     "language": "Lua",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4167,6 +4204,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "ModulePrivate"
@@ -4175,7 +4213,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4208,13 +4246,13 @@
     "language": "Lua",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4256,6 +4294,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "ModulePrivate"
@@ -4264,7 +4303,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4316,13 +4355,13 @@
     "language": "Lua",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -4376,6 +4415,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -4384,7 +4424,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4426,13 +4466,13 @@
     "language": "Lua",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -4486,6 +4526,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -4494,7 +4535,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4534,13 +4575,13 @@
     "language": "Lua",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4594,6 +4635,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "ModulePrivate"
@@ -4602,7 +4644,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4637,13 +4679,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4685,6 +4727,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -4693,7 +4736,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4746,13 +4789,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -4794,6 +4837,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -4802,7 +4846,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4844,13 +4888,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -4892,6 +4936,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -4900,7 +4945,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -4953,13 +4998,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -5013,6 +5058,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -5021,7 +5067,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5054,13 +5100,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5102,6 +5148,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -5110,7 +5157,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5151,13 +5198,13 @@
     "language": "Go",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5223,6 +5270,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -5231,7 +5279,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5263,13 +5311,13 @@
     "language": "Python",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5311,6 +5359,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5319,7 +5368,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5354,13 +5403,13 @@
     "language": "Python",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5414,6 +5463,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5422,7 +5472,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5482,13 +5532,13 @@
     "language": "Python",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -5542,6 +5592,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5550,7 +5601,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5610,13 +5661,13 @@
     "language": "Python",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -5670,6 +5721,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5678,7 +5730,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5718,13 +5770,13 @@
     "language": "Python",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5778,6 +5830,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5786,7 +5839,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5819,13 +5872,13 @@
     "language": "Perl",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5867,6 +5920,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5875,7 +5929,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -5910,13 +5964,13 @@
     "language": "Perl",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -5958,6 +6012,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -5966,7 +6021,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6008,13 +6063,13 @@
     "language": "Perl",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -6068,6 +6123,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -6076,7 +6132,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6118,13 +6174,13 @@
     "language": "Perl",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -6178,6 +6234,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -6186,7 +6243,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6237,13 +6294,13 @@
     "language": "Php",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -6297,6 +6354,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -6305,7 +6363,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6347,13 +6405,13 @@
     "language": "Php",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -6395,6 +6453,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Private"
@@ -6403,7 +6462,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6457,13 +6516,13 @@
     "language": "Php",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -6529,6 +6588,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -6537,7 +6597,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6585,13 +6645,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -6657,6 +6717,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -6665,7 +6726,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6706,13 +6767,13 @@
     "language": "Php",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -6778,6 +6839,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -6786,7 +6848,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6839,13 +6901,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -6899,6 +6961,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -6907,7 +6970,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -6949,13 +7012,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -6997,6 +7060,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7005,7 +7069,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7064,13 +7128,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -7136,6 +7200,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7144,7 +7209,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7210,13 +7275,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -7270,6 +7335,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7278,7 +7344,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7321,13 +7387,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -7381,6 +7447,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7389,7 +7456,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7423,13 +7490,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -7471,6 +7538,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7479,7 +7547,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7513,13 +7581,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -7561,6 +7629,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7569,7 +7638,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7602,13 +7671,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -7650,6 +7719,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7658,7 +7728,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7699,13 +7769,13 @@
     "language": "Rust",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -7771,6 +7841,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7779,7 +7850,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7812,13 +7883,13 @@
     "language": "Scala",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -7872,6 +7943,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7880,7 +7952,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -7922,13 +7994,13 @@
     "language": "Scala",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -7970,6 +8042,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -7978,7 +8051,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8028,7 +8101,7 @@
     "language": "Scala",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {
@@ -8054,7 +8127,7 @@
     },
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -8108,6 +8181,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -8116,7 +8190,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8159,13 +8233,13 @@
     "language": "Scala",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -8231,6 +8305,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -8239,7 +8314,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8272,13 +8347,13 @@
     "language": "Scala",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -8332,6 +8407,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -8340,7 +8416,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8388,13 +8464,13 @@
     ],
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -8460,6 +8536,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -8468,7 +8545,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8519,13 +8596,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -8579,6 +8656,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -8587,7 +8665,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8630,13 +8708,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -8678,6 +8756,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -8686,7 +8765,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8729,13 +8808,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -8801,6 +8880,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -8809,7 +8889,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8842,13 +8922,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -8902,6 +8982,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -8910,7 +8991,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -8953,13 +9034,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -9013,6 +9094,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -9021,7 +9103,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9062,13 +9144,13 @@
     "language": "Swift",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -9134,6 +9216,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Internal"
@@ -9142,7 +9225,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9193,13 +9276,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -9253,6 +9336,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9261,7 +9345,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9303,13 +9387,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -9351,6 +9435,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9359,7 +9444,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9396,13 +9481,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -9444,6 +9529,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9452,7 +9538,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9503,7 +9589,7 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {
@@ -9529,7 +9615,7 @@
     },
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -9583,6 +9669,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9591,7 +9678,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9633,13 +9720,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -9681,6 +9768,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9689,7 +9777,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9741,13 +9829,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -9801,6 +9889,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9809,7 +9898,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9862,13 +9951,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Member",
     "semantics": {},
@@ -9934,6 +10023,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -9942,7 +10032,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -9983,13 +10073,13 @@
     "language": "TypeScript",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -10055,6 +10145,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Public"
@@ -10063,7 +10154,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -10096,13 +10187,13 @@
     "language": "Zsh",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -10144,6 +10235,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -10152,7 +10244,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -10191,13 +10283,13 @@
     "language": "Zsh",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -10251,6 +10343,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -10259,7 +10352,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 
@@ -10299,13 +10392,13 @@
     "language": "Zsh",
     "provenance": {
       "extractor": "tree-sitter",
-      "extractor_version": "<version>+rev.72",
+      "extractor_version": "<version>+rev.73",
       "parse_pass": "parse"
     },
     "relations": {},
     "schema_version": {
       "major": 5,
-      "minor": 3
+      "minor": 4
     },
     "scope": "Item",
     "semantics": {},
@@ -10359,6 +10452,7 @@
       "is_generated": false,
       "is_imported": false,
       "is_reexported": false,
+      "is_runnable_test": false,
       "is_synthetic": false,
       "is_test": false,
       "level": "Unknown"
@@ -10367,7 +10461,7 @@
   "report_schema_version": 1,
   "schema_version": {
     "major": 5,
-    "minor": 3
+    "minor": 4
   }
 }
 

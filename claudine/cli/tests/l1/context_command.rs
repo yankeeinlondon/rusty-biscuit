@@ -37,9 +37,33 @@ fn context_default_exits_zero_and_produces_stdout() {
         stdout.contains("Description"),
         "should have Description column; got: {stdout}"
     );
-    assert!(
-        stdout.contains("Date and Time"),
-        "should have category grouping; got: {stdout}"
+
+    // One heading per `ctx` category, in the namespace's `categories:` order.
+    let headings: Vec<String> = strip_ansi(&stdout)
+        .lines()
+        .filter(|line| {
+            !line.trim().is_empty()
+                && !line.starts_with(' ')
+                && !line.chars().any(|ch| ('\u{2500}'..='\u{257F}').contains(&ch))
+        })
+        .map(|line| line.trim().to_string())
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "Invocation",
+            "Document",
+            "Date and Time",
+            "Repository",
+            "File Changes",
+            "Languages",
+            "Documents",
+            "Operating System",
+            "Hardware",
+            "Network",
+            "Agent",
+        ],
+        "default report headings; got: {stdout}"
     );
 }
 
@@ -91,8 +115,8 @@ fn context_values_exits_zero_and_produces_stdout() {
 
 /// Verify that the canonical keys behind the date aliases render with real
 /// values. The aliases (`ctx.utc`/`ctx.dow`/`ctx.dow_abbr`) are themselves
-/// first-class descriptor rows in the `Date and Time → Aliases` subsection, but
-/// their canonical counterparts must also resolve to non-null values.
+/// first-class descriptor rows in the `Date and Time` category, but their
+/// canonical counterparts must also resolve to non-null values.
 ///
 /// Absorbs the former `context_values_renders_non_null_for_canonical_keys`,
 /// which asked the identical question of `ctx.today` through a second launch of
@@ -564,7 +588,7 @@ fn context_expressions_function_order_snapshot() {
 /// catalog's shared `recent-commits` type, and each description names the
 /// other.
 #[test]
-fn context_reports_list_more_context_names_and_the_recent_commits_pair_once() {
+fn context_reports_list_more_context_names_once_and_no_function_row() {
     let variables = context_first_column_cells(&["context"]);
     for name in [
         "ctx.self", "ctx.last_updated", "ctx.hash", "ctx.id", "ctx.sid", "ctx.hostname",
@@ -573,7 +597,13 @@ fn context_reports_list_more_context_names_and_the_recent_commits_pair_once() {
         let rows = variables.iter().filter(|cell| *cell == name).count();
         assert_eq!(rows, 1, "`{name}` must render exactly once in `claudine context`");
     }
+    assert!(!variables.iter().any(|cell| cell.starts_with("recent_commits(")));
+}
 
+/// The functions half of the `recent_commits` pair: one launch, so neither
+/// half waits on the other's process.
+#[test]
+fn context_expressions_list_each_signature_once_and_the_recent_commits_pair_points_both_ways() {
     let functions = context_first_column_cells(&["context", "--expressions"]);
     for signature in [
         "as_markdown(content)", "package_area(where)", "package(where)", "recent_commits(count)",
@@ -586,7 +616,6 @@ fn context_reports_list_more_context_names_and_the_recent_commits_pair_once() {
         assert_eq!(rows, 1, "`{signature}` must render exactly once in `claudine context --expressions`");
     }
     assert!(!functions.iter().any(|cell| cell.starts_with("ctx.recent_commits")));
-    assert!(!variables.iter().any(|cell| cell.starts_with("recent_commits(")));
 
     let variable = darkmatter::markdown::compose::context::context_variable_descriptors()
         .iter()
@@ -599,13 +628,14 @@ fn context_reports_list_more_context_names_and_the_recent_commits_pair_once() {
 }
 
 /// Side-effects report must render exactly one row per side-effect descriptor
-/// (overloaded arities are folded into one signature per the catalog).
+/// (each overloaded arity is its own row), plus the lifecycle `shell` row.
 #[test]
 fn context_side_effects_includes_every_capability() {
     let effects = darkmatter::effects::effect_descriptors();
-    let expected: Vec<String> = effects.iter().map(|e| e.signature.to_string()).collect();
+    let mut expected: Vec<String> = effects.iter().map(|e| e.signature.to_string()).collect();
+    expected.push(SHELL_SIGNATURE.to_string());
     let signatures: std::collections::HashSet<&str> =
-        effects.iter().map(|e| e.signature).collect();
+        effects.iter().map(|e| e.signature).chain([SHELL_SIGNATURE]).collect();
 
     let actual: Vec<String> = context_first_column_cells(&["context", "--side-effects"])
         .into_iter()
@@ -613,6 +643,33 @@ fn context_side_effects_includes_every_capability() {
         .collect();
 
     assert_one_row_each("side-effects report", &expected, &actual);
+}
+
+/// The lifecycle action the side-effects report adds beside the effect catalog.
+const SHELL_SIGNATURE: &str = "shell(command)";
+
+/// The binary prints the call-form introduction and paste-ready list items.
+/// Whether each example is admitted is checked in-process by the report's own
+/// tests (`commands::context::tests::lifecycle_call_form`).
+#[test]
+fn lifecycle_call_form_side_effects_report_prints_call_examples() {
+    let assert = repository_fixture()
+        .command()
+        .env("COLUMNS", "200")
+        .args(["context", "--side-effects"])
+        .assert()
+        .success();
+    let stdout = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stdout));
+    let prose = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    assert!(
+        prose.contains("Capability signatures use placeholder names for their parameters; the examples show how to write each one as a call"),
+        "{stdout}"
+    );
+    for item in ["- set(\"ready\", true)", "- ensure_file(\"new.txt\")", "- ensure_file(\"new.txt\", \"hello\")", "- |-"] {
+        assert!(stdout.contains(item), "missing example `{item}`:\n{stdout}");
+    }
+    assert!(stdout.contains("- shell('echo ' +"), "missing the shell example:\n{stdout}");
 }
 
 /// Output ordering must be deterministic across invocations.
@@ -635,30 +692,42 @@ fn context_deterministic_output() {
     );
 }
 
-/// No report may depend on Markdown parsing — guard against Markdown artifacts.
-#[test]
-fn context_no_markdown_parsing_artifacts() {
-    for args in [vec!["context"], vec!["context", "--values"], vec!["context", "--expressions"], vec!["context", "--side-effects"]] {
-        let assert = repository_fixture()
-            .command()
-            .args(&args)
-            .assert()
-            .success();
+fn assert_context_report_text(flags: &[&str]) {
+    let assert = repository_fixture()
+        .command()
+        .arg("context")
+        .args(flags)
+        .assert()
+        .success();
 
-        let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-        // Markdown heading syntax should not appear in parsed output
-        assert!(
-            !stdout.contains("## "),
-            "report for {:?} must not contain Markdown heading syntax `## `; got:\n{stdout}",
-            args
-        );
-        // Raw Markdown table row separators should not appear
-        assert!(
-            !stdout.contains("|---|---"),
-            "report for {:?} must not contain Markdown table separators; got:\n{stdout}",
-            args
-        );
-    }
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(!stdout.contains("## "), "report for {flags:?} contains Markdown heading syntax:\n{stdout}");
+    assert!(!stdout.contains("|---|---"), "report for {flags:?} contains Markdown table separators:\n{stdout}");
+
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let footer = stderr.to_lowercase();
+    assert!(!footer.contains("enabled"), "footer for {flags:?} claims side effects are enabled:\n{stderr}");
+    assert!(!footer.contains("exempt"), "footer for {flags:?} claims side effects are allowlist-exempt:\n{stderr}");
+    assert!(
+        !footer.contains("configuration-free") && !footer.contains("config-free"),
+        "footer for {flags:?} claims side effects are configuration-free:\n{stderr}"
+    );
+}
+
+macro_rules! context_report_text_cases {
+    ($($name:ident => [$($flag:literal),*];)+) => {
+        $(#[test]
+        fn $name() {
+            assert_context_report_text(&[$($flag),*]);
+        })+
+    };
+}
+
+context_report_text_cases! {
+    context_default_report_text => [];
+    context_values_report_text => ["--values"];
+    context_expressions_report_text => ["--expressions"];
+    context_side_effects_report_text => ["--side-effects"];
 }
 
 /// clap must reject combined report-selection flags.
@@ -782,36 +851,6 @@ fn context_side_effects_uses_capability_language() {
     );
 }
 
-/// Footer hints must not claim side effects are enabled, allowlist-exempt, or config-free.
-#[test]
-fn context_footer_no_availability_claims() {
-    for args in [vec!["context"], vec!["context", "--values"], vec!["context", "--expressions"], vec!["context", "--side-effects"]] {
-        let assert = repository_fixture()
-            .command()
-            .args(&args)
-            .assert()
-            .success();
-
-        let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
-        let stderr_lower = stderr.to_lowercase();
-        assert!(
-            !stderr_lower.contains("enabled"),
-            "footer for {:?} must not claim side effects are enabled; got stderr:\n{stderr}",
-            args
-        );
-        assert!(
-            !stderr_lower.contains("allowlist-exempt") && !stderr_lower.contains("exempt"),
-            "footer for {:?} must not claim side effects are allowlist-exempt; got stderr:\n{stderr}",
-            args
-        );
-        assert!(
-            !stderr_lower.contains("configuration-free") && !stderr_lower.contains("config-free"),
-            "footer for {:?} must not claim side effects are configuration-free; got stderr:\n{stderr}",
-            args
-        );
-    }
-}
-
 // =====================================================================
 // Narrow-terminal regression (review-3 finding 1)
 // =====================================================================
@@ -825,56 +864,81 @@ fn context_footer_no_availability_claims() {
 /// checking the whole report (full stdout). 53 is the binding floor for the
 /// default and values reports; the expression and side-effect reports preserve
 /// all columns below it, but are exercised here at the shared floor too.
-#[test]
-fn context_reports_preserve_all_columns_at_minimum_supported_width() {
-    // (args, required headers, representative content sentinel)
-    let cases: &[(&[&str], &[&str], &str)] = &[
-        (&["context"], &["Property", "Type", "Description"], "ctx.today"),
-        (&["context", "--values"], &["Property", "Type", "Value"], "ctx.today"),
-        (&["context", "--expressions"], &["Function", "Description"], "min(a, b)"),
-        (
-            &["context", "--side-effects"],
-            &["Capability", "Description", "Safety"],
-            "ensure_file",
-        ),
-    ];
+///
+/// One test per report and width, so no test waits on more than one launch.
+macro_rules! width_cases {
+    ($($name:ident: $width:literal, $report:ident;)+) => {
+        /// `(width, report)` of every generated case.
+        const WIDTH_CASES: &[(&str, &str)] = &[$(($width, stringify!($report))),+];
 
-    // One fixture for the whole sweep. The combination under test is
-    // width × report mode; the repository is not part of it, and rebuilding a
-    // `TempDir` plus a `git init` for each of the twelve launches was the bulk
-    // of this test's cost.
-    let fixture = repository_fixture();
-
-    // 53 is the minimum supported width; 60 and 80 confirm columns persist above it.
-    for width in ["53", "60", "80"] {
-        for (args, headers, sentinel) in cases {
-            let assert = fixture
-                .command()
-                .env("COLUMNS", width)
-                .args(*args)
-                .assert()
-                .success();
-
-            let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-            assert!(
-                !stdout.contains("could not be rendered"),
-                "`claudine {args:?}` at COLUMNS={width} must wrap, not emit the \
-                 planner width-error; got stdout:\n{stdout}"
-            );
-            for header in *headers {
-                assert!(
-                    stdout.contains(header),
-                    "`claudine {args:?}` at COLUMNS={width} must keep the `{header}` \
-                     column; got stdout:\n{stdout}"
-                );
-            }
-            assert!(
-                stdout.contains(sentinel),
-                "`claudine {args:?}` at COLUMNS={width} must still render catalog \
-                 content ({sentinel}); got stdout:\n{stdout}"
-            );
+        mod context_reports_preserve_all_columns_at_minimum_supported_width {
+            $(
+                #[test]
+                fn $name() {
+                    super::report_keeps_every_column($width, stringify!($report));
+                }
+            )+
         }
+    };
+}
+
+/// `(name, arguments, required headers, representative content sentinel)`.
+const WIDTH_REPORTS: &[(&str, &[&str], &[&str], &str)] = &[
+    ("default", &["context"], &["Property", "Type", "Description"], "ctx.today"),
+    ("values", &["context", "--values"], &["Property", "Type", "Value"], "ctx.today"),
+    ("expressions", &["context", "--expressions"], &["Function", "Description"], "min(a, b)"),
+    ("side_effects", &["context", "--side-effects"], &["Capability", "Description", "Safety"], "ensure_file"),
+];
+
+/// 53 is the minimum supported width; 60 and 80 confirm columns persist above it.
+const WIDTHS: &[&str] = &["53", "60", "80"];
+
+width_cases! {
+    default_at_53: "53", default;
+    values_at_53: "53", values;
+    expressions_at_53: "53", expressions;
+    side_effects_at_53: "53", side_effects;
+    default_at_60: "60", default;
+    values_at_60: "60", values;
+    expressions_at_60: "60", expressions;
+    side_effects_at_60: "60", side_effects;
+    default_at_80: "80", default;
+    values_at_80: "80", values;
+    expressions_at_80: "80", expressions;
+    side_effects_at_80: "80", side_effects;
+}
+
+fn report_keeps_every_column(width: &str, report: &str) {
+    let (_, args, headers, sentinel) =
+        WIDTH_REPORTS.iter().find(|(name, ..)| *name == report).unwrap_or_else(|| panic!("no report named {report}"));
+    let assert = repository_fixture().command().env("COLUMNS", width).args(*args).assert().success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(
+        !stdout.contains("could not be rendered"),
+        "`claudine {args:?}` at COLUMNS={width} must wrap, not emit the \
+         planner width-error; got stdout:\n{stdout}"
+    );
+    for header in *headers {
+        assert!(
+            stdout.contains(header),
+            "`claudine {args:?}` at COLUMNS={width} must keep the `{header}` \
+             column; got stdout:\n{stdout}"
+        );
     }
+    assert!(
+        stdout.contains(sentinel),
+        "`claudine {args:?}` at COLUMNS={width} must still render catalog \
+         content ({sentinel}); got stdout:\n{stdout}"
+    );
+}
+
+/// The generated cases are exactly every width crossed with every report.
+#[test]
+fn every_width_and_report_has_a_case() {
+    let expected: Vec<(&str, &str)> =
+        WIDTHS.iter().flat_map(|width| WIDTH_REPORTS.iter().map(move |(name, ..)| (*width, *name))).collect();
+    assert_eq!(WIDTH_CASES, expected);
 }
 
 /// The removed narrow layout silently dropped the `Type` column at some narrow

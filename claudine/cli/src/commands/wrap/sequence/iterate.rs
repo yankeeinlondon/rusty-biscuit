@@ -39,11 +39,12 @@ use tracing::{debug, info_span};
 
 use crate::commands::compose::{CompositionKind, SharedComposeArgs};
 use crate::commands::compose::prep::{
-    ActiveDocumentOutcome, StepScope, prepare_and_run_active_document,
+    ActiveDocumentOutcome, HandedInputs, StepScope, prepare_and_run_active_document,
     resolve_composition_source,
 };
-use crate::commands::wrap::composition::{CompositionPrepContext, execute_composition_request_inner};
-use crate::commands::wrap::overlay::merge_frontmatter_overlay;
+use crate::commands::wrap::composition::{
+    CompletedDocumentRun, CompositionPrepContext, execute_composition_request_inner,
+};
 use crate::commands::schema_interactive::{collect_missing_values, resolve_interactive_options};
 use crate::log;
 
@@ -66,6 +67,8 @@ pub(super) struct SequenceRunContext<'a> {
     pub(super) task_selections: &'a super::providers::TaskSelections,
     pub(super) selection: super::resolve::StepSelection<'a>,
     pub(super) source: &'a ResolvedCompositionSource,
+    /// The command line's projection, applied to each reread of `source`.
+    pub(super) projection: &'a crate::commands::compose::InvocationProjection,
     pub(super) prep_context: &'a CompositionPrepContext,
     pub(super) shared: &'a SharedComposeArgs,
     pub(super) compose: &'a StepComposeContext<'a>,
@@ -99,6 +102,7 @@ impl SequenceRunContext<'_> {
             task_selections: self.task_selections,
             selection: self.selection,
             source: self.source,
+            projection: self.projection,
             prep_context,
             shared: self.shared,
             compose,
@@ -138,6 +142,7 @@ pub(super) enum StepOutcome {
         /// Boxed to keep `StepOutcome` small — it is returned by value from
         /// every step-running path.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        event: darkmatter::user_events::catalog::EventAttachment,
         agent_perf: Option<crate::perf::AgentExecutionPerf>,
         compose_perf: Option<darkmatter::markdown::compose::ComposePerfReport>,
         tasks: Vec<SequenceTaskResult>,
@@ -145,13 +150,16 @@ pub(super) enum StepOutcome {
         /// container's `failure` event refusing its own action after a child
         /// failed. Reported after the step's own failure line.
         secondary: Vec<claudine::composition::lifecycle::context::LifecycleErrorInfo>,
+        /// The step's document failure as log entries, shown in place of the
+        /// status line's message; `None` for any other failure.
+        document_entries: Option<String>,
     },
     Interrupted {
         agent_perf: Option<crate::perf::AgentExecutionPerf>,
         compose_perf: Option<darkmatter::markdown::compose::ComposePerfReport>,
         tasks: Vec<SequenceTaskResult>,
     },
-    /// The step's task had a false `when:` guard: nothing composed or ran.
+    /// The step's task had a false `when:` guard and did not run.
     Skipped,
 }
 
@@ -174,6 +182,11 @@ pub(super) fn run_sequence_steps(
 
 
     let mut interrupt_observed = false;
+    // A root `sequence: child.yaml` calls that document, as a nested task
+    // would: the root's writes so far are the state it inherits beneath its
+    // own values, and only the writes its rows make stay over them. Dropping
+    // the isolation after the last row publishes those writes to the root.
+    let entered = referenced_root_document(run, run.source).map(|_| runtime_state.isolate_mutations());
     for step_index in 0..total_steps {
         if run.interrupted.load(Ordering::SeqCst) {
             interrupt_observed = true;
@@ -207,12 +220,14 @@ pub(super) fn run_sequence_steps(
         }
 
         let start = std::time::Instant::now();
-        let outcome = run_one_step(run, step_index, runtime_state);
+        let outcome = run_one_step(run, step_index, runtime_state, entered.as_ref().map(|entered| entered.withheld()));
         let duration = start.elapsed();
         let interrupted_step = matches!(outcome, StepOutcome::Interrupted { .. });
         let skipped = matches!(outcome, StepOutcome::Skipped);
 
         let mut secondary = Vec::new();
+        let mut error_event = Default::default();
+        let mut document_entries = None;
         let (success, error, error_snapshot, providers, agent_perf, compose_perf, tasks) =
             match outcome {
             StepOutcome::Succeeded {
@@ -224,12 +239,16 @@ pub(super) fn run_sequence_steps(
             StepOutcome::Failed {
                 message,
                 snapshot,
+                event,
                 agent_perf,
                 compose_perf,
                 tasks,
                 secondary: also,
+                document_entries: entries,
             } => {
+                error_event = event;
                 secondary = also;
+                document_entries = entries;
                 (
                     false,
                     Some(message),
@@ -278,12 +297,33 @@ pub(super) fn run_sequence_steps(
         } else {
             summary.failed += 1;
         }
+        if let Some(occurrence) = error_event.occurrence() {
+            let mut record = darkmatter::findings::Diagnostic::projected(occurrence.facts().classification.as_str(), darkmatter::findings::Severity::Error, "", None);
+            record.display = occurrence.evidence().clone();
+            record.source = record.display.source.clone();
+            record.reference_details = record.display.reference_details.clone();
+            record.data_location = record.display.data_location.clone();
+            let frame = darkmatter::findings::TrailFrame::Host {
+                host: "task", label: step.name.clone(),
+                property: claudine::composition::sequence::preflight::TaskIdentity::root(step_index).authored_trail(), source: None,
+            };
+            let mut frames = vec![frame.clone()];
+            frames.extend(record.display.trail.frames().iter().filter(|existing| **existing != frame).cloned());
+            record.trail = darkmatter::findings::Trail::new(frames);
+            let context = format!("in: {}", record.trail);
+            if !record.display.notes.contains(&context) { record.display.notes.push(context); }
+            record.event = error_event;
+            darkmatter::user_events::document::refresh(&mut record);
+            error_event = record.event;
+        }
+        let error_occurrence = error_event.occurrence().cloned();
         summary.steps.push(SequenceStepResult {
             step: step_index + 1,
             name: step.name.clone(),
             success,
             error: error.clone(),
             error_snapshot,
+            error_event,
             duration,
             tasks: tasks.clone(),
             skipped,
@@ -292,8 +332,18 @@ pub(super) fn run_sequence_steps(
         if !run.silent && skipped {
             emit_step_skipped(step_index, total_steps);
         } else if !run.silent {
-            emit_step_status(step_index, total_steps, success, &error, &providers);
+            // Captured entries state the failure; the status line names the step alone.
+            let status_error = if document_entries.is_some() || error_occurrence.is_some() { None } else { error.clone() };
+            emit_step_status(step_index, total_steps, success, &status_error, &providers);
+            if let Some(entries) = &document_entries {
+                log::message(entries);
+            }
             let subject = format!("step {}/{}", step_index + 1, total_steps);
+            if document_entries.is_none() && let Some(occurrence) = error_occurrence {
+                let mut evidence = occurrence.evidence().clone();
+                evidence.notes.push(format!("{subject} failed:"));
+                crate::output::error_walker::emit_user_event(&occurrence.with_evidence(evidence), &log::stderr_terminal());
+            }
             for info in &secondary {
                 claudine::composition::lifecycle::report::report_container_failure(
                     &claudine::composition::DefaultLifecycleEmitter, &log::terminal(), &subject, info,
@@ -335,15 +385,24 @@ fn run_one_step(
     run: &SequenceRunContext<'_>,
     step_index: usize,
     runtime_state: &std::sync::Arc<RuntimeState>,
+    // The root's writes, set aside while the rows of the document a root
+    // `sequence:` reference names run; `None` for the root's own rows.
+    root_writes: Option<&darkmatter::markdown::FrontmatterMap>,
 ) -> StepOutcome {
     // The live re-read is the boundary the spec ratifies: everything an earlier
     // step wrote to this file is visible from here on.
-    let live = match composition::reload_composition_source(run.source) {
+    let live = match run.projection.reload_root(run.source) {
         Ok(live) => live,
         Err(error) => return StepOutcome::failed(&error),
     };
 
-    let snapshot = runtime_state.snapshot();
+    let mut snapshot = runtime_state.snapshot();
+    // The root's own composition reads every write, its own and its rows'.
+    if let Some(root_writes) = root_writes {
+        let mut writes = root_writes.clone();
+        writes.extend(std::mem::take(&mut snapshot.mutations));
+        snapshot.mutations = writes;
+    }
     let mut set_overrides = jit::step_set_overrides(
         run.plan,
         step_index,
@@ -381,7 +440,7 @@ fn run_one_step(
                 .chain(set_overrides.values().keys().cloned()),
         );
     // The planned target as this step's own map selects its model.
-    let target = run
+    let mut target = run
         .resolved_targets
         .get(step_index)
         .cloned()
@@ -392,6 +451,12 @@ fn run_one_step(
             run.selection
                 .for_document(planned, hints, step_invocation.document_environment())
         });
+    if let Some(target) = &mut target {
+        super::super::composition::report_model_config(
+            target, &step_invocation, &run.prep_context.launch_workspace, true,
+            run.shared.provider_tail.launch_args(), run.silent,
+        );
+    }
     let env_overrides =
         jit::step_env_overrides(run.effective_fail_fast, run.shared, target.as_ref());
     let step_source_context = match step_invocation.derive_composition_source(run.source) {
@@ -412,10 +477,12 @@ fn run_one_step(
     let step_run = claudine::invocation_context::RunEvidence::default();
     let deferred = super::jit::sequence_shell_roots(step_index);
     let step_compose = StepComposeContext {
+        model_identity: target.as_ref().map(|target| target.model.clone().unwrap_or_else(|| "default".into())),
         lifecycle_group: None,
         prepared_context: None,
         document_epoch: None,
         deferred_shell_roots: deferred,
+        shell_call_stamps: None,
         run_evidence: Some(&step_run),
         invocation: &step_prep_context.invocation,
         file_resolution_context: step_prep_context.source_context.file_resolution_context(),
@@ -424,21 +491,12 @@ fn run_one_step(
     };
     let step_document = run.for_document(&step_prep_context, &step_compose);
     let run = &step_document;
-    // A guarded task is decided at its turn, before anything of it composes,
-    // against the values of the document that declares its row.
-    if let Some(task) = run.graph.steps.get(step_index).and_then(|s| s.task.as_ref()) {
-        let declaring = match referenced_root_document(run, &live) {
-            Some(path) => match run.graph.authored_document(path) {
-                Ok(values) => Some(values),
-                Err(error) => return StepOutcome::failed(&error),
-            },
-            None => None,
-        };
-        let guarded = match &declaring {
-            Some(values) => task_run::root_step_guard(run, task, values, &set_overrides, runtime_state),
-            None => task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &set_overrides, runtime_state),
-        };
-        match guarded {
+    // A guarded task of the invoked document's own list is decided at its
+    // turn, before anything of it composes. A row of a referenced document
+    // is decided against that document's prepared values, below.
+    let task = run.graph.steps.get(step_index).and_then(|s| s.task.as_ref());
+    if let Some(task) = task.filter(|_| root_writes.is_none()) {
+        match task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &Default::default(), &set_overrides, runtime_state) {
             Ok(true) => {}
             Ok(false) => return StepOutcome::Skipped,
             Err(error) => return StepOutcome::failed(&error),
@@ -455,10 +513,17 @@ fn run_one_step(
         Ok(composed) => composed,
         Err(error) => return StepOutcome::failed(&error),
     };
-    let referenced_values = match judge_referenced_root_document(run, &live, &composed.prepared) {
+    let referenced_values = match judge_referenced_root_document(run, &live, &composed.prepared, step_index, runtime_state) {
         Ok(values) => values,
         Err(error) => return StepOutcome::failed(&error),
     };
+    if let (Some(task), Some(values)) = (task, &referenced_values) {
+        match task_run::root_step_guard(run, task, values.values.iter(), &values.file_values, &composition::LayeredOverrides::new(), runtime_state) {
+            Ok(true) => {}
+            Ok(false) => return StepOutcome::Skipped,
+            Err(error) => return StepOutcome::failed(&error),
+        }
+    }
 
     // A step that declared an executable runs it *instead of* the document
     // body; the composition above still happened, because the task's `with`,
@@ -510,6 +575,9 @@ fn run_one_step(
         shell_approvals: Some(run.approved.clone()),
         lifecycle_group: None,
         caller_overrides: set_overrides,
+        data_defaults: run.compose.data_defaults.clone(),
+        inherited: run.compose.inherited.clone(),
+        value_tiers: run.compose.value_tiers.clone(),
         runtime_state: Arc::clone(runtime_state),
         suppress_output_commit: false,
         task_frame_writer: None,
@@ -519,57 +587,63 @@ fn run_one_step(
     };
     let execution = execute_composition_request_inner(request, run.verbose, None, run.perf_enabled)
         .and_then(|mut outcome| {
-            if let Some(surfaced) = outcome.handoff.take() {
-                let kind = if run.compose.inline_mode {
-                    CompositionKind::Inline
-                } else {
-                    CompositionKind::Direct
-                };
-                (outcome.exit_code, outcome.final_output) = run_step_proxy_loop(
-                    surfaced,
-                    &step_ledger,
-                    run,
-                    kind,
-                    &step_scope,
-                    run.compose.caller_input_records.clone(),
-                    run.compose.file_resolution_context,
-                )?;
-            }
-            Ok(outcome)
+            let Some(surfaced) = outcome.handoff.take() else {
+                let event = outcome.iteration_signals.as_ref().map(|signals| signals.event.clone()).unwrap_or_default();
+                return Ok((outcome.exit_code, event, outcome));
+            };
+            let kind = if run.compose.inline_mode {
+                CompositionKind::Inline
+            } else {
+                CompositionKind::Direct
+            };
+            // The final target's result supersedes the source attempt's.
+            let completed = run_step_proxy_loop(
+                surfaced,
+                &step_ledger,
+                run,
+                kind,
+                &step_scope,
+                run.compose.caller_input_records.clone(),
+                run.compose.file_resolution_context,
+            )?;
+            Ok((completed.exit_code, completed.failed_exit_cause, outcome))
         });
     match execution {
-        Ok(outcome) if super::run_was_interrupted(outcome.exit_code, run.interrupted) => {
+        Ok((exit_code, _, outcome)) if super::run_was_interrupted(exit_code, run.interrupted) => {
             StepOutcome::Interrupted {
                 agent_perf: outcome.agent_perf,
                 compose_perf,
                 tasks: Vec::new(),
             }
         }
-        Ok(outcome) if outcome.exit_code == 0 => StepOutcome::Succeeded {
+        Ok((0, _, outcome)) => StepOutcome::Succeeded {
             // What spawned, never what was planned: a preview spawns nothing.
             providers: launch_log.attempts(),
             agent_perf: outcome.agent_perf,
             compose_perf,
             tasks: Vec::new(),
         },
-        Ok(outcome) => StepOutcome::Failed {
+        Ok((exit_code, event, outcome)) => StepOutcome::Failed {
             message: format!(
                 "provider {} exited with code {}",
-                launch_log.last().unwrap_or(outcome.provider), outcome.exit_code
+                launch_log.last().unwrap_or(outcome.provider), exit_code
             ),
-            // The provider ran and exited non-zero; no typed error was raised.
             snapshot: None,
+            event,
             agent_perf: outcome.agent_perf,
             compose_perf,
             tasks: Vec::new(),
             secondary: Vec::new(),
+            document_entries: None,
         },
         Err(error) => StepOutcome::Failed {
+            document_entries: crate::output::error_walker::document_failure_entries(error.as_ref()),
             message: error.to_string(),
             // `Report` boxes its source rather than discarding it, so the typed
             // diagnostic is still reachable by downcast here — the last point
             // that has it.
             snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
+            event: claudine::diagnostics::user_events::selected(error.as_ref()).map(Into::into).unwrap_or_default(),
             agent_perf: None,
             compose_perf,
             tasks: Vec::new(),
@@ -592,15 +666,23 @@ fn referenced_root_document<'p>(
 }
 
 /// Judge the whole document a root `sequence: child.yaml` names by its own
-/// schema, under the layers this step composed with (setters, runtime writes,
-/// its overlay), as a directly run document is judged at each step, and
-/// return its prepared values: the state the step's row runs in, as it would
-/// run in that document directly or nested.
+/// schema, as a directly run document is judged at each step, and return its
+/// prepared values: the state the step's row runs in, as it would run in
+/// that document nested.
+///
+/// The reference is a call the invoking document makes with no `with:`: the
+/// document receives the inputs [`build_child_inputs`] builds from the step's
+/// preparation of the invoking document (setters over its own values over
+/// the invoker's live state, runtime writes included), and the writes its
+/// own rows made (`runtime_state`, which holds only those while its rows
+/// run) stay over its values.
 ///
 /// The step's own composition judged only the invoking document, which merely
 /// names the list. Nothing is done, and `None` returned, when the invoked
 /// document declares its own list, or when the list is a selection of a data
 /// file (no document scope).
+///
+/// [`build_child_inputs`]: claudine::composition::build_child_inputs
 ///
 /// ## Errors
 ///
@@ -612,16 +694,43 @@ fn judge_referenced_root_document(
     run: &SequenceRunContext<'_>,
     live: &ResolvedCompositionSource,
     prepared: &claudine::composition::PreparedComposition,
-) -> Result<Option<serde_json::Map<String, Value>>, CompositionError> {
+    step_index: usize,
+    runtime_state: &RuntimeState,
+) -> Result<Option<claudine::composition::sequence::document::OwnerValues>, CompositionError> {
+    use darkmatter::markdown::compose::SourceTier;
     let Some(declaring) = referenced_root_document(run, live) else { return Ok(None) };
-    let mut options = prepared.input_layers.apply_to(claudine::composition::PrepareOptions::new(
-        prepared.input_layers.file_resolution_context.clone(),
+    let sender = claudine::composition::CallSender::from_prepared(prepared);
+    let called = claudine::composition::build_child_inputs(
+        sender.snapshot(),
+        claudine::composition::CallInputs::task(None, &prepared.input_layers.file_resolution_context),
+        sender.invocation(),
+    );
+    let own_writes = runtime_state.snapshot();
+    let mut layers = prepared.input_layers.adopting(&called, prepared.input_layers.file_resolution_context.clone());
+    // The step is one iteration of the root's loop, never a fresh run.
+    layers.loop_values.clone_from(&prepared.input_layers.loop_values);
+    layers.set_layered_overrides(composition::layered_set_overrides(
+        called.layered_overrides(),
+        Some(&own_writes),
+        Some(&jit::reserved_overlay(run.plan, step_index)),
+    ));
+    // A write is data the run supplied, as in the root's own view.
+    for key in own_writes.mutations.keys() {
+        if key != "model" {
+            layers.caller_input_records.remove(key);
+        }
+        if !layers.caller_input_records.get(key).is_some_and(|record| record.is_explicit()) {
+            layers.value_tiers.insert(key.clone(), SourceTier::Runtime);
+        }
+    }
+    let mut options = layers.apply_to(claudine::composition::PrepareOptions::new(
+        layers.file_resolution_context.clone(),
     ));
     options.prepared_context = Some(prepared.compose_context.clone());
     options.defer_schema_verdict = false;
     run.graph
         .prepare_whole_document(declaring, options, Some(&run.prep_context.invocation))
-        .map(|prepared| Some(prepared.values))
+        .map(|prepared| Some(prepared.into()))
 }
 
 /// Compose a step, prompting once for required properties an earlier step was
@@ -686,11 +795,12 @@ fn build_body_request(
     live: &ResolvedCompositionSource,
     prepared: claudine::composition::PreparedComposition,
     resolved_target: Option<claudine::composition::ResolvedExecutionTarget>,
-    env_overrides: std::collections::BTreeMap<String, String>,
+    mut env_overrides: std::collections::BTreeMap<String, String>,
     runtime_state: &std::sync::Arc<RuntimeState>,
     handoff_ledger: SharedRunLedger,
 ) -> CompositionExecutionRequest {
     let shared = run.shared;
+    env_overrides.insert("YOLO".to_string(), prepared.selection_hints.yolo_enabled(shared.yolo).to_string());
     let resolved = shared.resolve_session_interactivity(prepared.selection_hints.interactive);
     CompositionExecutionRequest {
         mode: if run.compose.inline_mode {
@@ -701,12 +811,10 @@ fn build_body_request(
         file_ref: live.original_ref.clone(),
         prepared,
         resolved_target,
-        explicit_provider: shared.explicit_provider(),
         excluded: shared.excluded(),
         sequence: true,
         yolo: shared.yolo,
         include: shared.include.clone(),
-        model: shared.model.clone(),
         system_prompt_args: SystemPromptArgs {
             append_file: shared.append_system_prompt.clone(),
             replace_file: shared.replace_system_prompt.clone(),
@@ -744,7 +852,6 @@ fn build_body_request(
         suppress_output_commit: false,
         // A bodyless sequence step renders under the step header, not a task bar.
         task_frame_writer: None,
-        proxy_overlay: Default::default(),
         handoff_ledger: Some(handoff_ledger),
         adopted_handoff: None,
         // The caller installs the step's log.
@@ -758,10 +865,12 @@ impl StepOutcome {
         StepOutcome::Failed {
             message: error.to_string(),
             snapshot: DiagnosticSnapshot::select(error).map(Box::new),
+            event: claudine::diagnostics::user_events::selected(error).map(Into::into).unwrap_or_default(),
             agent_perf: None,
             compose_perf: None,
             tasks: Vec::new(),
             secondary: Vec::new(),
+            document_entries: None,
         }
     }
 }
@@ -826,12 +935,14 @@ fn emit_step_status(
             step_index + 1,
             total_steps,
         ),
-        (false, _) => format!(
-            "step <b><yellow>{}/{}</yellow></b> failed: {}",
-            step_index + 1,
-            total_steps,
-            error.as_deref().unwrap_or("unknown error")
-        ),
+        (false, _) => match error {
+            Some(error) => format!(
+                "step <b><yellow>{}/{}</yellow></b> failed: {error}",
+                step_index + 1,
+                total_steps,
+            ),
+            None => format!("step <b><yellow>{}/{}</yellow></b> failed", step_index + 1, total_steps),
+        },
     };
     let state = if success {
         StatusState::Success
@@ -856,8 +967,7 @@ fn attempt_chain(providers: &[claudine::provider::Provider]) -> String {
 /// canonical active-document pipeline, so it loops exactly as it does under
 /// `compose`. `scope` keeps everything the step owns, as for a handoff
 /// target; a handoff the document raises continues in
-/// [`run_step_proxy_loop`]. Returns the exit status and the final pass's
-/// output.
+/// [`run_step_proxy_loop`]. Returns the final document's completed result.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_step_document(
     source: ResolvedCompositionSource,
@@ -869,7 +979,7 @@ pub(super) fn run_step_document(
     mut caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     document: claudine::invocation_context::InvocationContext,
     source_context: claudine::invocation_context::SourceContext,
-) -> Result<(i32, Option<String>)> {
+) -> Result<CompletedDocumentRun> {
     let shared = run.shared;
     let system_prompt_args = SystemPromptArgs {
         append_file: shared.append_system_prompt.clone(),
@@ -904,7 +1014,7 @@ pub(super) fn run_step_document(
         None,
     )?;
     match outcome {
-        ActiveDocumentOutcome::Done { exit_code, final_output } => Ok((exit_code, final_output)),
+        ActiveDocumentOutcome::Done(completed) => Ok(completed),
         ActiveDocumentOutcome::Handoff(next) => run_step_proxy_loop(
             next,
             ledger,
@@ -918,8 +1028,7 @@ pub(super) fn run_step_document(
 }
 
 /// Drive the handoff chain contained in one sequence step (or one `prompt:`
-/// task) to completion, returning the final target's exit code and captured
-/// output.
+/// task) to completion, returning the final target's completed result.
 ///
 /// Each target is prepared through the canonical compose pipeline, so it
 /// behaves as the same document invoked directly, while everything the step
@@ -936,7 +1045,7 @@ pub(super) fn run_step_proxy_loop(
     scope: &StepScope,
     mut caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-) -> Result<(i32, Option<String>)> {
+) -> Result<CompletedDocumentRun> {
     let shared = run.shared;
     let invocation = &run.prep_context.invocation;
     let system_prompt_args = SystemPromptArgs {
@@ -960,18 +1069,21 @@ pub(super) fn run_step_proxy_loop(
             SurfacedHandoff::Committed(handoff) => *handoff,
         };
         let target_ref = handoff.resolved_target().to_string_lossy().into_owned();
-        let mut target_source = resolve_composition_source(
+        let target_source = resolve_composition_source(
             &target_ref,
             kind,
             shared,
             file_resolution_context,
         )?;
-        merge_frontmatter_overlay(
-            target_source.markdown.frontmatter_mut().as_map_mut(),
-            handoff.overlay(),
-        );
-        // Anchored at the source, whose `with` authored the values.
-        let overlay = composition::AnchoredOverlay::new(handoff.overlay().clone(), &active_file_resolution_context);
+        // The target reads what the source's state was when its directive
+        // fired; the step's cell keeps the source's writes for the step, and
+        // stops layering them over the target.
+        let handed = HandedInputs::of(&handoff);
+        if let Some((overrides, records)) = handed.overrides() {
+            caller_overrides = overrides;
+            caller_input_records = records;
+        }
+        scope.runtime_state.hand_off();
         let target_file = handoff.authored_target().to_string();
         let mut inline_state = None;
         let adopted_handoff = Some(Box::new(handoff));
@@ -988,7 +1100,7 @@ pub(super) fn run_step_proxy_loop(
             kind,
             target_source,
             &target_file,
-            &overlay,
+            &handed,
             adopted_handoff,
             false,
             &mut inline_state,
@@ -1010,10 +1122,7 @@ pub(super) fn run_step_proxy_loop(
         )?;
 
         match outcome {
-            ActiveDocumentOutcome::Done {
-                exit_code,
-                final_output,
-            } => return Ok((exit_code, final_output)),
+            ActiveDocumentOutcome::Done(completed) => return Ok(completed),
             ActiveDocumentOutcome::Handoff(next) => surfaced = next,
         }
     }

@@ -122,6 +122,16 @@ pub struct StructureIssue {
 
     /// Suggested fix (if applicable).
     pub suggestion: Option<String>,
+
+    /// The offending heading's level; `None` for [`StructureIssueKind::MultipleH1`].
+    pub level: Option<HeadingLevel>,
+
+    /// The level the heading is judged against: the document's root level
+    /// for a hierarchy violation, the previous heading's for a skipped level.
+    pub reference_level: Option<HeadingLevel>,
+
+    /// How many H1 headings the document has, for [`StructureIssueKind::MultipleH1`].
+    pub count: Option<usize>,
 }
 
 impl StructureIssue {
@@ -138,7 +148,23 @@ impl StructureIssue {
             line_number,
             description,
             suggestion: None,
+            level: None,
+            reference_level: None,
+            count: None,
         }
+    }
+
+    /// Records the heading's level and the level it is judged against.
+    pub fn with_levels(mut self, level: HeadingLevel, reference_level: HeadingLevel) -> Self {
+        self.level = Some(level);
+        self.reference_level = Some(reference_level);
+        self
+    }
+
+    /// Records how many headings the issue counts.
+    pub fn with_count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
     }
 
     /// Adds a suggestion to this issue.
@@ -424,40 +450,46 @@ impl biscuit_terminal::errors::BlockError for NormalizationError {
         use biscuit_terminal::components::status_block::StatusBlock;
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
 
-        match self {
+        let block = match self {
             Self::LevelOverflow {
                 target,
                 affected_count,
                 deepest_title,
                 would_become,
-            } => {
-                // Work out the deepest safe target that would not overflow H6.
-                // `would_become = target + depth` so `depth = would_become - target`.
-                let target_u8 = target.as_u8();
-                let depth = would_become.saturating_sub(target_u8);
-                let max_safe = 6u8.saturating_sub(depth).max(1);
-                let max_safe_display = format!("H{max_safe}");
-
-                StatusBlock::new(StatusState::Error)
-                    .error_header(ErrorHeader::new("NormalizationError", "heading level overflow"))
-                    .body(Prose::new(format!(
-                        "<dim>Target:</dim> {target}\n<dim>Affected headings:</dim> {affected_count}\n<dim>Deepest heading:</dim> <cyan>{deepest_title}</cyan>\n<dim>Would become:</dim> H{would_become} (exceeds H6)"
-                    )).with_line_breaks(LineBreaks::Hard))
-                    .hint(format!(
-                        "Pick a target shallower than or equal to <cyan>{max_safe_display}</cyan> so no heading overflows H6."
-                    ))
-            }
+            } => StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("NormalizationError", "heading level overflow"))
+                .body(Prose::new(format!(
+                    "<dim>Target:</dim> {target}\n<dim>Affected headings:</dim> {affected_count}\n<dim>Deepest heading:</dim> <cyan>{deepest_title}</cyan>\n<dim>Would become:</dim> H{would_become} (exceeds H6)"
+                )).with_line_breaks(LineBreaks::Hard)),
 
             Self::ValidationFailed(issues) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "NormalizationError",
                     "validation failed",
                 ))
-                .body(Prose::new(render_validation_issues(issues)).with_line_breaks(LineBreaks::Hard))
-                .hint(
-                    "Fix the highlighted structural issues (multiple H1, skipped levels, hierarchy violations) before re-leveling.",
-                ),
-        }
+                .body(Prose::new(render_validation_issues(issues)).with_line_breaks(LineBreaks::Hard)),
+        };
+        self.remedy().apply(block)
+    }
+}
+
+impl NormalizationError {
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`.
+    pub fn remedy(&self) -> crate::markdown::errors::Remedy {
+        let text = match self {
+            Self::LevelOverflow { target, would_become, .. } => {
+                // Work out the deepest safe target that would not overflow H6.
+                // `would_become = target + depth` so `depth = would_become - target`.
+                let depth = would_become.saturating_sub(target.as_u8());
+                let max_safe = 6u8.saturating_sub(depth).max(1);
+                format!("pick a target shallower than or equal to `H{max_safe}` so no heading overflows H6")
+            }
+            Self::ValidationFailed(_) => "fix the highlighted structural issues (multiple H1, skipped levels, \
+                 hierarchy violations) before re-leveling"
+                .to_string(),
+        };
+        crate::markdown::errors::Remedy::Fix(text)
     }
 }
 

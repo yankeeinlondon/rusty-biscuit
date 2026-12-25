@@ -466,6 +466,11 @@ pub(crate) fn is_nested_marker_path(path: &Path) -> bool {
         .is_some_and(|name| !standards_for_marker_name(name).is_empty())
 }
 
+#[cfg(test)]
+pub(super) fn nested_marker_names() -> impl Iterator<Item = &'static str> {
+    NESTED_MARKERS.iter().map(|mapping| mapping.file)
+}
+
 /// The standards a marker file name could indicate.
 ///
 /// Empty when the name is not a marker.
@@ -559,7 +564,7 @@ fn candidates_from_marker_paths(root: &Path, paths: &[PathBuf]) -> Vec<Candidate
 ///
 /// Intentionally **not** used for the `*.sln` / `*.slnx` suffix match, which
 /// preserves its historical byte-exact contract on every platform.
-fn marker_name_matches(name: &str, marker: &str) -> bool {
+pub(super) fn marker_name_matches(name: &str, marker: &str) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case(marker)
     } else {

@@ -66,7 +66,9 @@ pub fn sanitize(source: &str) -> Vec<u8> {
                 }
             }
             blank(&mut output, start, index);
-        } else if let Some((content_start, hashes)) = raw_string_open(bytes, index) {
+        } else if matches!(bytes[index], b'r' | b'b')
+            && let Some((content_start, hashes)) = raw_string_open(bytes, index)
+        {
             let start = index;
             index = content_start;
             while index < bytes.len() {
@@ -98,7 +100,7 @@ pub fn sanitize(source: &str) -> Vec<u8> {
             }
             blank(&mut output, start, index);
         } else if bytes[index] == b'\'' {
-            if let Some(end) = char_literal_end(bytes, index) {
+            if let Some(end) = char_literal_end(source, index) {
                 blank(&mut output, index, end);
                 index = end;
             } else {
@@ -131,7 +133,8 @@ fn raw_string_open(bytes: &[u8], index: usize) -> Option<(usize, usize)> {
     (bytes.get(cursor) == Some(&b'"')).then_some((cursor + 1, hashes))
 }
 
-fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
+fn char_literal_end(source: &str, index: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
     let mut cursor = index + 1;
     if bytes.get(cursor) == Some(&b'\\') {
         cursor += 1;
@@ -143,11 +146,8 @@ fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
         }
         cursor += 1;
     } else {
-        let width = std::str::from_utf8(&bytes[cursor..])
-            .ok()?
-            .chars()
-            .next()?
-            .len_utf8();
+        // The opening ASCII apostrophe leaves the cursor on a character boundary.
+        let width = source[cursor..].chars().next()?.len_utf8();
         cursor += width;
     }
     (bytes.get(cursor) == Some(&b'\'')).then_some(cursor + 1)
@@ -256,7 +256,9 @@ fn blank_test_items(original: &str, sanitized: &mut [u8]) -> Vec<DeclaredModule>
     let mut declared = Vec::new();
     let mut index = 0;
     while index < sanitized.len() {
-        if !MARKERS.iter().any(|marker| sanitized[index..].starts_with(marker)) {
+        if sanitized[index] != b'#'
+            || !MARKERS.iter().any(|marker| sanitized[index..].starts_with(marker))
+        {
             index += 1;
             continue;
         }

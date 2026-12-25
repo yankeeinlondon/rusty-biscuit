@@ -486,3 +486,508 @@ fn an_invalid_link_target_is_a_located_issue_in_every_validator() {
         ]
     );
 }
+
+/// Resolved reference analysis reaches a body inclusion (`::file`, `::code`,
+/// `::url`) as composition does: through every guard around it, its own
+/// `when=` before its target. An inactive inclusion records no reference and
+/// fails nothing, and its target expression is never evaluated, so a URL it
+/// reads is never requested. A reached target records its evaluated value,
+/// and a failing guard or target keeps the error composition reports, at the
+/// same authored place. The reference check `md compose` runs first leaves a
+/// verdict that depends on execution to composition.
+///
+/// Boundary: the library's resolved readers (`Markdown::reference_graph`,
+/// `composed_references`, `transclusion_graph`, `validate_references`) over
+/// real temporary files, each anchored in its own directory; URL reads go to
+/// a loopback responder that counts them. No shell command runs.
+mod guarded_targets {
+    use std::path::{Path, PathBuf};
+
+    use biscuit_file::FileResolutionContext;
+    use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
+    use darkmatter::markdown::compose::shell_expansion::ShellExpansionOptions;
+    use darkmatter::markdown::compose::{ComposeContext, ComposeOptions, ComposeRequest, RequestSnapshot};
+    use darkmatter::markdown::reference::types::{ReferenceGraphOptions, ReferenceKind};
+    use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
+    use darkmatter::markdown::{Markdown, MarkdownError};
+    use tempfile::TempDir;
+
+    use crate::network_approval::Responder;
+
+    /// A repository with `files` written into it.
+    fn repository(files: &[(&str, &str)]) -> TempDir {
+        let repo = TempDir::new().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        for (name, content) in files {
+            std::fs::write(repo.path().join(name), content).unwrap();
+        }
+        repo
+    }
+
+    /// A request in the repository's frozen context, so nothing scans the real
+    /// working tree.
+    fn request(root: &Path) -> ComposeRequest {
+        let home = root.join(".home");
+        std::fs::create_dir_all(&home).unwrap();
+        let context = FileResolutionContext::from_snapshot(root, None, std::collections::HashMap::new())
+            .with_repository_root(root);
+        let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(root, ""))
+            .with_config_snapshot(crate::request_support::shell_config(&home, &[]))
+            .with_shell_working_directory(root)
+            .with_shell(ShellExpansionOptions::default());
+        crate::request_support::request_in(options, context)
+    }
+
+    /// `content` written as `doc.md` in `root` and loaded from its file.
+    fn document(root: &Path, content: &str) -> (PathBuf, Markdown) {
+        let path = root.join("doc.md");
+        std::fs::write(&path, content).unwrap();
+        let markdown = Markdown::try_from(path.as_path()).unwrap();
+        (path, markdown)
+    }
+
+    /// The reference check `md compose` runs before composing.
+    fn reference_check(request: &ComposeRequest) -> ComposeRequest {
+        request.clone().map_options(ComposeOptions::for_reference_check)
+    }
+
+    /// The inclusion targets `md`'s flattened graph records, in order.
+    fn inclusion_targets(md: &Markdown, request: &ComposeRequest) -> Result<Vec<String>, MarkdownError> {
+        let records = md.composed_references(ReferenceGraphOptions::with_compose(request))?.records;
+        Ok(records
+            .iter()
+            .filter(|record| record.kind == ReferenceKind::Transclusion)
+            .map(|record| record.target.raw().unwrap_or_default().to_string())
+            .collect())
+    }
+
+    /// The issue messages validation reports for `md`.
+    fn issues(md: &Markdown, request: &ComposeRequest) -> Result<Vec<String>, MarkdownError> {
+        let report = md.validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(request)))?;
+        Ok(report.issues.iter().map(|issue| format!("{:?}: {}", issue.code, issue.message)).collect())
+    }
+
+    /// The file, line, and column of the one diagnostic `error` reports.
+    fn location(error: &MarkdownError) -> (Option<PathBuf>, Option<usize>, Option<usize>) {
+        let [record] = error_diagnostics(error).try_into().unwrap_or_else(|records: Vec<_>| panic!("one record: {records:?}"));
+        let source = record.source.unwrap_or_else(|| panic!("a located failure: {error}"));
+        (source.file, source.line, source.column)
+    }
+
+    /// Graph and validation keep the active sibling and omit every inactive
+    /// target, top-level and in the copies of a `::map` and a `::filter`; an
+    /// inactive `::url` and an inactive target that would name a missing file
+    /// leave no reference and no issue.
+    #[test]
+    fn keep_the_active_sibling_and_omit_inactive_targets() {
+        let repo = repository(&[("a.md", "A\n")]);
+        let (_, md) = document(
+            repo.path(),
+            "---\n$schema:\n  names: string[](required)\nnames: [a.md, missing-map.md]\nactive: ./a.md\ngone: ./missing-own.md\n---\n\
+             Before.\n\n\
+             ::file \"{{ active }}\" when=\"true\"\n\
+             ::file \"{{ gone }}\" when=\"false\"\n\
+             ::code \"{{ gone }}\" when=\"false\"\n\
+             ::url \"{{ gone }}\" when=\"false\"\n\
+             ::block when=\"false\"\n::file \"{{ gone }}\"\n::end-block\n\
+             ::map names\n::file \"{{ i }}\" when=\"i == 'a.md'\"\n::end-map\n\
+             ::filter names \"n => n == 'a.md'\"\n::file \"{{ n }}\"\n::end-filter\n\n\
+             After.\n",
+        );
+        let request = request(repo.path());
+
+        for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(&request))] {
+            let targets = inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{reader}: {error}"));
+            assert_eq!(targets, ["./a.md", "a.md", "a.md"], "{reader}");
+            let graph = md.transclusion_graph(ReferenceGraphOptions::with_compose(&request)).unwrap();
+            assert_eq!(graph.root().child_insertions.len(), 3, "{reader}");
+            assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{reader}: {error}")), Vec::<String>::new(), "{reader}");
+        }
+    }
+
+    /// An unquoted target is one template through its `{{ … }}` segments,
+    /// leading or mid-token, up to the next whitespace outside one: inactive, its expression is never evaluated and
+    /// nothing is recorded or reported; active, its rendered value, suffix
+    /// and space kept, is the one recorded target.
+    #[test]
+    fn an_unquoted_mixed_target_is_one_guarded_reference() {
+        let repo = repository(&[]);
+        std::fs::create_dir_all(repo.path().join("my notes")).unwrap();
+        std::fs::write(repo.path().join("my notes/log.md"), "LOG\n").unwrap();
+        let request = request(repo.path());
+        for (frontmatter, body, expected) in [
+            ("dir: null", "::file {{ dir }}/notes.md when=\"dir\"", Vec::<&str>::new()),
+            ("dir: null", "::file {{ load_data('missing.json').path }}/notes.md when=\"false\"", Vec::new()),
+            ("dir: my notes", "::file {{ dir }}/log.md when=\"dir\"", vec!["my notes/log.md"]),
+            ("dir: null", "::file ./notes/{{ dir }}.md when=\"dir\"", Vec::new()),
+            ("dir: null", "::file ./x-{{ load_data('missing.json').path }}.md when=\"false\"", Vec::new()),
+            ("dir: my notes", "::file ./{{ dir }}/log.md when=\"dir\"", vec!["./my notes/log.md"]),
+            ("dir: my notes", "::file ./{{ dir }}/log.md", vec!["./my notes/log.md"]),
+        ] {
+            let (_, md) = document(repo.path(), &format!("---\n{frontmatter}\n---\nBefore.\n\n{body}\n\nAfter.\n"));
+            for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(&request))] {
+                let cell = format!("{body} ({frontmatter}), {reader}");
+                assert_eq!(inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), expected, "{cell}");
+                assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), Vec::<String>::new(), "{cell}");
+            }
+        }
+    }
+
+    /// A whole-expression target that is null records nothing and fails
+    /// nothing, whether the guard around it is false (the optional-file idiom)
+    /// or true; with a value, both inclusions are recorded.
+    #[test]
+    fn a_null_target_records_nothing_under_either_guard() {
+        let repo = repository(&[("a.md", "A\n")]);
+        let body = "Before.\n\n::file \"{{focus}}\" when=\"focus && file_exists(focus)\"\n::file \"{{ focus }}\" when=\"true\"\n\nAfter.\n";
+        let request = request(repo.path());
+        for (focus, expected) in [("null", Vec::<&str>::new()), ("./a.md", vec!["./a.md", "./a.md"])] {
+            let (_, md) = document(repo.path(), &format!("---\nfocus: {focus}\n---\n{body}"));
+            for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(&request))] {
+                let cell = format!("focus: {focus}, {reader}");
+                assert_eq!(inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), expected, "{cell}");
+                assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), Vec::<String>::new(), "{cell}");
+            }
+        }
+    }
+
+    /// A guard that fails, or a reached target that fails, is an error of
+    /// explicit validation and of the graph, at the place composition reports
+    /// it. The reference check ahead of composition leaves both to it and
+    /// records nothing.
+    #[test]
+    fn keep_a_located_guard_or_target_failure() {
+        let repo = repository(&[("a.md", "A\n")]);
+        let request = request(repo.path());
+        // Each fails only when evaluated: no passive check rejects it first.
+        for directive in [
+            "::file \"{{ missing }}\" when=\"load_data('./absent.json')\"",
+            "::file \"{{ load_data('./absent.json') }}\" when=\"true\"",
+        ] {
+            let (path, md) = document(repo.path(), &format!("Before.\n\n{directive}\n\nAfter.\n"));
+            let composed = md.compose_with(&request).expect_err("composition fails");
+            let expected = location(&composed);
+            // The root keeps the spelling it was opened with (`/var/…` on macOS).
+            let canonical = |path: &Path| biscuit_file::canonicalize_simplified(path).unwrap();
+            assert_eq!(expected.0.as_deref().map(canonical), Some(canonical(&path)), "{directive}");
+            assert_eq!(expected.1, Some(3), "{directive}");
+
+            let graph = md.reference_graph(ReferenceGraphOptions::with_compose(&request)).expect_err("the graph fails");
+            assert_eq!(location(&graph), expected, "{directive}: graph");
+            let validation = issues(&md, &request).expect_err("validation fails");
+            assert_eq!(location(&validation), expected, "{directive}: validation");
+
+            let check = reference_check(&request);
+            assert_eq!(inclusion_targets(&md, &check).unwrap_or_else(|error| panic!("{directive}: {error}")), Vec::<String>::new());
+            assert_eq!(issues(&md, &check).unwrap_or_else(|error| panic!("{directive}: {error}")), Vec::<String>::new());
+        }
+    }
+
+    /// The reference check leaves out an inclusion whose guard or target reads a
+    /// command's output, which exists only once the document runs: a region it
+    /// cannot decide, an own guard, and a target. Nothing is recorded, and the
+    /// missing files they name are not reported.
+    #[test]
+    fn leave_an_execution_dependent_inclusion_to_composition() {
+        let repo = repository(&[]);
+        let (_, md) = document(
+            repo.path(),
+            "---\n$schema:\n  names: string[](required)\nnames: [a.md]\ndraft: $(echo false)\n---\n\
+             Before.\n\n\
+             ::block when=\"draft\"\n::file ./missing-block.md\n::end-block\n\
+             ::map names when=\"draft\"\n::file ./missing-map.md\n::end-map\n\
+             ::file ./missing-own.md when=\"draft\"\n\
+             ::file \"./{{ draft }}.md\" when=\"true\"\n\n\
+             After.\n",
+        );
+        let check = reference_check(&request(repo.path()));
+        assert_eq!(inclusion_targets(&md, &check).unwrap(), Vec::<String>::new());
+        assert_eq!(issues(&md, &check).unwrap(), Vec::<String>::new());
+    }
+
+    /// A guard reading a command's output, in the reference check `md compose`
+    /// runs first: a collection's selection (a `::filter` predicate, `filter=`,
+    /// `while=`, `until=`) is a guard like `when=`. The check never judges it
+    /// against the command's text, so a copy only the run can select or omit
+    /// records nothing and reports nothing; composition, which runs the
+    /// command, decides. `flag.toml` sets `flags.value` to `off`.
+    ///
+    /// Boundary: the public reference validator and graph under
+    /// `ComposeOptions::for_reference_check`, and `Markdown::compose_with` as
+    /// the control, over real temporary files; the command is `git config`,
+    /// allowed by `prefix git` in the fixture user's `permissions.shell-commands`.
+    mod pending_selections {
+        use super::*;
+
+        const FRONTMATTER: &str = "---\nflag: $(git config --file flag.toml flags.value)\nnames: [a]\n$schema:\n  flag: string\n  names: string[](required)\n---\n";
+
+        /// A request whose user allows `git config`, launched in `root`.
+        fn shell_request(root: &Path) -> ComposeRequest {
+            let home = root.join(".home");
+            std::fs::create_dir_all(&home).unwrap();
+            let context = FileResolutionContext::from_snapshot(root, None, std::collections::HashMap::new())
+                .with_repository_root(root);
+            let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(root, ""))
+                .with_config_snapshot(crate::request_support::shell_config(&home, &["prefix git"]))
+                .with_shell_working_directory(root);
+            crate::request_support::request_in(options, context)
+        }
+
+        /// `md` composed after the approval walk, as `md compose` runs them.
+        fn compose(md: &Markdown, request: &ComposeRequest) -> Result<(Markdown, darkmatter::markdown::compose::ComposeReport), MarkdownError> {
+            md.compose_preflight(request).and_then(|_| md.compose_with(request))
+        }
+
+        /// The document `Intro`, `region`, `Outro` beside `flag.toml`.
+        fn fixture(region: &str) -> (TempDir, Markdown) {
+            let repo = repository(&[("flag.toml", "[flags]\nvalue = off\n")]);
+            let (_, md) = document(repo.path(), &format!("{FRONTMATTER}Intro\n\n{region}\nOutro\n"));
+            (repo, md)
+        }
+
+        /// The reference check records and reports nothing for `region`, and
+        /// composition, which runs the command, omits the copy cleanly.
+        fn deferred(region: &str) {
+            let (repo, md) = fixture(region);
+            let request = shell_request(repo.path());
+            let check = reference_check(&request);
+            assert_eq!(inclusion_targets(&md, &check).unwrap_or_else(|error| panic!("{region}: {error}")), Vec::<String>::new(), "{region}");
+            assert_eq!(issues(&md, &check).unwrap_or_else(|error| panic!("{region}: {error}")), Vec::<String>::new(), "{region}");
+
+            let (composed, report) = compose(&md, &request).unwrap_or_else(|error| panic!("{region}: {error}"));
+            let words: Vec<_> = composed.content().split_whitespace().collect();
+            assert_eq!(words, ["Intro", "Outro"], "{region}");
+            assert!(report.warnings.is_empty(), "{region}: {:?}", report.warnings);
+        }
+
+        macro_rules! deferred_rows {
+            ($($name:ident: $region:expr;)+) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        deferred($region);
+                    }
+                )+
+            };
+        }
+
+        deferred_rows! {
+            // R1-F1.1–F1.8: each selection form, before each local consumer.
+            a_filter_predicate_defers_a_file: "::filter names \"n => flag != 'off'\"\n::file ./absent.md\n::end-filter\n";
+            a_filter_predicate_defers_a_code: "::filter names \"n => flag != 'off'\"\n::code ./absent.rs\n::end-filter\n";
+            a_map_filter_defers_a_file: "::map names filter=\"n => flag != 'off'\"\n::file ./absent.md\n::end-map\n";
+            a_map_filter_defers_a_code: "::map names filter=\"n => flag != 'off'\"\n::code ./absent.rs\n::end-map\n";
+            a_map_while_defers_a_file: "::map names while=\"n => flag != 'off'\"\n::file ./absent.md\n::end-map\n";
+            a_map_while_defers_a_code: "::map names while=\"n => flag != 'off'\"\n::code ./absent.rs\n::end-map\n";
+            a_map_until_defers_a_file: "::map names until=\"n => flag == 'off'\"\n::file ./absent.md\n::end-map\n";
+            a_map_until_defers_a_code: "::map names until=\"n => flag == 'off'\"\n::code ./absent.rs\n::end-map\n";
+            // R1-F1.9–F1.11 controls: a `when=` reading the same value.
+            an_own_when_defers_a_file: "::file ./absent.md when=\"flag != 'off'\"\n";
+            an_own_when_defers_a_code: "::code ./absent.rs when=\"flag != 'off'\"\n";
+            a_block_when_defers_a_file: "::block when=\"flag != 'off'\"\n::file ./absent.md\n::end-block\n";
+            a_block_when_defers_a_code: "::block when=\"flag != 'off'\"\n::code ./absent.rs\n::end-block\n";
+            a_map_when_defers_a_file: "::map names when=\"flag != 'off'\"\n::file ./absent.md\n::end-map\n";
+            a_filter_when_defers_a_code: "::filter names \"n => true\" when=\"flag != 'off'\"\n::code ./absent.rs\n::end-filter\n";
+            // R1-F1.18: a guard written with escaped quotes is read decoded.
+            an_escaped_own_when_defers_a_file: concat!(r#"::file ./absent.md when="flag != \"off\"""#, "\n");
+            an_escaped_block_when_defers_a_file: concat!(r#"::block when="flag != \"off\"""#, "\n::file ./absent.md\n::end-block\n");
+            an_escaped_filter_predicate_defers_a_file: concat!(r#"::filter names "n => flag != \"off\"""#, "\n::file ./absent.md\n::end-filter\n");
+            an_escaped_map_until_defers_a_file: concat!(r#"::map names until="n => flag == \"off\"""#, "\n::file ./absent.md\n::end-map\n");
+        }
+
+        /// A selection reading only its item is no pending guard: the check
+        /// still reports the missing file its kept copy names.
+        #[test]
+        fn a_selection_reading_only_its_item_keeps_the_missing_file() {
+            let (repo, md) = fixture("::filter names \"n => n == 'a'\"\n::file ./absent.md\n::end-filter\n");
+            let check = reference_check(&shell_request(repo.path()));
+            assert_eq!(inclusion_targets(&md, &check).unwrap(), ["./absent.md"]);
+            assert_eq!(issues(&md, &check).unwrap().len(), 1);
+        }
+
+        /// R1-F1.13: a `::url` under a pending selection is neither recorded,
+        /// reported, nor requested.
+        #[test]
+        fn a_pending_selection_defers_a_url() {
+            let server = Responder::start();
+            let repo = repository(&[("flag.toml", "[flags]\nvalue = off\n")]);
+            let home = repo.path().join(".home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join(".darkmatter.yaml"), "permissions:\n  network: allow\n").unwrap();
+            let (path, md) = document(
+                repo.path(),
+                &format!("{FRONTMATTER}Intro\n\n::filter names \"n => flag != 'off'\"\n::url {}\n::end-filter\n\nOutro\n", server.url("/child.md")),
+            );
+            let snapshot = RequestSnapshot::new(repo.path()).with_home(Some(home));
+            let options = ComposeOptions::new()
+                .with_source_file(&path)
+                .with_allow_remote_transclusion(true)
+                .with_cache_root(repo.path().join("cache"));
+            let check = reference_check(&ComposeRequest::prepare(options, &snapshot).expect("a request"));
+            assert_eq!(inclusion_targets(&md, &check).unwrap(), Vec::<String>::new());
+            assert_eq!(issues(&md, &check).unwrap(), Vec::<String>::new());
+            assert_eq!(server.requests(), 0);
+        }
+
+        /// R1-F1.14: a selection that is false on the command's text drops the
+        /// copy from the check, which therefore reports nothing; composition
+        /// keeps the copy and reports the missing file itself.
+        #[test]
+        fn a_selection_false_on_the_command_text_leaves_the_miss_to_composition() {
+            let region = "::filter names \"n => flag == 'off'\"\n::file ./absent.md\n::end-filter\n";
+            let (repo, md) = fixture(region);
+            let request = shell_request(repo.path());
+            let check = reference_check(&request);
+            assert_eq!(inclusion_targets(&md, &check).unwrap(), Vec::<String>::new());
+            assert_eq!(issues(&md, &check).unwrap(), Vec::<String>::new());
+            let error = compose(&md, &request).expect_err("the selected copy names a missing file");
+            let [record] = error_diagnostics(&error).try_into().unwrap_or_else(|records: Vec<_>| panic!("one record: {records:?}"));
+            assert_eq!(record.user_event().unwrap().facts().classification.as_str(), "transclude/missing-file", "{record:?}");
+        }
+
+        /// R1-F1.15: a collection whose source is a command's output has no
+        /// copies the check can know; it is left as written, its inclusions
+        /// unread, and composition, which runs the command, gives the verdict.
+        #[test]
+        fn a_pending_source_leaves_its_copies_to_composition() {
+            let repo = repository(&[("flag.toml", "[flags]\nvalue = off\n")]);
+            let (_, md) = document(
+                repo.path(),
+                "---\nnames: $(git config --file flag.toml flags.value)\n$schema:\n  names: string[](required)\n---\nIntro\n\n::map names\n::file ./absent.md\n::end-map\n\nOutro\n",
+            );
+            let request = shell_request(repo.path());
+            let check = reference_check(&request);
+            assert_eq!(inclusion_targets(&md, &check).unwrap(), Vec::<String>::new());
+            assert_eq!(issues(&md, &check).unwrap(), Vec::<String>::new());
+            // Composition refuses a repeated inclusion shaped by a command.
+            let error = compose(&md, &request).expect_err("composition owns the verdict");
+            assert!(
+                matches!(&error, MarkdownError::ShellExpansion(inner) if matches!(**inner, darkmatter::markdown::compose::shell_expansion::ShellExpansionError::DynamicCommandShape { .. })),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// An inactive target expression that reads a URL is never evaluated by
+    /// the graph, explicit validation, or the reference check, top-level or in a
+    /// `::map` copy, and an inactive remote inclusion is never requested. With
+    /// the guard true, the graph evaluates the target and records its value.
+    #[test]
+    fn never_read_a_url_for_an_inactive_target() {
+        for guard in ["false", "true"] {
+            let server = Responder::start();
+            let dir = TempDir::new().unwrap();
+            let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+            std::fs::create_dir_all(root.join("home")).unwrap();
+            std::fs::create_dir_all(root.join("work")).unwrap();
+            std::fs::write(root.join("home/.darkmatter.yaml"), "permissions:\n  network: allow\n").unwrap();
+            std::fs::write(root.join("work/local.md"), "Local child.\n").unwrap();
+            let target = format!("\"{{{{ frontmatter('{}', 'path') }}}}\"", server.url("/target.md"));
+            let (path, md) = document(
+                &root.join("work"),
+                &format!(
+                    "---\n$schema:\n  names: string[](required)\nnames: [one, two]\n---\nBefore.\n\n\
+                     ::file {target} when=\"{guard}\"\n\
+                     ::map names\n::file {target} when=\"{guard} && i == 'one'\"\n::end-map\n\
+                     ::file {child} when=\"{guard}\"\n\n\
+                     After.\n",
+                    child = server.url("/child.md"),
+                ),
+            );
+            let snapshot = RequestSnapshot::new(root.join("work")).with_home(Some(root.join("home")));
+            let options = ComposeOptions::new()
+                .with_source_file(&path)
+                .with_allow_remote_transclusion(true)
+                .with_cache_root(root.join("cache"));
+            let request = ComposeRequest::prepare(options, &snapshot).expect("a request");
+
+            if guard == "false" {
+                for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(&request))] {
+                    assert_eq!(inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{reader}: {error}")), Vec::<String>::new());
+                    assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{reader}: {error}")), Vec::<String>::new());
+                }
+                assert_eq!(server.requests(), 0);
+            } else {
+                let targets = inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{error}"));
+                assert_eq!(targets, ["./local.md", "./local.md", server.url("/child.md").as_str()]);
+                assert!(server.requests() >= 1, "the reached target is evaluated");
+            }
+        }
+    }
+
+    /// A quoted template whose value holds the token's own quote followed by
+    /// a space (`'./{{ name }}.md'` with `authors' notes`) is one reference,
+    /// unguarded or reached under a guard: the graph records the complete
+    /// rendered target and validation reports no issue, explicitly and in
+    /// the reference check.
+    #[test]
+    fn a_quoted_template_whose_value_holds_its_quote_is_one_reference() {
+        // Native Windows refuses `"` in a file name; the URL rows carry it.
+        let names: &[(&str, &str)] =
+            if cfg!(windows) { &[("'", "authors' notes")] } else { &[("'", "authors' notes"), ("\"", "the \"final\" report")] };
+        let server = Responder::start();
+        for (quote, name) in names {
+            let repo = repository(&[(&format!("{name}.md"), "CHILD\n")]);
+            let request = request(repo.path());
+            let remote = request.clone().map_options(|options| options.with_allow_remote_transclusion(true).with_allowed_host("127.0.0.1"));
+            let base = server.url("/child.md#");
+            for (directive, template, expected, request) in [
+                ("file", "./{{ name }}.md".to_string(), format!("./{name}.md"), &request),
+                ("code", "./{{ name }}.md".to_string(), format!("./{name}.md"), &request),
+                ("url", format!("{base}{{{{ name }}}}"), format!("{base}{name}"), &remote),
+            ] {
+                if cfg!(windows) && directive != "url" && *quote == "\"" {
+                    continue;
+                }
+                for guard in ["", " when=\"true\""] {
+                    let line = format!("::{directive} {quote}{template}{quote}{guard}");
+                    let (_, md) = document(
+                        repo.path(),
+                        &format!("---\nname: {}\n---\nBefore.\n\n{line}\n\nAfter.\n", serde_json::to_string(name).unwrap()),
+                    );
+                    for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(request))] {
+                        let cell = format!("{line}, {reader}");
+                        let targets = inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}"));
+                        assert_eq!(targets, [expected.as_str()], "{cell}");
+                        assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), Vec::<String>::new(), "{cell}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A reached copy of a guarded template whose segment is empty, repeated
+    /// by a `::map` and a `::filter`, is the concrete existing target for all
+    /// three directives, quoted or not: recorded once per copy and accepted
+    /// with no issue, by explicit validation and by the reference check.
+    #[test]
+    fn a_reached_template_with_an_empty_segment_is_its_concrete_target() {
+        let repo = repository(&[("child.md", "CHILD\n")]);
+        let server = Responder::start();
+        let request = request(repo.path());
+        let remote = request.clone().map_options(|options| options.with_allow_remote_transclusion(true).with_allowed_host("127.0.0.1"));
+        let url = format!("{}/child{{{{ suffix }}}}.md", server.url(""));
+        for (directive, template, expected, request) in [
+            ("file", "./child{{ suffix }}.md".to_string(), "./child.md".to_string(), &request),
+            ("code", "./child{{ suffix }}.md".to_string(), "./child.md".to_string(), &request),
+            ("url", url, server.url("/child.md"), &remote),
+        ] {
+            for quote in ["\"", ""] {
+                let (_, md) = document(
+                    repo.path(),
+                    &format!(
+                        "---\nsuffix: \"\"\nnames: [a]\n$schema:\n  suffix: string\n  names: string[](required)\n---\nBefore.\n\n\
+                         ::map names\n::{directive} {quote}{template}{quote} when=\"true\"\n::end-map\n\
+                         ::filter names \"n => true\"\n::{directive} {quote}{template}{quote}\n::end-filter\n\nAfter.\n"
+                    ),
+                );
+                for (reader, request) in [("explicit", request.clone()), ("reference check", reference_check(request))] {
+                    let cell = format!("::{directive} {quote}{template}{quote}, {reader}");
+                    let targets = inclusion_targets(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}"));
+                    assert_eq!(targets, [expected.as_str(), expected.as_str()], "{cell}");
+                    assert_eq!(issues(&md, &request).unwrap_or_else(|error| panic!("{cell}: {error}")), Vec::<String>::new(), "{cell}");
+                }
+            }
+        }
+    }
+}

@@ -165,7 +165,7 @@ fn check_region(
                 let span = callback.quoted.authored_range(decoded).unwrap_or_else(|| callback.quoted.span.clone());
                 errors.push((
                     span.start,
-                    CollectionError::InvalidCallback { site: located(span), message: protected.to_string() },
+                    CollectionError::InvalidCallback { site: located(span), message: protected.to_string(), rule: crate::markdown::compose::expression::CallbackRule::ProtectedName(protected) },
                 ));
             }
         }
@@ -206,6 +206,8 @@ fn check_region(
                             plan.kind.opener(),
                             arms.iter().map(|arm| format!("`{arm}`")).collect::<Vec<_>>().join(", ")
                         ),
+                        actual_type: arms.iter().map(ToString::to_string).collect::<Vec<_>>().join(" | "),
+                        declared: true,
                     },
                 ));
             }
@@ -217,6 +219,7 @@ fn check_region(
                     CollectionError::PatternMismatch {
                         site: located(span),
                         message: format!("the {} pattern cannot bind `{reference}`: {mismatch}", role.label()),
+                        mismatch: super::error::PatternFailure::declared(role.label(), &mismatch),
                     },
                 ));
             }
@@ -228,6 +231,7 @@ fn check_region(
                     CollectionError::PatternMismatch {
                         site: located(span),
                         message: format!("the mapped result cannot satisfy the body pattern: {mismatch}"),
+                        mismatch: super::error::PatternFailure::declared("body", &mismatch),
                     },
                 ));
             }
@@ -243,6 +247,8 @@ fn check_region(
                     CollectionError::InvalidSortKey {
                         site: located(span),
                         message: format!("the sort key has type `{ty}`, which is never a number or a string"),
+                        found: ty.to_string(),
+                        earlier: None,
                     },
                 ));
             }
@@ -271,11 +277,16 @@ fn recovered_source(source: &str, path: Option<&Path>, plan: &RegionPlan, span: 
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        contract_violation: None,
+        detail: None,
         schema_default: None,
         related: Vec::new(),
         hint: None,
         notes: Vec::new(),
         trail: crate::findings::Trail::default(),
+        identity: Default::default(),
+        display: Default::default(),
+        event: Default::default(),
     };
     RecoveredSource { kind: plan.kind, reference, span, diagnostic }
 }

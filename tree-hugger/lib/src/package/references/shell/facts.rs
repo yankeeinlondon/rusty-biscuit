@@ -58,7 +58,7 @@ impl Facts {
     pub fn parse(source: &str, language: ProgrammingLanguage) -> Self {
         let mut facts = Self::default();
         let mut parser = Parser::new();
-        if parser.set_language(&language.tree_sitter_language()).is_err() {
+        if language.tree_sitter_language().ok().and_then(|grammar| parser.set_language(&grammar).ok()).is_none() {
             facts.opaque = Some(ResolutionLimit::UnsupportedForm);
             return facts;
         }

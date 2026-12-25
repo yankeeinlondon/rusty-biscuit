@@ -84,7 +84,7 @@ condition API (`evaluate_condition`) returns its failures as
 A well-formed identifier that resolves to nothing is **not** a failure: it is an
 absent document property, which evaluates to `null` and renders empty. Unless
 something declares the name or the author handled its absence, composition adds
-the advisory `dm.expression.undeclared_property`. See
+the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`. See
 [Interpolation § Missing Variables](../../inline/interpolation.md#missing-variables).
 
 The language server also carries static checks over the same AST, so an author

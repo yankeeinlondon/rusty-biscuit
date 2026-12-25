@@ -134,14 +134,13 @@ fn level1_pty_a_sequence_front_loads_every_approval_in_order() {
     let fixture = CliProcessFixture::named("level1-approval-order-sequence");
     stage_provider(&fixture);
     write(
-        &fixture.cwd().join("seq.md"),
-        "---\n\
+        &fixture.cwd().join("seq.yaml"),
+        "kind: sequence\n\
          finalize:\n  - shell: \"printf 'tok-seq-finalize\\\\n' >> trace.log\"\n\
          sequence:\n\
          \x20 - name: first\n    prompt: ./first.md\n\
          \x20 - name: middle\n    shell: \"printf 'tok-task\\\\n' >> trace.log\"\n\
-         \x20 - name: last\n    prompt: ./last.md\n\
-         ---\n",
+         \x20 - name: last\n    prompt: ./last.md\n",
     );
     write(
         &fixture.cwd().join("first.md"),
@@ -153,7 +152,7 @@ fn level1_pty_a_sequence_front_loads_every_approval_in_order() {
     );
     let tokens = ["tok-seq-finalize", "tok-first-success", "tok-task", "tok-last-start", "tok-last-body"];
 
-    let (prompts, trace) = approve_every_prompt(&fixture, &["sequence", "--goose", "seq.md"], &tokens);
+    let (prompts, trace) = approve_every_prompt(&fixture, &["sequence", "--goose", "seq.yaml"], &tokens);
 
     assert_eq!(
         prompts,

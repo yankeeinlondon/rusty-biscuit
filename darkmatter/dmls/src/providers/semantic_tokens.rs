@@ -616,12 +616,12 @@ fn encode_document(ctx: &DocumentContext, range: Option<SourceSpan>) -> Semantic
     if let Some(ast) = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()) {
         for interpolation in expressions::frontmatter_interpolations(ctx.text, ast) {
             if let Ok(parsed) = expressions::parse(&interpolation.text) {
-                raw.extend(callback_tokens(&parsed, |span| interpolation.project(span)));
+                raw.extend(callback_tokens(&parsed, |span| interpolation.locate(span)));
             }
         }
         for value in super::frontmatter::expression_values(ctx) {
             if let Ok(parsed) = expressions::parse(value.expression()) {
-                raw.extend(callback_tokens(&parsed, |span| value.project(span)));
+                raw.extend(callback_tokens(&parsed, |span| value.projection().locate(span)));
             }
         }
     }
@@ -676,6 +676,7 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         }
@@ -689,6 +690,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = test_profile();
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,

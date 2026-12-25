@@ -345,7 +345,7 @@ entry per file with its selected records, and an `errors` array that is
 always present and always last.
 
 ```json
-{"report_schema_version":1,"schema_version":{"major":5,"minor":1},
+{"report_schema_version":1,"schema_version":{"major":5,"minor":4},
  "root_dir":"/work/repo",
  "files":[{"file":"src/shapes.rs","language":"Rust",
            "completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],

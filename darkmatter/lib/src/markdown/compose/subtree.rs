@@ -216,6 +216,47 @@ impl<'a> SubtreeCompose<'a> {
                 .map_err(association_error)?;
         compose_subtree_impl(self.value, &session)
     }
+
+    /// [`Self::compose`], keeping the files a whole-value span (`"{{ spec }}"`)
+    /// copies at its position in the result; a string that mixes text with a
+    /// span is new text and is bound to nothing.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::compose`].
+    pub fn compose_tracked(self) -> Result<super::EvaluatedValue, MarkdownError> {
+        let session =
+            layered_session(self.base, self.globals, self.view, self.resolution_context)
+                .map_err(association_error)?;
+        compose_subtree_tracked(self.value, &session)
+    }
+}
+
+/// [`compose_subtree_impl`], keeping the files whole-value spans copy.
+fn compose_subtree_tracked(value: &Value, session: &EvaluationSession<'_>) -> Result<super::EvaluatedValue, MarkdownError> {
+    match value {
+        Value::String(s) => {
+            let evaluator = Evaluator::new(session);
+            let (resolved, _, _, trace) = super::interpolation::rewrite::interpolate_value_traced(
+                s, &evaluator, ExpressionFailurePolicy::Strict, "subtree-compose", None, None,
+            )
+            .map_err(|failure| *failure.error)?;
+            Ok(super::EvaluatedValue::new(resolved, trace.map(|trace| trace.files).unwrap_or_default()))
+        }
+        Value::Array(items) => {
+            let items = items.iter().map(|item| compose_subtree_tracked(item, session)).collect::<Result<Vec<_>, _>>()?;
+            Ok(super::EvaluatedValue::array(items))
+        }
+        Value::Object(members) => {
+            let mut object = super::EvaluatedValue::plain(Value::Object(serde_json::Map::with_capacity(members.len())));
+            for (key, member) in members {
+                let member = compose_subtree_tracked(member, session)?;
+                object.set_at(&[super::ValuePathSegment::Key(key.clone())], member);
+            }
+            Ok(object)
+        }
+        other => Ok(super::EvaluatedValue::plain(other.clone())),
+    }
 }
 
 /// Convenience entry point: composes a subtree with the given globals.

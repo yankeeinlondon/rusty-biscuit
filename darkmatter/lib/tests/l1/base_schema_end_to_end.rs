@@ -32,9 +32,11 @@ fn claudine_fixture() -> (crate::host_fixtures::Fixture, String) {
         ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
         ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
         ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
         ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
     ];
     let mut bundle = Bundle {
+        format_version: 3,
         host: "claudine".to_string(),
         version: "0.0.1".to_string(),
         files: Vec::new(),
@@ -250,7 +252,7 @@ fn claudine_catalog_resolves_from_its_bundle() {
         properties
             .get("mode")
             .and_then(YamlValue::as_str)
-            .is_some_and(|mode| mode.starts_with("enum(append, replace) ->")),
+            .is_some_and(|mode| mode.starts_with("enum(append, replace; isolated) ->")),
         "`mode` is the system-prompt delivery enum"
     );
     assert!(!raw.contains("boolish"));
@@ -378,19 +380,19 @@ fn schema_document_transcludes_same_file_as_library_source() {
         .canonicalize()
         .expect("schema docs path must exist");
     let schema_path = manifest_dir!()
-        .join("../schemas/partials/fm.yaml")
+        .join("../registration/partials/fm.yaml")
         .canonicalize()
         .expect("schema YAML path must exist");
     let doc = std::fs::read_to_string(&doc_path).expect("schema docs must be readable");
 
     assert!(
-        doc.contains("::code ../../schemas/partials/fm.yaml"),
-        "schema docs must transclude the catalog's `fm` partial"
+        doc.contains("::code ../../registration/partials/fm.yaml"),
+        "schema docs must transclude the `fm` partial"
     );
     let transclusion_path = doc_path
         .parent()
         .expect("schema docs must have a parent")
-        .join("../../schemas/partials/fm.yaml")
+        .join("../../registration/partials/fm.yaml")
         .canonicalize()
         .expect("transclusion target must exist");
     assert_eq!(transclusion_path, schema_path);
@@ -405,31 +407,34 @@ fn schema_document_transcludes_same_file_as_library_source() {
         include_str!("../../../../content-policy/schemas/content-policy.yaml"),
         content_policy::EDITOR_SCHEMA
     );
-    // The baseline is the catalog's `fm` declaration, resolved from the
-    // catalog's directory as the catalog declares it.
-    let catalog_path = biscuit_file::canonicalize_simplified(&manifest_dir!().join("../schemas/darkmatter.yaml"))
-        .expect("catalog path");
-    let catalog_dir = catalog_path.parent().expect("the catalog has a parent");
+    // The baseline is the `fm` namespace, resolved from its file's directory.
+    let namespace_path = biscuit_file::canonicalize_simplified(&manifest_dir!().join("../registration/fm.yaml"))
+        .expect("namespace path");
+    let namespace_dir = namespace_path.parent().expect("the namespace has a parent");
     // One capture for both readers: each runs repository discovery over the
     // whole checkout.
-    let catalog_context = crate::request_support::context_at(catalog_dir);
+    let context = crate::request_support::context_at(namespace_dir);
     let declaration: YamlValue = serde_yaml_ng::from_str("fm: fm@./partials/fm.yaml").expect("declaration");
-    let from_disk = resolve_yaml_schema(&declaration, catalog_dir, &catalog_context)
+    let from_disk = resolve_yaml_schema(&declaration, namespace_dir, &context)
         .expect("the authored baseline resolves from disk");
     assert!(from_disk.imports.contains(&policy_path), "{:?}", from_disk.imports);
-    // The disk catalog's baseline stores the same shared types the embedded
+    // The disk namespace's baseline stores the same shared types the embedded
     // one does; their identities name different sources, so compare the
     // lowered schemas.
-    let catalog = darkmatter::markdown::schemas::catalog::GlobalCatalog::from_file(
-        &catalog_path,
-        darkmatter::markdown::schemas::catalog::DARKMATTER_GLOBALS,
-        &catalog_context,
+    let text = std::fs::read_to_string(&namespace_path).expect("the namespace is readable");
+    let from_disk = simplified_schema::resolve::prepare_namespace_document(
+        &text,
+        &namespace_path,
+        &context,
+        darkmatter::markdown::schemas::shipped_sources(),
     )
-    .expect("the authored catalog loads from disk");
-    let (from_disk, definitions) = catalog.baseline().expect("the catalog declares `fm`");
+    .expect("the authored namespace resolves from disk")
+    .expect("it claims `kind: namespace-schema`");
+    let definitions = &from_disk.resolved.definitions;
     assert!(!definitions.is_empty(), "the disk baseline stores its shared types");
     assert_eq!(
-        simplified_schema::to_json_schema_with_definitions(&from_disk, &definitions).expect("lowers"),
+        simplified_schema::to_json_schema_with_definitions(&simplified_schema::SchemaRoot::Single(from_disk.shape), definitions)
+            .expect("lowers"),
         darkmatter_base_json_schema()
     );
 }
@@ -457,6 +462,18 @@ fn sequence_union_arms_accept_nested_mapping_object_shapes() {
     );
 }
 
+/// `node`, or the root `$defs` entry its `$ref` chain ends at: a structured
+/// named type is stored once and each use refers to it.
+fn open_ref<'a>(root: &'a serde_json::Value, node: &'a serde_json::Value) -> &'a serde_json::Value {
+    let mut node = node;
+    while let Some(target) = node["$ref"].as_str() {
+        node = root
+            .pointer(target.trim_start_matches('#'))
+            .unwrap_or_else(|| panic!("dangling $ref {target}"));
+    }
+    node
+}
+
 #[test]
 fn base_schema_ctx_is_darkmatter_owned_generated_context() {
     let report = validate_with_base("title: Context Example\n");
@@ -480,11 +497,15 @@ fn base_schema_ctx_is_darkmatter_owned_generated_context() {
     );
 
     let json = darkmatter_base_json_schema();
-    let ctx = &json["properties"]["ctx"];
+    let ctx = open_ref(&json, &json["properties"]["ctx"]);
     let ctx_object = ctx
         .get("anyOf")
         .and_then(|any_of| any_of.as_array())
-        .and_then(|arms| arms.iter().find(|arm| arm["type"].as_str() == Some("object")))
+        .and_then(|arms| {
+            arms.iter()
+                .map(|arm| open_ref(&json, arm))
+                .find(|arm| arm["type"].as_str() == Some("object"))
+        })
         .unwrap_or(ctx);
     assert_eq!(ctx_object["type"].as_str(), Some("object"));
     assert_eq!(ctx_object["additionalProperties"].as_bool(), Some(false));
@@ -578,17 +599,22 @@ fn base_style_markdown_defaults_match_the_runtime_defaults() {
     }
 
     let schema = darkmatter_base_json_schema();
-    let markdown = &schema["properties"]["style"];
+    let markdown = open_ref(&schema, &schema["properties"]["style"]);
     let markdown = std::iter::successors(Some(markdown), |node| match node {
         serde_json::Value::Object(map) => map
             .get("anyOf")
             .and_then(|arms| arms.as_array())
-            .and_then(|arms| arms.iter().find(|arm| arm.get("properties").is_some())),
+            .and_then(|arms| {
+                arms.iter()
+                    .map(|arm| open_ref(&schema, arm))
+                    .find(|arm| arm.get("properties").is_some())
+            }),
         _ => None,
     })
     .find(|node| node.get("properties").is_some())
     .expect("style object")["properties"]["markdown"]
         .clone();
+    let markdown = open_ref(&schema, &markdown).clone();
     assert!(!markdown.is_null(), "style.markdown must be declared");
 
     let defaults = ResolvedMarkdownRules::defaults();
@@ -636,7 +662,11 @@ fn base_style_markdown_defaults_match_the_runtime_defaults() {
                 std::iter::successors(Some(&markdown), |node| {
                     node.get("anyOf")
                         .and_then(|arms| arms.as_array())
-                        .and_then(|arms| arms.iter().find(|arm| arm.get("properties").is_some()))
+                        .and_then(|arms| {
+                            arms.iter()
+                                .map(|arm| open_ref(&schema, arm))
+                                .find(|arm| arm.get("properties").is_some())
+                        })
                 })
                 .find_map(|node| node.pointer(&format!("/properties/{rule}")))
             })

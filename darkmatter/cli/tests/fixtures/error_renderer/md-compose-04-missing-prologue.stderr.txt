@@ -1,0 +1,15 @@
+Broken references in doc.md
+
+doc.md
+  ■ Error: Missing File for Transclusion: ./intro.md (transclude/missing-file)
+  ┃ No file exists at `./intro.md`, which `prologue:` names. Create the file,
+  ┃ or correct the reference.
+  ┃
+  ┃ doc.md:3:11
+  ┃   ---
+  ┃   agent: goose
+  ┃ ▶ prologue: ./intro.md
+  ┃             ^
+  ┃   ---
+
+Checked 1 reference across 1 document: 0 ok, 1 broken

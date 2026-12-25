@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/page_block.rs
+source: darkmatter/lib/tests/l1/error_snapshots/page_block.rs
+assertion_line: 48
 expression: out
 ---
 ⤫ PageBlockError: unmatched ::end-block
@@ -12,4 +13,4 @@ expression: out
 ┃   21 │ line 21
 ┃ ```
 ┃ 
-┃ Add a matching ::block directive above this closing line.
+┃ Add a matching ::block directive above this ::end-block, or remove it.

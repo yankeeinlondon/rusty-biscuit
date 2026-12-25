@@ -9,6 +9,9 @@
 //! [`BlockError`]: biscuit_terminal::errors::BlockError
 
 pub(crate) mod blocks;
+mod remedy;
+
+pub use remedy::{NoRemedy, Remedy};
 
 use std::error::Error as StdError;
 
@@ -202,6 +205,25 @@ pub fn schema_default_repair(applied: &simplified_schema::AppliedDefault) -> Str
 }
 
 pub use simplified_schema::errors::{with_glob_hint, with_hint_line};
+
+/// `remedy`, a plain-text next step with code spans, as a status block's
+/// hint: each line a capitalized sentence, its text outside code spans
+/// escaped, kept on its own row.
+pub(crate) fn remedy_hint(remedy: &str) -> String {
+    use biscuit_terminal::components::prose::Prose;
+    let sentences: Vec<String> = remedy
+        .lines()
+        .map(|line| {
+            let mut chars = line.chars();
+            let mut sentence: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            if !sentence.ends_with('.') {
+                sentence.push('.');
+            }
+            Prose::escape_text_outside_code_spans(&sentence)
+        })
+        .collect();
+    hint_rows(&sentences.join("\n"))
+}
 
 /// Prose markup for a [`StatusBlock::hint`] whose text spans rows, such as a
 /// message carrying the `hint:` line [`with_hint_line`] writes: each newline
@@ -399,7 +421,7 @@ mod tests {
 
     #[test]
     fn condition_parse_lists_operators() {
-        let err = ConditionError::Parse {
+        let err = ConditionError::Parse { failure: crate::markdown::compose::expression::SyntaxFailure::of(crate::markdown::compose::expression::SyntaxRule::UnexpectedToken),
             ctx: Box::new(test_ctx()),
             expr: "a &&& b".into(),
             line: 7,
@@ -445,7 +467,7 @@ mod tests {
 
     #[test]
     fn reference_parse_directive_has_syntax_hint() {
-        let err = ReferenceError::ParseDirective {
+        let err = ReferenceError::ParseDirective { failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(crate::markdown::compose::directive_failure::DirectiveRule::Expected),
             ctx: Box::new(SourceContext::new(
                 PathBuf::from("/tmp/test/docs/root.md"),
                 PathBuf::from("docs/root.md"),
@@ -453,7 +475,7 @@ mod tests {
             )),
             line: 2,
             message: "unexpected end".into(),
-            directive_text: "::file ./broken.md when=".to_string(),
+            directive_text: "::file ./broken.md when=".into(),
             caret_col: Some(27),
             authored: None,
         };

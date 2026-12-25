@@ -6,17 +6,26 @@
 # (sequence.yaml's `step`). A file reference or dynamic source belongs to a
 # Markdown sequence document (sequence-document.yaml). The root is open, so
 # the document's own values beside `sequence` are kept.
+#
+# It extends shared.yaml's `common-attributes`, so a YAML sequence types its
+# lifecycle events, `loop`, run controls, `agent`, `model`, and
+# `default-values` as a Markdown sequence document does, and every key but
+# `agent` and `model` is `isolated`: a task never inherits the sequence's
+# own controls implicitly.
 kind: yaml-schema
 description: A formal YAML sequence file
 $schema:
-    kind: literal(sequence; required) -> the document kind
-    description: string -> the sequence's summary
-    template: object -> defaults merged into every item of the document's own `sequence:` list
+    $extends: common-attributes@./shared.yaml
+    kind: literal(sequence; required; isolated) -> the document kind
+    replace: object(isolated) -> Literal text replacement map applied during compose
+    tags: string[](isolated) -> Freeform document tags
+    draft: boolish(isolated) -> Author-controlled draft marker
+    template: object(isolated) -> defaults merged into every item of the document's own `sequence:` list
     $schema: |-
-        schema -> The global `fm` schema for frontmatter that the sequence has. This can be useful for ensuring that parameters being passed into the sequence are both _typed_ and _available_ for the sequence.
+        schema(isolated) -> The global `fm` schema for frontmatter that the sequence has. This can be useful for ensuring that parameters being passed into the sequence are both _typed_ and _available_ for the sequence.
 
         See the `$state` schema for defining the schema for each step's `seq` state.
     $state: |-
-        schema -> The shape for state in each step in the sequence. This defines what properties will eventually be made available off the `seq` namespace.
-    sequence: "step[](required)@./sequence.yaml -> the sequence's steps, in order"
+        schema(isolated) -> The shape for state in each step in the sequence. This defines what properties will eventually be made available off the `seq` namespace.
+    sequence: "step[](required; isolated)@./sequence.yaml -> the sequence's steps, in order"
     fail_fast: "removed(set fail_fast on a group object)"

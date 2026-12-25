@@ -1,0 +1,112 @@
+Dry run of biscuit-terminal/docs/research/multiplexing/_fleet.md (no commands run)
+
+task Wezterm (sequence[0])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:7:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./Wezterm.md`), an inline-compose file (`inline-compose:
+            ./Wezterm.md`), or a prompt file (`prompt: ./Wezterm.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task Ghostty (sequence[1])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:13:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./Ghostty.md`), an inline-compose file (`inline-compose:
+            ./Ghostty.md`), or a prompt file (`prompt: ./Ghostty.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task iTerm2 (sequence[2])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:15:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./iTerm2.md`), an inline-compose file (`inline-compose:
+            ./iTerm2.md`), or a prompt file (`prompt: ./iTerm2.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task cmux (sequence[3])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:17:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./cmux.md`), an inline-compose file (`inline-compose:
+            ./cmux.md`), or a prompt file (`prompt: ./cmux.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task kitty (sequence[4])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:19:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./kitty.md`), an inline-compose file (`inline-compose:
+            ./kitty.md`), or a prompt file (`prompt: ./kitty.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task konsole (sequence[5])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:25:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./konsole.md`), an inline-compose file (`inline-compose:
+            ./konsole.md`), or a prompt file (`prompt: ./konsole.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task AppleTerminal (sequence[6])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:27:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./AppleTerminal.md`), an inline-compose file (`inline-
+            compose: ./AppleTerminal.md`), or a prompt file (`prompt:
+            ./AppleTerminal.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task Alacritty (sequence[7])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:31:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./Alacritty.md`), an inline-compose file (`inline-
+            compose: ./Alacritty.md`), or a prompt file (`prompt:
+            ./Alacritty.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task Contour (sequence[8])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:37:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./Contour.md`), an inline-compose file (`inline-compose:
+            ./Contour.md`), or a prompt file (`prompt: ./Contour.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task Foot (sequence[9])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:39:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./Foot.md`), an inline-compose file (`inline-compose:
+            ./Foot.md`), or a prompt file (`prompt: ./Foot.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task GNOME Terminal (sequence[10])
+  ✗ this task has no executable, so it would compose the body of biscuit-
+    terminal/docs/research/multiplexing/_fleet.md, and its body is empty
+      at biscuit-terminal/docs/multiplexers.yaml:41:7
+      hint: add an executable that names a document: a compose file
+            (`compose: ./GNOME Terminal.md`), an inline-compose file (`inline-
+            compose: ./GNOME Terminal.md`), or a prompt file (`prompt: ./GNOME
+            Terminal.md`)
+  ℹ not checked: provider, inputs (no executable)
+
+task step-12 (sequence[11])
+  ✗ sequence item 12 is null; every item must be a scalar or an object
+      at biscuit-terminal/docs/multiplexers.yaml:43:6
+      hint: Replace the `null` item with a name or an object, or remove
+            it.
+  ℹ not checked: task (the task could not be read)
+
+Dry run found 12 errors and 0 warnings; 23 checks not run. Previewed 0 of 12 tasks.

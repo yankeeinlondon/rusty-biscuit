@@ -160,7 +160,9 @@ fn an_unreadable_request_fails_the_run_as_input_required() {
     let rig = Rig::new("codex-app-server-unreadable-request");
     let output = rig.run_trusted("unreadable-request");
     assert!(!output.status.success(), "{}", describe(&output));
-    assert!(flat(&output.stderr).contains("could not read"), "{}", describe(&output));
+    let stderr = flat(&output.stderr);
+    assert!(stderr.contains("(session/incomplete)"), "{}", describe(&output));
+    assert!(stderr.contains("could not read"), "{}", describe(&output));
     assert!(!rig.methods(1).iter().any(|method| method == "answer"), "no answer is invented");
 }
 
@@ -211,7 +213,8 @@ const UNAVAILABLE_NOTICE: &str = "cannot send automatic steering to this session
 
 /// Where the repetition stop is reported, at the default limit's exact count.
 fn repetition_stop(stderr: &str) -> Option<usize> {
-    stderr.find("runaway repetition detected (cycle length 1, 30 repeats)")
+    stderr.replace("┃ ", "").contains("a cycle of length 1 repeated 30 times").then_some(())?;
+    stderr.find("(session/runaway/repeating)")
 }
 
 fn steers(rig: &Rig) -> Vec<Value> {
@@ -219,17 +222,18 @@ fn steers(rig: &Rig) -> Vec<Value> {
 }
 
 #[test]
-fn automatic_help_follows_the_granted_version_and_keeps_the_stop_schedule() {
-    // An ungranted version: help is unavailable, said once, nothing sent.
+fn automatic_help_is_unavailable_at_an_ungranted_version_and_keeps_the_stop_schedule() {
     let rig = Rig::new("codex-app-server-auto-ungranted");
     let output = rig.run("repeat", &["--skip-git-repo-check"], &[("FAKE_CODEX_VERSION", "0.157.0")]);
     let stderr = flat(&output.stderr);
     assert!(!output.status.success(), "{}", describe(&output));
-    assert_eq!(stderr.matches(UNAVAILABLE_NOTICE).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(UNAVAILABLE_NOTICE).count(), 1, "said once: {stderr}");
     assert!(steers(&rig).is_empty(), "no automatic message without a grant");
     assert!(repetition_stop(&stderr).is_some(), "{stderr}");
+}
 
-    // The granted version.
+#[test]
+fn automatic_help_follows_the_granted_version_and_keeps_the_stop_schedule() {
     let rig = Rig::new("codex-app-server-auto-granted");
     let output = rig.run("repeat", &["--skip-git-repo-check"], &[]);
     let stderr = flat(&output.stderr);

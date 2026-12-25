@@ -107,7 +107,7 @@ fn latest(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<Value> {
 /// file's `Fields: number` does.
 fn rejects_model(diagnostics: &[Value]) -> bool {
     diagnostics.iter().any(|diagnostic| {
-        diagnostic["code"] == json!("dm.schema.type_mismatch") && diagnostic["data"]["instance_path"] == json!("/model")
+        crate::common::matches_event_code(diagnostic, "parameters/invalid-type") && diagnostic["data"]["instance_path"] == json!("/model")
     })
 }
 
@@ -115,7 +115,7 @@ fn rejects_model(diagnostics: &[Value]) -> bool {
 /// nearer `shared/types.yaml`, both in its message and its related location.
 fn warns_of_invalid_nearer_file(diagnostics: &[Value]) -> bool {
     diagnostics.iter().any(|diagnostic| {
-        diagnostic["code"] == json!("dm.schema.invalid_trigger")
+        crate::common::matches_event_code(diagnostic, "dm.schema.invalid_trigger")
             && diagnostic["severity"] == json!(2)
             && diagnostic["message"].as_str().is_some_and(|message| {
                 message.starts_with("ignoring invalid schema trigger ") && message.contains("types.yaml")
@@ -242,7 +242,7 @@ fn a_candidate_created_during_an_in_flight_preparation_is_prepared_again_and_rec
 
     write(&nearer(&root), MALFORMED_FIELDS);
     watched(&fixture, &nearer(&root), CREATED);
-    fixture.round_trip();
+    fixture.barrier();
     assert!(fixture.take_buffered_diagnostics(&trigger).is_none(), "nothing prepared the change yet");
 
     fixture.open_startup_probe_gate();

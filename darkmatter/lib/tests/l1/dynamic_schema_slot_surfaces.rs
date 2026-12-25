@@ -343,7 +343,7 @@ mod grants_needed {
 
         let serialized = serde_json::to_value(record).expect("serializes");
         assert_eq!(
-            serialized["grants_needed"],
+            serialized["detail"]["grants_needed"],
             json!([
                 { "kind": "file", "target": file, "scope": "once" },
                 { "kind": "file", "target": file, "scope": "persisted" },

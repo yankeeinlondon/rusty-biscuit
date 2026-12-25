@@ -65,9 +65,13 @@ fn unknown_command_denied_without_approval_handler() {
         approval_handler: None,
         ..Default::default()
     };
-    let result = validate_and_approve_command("echo hello", &options);
-    // Without whitelist or approval handler, this should be denied
-    assert!(result.is_err());
+    let error = validate_and_approve_command("echo hello", &options).unwrap_err();
+    assert!(matches!(&error, HarnessError::ShellApprovalUnavailable { .. }));
+    let event = crate::diagnostics::user_events::from_harness_error(&error);
+    assert_eq!(event.facts().classification.as_str(), "shell/not-approved/non-interactive");
+    use crate::diagnostics::Diagnostic;
+    assert_eq!(error.code(), "composition.shell_expansion");
+    assert_eq!(error.to_string(), "shell command denied: echo hello");
 }
 
 #[test]
@@ -96,7 +100,7 @@ fn captured_permissions_preapprove_and_an_exclusion_requires_approval() {
     assert!(allowed.is_ok(), "{allowed:?}");
     assert!(prefixed.is_ok(), "{prefixed:?}");
     // An exclusion removes pre-approval; it never blacklists.
-    assert!(matches!(excluded, Err(HarnessError::ShellCommandDenied { .. })), "{excluded:?}");
+    assert!(matches!(excluded, Err(HarnessError::ShellApprovalUnavailable { .. })), "{excluded:?}");
 }
 
 #[test]
@@ -377,7 +381,7 @@ fn frozen_options_deny_new_commands_after_cache_populated() {
     );
     assert!(matches!(
         new_cmd.unwrap_err(),
-        HarnessError::ShellCommandDenied { .. }
+        HarnessError::ShellApprovalUnavailable { .. }
     ));
 
     // Handler was only called once (for the original "echo hello"), never for "curl".
@@ -386,4 +390,73 @@ fn frozen_options_deny_new_commands_after_cache_populated() {
         1,
         "handler must not be called after freeze"
     );
+}
+
+#[test]
+fn a_chain_or_redirect_where_one_command_is_read_names_its_rule_and_operator() {
+    use darkmatter::markdown::compose::shell_expansion::{ShellExpansionError, ShellSyntaxRule};
+    for (raw, operator) in [("git status && ls", "&&"), ("ls 2>&1", "2>&1")] {
+        let Err(ShellExpansionError::ParseDirective { syntax, .. }) = super::tokenize_words_strict(raw) else {
+            panic!("`{raw}` is refused");
+        };
+        assert_eq!(syntax.rule(), ShellSyntaxRule::SingleCommandOnly, "{raw}");
+        assert_eq!(syntax.operand("operator"), Some(&operator.into()), "{raw}");
+    }
+    // The tokenizer's own refusal keeps the rule it proved.
+    let Err(ShellExpansionError::ParseDirective { syntax, .. }) = super::tokenize_words_strict("echo 'open") else {
+        panic!("an unterminated quote is refused");
+    };
+    assert_eq!(syntax.rule(), ShellSyntaxRule::UnterminatedQuote);
+}
+
+/// A recorded set holding `exact` as its one exact approval.
+fn recorded(exact: &str) -> darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals {
+    let mut approvals = darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals::new();
+    approvals.insert_exact(exact.to_string());
+    approvals
+}
+
+#[test]
+fn a_recorded_exact_approval_runs_its_command_whatever_the_configuration_says() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // No rule covers the command, and nobody can be asked.
+    let options = ShellApprovalOptions {
+        permissions: user_permissions(dir.path(), &[]),
+        closed_approvals: Some(recorded("git --version")),
+        ..Default::default()
+    };
+
+    // The recorded key is the normalized command, so spacing does not miss it.
+    let spaced = validate_and_approve_command("git   --version", &options);
+    let quoted = validate_and_approve_command("git '--version'", &options);
+
+    assert_eq!(spaced.map(|approved| approved.raw).ok().as_deref(), Some("git --version"));
+    assert!(quoted.is_ok(), "{quoted:?}");
+}
+
+#[test]
+fn a_recorded_set_refuses_a_command_it_lacks_before_rules_cache_or_handler() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let handler = Arc::new(CountingApprovalHandler { approvals: AtomicUsize::new(0) });
+    let options = ShellApprovalOptions {
+        // A configured prefix that would approve the command in an open window.
+        permissions: user_permissions(dir.path(), &["prefix git"]),
+        approval_handler: Some(handler.clone()),
+        closed_approvals: Some(recorded("git --version")),
+        ..Default::default()
+    };
+    options.approval_cache.lock().unwrap().insert(ApprovalKey::exact("git status"), CachedApprovalDecision::Allowed);
+
+    let missed = validate_and_approve_command("git status", &options);
+    let blacklisted = validate_and_approve_command("rm -rf /", &options);
+
+    assert!(
+        matches!(&missed, Err(HarnessError::ShellApprovalUnavailable { command }) if command == "git status"),
+        "{missed:?}"
+    );
+    assert!(matches!(blacklisted, Err(HarnessError::ShellCommandBlacklisted { .. })), "{blacklisted:?}");
+    assert_eq!(handler.approvals(), 0, "a closed window never asks");
+    // The open window, for contrast, approves it by the configured prefix.
+    let open = ShellApprovalOptions { closed_approvals: None, ..options };
+    assert!(validate_and_approve_command("git status", &open).is_ok());
 }

@@ -92,6 +92,25 @@ Simplified Schema checks the envelope shape and type syntax strictly; Darkmatter
 
 ::doc-list kind=mutation-schema group-by=package-area
 
+## List Documents (`list`)
+
+A `kind: list` document is a YAML file of rows that Darkmatter renders into records when a document reads it with `load_data`. Each row is a name, or a mapping with a `name`; an optional `template` supplies defaults every row starts from, and an optional `$state` schema judges each finished row:
+
+```yaml
+# docs/terminal-roster.yaml (example)
+kind: list
+template:
+    file: "{{ kebab_case(name) }}.md"
+list:
+    - WezTerm
+    - name: Kitty
+      file: kitty-terminal.md
+```
+
+The root is closed: besides `kind` and `list` it admits only `template`, `$state`, `$schema` (requirements on the caller), and the descriptive `title`, `description`, `tags`, and `metadata`. `md schema validate` and DMLS check a list's structure without rendering it and report each problem under its `dm.list.*` code. See [Loading data](^darkmatter/docs/topics/loading-data.md) for rendering, generated fields, and every rule.
+
+::doc-list kind=list group-by=package-area
+
 ## Index Documentation (`index`)
 
 In the `docs` folders of each package area in this monorepo you'll find documents that broadly cover important functionality exposed in the 

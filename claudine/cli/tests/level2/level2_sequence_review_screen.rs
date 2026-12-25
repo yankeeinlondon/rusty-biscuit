@@ -324,6 +324,22 @@ fn level2_tmux_review_screen_ctrl_c_exits_130_without_work() {
     assert_key_cancels("review-screen-ctrl-c", "C-c");
 }
 
+#[test]
+#[serial(level2_terminal)]
+fn level2_tmux_review_screen_silent_fails_before_any_work() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+
+    let review = ReviewFixture::stage("review-screen-silent", ModelEditor::FreeText);
+    let mut harness = pane();
+    review.launch(&mut harness, true);
+    let (frame, status) = review.wait_for_exit(&mut harness);
+    assert_eq!(status, "1", "an unresolved task is fatal beside a TTY in silent mode:\n{frame}");
+    assert!(frame.contains("step 2 (`review`) cannot select a provider"), "the failed task should be named:\n{frame}");
+    assert!(frame.contains("task build → member"), "the report should keep the group leg's trail:\n{frame}");
+    assert!(!frame.contains(common::review_screen::SCREEN_HINT), "the review screen opened:\n{frame}");
+    review.assert_no_work(&frame);
+}
+
 /// Acceptance 7: a task whose document names its own provider is a
 /// read-only row showing it, focus never lands on it, and a choice on an
 /// editable row is the provider that launches.

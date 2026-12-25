@@ -1,0 +1,262 @@
+{
+ "schema validation": {
+  "compile_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 4.0
+  },
+  "discover_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "match_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "resolve_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 1.0
+  },
+  "total_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 12.0
+  },
+  "unassigned_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "validate_ms": {
+   "n": 85,
+   "med": 0.0,
+   "max": 5.0
+  }
+ },
+ "textDocument/codeAction": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 10.0,
+   "max": 10.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 9.0,
+   "max": 9.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/completion": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 1.0,
+   "max": 1.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 1.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/didChange": {
+  "elapsed_ms": {
+   "n": 81,
+   "med": 17.0,
+   "max": 19.0
+  },
+  "overlay_build_ms": {
+   "n": 81,
+   "med": 1.0,
+   "max": 2.0
+  },
+  "provider_chain_ms": {
+   "n": 81,
+   "med": 10.0,
+   "max": 10.0
+  },
+  "schema_assembly_ms": {
+   "n": 81,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 81,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/didOpen": {
+  "elapsed_ms": {
+   "n": 1,
+   "med": 41.0,
+   "max": 41.0
+  }
+ },
+ "textDocument/documentLink": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 1.0,
+   "max": 1.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/documentSymbol": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/foldingRange": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/hover": {
+  "elapsed_ms": {
+   "n": 30,
+   "med": 12.0,
+   "max": 13.0
+  },
+  "overlay_build_ms": {
+   "n": 30,
+   "med": 1.0,
+   "max": 1.0
+  },
+  "provider_chain_ms": {
+   "n": 30,
+   "med": 11.0,
+   "max": 12.0
+  },
+  "schema_assembly_ms": {
+   "n": 30,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 30,
+   "med": 0.0,
+   "max": 0.0
+  }
+ },
+ "textDocument/semanticTokens/full": {
+  "elapsed_ms": {
+   "n": 15,
+   "med": 2.0,
+   "max": 2.0
+  },
+  "overlay_build_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "provider_chain_ms": {
+   "n": 15,
+   "med": 1.0,
+   "max": 1.0
+  },
+  "schema_assembly_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  },
+  "trigger_registry_ms": {
+   "n": 15,
+   "med": 0.0,
+   "max": 0.0
+  }
+ }
+}

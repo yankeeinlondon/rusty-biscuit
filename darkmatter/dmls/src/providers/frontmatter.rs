@@ -32,6 +32,7 @@ use simplified_schema::{
 };
 use serde_json::Value;
 use darkmatter::markdown::span::SourceSpan;
+use darkmatter::user_events::inspection::TypedEventField;
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic, DocumentLink,
     Documentation, DocumentSymbol, FoldingRange, Hover, HoverContents, Location, MarkupContent,
@@ -75,6 +76,11 @@ pub fn diagnostics(ctx: &DocumentContext) -> Vec<Diagnostic> {
 /// schema-authoring candidates (type keywords, constraints) come from the
 /// SimplifiedSchema grammar, never from a resolution, and are left as they are.
 pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
+    if offset < crate::providers::dsl::body_base(ctx.text)
+        && let Some(items) = event_template::completion(ctx, offset)
+    {
+        return items;
+    }
     if let Some(items) = type_definition_argument::completion(ctx, offset, Site::Frontmatter) {
         return items;
     }
@@ -82,7 +88,8 @@ pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
         return items;
     }
     let mut items = meta_schema_completion(ctx, offset).unwrap_or_default();
-    items.extend(with_slot_notes(ctx, schema_completion(ctx, offset)));
+    let ordinary = expression_completion(ctx, offset).unwrap_or_else(|| schema_completion(ctx, offset));
+    items.extend(with_slot_notes(ctx, ordinary));
     dedup_completions(items)
 }
 
@@ -119,11 +126,18 @@ fn schema_completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem
     let indent = prefix.len() - prefix.trim_start().len();
     let trimmed = prefix.trim_start();
 
-    match value_cursor(ctx, offset, line_start, trimmed) {
+    let cursor = value_cursor(ctx, offset, line_start, trimmed);
+    if cursor.is_none()
+        && let Some(items) = markdown_state_key_completions(ctx, ast, offset, line_start, indent, trimmed)
+    {
+        return items;
+    }
+
+    match cursor {
         Some((key, value_partial)) => {
             let ancestors = enclosing_path(ctx, offset, line_start, indent);
-            let root = ancestors.first().map_or(key.as_str(), String::as_str);
-            let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).event_of_key(root);
+            let keys: Vec<&str> = ancestors.iter().map(String::as_str).chain([key.as_str()]).collect();
+            let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).stack_event_of_keys(&keys);
             if let Some(event) = &event
                 && let Some(items) = stack_completions(ctx, offset, &key, &value_partial, event)
             {
@@ -142,6 +156,81 @@ fn schema_completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem
             nested_key_completions(ctx, ast, offset, line_start, indent, trimmed)
         }
     }
+}
+
+fn markdown_state_key_completions(
+    ctx: &DocumentContext,
+    ast: &FrontmatterAst,
+    offset: usize,
+    line_start: usize,
+    indent: usize,
+    trimmed: &str,
+) -> Option<Vec<CompletionItem>> {
+    let rules = ctx.host_view();
+    let rules = rules.markdown_sequence_states()?;
+    let overlay = ctx.overlay.filter(|overlay| overlay.yaml_document.is_none() && !overlay.stale)?;
+    let (partial, parent) = if let Some(partial) = trimmed.strip_prefix("- ").or_else(|| (trimmed == "-").then_some("")) {
+        if enclosing_path(ctx, offset, line_start, indent) != ["sequence"] { return None; }
+        (partial, None)
+    } else {
+        let parent = enclosing_object_item(ctx, ast, line_start, indent)?;
+        if !matches!(ast.path_at(parent).as_slice(), [FmPathSegment::Key("sequence"), FmPathSegment::Index(_)]) {
+            return None;
+        }
+        (trimmed, Some(parent))
+    };
+    let keys = markdown_state_keys(ctx, overlay, rules);
+    Some(keys.into_iter().filter(|key| {
+        key.starts_with(partial) && !parent.is_some_and(|parent| {
+            ast.entries().iter().any(|entry| entry.parent == Some(parent) && entry.key == *key)
+        })
+    }).filter_map(|key| item(ctx, offset - partial.len(), offset, &key, &format!("{key}: "), CompletionItemKind::FIELD, None)).collect())
+}
+
+fn markdown_state_keys(
+    ctx: &DocumentContext,
+    overlay: &crate::overlay::DocumentOverlay,
+    rules: &darkmatter::config::registration::MarkdownSequenceStates,
+) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::from(["name".to_string()]);
+    if let Ok(markdown) = darkmatter::markdown::Markdown::try_from_content(ctx.text) {
+        let root = darkmatter::markdown::schemas::frontmatter_as_json(&markdown);
+        if let Some(root) = root.as_object() {
+            keys.extend(crate::overlay::sequence_states::declared_keys(root));
+        }
+    }
+    if let Some(properties) = &overlay.properties {
+        keys.extend(properties.sequence.state_keys.iter().cloned());
+    }
+    keys.retain(|key| !rules.action_keys.contains(key) && !rules.task_option_keys.contains(key));
+    keys
+}
+
+/// State properties the registered sequence exposes under `seq`.
+pub(super) fn sequence_member_candidates(
+    ctx: &DocumentContext,
+    token: &str,
+) -> Vec<expressions::ExprCompletion> {
+    let Some(partial) = token.strip_prefix("seq.") else { return Vec::new() };
+    let host = ctx.host_view();
+    let Some(rules) = host.markdown_sequence_states() else { return Vec::new() };
+    let Some(overlay) = ctx.overlay.filter(|overlay| !overlay.stale && overlay.yaml_document.is_none()) else {
+        return Vec::new();
+    };
+    if !overlay.ast.as_ref().is_some_and(|ast| ast.entry_by_pointer("/sequence").is_some()) {
+        return Vec::new();
+    }
+    markdown_state_keys(ctx, overlay, rules).into_iter().filter(|key| {
+        key != "name" && key.starts_with(partial)
+            && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }).map(|key| {
+        let member = format!("seq.{key}");
+        expressions::ExprCompletion {
+            label: member.clone(), insert_text: member,
+            kind: expressions::ExprCompletionKind::ContextVariable,
+            detail: Some("sequence state".into()), documentation: None,
+        }
+    }).collect()
 }
 
 /// Completion for values interpreted as SimplifiedSchema authoring syntax.
@@ -1408,57 +1497,210 @@ fn expression_value_completions(
     event: Option<&crate::overlay::event_views::StackEvent>,
 ) -> Vec<CompletionItem> {
     let (token_start, token) = expressions::value_completion_partial(value_partial, value_start);
-    expression_candidates(ctx, token_start, offset, token, event)
+    line_expression_candidates(ctx, (token_start, offset, token), event)
 }
 
 /// The shared expression candidates for `token` (typed over
-/// `token_start..offset`): frontmatter keys, `ctx.*`, functions, host
-/// globals, and, inside `event`'s stack, the globals that event may read.
+/// `token_start..offset`): frontmatter keys, `ctx.*`, functions, the
+/// selected host's functions and globals, and, inside `event`'s stack, the
+/// globals that event may read. `expression` is the expression text the
+/// cursor is in and `at` the cursor's offset into it, which give the lexical
+/// scope there.
 fn expression_candidates(
     ctx: &DocumentContext,
-    token_start: usize,
-    offset: usize,
-    token: &str,
+    (token_start, offset, token): (usize, usize, &str),
     event: Option<&crate::overlay::event_views::StackEvent>,
+    (expression, at): (&str, usize),
 ) -> Vec<CompletionItem> {
     let frontmatter_keys = expression_property_keys(ctx);
-    let host = expressions::host_global_candidates(token, &crate::providers::dsl::host_catalogs(ctx));
+    let view = ctx.host_view();
+    let mut host = crate::providers::dsl::host_function_candidates(token, &view);
+    host.extend(expressions::host_global_candidates(token, &crate::providers::dsl::presented_host_catalogs(ctx)));
     let lifecycle = event.map(|event| expressions::event_global_candidates(token, event)).unwrap_or_default();
-    crate::providers::dsl::with_site_scope(ctx, None, |site| {
-        let prefix = &ctx.text[..offset];
-        let line_start = prefix.rfind('\n').map_or(0, |at| at + 1);
-        let start = expressions::expression_body_start(ctx.text, offset).filter(|at| *at >= line_start + 2)
-            .or_else(|| prefix[line_start..].find(':').map(|at| line_start + at + 1))
-            .unwrap_or(token_start);
-        let expression = ctx.text[start..offset].trim_start();
-        let expression = expression.strip_prefix(['\'', '"']).unwrap_or(expression);
-        let scope = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()).and_then(|ast| {
-            let index = cursor_scalar(ast, offset)?;
-            let typing = scalar_typing(ctx, index)?;
-            if let Some(value) = expression_value(ast, index, typing) {
-                let decoded = value.decoded_offset(offset)?;
-                return Some(expressions::cursor_scope(value.expression(), decoded, site));
-            }
-            expressions::scalar_interpolations(ctx.text, &ast.entries()[index], index).into_iter().find_map(|value| {
-                if !value.outer_span().contains(&offset) { return None; }
-                let decoded = value.projection().analyzed_offset(offset)?.saturating_sub(value.analyzed_start());
-                Some(expressions::cursor_scope(&value.text, decoded, site))
-            })
-        }).unwrap_or_else(|| expressions::cursor_scope(expression, expression.len(), site));
-        let candidates = expressions::scoped_completion_candidates(token, &frontmatter_keys, lifecycle.into_iter().chain(host), &scope);
+    if event.is_none_or(|event| {
+        event.globals().global("seq").is_some_and(|global| {
+            !matches!(global.availability(), darkmatter::markdown::compose::expression::Availability::Unavailable(_))
+        })
+    }) {
+        host.extend(sequence_member_candidates(ctx, token));
+    }
+    crate::providers::dsl::with_site_scopes(ctx, None, |_, site, presented| {
+        let scope = expressions::cursor_scope(expression, at, site);
+        let presented = presented.map(|(_, presented)| expressions::cursor_scope(expression, at, presented));
+        let candidates = expressions::scoped_completion_candidates(
+            token,
+            &frontmatter_keys,
+            lifecycle.into_iter().chain(host),
+            &scope,
+            presented.as_ref(),
+        );
         let prioritize = candidates.iter().any(|candidate| candidate.kind == expressions::ExprCompletionKind::LocalBinding);
         let mut items: Vec<_> = candidates.into_iter()
             .filter_map(|candidate| expr_completion_item(ctx, token_start, offset, candidate))
             .collect();
         if prioritize { crate::providers::dsl::retain_completion_order(&mut items); }
-        items
+        dedup_completions(items)
     })
 }
 
-/// Completion inside `event`'s lifecycle stack value: inside an open `{{`
-/// span, or in a `when` guard's condition text, the shared expression
-/// candidates with the event's globals. `None` elsewhere in the stack, which
-/// completes like any other value.
+/// [`expression_candidates`] for a cursor in an expression only its line
+/// shows: an Expression-typed value or a `when` guard being typed, which no
+/// current frontmatter tree places. The expression is read from the value's
+/// authored text after its key (an open `{{` on the line wins), quote
+/// excluded.
+fn line_expression_candidates(
+    ctx: &DocumentContext,
+    (token_start, offset, token): (usize, usize, &str),
+    event: Option<&crate::overlay::event_views::StackEvent>,
+) -> Vec<CompletionItem> {
+    let prefix = &ctx.text[..offset];
+    let line_start = prefix.rfind('\n').map_or(0, |at| at + 1);
+    let start = expressions::expression_body_start(ctx.text, offset).filter(|at| *at >= line_start + 2)
+        .or_else(|| prefix[line_start..].find(':').map(|at| line_start + at + 1))
+        .unwrap_or(token_start);
+    let expression = ctx.text[start..offset].trim_start();
+    let expression = expression.strip_prefix(['\'', '"']).unwrap_or(expression);
+    expression_candidates(ctx, (token_start, offset, token), event, (expression, expression.len()))
+}
+
+/// Completion in a frontmatter expression, which the frontmatter provider
+/// alone answers (the body provider declines a frontmatter cursor).
+///
+/// The expression [`cursor_expression::select`] finds under the cursor, the
+/// one hover and definition read, is completed over the identifier typed
+/// before the cursor, and only where its scalar's map locates that
+/// identifier at the cursor; elsewhere it offers nothing rather than an edit
+/// of the wrong bytes. Otherwise a `{{` still open at the cursor, which no
+/// tree describes yet, completes from the authored text, with the globals of
+/// the stack its line belongs to. `None` outside both.
+fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<CompletionItem>> {
+    if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some())
+        && offset >= crate::providers::dsl::body_base(ctx.text)
+    {
+        return None;
+    }
+    if let Some(site) = cursor_expression::select(ctx, offset) {
+        if site.action
+            && let Some(items) = action_call::completion(ctx, &site, offset)
+        {
+            return Some(items);
+        }
+        if let Some(items) = event_value_completions(ctx, &site, offset) {
+            return Some(items);
+        }
+        if let Some(items) = event_member_completions(ctx, &site) {
+            return Some(items);
+        }
+        let token = site.token();
+        let Some(typed) = site.typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(token)) else {
+            return Some(Vec::new());
+        };
+        return Some(expression_candidates(ctx, (typed.start, offset, token), site.event.as_ref(), (&site.text, site.at)));
+    }
+    if ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
+        return None;
+    }
+    let Some(body_start) = expressions::expression_body_start(ctx.text, offset) else {
+        return action_call::unplaced_completion(ctx, offset);
+    };
+    let (token_start, token) = expressions::completion_partial(ctx.text, offset)?;
+    let (line_start, prefix) = line_prefix(ctx.text, offset);
+    let indent = prefix.len() - prefix.trim_start().len();
+    let ancestors = enclosing_path(ctx, offset, line_start, indent);
+    let key = value_cursor(ctx, offset, line_start, prefix.trim_start()).map(|(key, _)| key);
+    let keys: Vec<&str> = ancestors.iter().chain(&key).map(String::as_str).collect();
+    let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).stack_event_of_keys(&keys);
+    Some(expression_candidates(ctx, (token_start, offset, token), event.as_ref(), (&ctx.text[body_start..offset], offset - body_start)))
+}
+
+/// The values the member of `err` can have ([`crate::overlay::error_codes`])
+/// when the cursor is inside a string compared with it in a stack: each value
+/// starting with what is typed, replacing it. `None` anywhere else, and for a
+/// member whose values are not listed.
+fn event_value_completions(
+    ctx: &DocumentContext,
+    site: &cursor_expression::CursorExpression,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    use crate::overlay::error_codes;
+    let codes = site.event.as_ref()?.error_codes();
+    let (start, typed) = site.code_literal.as_ref()?;
+    let partial = site.text.get(*start..site.at)?;
+    let typed = typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(partial))?;
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let (member, values) = error_codes::values_at(codes, &site.text, *start, site.at, &outer)?;
+    let values: Vec<String> = match values {
+        Some(values) => values,
+        None if member == "code" => codes.codes().map(str::to_string).collect(),
+        None => return None,
+    };
+    Some(values.into_iter().filter(|value| value.starts_with(partial)).filter_map(|value| {
+        let detail = if member == "code" {
+            let fields: Vec<String> = codes.detail(&value).iter().map(|field| match error_codes::type_label(&TypedEventField { optional: false, ..field.clone() }) {
+                Some(kind) => format!("{} ({kind})", field.name),
+                None => field.name.clone(),
+            }).collect();
+            match fields.as_slice() {
+                [] => "error code · no detail".to_string(),
+                fields => format!("error code · detail: {}", fields.join(", ")),
+            }
+        } else {
+            format!("event {member}")
+        };
+        item(ctx, typed.start, offset, &value, &value, CompletionItemKind::ENUM_MEMBER, Some(detail))
+    }).collect())
+}
+
+/// Complete the active member using the same event declaration and occurrence
+/// proofs used in diagnostics. The probe changes only the current member so a
+/// half-typed chain can still appear inside a guard or another expression.
+fn event_member_completions(
+    ctx: &DocumentContext,
+    site: &cursor_expression::CursorExpression,
+) -> Option<Vec<CompletionItem>> {
+    use crate::overlay::error_codes;
+    const MARKER: &str = "__dmls_event_member__";
+    let (member, authored) = site.event_member.as_ref()?;
+    let codes = site.event.as_ref()?.error_codes();
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let probe = member.probe(&site.text, MARKER);
+    let parsed = expressions::parse(&probe).ok()?;
+    let reads = error_codes::event_reads(&parsed, &outer);
+    let (read, index) = reads.iter().find_map(|read| {
+        read.steps.iter().position(|step| {
+            step.key() == Some(MARKER) && step.span.contains(&member.content.start)
+        }).map(|index| (read, index))
+    })?;
+    let path = &read.steps[..index];
+    if path.len() < 2 {
+        return None;
+    }
+    let declared = codes.members(path, &read.proofs);
+    let selection = error_codes::detail_proofs(path, &read.proofs);
+    let partial = &site.text[member.content.start..site.at];
+    let closing = member.closing();
+    let parent = error_codes::spelling(&site.text, path);
+    Some(declared.fields.into_iter().filter(|field| field.name.starts_with(partial)).filter_map(|field| {
+        let of = match selection.as_deref() {
+            Some([code, ..]) => format!("detail of `{}`", code.value),
+            Some([]) => "detail of a registered error".to_string(),
+            None => "lifecycle global member".to_string(),
+        };
+        let candidate = expressions::ExprCompletion {
+            label: member.label(&parent, &field.name),
+            insert_text: format!("{}{closing}", field.name),
+            kind: expressions::ExprCompletionKind::ContextVariable,
+            detail: Some(error_codes::type_label(&field).map_or_else(|| of.clone(), |kind| format!("{kind} · {of}"))),
+            documentation: None,
+        };
+        expr_completion_item(ctx, authored.start, authored.end, candidate)
+    }).collect())
+}
+
+/// Completion of a `when` guard in `event`'s lifecycle stack that no current
+/// frontmatter tree places ([`expression_completion`] answers every other
+/// stack expression). `None` for any other key, which completes like any
+/// other value.
 fn stack_completions(
     ctx: &DocumentContext,
     offset: usize,
@@ -1467,9 +1709,6 @@ fn stack_completions(
     event: &crate::overlay::event_views::StackEvent,
 ) -> Option<Vec<CompletionItem>> {
     let value_start = offset - value_partial.len();
-    if let Some((token_start, token)) = expressions::completion_partial(value_partial, value_partial.len()) {
-        return Some(expression_candidates(ctx, value_start + token_start, offset, token, Some(event)));
-    }
     (key == "when").then(|| expression_value_completions(ctx, offset, value_partial, value_start, Some(event)))
 }
 
@@ -1577,12 +1816,6 @@ impl ExpressionValue<'_> {
     pub(crate) fn expression_span(&self) -> SourceSpan {
         self.projection.range(0..self.expression.len())
     }
-
-    /// The decoded byte offset for a document cursor inside the value, when
-    /// the value is exactly projected.
-    fn decoded_offset(&self, doc_offset: usize) -> Option<usize> {
-        self.projection.analyzed_offset(doc_offset)
-    }
 }
 
 /// Whether an atom is an `expression`-typed scalar.
@@ -1685,59 +1918,44 @@ pub(crate) fn expression_values<'c>(ctx: &DocumentContext<'c>) -> Vec<Expression
     scalar_inventory(ctx).filter_map(|(index, typing)| expression_value(ast, index, typing)).collect()
 }
 
-/// Hover on an Expression-typed frontmatter value, via the shared
-/// [`expressions::hover_markdown`] authority. Fires only when the cursor
-/// is inside the value (a cursor on the key falls through to the schema hover,
-/// which describes the `expression` type itself). The value's own ternary and
-/// `&&`/`||` facts narrow it; no enclosing lifecycle or task `when` does.
-/// Inside a lifecycle stack, the event's globals shadow frontmatter keys
-/// ([`expressions::hover_markdown_in_event`]).
-fn expression_hover(ctx: &DocumentContext, ast: &FrontmatterAst, value: &ExpressionValue<'_>, offset: usize) -> Option<Hover> {
-    let expr_offset = value.decoded_offset(offset)?;
+/// The shared expression hover ([`expressions::hover_markdown`]) for the
+/// frontmatter expression `site`, over its located range. The expression's
+/// own ternary and logical facts narrow it. Event members also use enclosing
+/// guards, and the event's globals shadow frontmatter keys.
+fn expression_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExpression) -> Option<Hover> {
+    if let Some(value) = event_member_hover(ctx, site) {
+        return markup_hover(ctx, site.reach.clone(), value);
+    }
     let host = crate::providers::dsl::host_catalogs(ctx);
-    let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).stack_event(&ast.path_at(value.index));
-    let markdown = crate::providers::dsl::with_site_scope(ctx, None, |site| {
+    let markdown = crate::providers::dsl::with_site_scope(ctx, None, |scope| {
         let scalar = |name: &str| frontmatter_scalar(ctx, name);
         let property =
             |name: &str| expressions::host_global_hover(name, &host).or_else(|| schema_property_details(ctx, name));
-        match event {
-            Some(event) => expressions::hover_markdown_in_event(
-                value.expression(),
-                expr_offset,
-                site,
-                scalar,
-                property,
-                &event,
-            ),
-            None => expressions::hover_markdown(value.expression(), expr_offset, site, scalar, property),
+        match &site.event {
+            Some(event) => expressions::hover_markdown_in_event(&site.text, site.at, scope, scalar, property, event),
+            None => expressions::hover_markdown(&site.text, site.at, scope, scalar, property),
         }
     });
-    markup_hover(ctx, value.expression_span(), markdown)
+    markup_hover(ctx, site.reach.clone(), markdown)
 }
 
-/// Hover on a `{{ … }}` span or `when` guard inside the lifecycle stack
-/// scalar `index`, which is not an Expression-typed value: the shared
-/// expression hover, with the globals of the stack's event
-/// ([`expressions::hover_markdown_in_event`]). Unguarded, like every
-/// frontmatter site. Only that scalar's expressions are extracted.
-fn stack_expression_hover(ctx: &DocumentContext, ast: &FrontmatterAst, index: usize, offset: usize) -> Option<Hover> {
-    let lifecycle = crate::overlay::event_views::LifecycleHost::for_document(ctx);
-    let expression = crate::overlay::event_views::scalar_stack_expressions(&lifecycle, ctx.text, ast, index)
-        .into_iter()
-        .find(|expression| expression.reach().contains(&offset))?;
-    let expr_offset = expression.text_offset(offset).unwrap_or(0).min(expression.text.len());
-    let host = crate::providers::dsl::host_catalogs(ctx);
-    let markdown = crate::providers::dsl::with_site_scope(ctx, None, |site| {
-        expressions::hover_markdown_in_event(
-            &expression.text,
-            expr_offset,
-            site,
-            |name| frontmatter_scalar(ctx, name),
-            |name| expressions::host_global_hover(name, &host).or_else(|| schema_property_details(ctx, name)),
-            &expression.event,
-        )
-    });
-    markup_hover(ctx, expression.reach().clone(), markdown)
+fn event_member_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExpression) -> Option<String> {
+    use crate::overlay::error_codes;
+    let event = site.event.as_ref()?;
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let parsed = expressions::parse(&site.text).ok()?;
+    error_codes::event_reads(&parsed, &outer).iter().find_map(|read| {
+        let (index, step) = read.steps.iter().enumerate().skip(2)
+            .find(|(_, step)| (step.span.start..=step.span.end).contains(&site.at))?;
+        let name = step.key()?;
+        let fields = event.error_codes().members(&read.steps[..index], &read.proofs).fields;
+        let field = fields.iter().find(|field| field.name == name)?;
+        let spelling = error_codes::spelling(&site.text, &read.steps[..=index]);
+        Some(match error_codes::type_label(field) {
+            Some(kind) => format!("**`{spelling}`** — {kind}"),
+            None => format!("**`{spelling}`** — published by name only, so its type is unknown and is not checked"),
+        })
+    })
 }
 
 /// The static scalar value of a top-level frontmatter key, for expression hover.
@@ -2103,23 +2321,23 @@ fn frontmatter_hover(ctx: &DocumentContext, offset: usize) -> Option<Hover> {
         return None;
     }
 
-    // A cursor inside an Expression-typed value gets the shared expression hover
-    // (parsed form + `ctx.*`/function catalog); a cursor on its key falls
-    // through to the schema hover describing the `expression` type. Any other
-    // scalar inside a lifecycle stack gets the hover of its own `{{ … }}` span
-    // or `when` guard. A static value of a `file`-typed property then says
+    // A cursor in a frontmatter expression ([`cursor_expression::select`])
+    // gets the shared expression hover; a cursor on an Expression-typed
+    // value's key falls through to the schema hover describing the
+    // `expression` type. A static value of a `file`-typed property then says
     // where it resolves. Only the cursor's scalar is typed.
+    if let Some(site) = cursor_expression::select(ctx, offset) {
+        match site.action.then(|| action_call::hover(ctx, &site)) {
+            Some(action_call::SlotHover::Verb(hover)) => return hover,
+            Some(action_call::SlotHover::Schema) => {}
+            Some(action_call::SlotHover::Expression) | None => return expression_hover(ctx, &site),
+        }
+    }
     if let Some(index) = cursor_scalar(ast, offset)
         && let Some(typing) = scalar_typing(ctx, index)
+        && let Some(hover) = file_value_hover::file_value_hover(ctx, ast, index, typing)
     {
-        let hover = match expression_value(ast, index, typing) {
-            Some(value) => expression_hover(ctx, ast, &value, offset),
-            None => stack_expression_hover(ctx, ast, index, offset),
-        }
-        .or_else(|| file_value_hover::file_value_hover(ctx, ast, index, typing));
-        if hover.is_some() {
-            return hover;
-        }
+        return Some(hover);
     }
 
     let entry = ast.entry_at_offset(offset)?;
@@ -2742,6 +2960,9 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
     let Some(ast) = overlay_ast(ctx) else {
         return Vec::new();
     };
+    if let Some(location) = expression_member_definition(ctx, offset) {
+        return vec![location];
+    }
     if ctx.file_context().is_err() {
         return Vec::new();
     }
@@ -2756,6 +2977,22 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
             Some(Location::new(uri, Range::default()))
         })
         .collect()
+}
+
+/// Where the global or member read under the cursor is
+/// declared, for the frontmatter expression [`cursor_expression::select`]
+/// finds there: the body's lookup
+/// ([`dsl::expression_member_definition`](super::dsl::expression_member_definition)),
+/// under the same selected host.
+fn expression_member_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
+    let site = cursor_expression::select(ctx, offset)?;
+    // An action slot reads values only in a call's operands.
+    if site.action && action_call::region(&site.text, site.at) != action_call::Region::Operands {
+        return None;
+    }
+    let expr = expressions::parse(&site.text).ok()?;
+    let name = expressions::expression_at(&expr, site.at).and_then(expressions::root_identifier)?;
+    super::dsl::expression_member_definition(ctx, &name)
 }
 
 /// Document links for `$schema` file references and `file(...)` values.
@@ -3209,6 +3446,33 @@ impl<'c, 'p> ShapeMemo<'c, 'p> {
                 .item_definition(def, || array_item_atoms(def, self.definitions), array_item_def),
             _ => None,
         }
+    }
+}
+
+/// The resolver [`LifecycleHost::for_document`] finds nested stacks with.
+///
+/// [`LifecycleHost::for_document`]: crate::overlay::event_views::LifecycleHost::for_document
+pub(crate) fn lifecycle_shapes<'c, 'p>(ctx: &DocumentContext<'c>) -> ShapeMemo<'c, 'p> {
+    ShapeMemo::new(ctx, ArrayCrossing::Explicit)
+}
+
+impl<'p> ShapeMemo<'_, 'p> {
+    /// Whether the value at `path` is typed as lifecycle actions: an object
+    /// with a key whose type carries the `operands(…)` every action's does.
+    pub(crate) fn holds_lifecycle_actions(&mut self, path: &[FmPathSegment<'p>]) -> bool {
+        let Some(def) = self.def_at(path) else {
+            return false;
+        };
+        resolved_alternatives(def, self.definitions).iter().any(|alternative| {
+            let TypeExpr::InlineObject(shape) = &alternative.atom.ty else {
+                return false;
+            };
+            shape.properties.values().any(|verb| {
+                resolved_alternatives(verb, self.definitions)
+                    .iter()
+                    .any(|form| form.atom.constraints.iter().any(|rule| matches!(rule, Constraint::Operands(_))))
+            })
+        })
     }
 }
 
@@ -3746,6 +4010,10 @@ pub(crate) fn markup_hover(ctx: &DocumentContext, span: SourceSpan, value: Strin
     })
 }
 
+mod action_call;
+mod cursor_expression;
+mod event_template;
+pub(crate) use event_template::completion as user_event_template_completion;
 mod file_value_hover;
 mod named_references;
 mod schema_value_hover;
@@ -3761,6 +4029,9 @@ mod enum_item_tests;
 
 #[cfg(test)]
 mod snapshot_tests;
+
+#[cfg(test)]
+mod lifecycle_call_form_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3818,6 +4089,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&indices, 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -5328,7 +5600,7 @@ mod tests {
     fn constraints_block_keys_come_from_the_catalog_by_placement() {
         // A declaration root offers the object constraints not yet written.
         let root = "---\n$schema:\n  title: string\n  $constraints:\n    min-keys: 1\n    \n---\n\nbody\n";
-        assert_eq!(top_level_labels_after(root, "min-keys: 1\n    "), ["max-keys", "uncounted-keys", "closed", "not-empty"]);
+        assert_eq!(top_level_labels_after(root, "min-keys: 1\n    "), ["max-keys", "uncounted-keys", "closed", "not-empty", "error-record"]);
         with_ctx(root, |ctx| {
             let offset = root.find("min-keys: 1\n    ").unwrap() + "min-keys: 1\n    ".len();
             let items = completion(ctx, offset);

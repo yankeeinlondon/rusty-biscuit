@@ -37,11 +37,13 @@ the approach recommended.
 ```sh
 just fix 2026-11-14-output-flag            # pick agents and models interactively
 just fix 2026-11-14-output-flag --use-defaults
+just fix 2026-11-14-output-flag --just-codex
 ```
 
 The recipe lives in `just/review.just` and is imported by the root `justfile`
 and by several area justfiles, so it runs from the repository root or from an
-area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
+area directory. It accepts exactly one spec, plus optional `--use-defaults` and
+`--just-codex` flags.
 
 1. **Resolve the spec.** An existing file path is used as is. Otherwise the
    recipe searches active `features/` and `fixes/` directories. From the
@@ -55,13 +57,16 @@ area directory. It accepts exactly one spec, plus an optional `--use-defaults`.
    `ready` is `true`, the recipe stops with success.
 3. **Choose agents and models.** For each role, pick an agent in `fzf`, then
    pick a model from that agent's list or choose **Other** to type a model ID.
-   The first choice is `gpt-6.2-sol` for Codex, `opus` for Claude, and
+   For Codex the first choice is `gpt-6.1-sol` when reviewing and
+   `gpt-6.2-sol` when implementing; it is `opus` for Claude and
    **Provider default** for the other agents. The OpenCode and Pi lists also
    include explicitly configured models, including local ones. OpenCode
    reads user and project configuration and uses `bf` for JSONC comments.
    Pi reads `models.json` from its agent directory. Pass `--use-defaults` to
-   skip the pickers and use `codex` / `gpt-6.2-sol` for review and
-   `claude` / `opus` for implementation.
+   skip the pickers and use `codex` / `gpt-6.1-sol` for review and
+   `claude` / `opus` for implementation, or `--just-codex` to skip them and
+   use `codex` / `gpt-6.1-sol` for review and `codex` / `gpt-6.2-sol` for
+   implementation. To also skip spec selection, pass the spec's file path.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the

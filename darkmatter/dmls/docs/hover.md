@@ -84,7 +84,7 @@ A definition with `default(...)` shows it under the `Required` line, so
 `Default: _3_`. The same line appears on the property's frontmatter key and on
 an expression that reads it (`{{ min(retries, 5) }}`). A required property
 with a default is treated as present: an expression may read it without a
-null guard, and strict mode reports no `missing_required` for it.
+null guard, and strict mode reports no `parameters/missing` for it.
 
 A local type named like a built-in, referenced as `shell@this`, hovers and
 goes to its local definition; the bare `shell` is the built-in.
@@ -180,8 +180,11 @@ it does at the top level.
 
 The same named form describes a property typed by a
 [shared named type](../../../simplified-schema/docs/topics/language/objects-and-named-types.md#shared-named-types),
-an acyclic object, dictionary, tuple, or list that the schema stores once
-because two or more places use it: `` `entry` is defined as: … ``. A stored
+an acyclic object, dictionary, tuple, or list that two or more places in
+the schema write: `` `entry` is defined as: … ``. The schema stores such a
+type once even when one place writes it, but in a Markdown document's
+frontmatter a type written once hovers as an inline type would
+(`Type: object`), so storing it changes nothing on screen. A stored
 **union**, recursive or shared, is the exception. It hovers exactly as the
 inlined union would, listing its alternatives as described under
 [Union-typed properties and list items](#union-typed-properties-and-list-items),
@@ -431,7 +434,7 @@ pages:
 
 | Value | Hover |
 |---|---|
-| Not a valid file reference | ``` `@` is not a valid file reference: {reason} ``` (also a `dm.schema.invalid_file_reference` diagnostic) |
+| Not a valid file reference | ``` `@` is not a valid file reference: {reason} ``` (also a `parameters/malformed-path` diagnostic) |
 | The file exists | ``Resolves to [`docs/present.md`](…)``, with the label rules of the `$schema` hover |
 | Missing, property not `eager` | "This file reference is a valid file reference but the file does not exist yet in the filesystem. Because `notes` is not defined as being **eager** then the file reference is not required to exist even at run time." |
 | Missing, property `eager` | "This file reference is a valid file reference but the file does not exist yet in the filesystem. The `pages` is defined as being an **eager** file reference so that means the file reference must refer to a real file at runtime." |
@@ -592,13 +595,25 @@ frontmatter key of the same name, so the key's static value is not shown:
 ```yaml
 err: shadow                       # a frontmatter key
 composed:
-    - info: "{{ err.msg }}"       # hover: err is unavailable in composed, and why
+    - info: "{{ err.message }}"       # hover: err is unavailable in composed, and why
 failed:
-    - info: "{{ err.msg }}"       # hover: err is available in failed
+    - info: "{{ err.message }}"       # hover: err is available in failed
 ```
 
 Outside every stack, such as `{{ err }}` in the document body, `err` is the
 frontmatter key again and hovers with its static value.
+
+An action written as one call hovers in two parts. The name is the
+lifecycle verb, shown with the event it runs in and its positional
+signatures, never as an expression function; each operand hovers like any
+expression of that event. A bare verb item (`- stop`) keeps the schema's
+hover.
+
+```yaml
+composed:
+    - info(err.message)               # hover `info`: lifecycle action in `composed`, info(text)
+                                      # hover `err`: unavailable in composed, and why
+```
 
 Hover on an event key itself is the ordinary schema hover, so it shows the
 description of whichever schema types the key. Under Claudine's schema, for
@@ -735,11 +750,12 @@ document, and any change to what it was built from starts a new one:
 | Change | Replaces the analysis |
 | ------ | --------------------- |
 | An edit, or a new buffer version with the same text | yes |
-| A schema file the document's schema was built from changes on disk, even with no edit | yes, on the next request |
-| A schema that failed to assemble because an imported file was malformed, when that file is fixed | yes, on the next request |
+| A schema file the document's schema was built from changes on disk, even with no edit | yes, once the editor reports the change, or at the next edit or save |
+| A schema that failed to assemble because an imported file was malformed, when that file is fixed | yes, once the editor reports the change, or at the next edit or save |
 | A schema that failed because an imported file is missing, when the file is created | on the next watched-file event, rescan, or edit |
 | The `.dmls.toml` or editor configuration, the trigger files, or the document's repository context | yes |
 | Malformed YAML (the last good tree is kept) | yes: answers use the last good tree, never another buffer's text or ranges |
+| A registered host's hover wording becomes ready (see [How a host's types first appear](../../docs/lsp/architecture.md#how-a-hosts-types-first-appear)) | no: the next hover uses it with the same analysis |
 | Closing the document | dropped |
 
 A request that is still running when the analysis is replaced finishes on

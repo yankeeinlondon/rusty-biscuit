@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 270
 expression: out
 ---
 ⤫ TransclusionError: duplicate frontmatter property
@@ -12,4 +13,4 @@ expression: out
 ┃   7 │ line 7
 ┃ ```
 ┃ 
-┃ Use only one assignment per property name on a directive line.
+┃ Assign each property only once on a directive line.

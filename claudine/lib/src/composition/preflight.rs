@@ -41,6 +41,18 @@ pub struct PreFlightResult {
     pub user_approved: usize,
 }
 
+/// Judge each authoring file of an open audit by its own repository's
+/// permissions: `owner`, the document the audit's options were built for,
+/// keeps those options, and every other file is judged by the permissions
+/// `invocation` captures for it.
+#[derive(Clone, Copy)]
+pub struct PerSourcePolicy<'a> {
+    /// The invocation every other file's source context is derived from.
+    pub invocation: &'a crate::invocation_context::InvocationContext,
+    /// The document the supplied approval options were built for.
+    pub owner: &'a Path,
+}
+
 /// Scans all sources of shell commands, checks the captured `permissions`, prompts user,
 /// returns the full pre-approved set: resolved bytes, and the shapes of
 /// document sites approved by a template rule or as templates.
@@ -84,19 +96,23 @@ pub fn resolve_shell_approvals(
     lifecycle: Option<&LifecycleConfig>,
     lifecycle_source_path: Option<&std::path::Path>,
 ) -> Result<PreFlightResult, CompositionError> {
-    resolve_approvals(markdown.zip(compose_request), approval_options, lifecycle, lifecycle_source_path, None)
+    resolve_approvals(markdown.zip(compose_request), approval_options, lifecycle, lifecycle_source_path, None, None)
 }
 
 /// [`resolve_shell_approvals`] for one document's template surface, whose
 /// discovered sites in an inline run's generated body are published at
-/// `prompt` (see [`PromptOrigin`]).
+/// `prompt` (see [`PromptOrigin`]). With `per_source`, an open audit judges
+/// each command by the permissions of the file that authored it (see
+/// [`approve_commands_by_source`]); without it, `approval_options` decide
+/// every command.
 pub(crate) fn resolve_document_shell_approvals(
     document: &Markdown,
     compose_request: &ComposeRequest,
     approval_options: &ShellApprovalOptions,
     prompt: Option<&PromptOrigin<'_>>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
-    resolve_approvals(Some((document, compose_request)), approval_options, None, None, prompt)
+    resolve_approvals(Some((document, compose_request)), approval_options, None, None, prompt, per_source)
 }
 
 /// The condition-blind discovery walk of `document`'s template surface, as
@@ -127,9 +143,11 @@ fn resolve_approvals(
     lifecycle: Option<&LifecycleConfig>,
     lifecycle_source_path: Option<&std::path::Path>,
     prompt: Option<&PromptOrigin<'_>>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
     let mut candidates: Vec<ShellCandidate> = Vec::new();
+    let mut exact: HashSet<String> = HashSet::new();
 
     // -- Source 1: Template ::shell directives ---------------------------------
     // Darkmatter discovers condition-blind: every command that could run under
@@ -150,13 +168,14 @@ fn resolve_approvals(
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| std::path::PathBuf::from("<lifecycle-stack>"));
         let audit = collect_lifecycle_shell_audit(lifecycle_config, &LifecycleSignal::ALL, &source_file);
-        for (command, _property_path) in audit.commands {
+        exact.extend(audit.exact_calls.iter().map(|(command, _)| command.clone()));
+        for (command, _property_path) in audit.commands.into_iter().chain(audit.exact_calls) {
             all_commands.push((command, source_file.clone(), CommandLocation::default()));
         }
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands(all_commands, &candidates, approval_options)?;
+    let result = approve_commands_by_source(all_commands, &candidates, &exact, approval_options, per_source)?;
     if let Some(lifecycle_config) = lifecycle {
         settle_lifecycle_shell_modes(
             lifecycle_config,
@@ -184,39 +203,42 @@ fn resolve_approvals(
 ///    mid-sequence for approval. A later task's document has every command
 ///    with a placeholder approved as a template.
 ///
+/// With `per_source`, an open audit judges each command by the permissions of
+/// the file that authored it (see [`approve_commands_by_source`]); without
+/// it, `approval_options` decide every command.
+///
 /// ## Errors
 ///
 /// As [`resolve_shell_approvals`]: denial, a missing handler, a blacklisted
-/// command, or a document-graph walk failure.
+/// command, or a document-graph walk failure; a source whose context cannot
+/// be built.
 pub fn resolve_graph_shell_approvals(
     graph: &crate::composition::sequence::preflight::PreflightGraph,
     approval_options: &ShellApprovalOptions,
     prompt_compose_request: &dyn Fn(
         &crate::composition::sequence::preflight::PromptReference,
     ) -> Result<ComposeRequest, CompositionError>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
     graph.record_shell_authorization(ShellPreApprovals::new(), approval_options.permissions.clone());
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
     let mut candidates: Vec<ShellCandidate> = graph.template_candidates.clone();
+    let mut exact: HashSet<String> =
+        graph.shell_commands.iter().filter(|command| command.exact_call).map(|command| command.command.clone()).collect();
 
     for command in &graph.shell_commands {
         all_commands.push((command.command.clone(), command.source_file.clone(), CommandLocation::default()));
     }
 
-    for reference in &graph.prompt_references {
+    for (index, reference) in graph.prompt_references.iter().enumerate() {
         let Some(document) = graph.prompt_document(&reference.path) else {
             continue;
         };
         let options = prompt_compose_request(reference)?;
-        // An inline document's run composes its `prompt`, not its body.
-        let mode = if document.inline_compose {
-            super::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            super::CompositionMode::ChainedDocument
-        };
+        let mode = document.mode();
         let original_text = document.markdown.as_string();
         let prompt = PromptOrigin::for_mode(mode, &document.path, &original_text);
-        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &reference.with, &options)?;
+        let preflight = discover_prompt_document(&document.markdown, &document.path, mode, &options)?;
         publish_discovered(preflight, prompt.as_ref(), &mut all_commands, &mut candidates);
         // Resolve only frontmatter data; discovery never executes document shells.
         let roots = lifecycle_document_roots(&document.markdown, &reference.deferred_shell_roots());
@@ -225,8 +247,8 @@ pub fn resolve_graph_shell_approvals(
         let passive = options.clone().map_options(|options| options.only(
             &[darkmatter::markdown::compose::ComposeOperation::FrontmatterInterpolation])
             .with_exclude_keys(excluded));
-        let composed = document.markdown.compose_with(&passive)
-            .map_err(|error| discovery_failed(&document.path, error))?.0;
+        let (composed, report) = document.markdown.compose_with(&passive)
+            .map_err(|error| discovery_failed(&document.path, error))?;
         let effective = super::prepare::frontmatter_to_value(composed.frontmatter());
         // The document as written is the authored source of its composed
         // frontmatter: a `no_error` a schema filled is not authored.
@@ -241,25 +263,30 @@ pub fn resolve_graph_shell_approvals(
         let enclosing = if effective.get("loop").is_some_and(serde_json::Value::is_object) { EnclosingLoop::Pending } else { EnclosingLoop::Outside };
         resolve_lifecycle_shell_commands_in_sequence(
             &mut lifecycle, &effective, options.context(), &document.path,
-            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options),
+            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options), &report.file_values,
         )?;
         let audit = collect_lifecycle_shell_audit(&lifecycle, &LifecycleSignal::ALL, &document.path);
-        all_commands.extend(audit.commands.into_iter().map(|(command, _)| (command, document.path.clone(), CommandLocation::default())));
+        // The occurrence runs these bytes when its task prepares, whatever
+        // state it meets then.
+        graph.record_call_stamps(index, audit.exact_calls.clone());
+        exact.extend(audit.exact_calls.iter().map(|(command, _)| command.clone()));
+        all_commands.extend(audit.commands.into_iter().chain(audit.exact_calls)
+            .map(|(command, _)| (command, document.path.clone(), CommandLocation::default())));
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands(all_commands, &candidates, approval_options)?;
+    let result = approve_commands_by_source(all_commands, &candidates, &exact, approval_options, per_source)?;
     graph.record_shell_authorization(result.approved_commands.clone(), approval_options.permissions.clone());
     Ok(result)
 }
 
 /// The approval discovery of one referenced prompt document, which a real
 /// sequence makes of every prompt before any task runs: the document `mode`
-/// composes, with the task's approval-time `with` as data, walked by
-/// Darkmatter's condition-blind [`Markdown::compose_preflight`] under
-/// `request`. No `seq`, `loop`, or `group` value is bound yet, so a value
-/// derived from one reads `null` here. A dry run makes the same walk, under
-/// a passive request, to report what stops the run here.
+/// composes, walked by Darkmatter's condition-blind
+/// [`Markdown::compose_preflight`] under `request`, whose override layers are
+/// the ones the task composes under. An explicit `with:` value that reads
+/// task-time state is deferred even when the caller already has that key.
+/// No `seq`, `loop`, or `group` value is bound here.
 ///
 /// ## Errors
 ///
@@ -270,12 +297,13 @@ pub fn discover_prompt_document(
     markdown: &Markdown,
     path: &Path,
     mode: super::CompositionMode,
-    with: &serde_json::Map<String, serde_json::Value>,
     request: &ComposeRequest,
 ) -> Result<darkmatter::markdown::compose::ComposePreflightReport, CompositionError> {
-    let with = serde_json::Value::Object(with.clone());
+    // An inline document's body is generated from the `prompt` the task
+    // composes with.
+    let prompt_override = request.options().override_value("prompt").map(|prompt| serde_json::json!({ "prompt": prompt }));
     let original_text = markdown.as_string();
-    let generated = super::prepare::document_for_mode(markdown, path, mode, Some(&with))?;
+    let generated = super::prepare::document_for_mode(markdown, path, mode, prompt_override.as_ref(), request.options().passive_session())?;
     let prompt = PromptOrigin::for_mode(mode, path, &original_text);
     generated.compose_preflight(request).map_err(|error| {
         let error = discovery_failed(path, error);
@@ -296,13 +324,20 @@ pub fn discover_prompt_document(
 /// that includes another): a `true` costs one more discovery, never a
 /// missed one. `fm.seq` is authored data, not the namespace.
 pub fn reads_sequence_late_root(markdown: &Markdown) -> bool {
+    reads_root(markdown, &super::sequence::preflight::SEQUENCE_LATE_ROOTS)
+}
+
+/// Whether `markdown` reads one of `roots` (`env`, `ctx`) as a global
+/// anywhere [`discover_prompt_document`] might evaluate it, by the rule of
+/// [`reads_sequence_late_root`]: static, over-inclusive, and `true` for a
+/// document that includes another.
+pub fn reads_root(markdown: &Markdown, roots: &[&str]) -> bool {
     use darkmatter::markdown::compose::collection_blocks::scan_collection_regions_lenient;
     use darkmatter::markdown::compose::expression::{
         ExpressionFinder, parse, parse_callback_spanned, static_access_reads, static_callback_reads,
     };
-    use super::sequence::preflight::SEQUENCE_LATE_ROOTS;
 
-    let late = |root: &str| SEQUENCE_LATE_ROOTS.contains(&root);
+    let late = |root: &str| roots.contains(&root);
     let expression = |text: &str| {
         parse(text.trim()).is_ok_and(|expr| static_access_reads(&expr).iter().any(|read| late(read.root())))
             || parse_callback_spanned(text.trim())
@@ -359,6 +394,14 @@ impl CommandLocation {
         self.0.as_ref().map_or(0, ShellCommandOrigin::line_number)
     }
 
+    /// The command's opener in its file, when discovery proved it.
+    fn authored(&self) -> Option<Box<darkmatter::markdown::AuthoredSpan>> {
+        match &self.0 {
+            Some(ShellCommandOrigin::Authored { at, .. }) => Some(at.clone()),
+            _ => None,
+        }
+    }
+
     /// The frontmatter property holding the command.
     fn property(&self) -> Option<String> {
         match &self.0 {
@@ -390,6 +433,98 @@ fn publish_discovered(
     }
 }
 
+/// [`approve_commands`] once per authoring file, each pass deciding with the
+/// permissions of that file (see [`PerSourcePolicy`]), when `per_source` is
+/// supplied and the approval window is open.
+///
+/// A repository's rules approve only the commands its own files wrote: two
+/// sites with the same bytes in two repositories are judged separately, and
+/// a refusal in any file fails the whole audit. Sources are taken in the
+/// order their commands were discovered, then any source that holds only
+/// sites, so prompts keep the preflight's documented order; bytes are
+/// deduplicated only within one source. Every pass shares the handler,
+/// the decision cache, and the run's rules. A command with no file (an
+/// unlocated lifecycle stack) is judged by `approval_options` as given, as is
+/// the owner's own. A recorded (closed) set is checked as a whole, before any
+/// grouping.
+fn approve_commands_by_source(
+    all_commands: Vec<DiscoveredCommand>,
+    candidates: &[ShellCandidate],
+    exact: &HashSet<String>,
+    approval_options: &ShellApprovalOptions,
+    per_source: Option<PerSourcePolicy<'_>>,
+) -> Result<PreFlightResult, CompositionError> {
+    let Some(per_source) = per_source.filter(|_| approval_options.closed_approvals.is_none()) else {
+        return approve_commands(all_commands, candidates, exact, approval_options);
+    };
+    let mut sources: Vec<std::path::PathBuf> = Vec::new();
+    let mut sites: HashMap<std::path::PathBuf, Vec<ShellCandidate>> = HashMap::new();
+    let mut bytes: HashMap<std::path::PathBuf, Vec<DiscoveredCommand>> = HashMap::new();
+    let note = |source: &Path, sources: &mut Vec<std::path::PathBuf>| {
+        if !sources.iter().any(|known| known == source) {
+            sources.push(source.to_path_buf());
+        }
+    };
+    for command in all_commands {
+        note(&command.1, &mut sources);
+        bytes.entry(command.1.clone()).or_default().push(command);
+    }
+    for candidate in candidates {
+        note(&candidate.site.source_file, &mut sources);
+        sites.entry(candidate.site.source_file.clone()).or_default().push(candidate.clone());
+    }
+    let mut merged = PreFlightResult {
+        approved_commands: ShellPreApprovals::new(),
+        total_discovered: 0,
+        already_whitelisted: 0,
+        user_approved: 0,
+    };
+    let owner = biscuit_file::canonicalize_simplified(per_source.owner).unwrap_or_else(|_| per_source.owner.to_path_buf());
+    for source in sources {
+        let options = source_approval_options(per_source.invocation, &owner, &source, approval_options)?;
+        let result = approve_commands(
+            bytes.remove(&source).unwrap_or_default(),
+            sites.get(&source).map_or(&[][..], Vec::as_slice),
+            exact,
+            options.as_ref(),
+        )?;
+        merged.approved_commands.extend(result.approved_commands);
+        merged.total_discovered += result.total_discovered;
+        merged.already_whitelisted += result.already_whitelisted;
+        merged.user_approved += result.user_approved;
+    }
+    Ok(merged)
+}
+
+/// `approval_options` deciding with the permissions captured for `source`;
+/// unchanged for the `owner` they were built for and for a source that
+/// names no file.
+fn source_approval_options<'a>(
+    invocation: &crate::invocation_context::InvocationContext,
+    owner: &Path,
+    source: &Path,
+    approval_options: &'a ShellApprovalOptions,
+) -> Result<std::borrow::Cow<'a, ShellApprovalOptions>, CompositionError> {
+    use crate::invocation_context::InvocationContextError;
+    if !source.is_absolute()
+        || source == owner
+        || biscuit_file::canonicalize_simplified(source).is_ok_and(|canonical| canonical == owner)
+    {
+        return Ok(std::borrow::Cow::Borrowed(approval_options));
+    }
+    let context = invocation.derive_source(source).map_err(|error| match error {
+        InvocationContextError::ResolutionContext(error) => CompositionError::ResolutionContext(error),
+        InvocationContextError::SourceWithoutParent(path) => CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder),
+            format!("shell command source '{}' has no parent directory", path.display()),
+            crate::composition::SequenceSite::file(&path),
+        ),
+    })?;
+    let mut options = approval_options.clone();
+    options.permissions = crate::harness::CapturedPermissions::for_source(invocation, context.file_resolution_context());
+    Ok(std::borrow::Cow::Owned(options))
+}
+
 /// Approve every document command site, then the remaining resolved bytes.
 ///
 /// A site that may run only as a template is approved by its shape. A
@@ -400,23 +535,28 @@ fn publish_discovered(
 /// offers the shape beside the exact bytes. The bytes of a site approved by
 /// its shape are still checked against the built-in blacklist; they join the exact
 /// set only when another site needs them as bytes.
+///
+/// The bytes in `exact` belong to `shell` calls, which run only as those
+/// bytes: they always need an exact approval, which a site approved by its
+/// shape and resolving to the same text never supplies.
 fn approve_commands(
     all_commands: Vec<DiscoveredCommand>,
     candidates: &[ShellCandidate],
+    exact: &HashSet<String>,
     approval_options: &ShellApprovalOptions,
 ) -> Result<PreFlightResult, CompositionError> {
     if let Some(approved) = &approval_options.closed_approvals {
         let uncovered = candidates.iter().find(|candidate| !candidate.authorized_by(approved))
             .map(|candidate| (candidate.display_command(), None))
             .or_else(|| all_commands.iter().find(|(command, _, _)| {
-                !approved.contains_exact(command) && !candidates.iter().any(|candidate| {
+                !approved.contains_exact(command) && (exact.contains(command) || !candidates.iter().any(|candidate| {
                     candidate.authorized_by(approved) && candidate.resolved.as_ref().is_some_and(|keys| keys.contains(command))
-                })
+                }))
             }).map(|(command, file, _)| (command.clone(), Some(file))));
         if let Some((command, file)) = uncovered {
             return Err(CompositionError::SequenceShellResolution {
                 command, task: "sequence descendant".into(),
-                message: "introduced an unapproved command after sequence approval closed".into(), source: None,
+                approval_closed: true, message: "introduced an unapproved command after sequence approval closed".into(), source: None,
                 site: Box::new(file.map_or_else(super::SequenceSite::unlocated, |file| super::SequenceSite::file(file))),
             });
         }
@@ -462,7 +602,8 @@ fn approve_commands(
             None => by_bytes.extend(keys.iter().cloned()),
         }
     }
-    let shape_only: HashSet<String> = by_shape.difference(&by_bytes).cloned().collect();
+    let shape_only: HashSet<String> =
+        by_shape.difference(&by_bytes).filter(|command| !exact.contains(*command)).cloned().collect();
     let mut result = approve_discovered_commands_with(all_commands, &shape_only, approval_options)?;
     // A site answered at its own prompt leaves its bytes looking whitelisted
     // to the byte pass, which runs after the answer was recorded.
@@ -496,12 +637,14 @@ pub fn resolve_lifecycle_shell_approvals(
     approval_options: &ShellApprovalOptions,
 ) -> Result<PreFlightResult, CompositionError> {
     let audit = collect_lifecycle_shell_audit(lifecycle, signals, lifecycle_source_path);
+    let exact = audit.exact_calls.iter().map(|(command, _)| command.clone()).collect();
     let commands = audit
         .commands
         .into_iter()
+        .chain(audit.exact_calls)
         .map(|(command, _property)| (command, lifecycle_source_path.to_path_buf(), CommandLocation::default()))
         .collect();
-    let result = approve_commands(commands, &audit.candidates, approval_options)?;
+    let result = approve_commands(commands, &audit.candidates, &exact, approval_options)?;
     settle_lifecycle_shell_modes(
         lifecycle,
         signals,
@@ -573,23 +716,22 @@ fn approve_discovered_commands_with(
                 approved.insert_exact(normalized.clone());
             }
             Err(crate::harness::error::HarnessError::ShellCommandDenied { command }) => {
-                if approval_options.approval_handler.is_some() {
-                    // Handler was available but user denied
-                    return Err(CompositionError::ShellCommandDenied {
-                        command,
-                        source_file: source_file.clone(),
-                        line: location.line(),
-                        property: location.property(),
-                    });
-                }
-                // No handler -- cannot get approval.
-                let failure = ShellApprovalFailure::NoHandler;
+                return Err(CompositionError::ShellCommandDenied {
+                    command,
+                    source_file: source_file.clone(),
+                    line: location.line(),
+                    property: location.property(),
+                    authored: location.authored(),
+                });
+            }
+            Err(crate::harness::error::HarnessError::ShellApprovalUnavailable { command }) => {
                 return Err(CompositionError::ShellApprovalUnavailable {
                     command,
                     source_file: source_file.clone(),
                     line: location.line(),
                     property: location.property(),
-                    failure,
+                    failure: ShellApprovalFailure::NoHandler,
+                    authored: location.authored(),
                 });
             }
             Err(crate::harness::error::HarnessError::ShellCommandBlacklisted {
@@ -602,6 +744,7 @@ fn approve_discovered_commands_with(
                     line: location.line(),
                     property: location.property(),
                     failure: ShellApprovalFailure::Blacklisted(reason),
+                    authored: location.authored(),
                 });
             }
             Err(e) => {
@@ -627,6 +770,143 @@ fn approve_discovered_commands_with(
     })
 }
 
+/// The refusal the built-in blacklist makes of the resolved `command`,
+/// authored in `source_file` at `location`, before any rule, cache, or
+/// handler: the check [`approve_commands`] makes of every command's bytes.
+fn blacklisted_bytes(command: &str, source_file: &Path, location: &CommandLocation) -> Option<CompositionError> {
+    let parts = tokenize_words_strict(command).unwrap_or_else(|_| vec![command.to_string()]);
+    let error = crate::harness::shell::check_command_builtin_blacklist(&parts).err()?;
+    Some(blacklist_failure(error, command.to_string(), source_file, location))
+}
+
+/// The refusal the built-in blacklist makes of `candidate` by its shape,
+/// for a site that may run only as a template: the first check
+/// [`approve_commands`] makes of it. A site that may run as its bytes is
+/// judged by those ([`blacklisted_bytes`]).
+fn blacklisted_shape(candidate: &ShellCandidate) -> Option<CompositionError> {
+    if candidate.requirement != ModeRequirement::TemplateRequired {
+        return None;
+    }
+    let reason = darkmatter::markdown::compose::shell_expansion::policy::check_template_blacklist(&candidate.shape()?)?;
+    let error = crate::harness::HarnessError::ShellCommandBlacklisted { command: candidate.display_command(), reason };
+    Some(blacklist_failure(
+        error,
+        candidate.display_command(),
+        &candidate.site.source_file,
+        &CommandLocation::of(&candidate.site.origin),
+    ))
+}
+
+/// The typed refusal of a blacklisted command, as [`audit_failure`] makes it.
+fn blacklist_failure(
+    error: crate::harness::HarnessError,
+    command: String,
+    source_file: &Path,
+    location: &CommandLocation,
+) -> CompositionError {
+    let crate::harness::HarnessError::ShellCommandBlacklisted { reason, .. } = error else {
+        unreachable!("only a blacklist refusal is mapped here");
+    };
+    CompositionError::ShellApprovalUnavailable {
+        command,
+        source_file: source_file.to_path_buf(),
+        line: location.line(),
+        property: location.property(),
+        failure: ShellApprovalFailure::Blacklisted(reason),
+        authored: location.authored(),
+    }
+}
+
+/// Every refusal the built-in blacklist makes of `commands` and
+/// `candidates`, once per distinct command, in discovery order. No rule,
+/// cache, or handler can approve one, so a dry run reports each without
+/// asking anything or running a command.
+fn blacklist_refusals(commands: &[DiscoveredCommand], candidates: &[ShellCandidate]) -> Vec<CompositionError> {
+    let mut seen = HashSet::new();
+    candidates
+        .iter()
+        .filter_map(blacklisted_shape)
+        .chain(
+            commands
+                .iter()
+                .filter(|(command, _, _)| seen.insert(command.clone()))
+                .filter_map(|(command, file, location)| blacklisted_bytes(command, file, location)),
+        )
+        .collect()
+}
+
+/// The built-in blacklist's refusals of the commands a sequence's walk
+/// discovered: each resolved-byte command and each template-only site, as
+/// [`resolve_graph_shell_approvals`] judges them first.
+pub(crate) fn graph_blacklist_refusals(
+    commands: &[crate::composition::sequence::preflight::DiscoveredCommand],
+    candidates: &[ShellCandidate],
+) -> Vec<CompositionError> {
+    let commands: Vec<DiscoveredCommand> = commands
+        .iter()
+        .map(|command| {
+            let location = CommandLocation(command.property.as_ref().map(|key| ShellCommandOrigin::Frontmatter {
+                key: key.clone(), line: None,
+            }));
+            (command.command.clone(), command.source_file.clone(), location)
+        })
+        .collect();
+    blacklist_refusals(&commands, candidates)
+}
+
+/// The built-in blacklist's refusal of a `$( … )` list authored as
+/// `source_file`'s `sequence`, judged without running it: the error the real
+/// run's expansion raises before the command could run.
+pub(crate) fn shell_source_blacklist_refusal(command: &str, source_file: &Path) -> Option<CompositionError> {
+    let parts = tokenize_words_strict(command).ok()?;
+    let harness = crate::harness::shell::check_command_builtin_blacklist(&parts).err()?;
+    let refusal = shell_approval_refusal(
+        &harness,
+        command,
+        source_file,
+        0,
+        Some("sequence".to_string()),
+        &ShellApprovalOptions::default(),
+    )?;
+    Some(CompositionError::SequenceShellFailed {
+        command: command.to_string(),
+        source: crate::composition::error::SequenceShellCause::Refused { refusal: Box::new(refusal), harness },
+        site: Box::new(crate::composition::SequenceSite::at(source_file, "sequence")),
+    })
+}
+
+/// The built-in blacklist's refusals of the `shell` actions of every
+/// lifecycle event of `lifecycle`, authored in `source_path`, as the real
+/// run's lifecycle shell audit judges them before it asks anything.
+pub fn lifecycle_blacklist_refusals(lifecycle: &LifecycleConfig, source_path: &Path) -> Vec<CompositionError> {
+    let audit = collect_lifecycle_shell_audit(lifecycle, &LifecycleSignal::ALL, source_path);
+    let commands: Vec<DiscoveredCommand> = audit
+        .commands
+        .into_iter()
+        .chain(audit.exact_calls)
+        .map(|(command, _)| (command, source_path.to_path_buf(), CommandLocation::default()))
+        .collect();
+    blacklist_refusals(&commands, &audit.candidates)
+}
+
+/// The built-in blacklist's refusals of a discovery report's commands
+/// (frontmatter `$(…)` values aside, which composition itself refuses),
+/// published at `prompt` when they are an inline run's generated body.
+pub(crate) fn report_blacklist_refusals(
+    mut report: darkmatter::markdown::compose::ComposePreflightReport,
+    prompt: Option<&PromptOrigin<'_>>,
+) -> Vec<CompositionError> {
+    // Judged before an inline body's sites are published at its `prompt`,
+    // which reads as a frontmatter origin too.
+    let frontmatter = |origin: &ShellCommandOrigin| matches!(origin, ShellCommandOrigin::Frontmatter { .. });
+    report.entries.retain(|entry| !frontmatter(&entry.origin));
+    report.candidates.retain(|candidate| !frontmatter(&candidate.site.origin));
+    let mut commands = Vec::new();
+    let mut candidates = Vec::new();
+    publish_discovered(report, prompt, &mut commands, &mut candidates);
+    blacklist_refusals(&commands, &candidates)
+}
+
 /// The typed preflight failure for a site or command the shell audit refused.
 fn audit_failure(
     error: crate::harness::error::HarnessError,
@@ -635,33 +915,54 @@ fn audit_failure(
     location: &CommandLocation,
     approval_options: &ShellApprovalOptions,
 ) -> CompositionError {
+    let mut refusal = shell_approval_refusal(&error, &command, source_file, location.line(), location.property(), approval_options)
+        .unwrap_or(CompositionError::PreFlightShellAuditFailed { source: error });
+    if let CompositionError::ShellApprovalUnavailable { authored, .. } | CompositionError::ShellCommandDenied { authored, .. } = &mut refusal {
+        *authored = location.authored();
+    }
+    refusal
+}
+
+/// The approval family's typed refusal of `command` for `error`: a decline is
+/// [`CompositionError::ShellCommandDenied`], while an unavailable approver is
+/// [`CompositionError::ShellApprovalUnavailable`] (`no_handler`);
+/// a built-in blacklist hit is `ShellApprovalUnavailable`
+/// (`blacklisted`). `None` for an error outside the family.
+///
+/// `line` is 1-based, `0` when the source proves none; `property` is the
+/// frontmatter key holding the command, `None` for a body or lifecycle one.
+pub fn shell_approval_refusal(
+    error: &crate::harness::error::HarnessError,
+    command: &str,
+    source_file: &Path,
+    line: usize,
+    property: Option<String>,
+    _approval_options: &ShellApprovalOptions,
+) -> Option<CompositionError> {
     use crate::harness::error::HarnessError;
-    let (line, property) = (location.line(), location.property());
-    match error {
-        HarnessError::ShellCommandDenied { .. } if approval_options.approval_handler.is_some() => {
-            CompositionError::ShellCommandDenied {
-                command,
-                source_file: source_file.to_path_buf(),
-                line,
-                property,
-            }
+    let (command, source_file) = (command.to_string(), source_file.to_path_buf());
+    Some(match error {
+        HarnessError::ShellCommandDenied { .. } => {
+            CompositionError::ShellCommandDenied { command, source_file, line, property, authored: None }
         }
-        HarnessError::ShellCommandDenied { .. } => CompositionError::ShellApprovalUnavailable {
+        HarnessError::ShellApprovalUnavailable { .. } => CompositionError::ShellApprovalUnavailable {
             command,
-            source_file: source_file.to_path_buf(),
+            source_file,
             line,
             property,
             failure: ShellApprovalFailure::NoHandler,
+            authored: None,
         },
         HarnessError::ShellCommandBlacklisted { reason, .. } => CompositionError::ShellApprovalUnavailable {
             command,
-            source_file: source_file.to_path_buf(),
+            source_file,
             line,
             property,
-            failure: ShellApprovalFailure::Blacklisted(reason),
+            failure: ShellApprovalFailure::Blacklisted(reason.clone()),
+            authored: None,
         },
-        other => CompositionError::PreFlightShellAuditFailed { source: other },
-    }
+        _ => return None,
+    })
 }
 
 /// Resolves the `{{ }}` interpolation inside every lifecycle `shell` command
@@ -694,12 +995,15 @@ pub fn resolve_lifecycle_shell_commands(
     owner_schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
 ) -> Result<(), CompositionError> {
     resolve_lifecycle_shell_commands_in_sequence(lifecycle, effective_frontmatter, context, source_path,
-        file_resolution_context, file_ref_fallback_dir, enclosing_loop, owner_schema, None)
+        file_resolution_context, file_ref_fallback_dir, enclosing_loop, owner_schema, None, &Default::default())
 }
 
 /// [`resolve_lifecycle_shell_commands`] for a document a sequence references:
 /// `options` carries its late roots, lexical group and sequence bindings, and
-/// the sequence's closed approvals.
+/// the sequence's closed approvals. `file_values` binds leaves of
+/// `effective_frontmatter` to their selected files, so a placeholder reading
+/// one through a file operand (`{{ absolute(spec) }}`) resolves to the bytes
+/// the event will run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
     lifecycle: &mut LifecycleConfig,
@@ -711,6 +1015,7 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
     enclosing_loop: EnclosingLoop<'_>,
     owner_schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
     options: Option<&super::PrepareOptions>,
+    file_values: &darkmatter::markdown::compose::FileValueBindings,
 ) -> Result<(), CompositionError> {
     let sites = LifecycleShellSites {
         effective_frontmatter,
@@ -726,17 +1031,19 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
             pre_approved_commands: options.pre_approved_commands.as_ref(),
             validate_deferred_shell_values: options.validate_deferred_shell_values,
             document_shell_values: options.document_shell_values.as_ref(),
+            call_stamps: options.shell_call_stamps.as_deref(),
         }),
     };
     sites.stamp(lifecycle, || {
         super::document_expression_resolution_context(source_path, Some(context), file_resolution_context, file_ref_fallback_dir)
+            .map(|resolution| resolution.with_file_values(file_values))
     })?;
     Ok(())
 }
 
 /// Claudine's binding catalog as the lifecycle shell walk reads it.
-struct ClaudineShellAuditBindings<'a> {
-    enclosing_loop: EnclosingLoop<'a>,
+pub(crate) struct ClaudineShellAuditBindings<'a> {
+    pub(crate) enclosing_loop: EnclosingLoop<'a>,
 }
 
 impl ShellAuditBindings for ClaudineShellAuditBindings<'_> {

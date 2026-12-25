@@ -18,15 +18,15 @@ iteration: |-
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || 1 : null }}"
 total-phases: "{{ file_exists(plan) ? frontmatter(plan, 'total-phases') || frontmatter(plan, 'phases') || 1 : 0 }}"
 design: "{{ file_exists(replace(spec, 'spec', 'design')) ? file_exists(replace(spec, 'spec', 'design')) : null"
-review: {{ dirname(spec) + '/' + 'review-' + iteration + '.md' }}
-plan: {{ dirname(spec) + '/' + 'review-plan-' + iteration + '.md' }}
+review: {{ dirname(absolute(spec)) + '/' + 'review-' + iteration + '.md' }}
+plan: {{ dirname(absolute(spec)) + '/' + 'review-plan-' + iteration + '.md' }}
 log: "{{ replace(spec, 'review', 'log') }}"
 start:
     message: "👓  implementing phase **{{phase}}** `{{review}}`"
 success:
     message: "🎉  completed the plan for the review findings in `{{review}}`"
 failure:
-    message: "💥  creating a plan for the review findings of `{{review}}` failed [{{err.code}}, {{err.msg}}]"
+    message: "💥  creating a plan for the review findings of `{{review}}` failed [{{err.code}}, {{err.message}}]"
 loop:
     until: "phase >= total-phases"
     action: "increment(phase)"

@@ -255,6 +255,32 @@ fn validator_cache_reuses_across_documents() {
     assert_eq!(api.cache().len(), after_first);
 }
 
+/// Every whole YAML document is prepared on its own, so documents judged by
+/// one schema must share its default plan: compiling it per document was
+/// most of what `md schema validate` did for each further document of a
+/// kind.
+#[test]
+fn yaml_documents_of_one_schema_share_a_default_plan() {
+    let dir = std::env::temp_dir();
+    let api = DarkmatterSchemas::new(biscuit_file::FileResolutionContext::new(&dir));
+    let effective = |name: &str, text: &str| {
+        let document = simplified_schema::yaml_documents::LoadedYamlDocument::load(text, &dir.join(name)).unwrap();
+        let contract = api.prepare_yaml_contract(&document).unwrap().expect("a root `$schema` selects a schema");
+        Arc::clone(contract.effective())
+    };
+    let first = effective("first.yaml", "$schema:\n  retries: number(default(3))\n");
+    let second = effective("second.yaml", "$schema:\n  retries: number(default(3))\nretries: 1\n");
+    let other = effective("other.yaml", "$schema:\n  retries: number(default(4))\n");
+
+    assert!(first.digest.is_none(), "a YAML document's schema has no layered identity");
+    assert!(std::ptr::eq(first.default_plan().unwrap(), second.default_plan().unwrap()));
+    assert!(!std::ptr::eq(first.default_plan().unwrap(), other.default_plan().unwrap()), "another schema has its own plan");
+    // The shared plan still answers for each document's own values.
+    let applied = |effective: &EffectiveSchema, instance: Value| effective.applied_defaults(&instance).unwrap().len();
+    assert_eq!(applied(&first, serde_json::json!({})), 1);
+    assert_eq!(applied(&second, serde_json::json!({ "retries": 1 })), 0);
+}
+
 #[test]
 fn coerces_boolish_string_against_inline_schema() {
     let md = md_with_schema("$schema:\n  flag: boolean\nflag: \"true\"\n");

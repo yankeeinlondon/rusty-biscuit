@@ -142,17 +142,17 @@ pub(super) fn format_function_examples(
         .join("\n")
 }
 
-/// Compact example formatter for side-effect capabilities.
+/// The side-effect report's `Example` cell: `invocation` as one YAML list
+/// item an author can paste into a lifecycle event's list, or empty when
+/// there is none.
 ///
-/// The signature is already shown in the `Capability` column, so the Example
-/// column only displays the result arrow and value, keeping the four-column
-/// report within the minimum supported terminal width.
-pub(super) fn format_effect_example(
-    example: Option<darkmatter::catalog::Example<'_>>,
-    term: &Terminal,
-) -> String {
-    match example {
-        Some(ex) => inline_code_text(&format!("→ {}", ex.result), term),
+/// A plain YAML scalar ends at `: ` or ` #`, so an invocation holding either
+/// is written as a `|-` block scalar indented four spaces; the item decodes
+/// back to exactly `invocation`.
+pub(super) fn format_effect_example(invocation: Option<&str>) -> String {
+    match invocation {
+        Some(call) if call.contains(": ") || call.contains(" #") => format!("- |-\n    {call}"),
+        Some(call) => format!("- {call}"),
         None => String::new(),
     }
 }

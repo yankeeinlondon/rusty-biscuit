@@ -68,9 +68,10 @@ impl Facts {
     pub fn parse(source: &str) -> Self {
         let mut parser = Parser::new();
         let mut facts = Self::default();
-        let tree = parser
-            .set_language(&ProgrammingLanguage::Lua.tree_sitter_language())
+        let tree = ProgrammingLanguage::Lua
+            .tree_sitter_language()
             .ok()
+            .and_then(|grammar| parser.set_language(&grammar).ok())
             .and_then(|()| parser.parse(source, None));
         let Some(tree) = tree else { return facts };
         let root = tree.root_node();

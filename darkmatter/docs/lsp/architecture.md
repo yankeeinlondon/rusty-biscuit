@@ -21,8 +21,216 @@ then dispatches every request and notification against one `ServerState`:
 For each request on an open document, the router assembles a
 `DocumentContext` (path, text, source map, graph snapshot, configuration,
 overlay, and file-resolution context) and runs the provider chain against
-it. The [DMLS README](../../dmls/README.md#architecture) covers the graph,
+it. The overlay is built once and [reused](#reusing-a-documents-analysis).
+The [DMLS README](../../dmls/README.md#architecture) covers the graph,
 source map, provider registry, and concurrency model in more detail.
+
+## Reading messages ahead
+
+The server handles one message at a time, on one thread (the *dispatch
+thread*). While it works, a second thread reads what the editor sends next
+into an **inbox** ([`inbox.rs`](../../dmls/src/inbox.rs)), so the dispatch
+thread can look at messages it has not reached yet.
+
+```mermaid
+flowchart LR
+    E[editor] --> P["inbox thread"] --> I["inbox<br/>(bounded)"] --> D["dispatch thread<br/>one message at a time"]
+    B["background results<br/>and timers"] --> D
+```
+
+- **Messages are handled in the order they were sent.** The one exception is
+  a cancellation. If the editor sends a hover and then cancels it before the
+  server gets to the hover, the server sees the waiting `$/cancelRequest` and
+  answers `RequestCanceled` without computing the hover. The same check runs
+  when a request that was waiting for background work is about to continue. A
+  request whose handler is already running is not interrupted.
+- **The inbox holds a limited number of messages** (about 65). When it is
+  full the server stops reading until it catches up, so an editor sending
+  large documents cannot make it buffer without limit.
+- **A busy inbox holds nothing back.** Between two messages the server
+  handles a background result that is ready and any timer that is due.
+
+## When diagnostics are published
+
+Checking a document is the slowest thing the server does on a keystroke, so
+it does not check after every edit. It notes that diagnostics are due, keeps
+reading, and publishes once the editor has gone quiet.
+
+```mermaid
+flowchart TD
+    M["handle one message,<br/>background result, or timer"] --> Q{"diagnostics due?"}
+    Q -- no --> M
+    Q -- yes --> E{"inbox empty?"}
+    E -- yes --> F["<b>flush</b>: index the newest text<br/>and publish"]
+    E -- no --> W{"due for 500 ms<br/>or more?"}
+    W -- yes --> F
+    W -- no --> M
+    F --> M
+```
+
+For example, when you type 20 characters while the server is busy, the 20
+edits wait in the inbox. The server applies them one after another, finds
+the inbox empty, and publishes **once**, for the last text. If messages
+keep arriving and the inbox never empties, it publishes anyway once the
+oldest change has waited 500 ms.
+
+- **Only diagnostics wait.** A request always sees every edit sent before it.
+  In `edit to version 2`, `hover`, `edit to version 3`, the hover answers for
+  version 2, and only version 3's diagnostics are published.
+- **An edit is indexed when something needs it.** Applying an edit only
+  replaces the document's text. The server updates the link graph and the
+  schema caches before the next request, notification other than another
+  edit, background result, or timer, or else during the flush. Ten edits in a
+  row cost one update.
+- **Closing a document publishes at once**, and drops whatever was due for it.
+- **After `shutdown`, `exit`, or a lost connection nothing more is
+  published.**
+
+A request's answer therefore does not mean that the diagnostics of the edit
+before it have arrived.
+
+### Which documents are checked again
+
+A change to one file can change the findings of another open document. Say
+three documents are open:
+
+```text
+guide.md    [Setup](install.md#setup)
+install.md  # Setup
+notes.md    # Notes
+```
+
+Renaming the heading in `install.md` breaks the link in `guide.md`, so the
+server publishes `install.md` and `guide.md`. It does no work for `notes.md`.
+
+```mermaid
+flowchart TD
+    C["a document is opened, edited, or closed,<br/>or a file changes on disk"] --> A{"can the server tell<br/>whom it reaches?"}
+    A -- no --> ALL["check every open document"]
+    A -- yes --> S["check the documents it reaches"]
+    S --> S1["the document opened or edited"]
+    S --> S2["those whose links or inclusions<br/>now lead somewhere else"]
+    S --> S3["those that read the changed file"]
+```
+
+The server finds the documents a change reaches in three ways:
+
+| A document is reached when | Example | Decided by |
+| --- | --- | --- |
+| its **graph facts** changed: what its links, wiki links, and inclusions lead to | a heading it links to was renamed; a file it includes, directly or through another, changed; a second `note.md` made `[[note]]` ambiguous | comparing the facts of the new snapshot with those its diagnostics were last computed from ([`graph/facts.rs`](../../dmls/src/graph/facts.rs)) |
+| a **schema it read** changed | `$schema: ./shape.yaml`, and `shape.yaml` was edited | the files and searched locations recorded when the schema was assembled (`OverlayState::invalidate_trigger_inputs` and `set_schema_buffer`) |
+| a **schema slot or expression read** changed | `enum({{ load_data("./os.yaml") }})`, and `os.yaml` was edited | the reads the slot worker recorded ([What marks a resolution stale](#what-marks-a-resolution-stale)) |
+
+Some changes leave no record of whom they reach, so every open document is
+checked again:
+
+- **A file appears or disappears**: a created or deleted file on disk, or a
+  buffer opened or closed with no file behind it. The server does not record
+  which documents asked whether a file exists.
+- **A schema trigger, a document kind's definition, or a host registration
+  changes**, because any document may now be typed differently.
+- **The configuration, an ignore file, or a repository's context changes.**
+  Only a file that can move the repository's packages, such as `Cargo.toml`,
+  or Git's own files change a context (see [Invalidation](#invalidation)).
+- **The server first lists the workspace's files**, or lists them again.
+- **You approve a slot's read or ask for a refresh.**
+
+## Reusing a document's analysis
+
+To answer a hover or publish diagnostics, the server first *analyzes* the
+document. An analysis has two parts:
+
+| Part | What it is | Used by |
+| --- | --- | --- |
+| the **overlay** | the parsed frontmatter and the schema it is judged by | nearly every request |
+| the **provider diagnostics** | every finding the providers report | publishing, hover, and code actions |
+
+The server keeps the last analysis of each open document
+([`router/analysis_memo.rs`](../../dmls/src/router/analysis_memo.rs)) and uses
+it again until something it came from may have changed. After an edit, an
+editor typically asks for semantic tokens, symbols, and a hover at once:
+
+```mermaid
+sequenceDiagram
+    participant E as editor
+    participant S as server
+    E->>S: edit
+    Note over S: analyze, then publish
+    E->>S: semantic tokens
+    Note over S: reuse
+    E->>S: hover
+    Note over S: reuse
+    E->>S: edit
+    Note over S: analyze, then publish
+```
+
+Either side can go first: when a request arrives before the diagnostics are
+published, the request analyzes the document and publishing reuses it.
+
+| What happens | Overlay | Provider diagnostics |
+| --- | --- | --- |
+| another request that only reads | reused | reused |
+| a request reads a file it points into, such as a hover on `[other](other.md)` | reused | computed again |
+| an edit, or any other notification | built again | computed again |
+| a command, a timer, or the result of background work | built again | computed again |
+| background work has installed a schema registry, but its result is still waiting its turn | built again | computed again |
+| a [host presentation](#how-a-hosts-types-first-appear) is installed | reused, with the new hover text | reused |
+| the document is closed | dropped | dropped |
+
+The server does not work out whether a notification or a result touched this
+particular document; it counts them, and an analysis is good only for the
+count it was made at. Findings that publishing adds itself, such as a
+sequence's findings on another file, are never part of what is kept.
+
+**A file changed behind the server's back is not noticed at once.** If a
+schema file changes on disk and the editor does not report it, requests keep
+answering from the kept analysis until the next edit, save, or other
+notification.
+
+### How a host's types first appear
+
+A [registered host](../topics/host-registration.md) gives its documents
+types, and a type can have a name. Hover and completion show the name only
+when the host uses it in two or more places; a type used once is shown as
+what it is. For this namespace file:
+
+```yaml
+kind: namespace-schema
+namespace: run
+types:
+    lap:
+        index: number
+$schema:
+    lap: lap -> The current lap.
+```
+
+hovering `run.lap` shows `object — The current lap.`, because `lap` is used
+once.
+
+Working out that wording means preparing the host's whole bundle a second
+time, so the server does it after everything else: this second preparation is
+the host's **presentation**. Until it is ready, hover shows the name, as in
+`lap — The current lap.` Diagnostics are the same either way, so they do not
+wait for it, and they are not published or computed again when it arrives.
+
+```mermaid
+sequenceDiagram
+    participant E as editor
+    participant S as server
+    participant W as registry worker
+    W->>S: host registered
+    S->>E: diagnostics
+    S->>W: prepare the presentation
+    E->>S: hover run.lap
+    S->>E: lap
+    W->>S: presentation ready
+    E->>S: hover run.lap
+    S->>E: object
+```
+
+The worker prepares a presentation only once startup is done and it has
+nothing else to do, and again only when the host's registration changes. If
+preparing one fails, hover keeps the names.
 
 ## Graphs and the wiki universe
 
@@ -54,8 +262,8 @@ no caller can silently judge ambiguity against a partial set.
 
 ### Rebuilding the live snapshot
 
-Every change the live snapshot must reflect (a keystroke that alters an open
-buffer, a target parsed for the first time, a file joining the list)
+Every change the live snapshot must reflect (an edit that alters an open
+buffer, once it is [indexed](#when-diagnostics-are-published), a target parsed for the first time, a file joining the list)
 publishes a new `WorkspaceGraph` with the next generation.
 `WorkspaceIndex::rebuild` in
 [`graph/invalidate.rs`](../../dmls/src/graph/invalidate.rs) builds it. A
@@ -278,21 +486,34 @@ An entry is dropped, and rebuilt lazily on the next request, when:
 
 | Event | Entries dropped |
 |---|---|
-| `workspace/didChangeWatchedFiles` names a path | Every entry keyed at an ancestor of the path, and every entry keyed inside the path's owning directory (the parent of `.git` for a path inside `.git/`, otherwise the path's own directory) |
-| A save in server-rescan mode, where the rescan finds a Markdown file that joined or left the file list, a parsed document whose bytes changed, or a changed package manifest | The same entries, for each changed path |
+| A file that can change which packages a repository has is created, changed, or deleted: a manifest (`Cargo.toml`), a workspace file (`pnpm-workspace.yaml`, `go.work`, a `.sln`), or an ignore file (`.gitignore`) | The entry of every repository that contains the file, unless it is in a folder package detection skips (`node_modules/`, `target/`) |
+| A file inside `.git/`, or `.git` itself, changes | Every entry keyed at an ancestor of the path, and every entry keyed inside the folder that holds the `.git` |
 | `workspace/didChangeConfiguration` | Every entry, even when the effective configuration is unchanged |
+
+Any other file drops nothing. For example, in a repository `app/`:
+
+```text
+saved:  app/docs/guide.md          → no entry dropped
+saved:  app/node_modules/x/package.json → no entry dropped (a skipped folder)
+saved:  app/go.work                → app's entry dropped
+```
 
 When anything is dropped, the graph is relinked so every reference
 re-resolves, and diagnostics are re-published for every open document.
 
+The names in the first row come from Sniff, which detects packages (see
+[Knowing when to detect again](sniff/docs/sniff-library-architecture.md)),
+so DMLS watches exactly the files detection reads. Lockfiles are not among
+them: they never decide where a package is.
+
 Clients that watch files are asked to report, besides the configured
 document globs, every YAML file (`**/*.yaml`, `**/*.yml`, even when
-`workspace.include` is empty), the discovery inputs `.gitignore`, `.ignore`,
-and `.dmls.toml` (a change re-lists the workspace), every package manifest
-sniff detects packages by (`PACKAGE_MANIFEST_FILE_NAMES`: `Cargo.toml`,
-`package.json`, `pyproject.toml`, `go.mod`), and `**/.git/config`
-([`watch.rs`](../../dmls/src/workspace/watch.rs)). These context inputs
-only drop contexts; they are never indexed as documents. A client that
+`workspace.include` is empty), `.gitignore`, `.ignore`, and `.dmls.toml` (a
+change re-lists the workspace), every file that can change a repository's
+packages, and `**/.git/config`
+([`watch.rs`](../../dmls/src/workspace/watch.rs)). A file can play two
+parts: `pnpm-workspace.yaml` drops a context and is also listed like any
+other YAML file. A client that
 supports watchers rooted at a folder (`relativePatternSupport`) is also
 asked to watch each folder the trigger registries and the host
 registrations read, wherever it lives, including a schema root that does
@@ -303,13 +524,24 @@ registration is replaced whenever a preparation changes that set. A client
 without that
 support, or one that rejects the registration, gets the save fallback
 instead: every save marks the trigger registries stale. A client that
-rejects the workspace registration is switched to server-rescan mode. In server-rescan
+rejects the workspace registration is switched to server-rescan mode.
+
+Those globs cover only the workspace folders. When a folder is one package of
+a larger repository, the files deciding its packages are above it: open
+`shop/api/` and `shop/go.work` is outside. So DMLS also asks to watch the
+root of each repository a context was built for that no workspace folder
+contains. A client without `relativePatternSupport`, or one that rejects this
+registration, has those files compared with the previous scan on each save
+instead.
+
+In server-rescan
 mode (clients without a reliable watcher), each save lists the workspace
-again, re-reads the closed documents already parsed, and re-hashes every
-package manifest under the workspace roots and compares the result with the
-previous scan. The rescan does not read `.git/config`, so a repaired
-`.git/config` is noticed there only through another change below the
-failing key, a configuration change, or a restart.
+again, re-reads the closed documents already parsed, and re-hashes every file
+that can change a repository's packages, under the workspace folders and
+under each repository a context was built for, and compares the result with
+the previous scan. The rescan does not read `.git/config`, so a repaired
+`.git/config` is noticed there only through a configuration change or a
+restart.
 
 ### Build failures
 
@@ -388,10 +620,10 @@ template is offered.
 **A fresh session, no prompt.** The worker resolves each job with a new
 `SlotSession` built for the document's context, with no approval handler:
 the automatic, persisted, and in-memory grants decide every read, and
-anything else becomes `dm.schema.slot_approval_required`. Each slot gets
+anything else becomes `schema/not-approved/non-interactive`. Each slot gets
 `DMLS_SLOT_LIMITS`, a quarter of a command's work allowance (25,000 item
 visits, 4 MiB of expansion), so a runaway slot fails with the ordinary
-`dm.iteration.*` code in tens of milliseconds instead of occupying the
+`expression/runaway` code in tens of milliseconds instead of occupying the
 worker. A slot that calls `package()`, `package_area()`, `ipv4()`, `ipv6()`,
 or `has_agentic_cli()` has the observation it reads captured on the worker,
 from the document's context, when that slot first runs; a template with no
@@ -422,7 +654,8 @@ index event of that commit refreshes the document.
 | a watched-file event names a recorded path | each one that recorded it |
 | an open buffer's text changes, or the file is saved | each one that recorded that file |
 | a save, when the client cannot watch (the `stat` rescan below) | each one whose recorded path changed size, modification time, kind, or existence |
-| `dmls.grantSlotRead`, `dmls.refreshSchemaSlots`, or `workspace/didChangeConfiguration` | every one |
+| `dmls.grantSlotRead`, `dmls.refreshSchemaSlots`, `workspace/didChangeConfiguration`, or a change to a `.darkmatter.yaml` | every one |
+| a background check of a symbol query's scope found a difference | each one that searched the scope |
 
 A stale resolution keeps being served, marked stale, until its refresh is
 installed.
@@ -434,11 +667,24 @@ registration id `dmls-schema-slot-watchers`
 ([`watch.rs`](../../dmls/src/workspace/watch.rs)). A path whose folder does
 not exist yet is watched from its nearest existing ancestor, so its
 creation is seen. The registration is replaced whenever the set of recorded
-paths changes.
+paths changes. A folder that a recursive `%` reference searched is watched
+for schema files at any depth instead (see
+[Watching schema folders](./indexing.md#watching-schema-folders)).
+
+The same registration watches the folders symbol queries
+(`get_public_symbols()` and its relatives) searched, with one recursive
+pattern per folder that names every source extension, `Cargo.toml`, and
+`.gitignore`. These events mark nothing stale: they start a background check
+of the scope, and only a check that finds a difference does (see
+[Symbol suggestions](../topics/schemas/schema-slots.md#in-the-editor)). The
+pattern is withdrawn with the last open document that asks about the scope.
 
 **The `stat` fallback.** A client in server-rescan mode, one without
 `relativePatternSupport`, and one that rejects the registration get no slot
 watches. Instead, every save re-`stat`s each recorded path and compares
 size, modification time, whether it is a folder, and whether it exists.
 Contents are not compared, so a rewrite that keeps a file's size and
-timestamp is noticed only when something else refreshes the resolution.
+timestamp is noticed only when something else refreshes the resolution. A
+resolution that searched folders for a recursive `%` reference is always
+refreshed, because no `stat` shows what the search would now find. A save
+also starts the check of every symbol scope in the saved file's checkout.

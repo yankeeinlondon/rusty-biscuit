@@ -76,7 +76,7 @@ fn invalid_trigger_warnings(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["code"] == json!("dm.schema.invalid_trigger")
+            crate::common::matches_event_code(diagnostic, "dm.schema.invalid_trigger")
                 && diagnostic["severity"] == json!(2)
                 && diagnostic["source"] == json!("darkmatter.schema")
                 && diagnostic["message"]
@@ -88,7 +88,7 @@ fn invalid_trigger_warnings(diagnostics: &[Value]) -> Vec<&Value> {
 
 fn requires(diagnostics: &[Value], property: &str) -> bool {
     diagnostics.iter().any(|diagnostic| {
-        diagnostic["code"] == json!("dm.schema.missing_required")
+        crate::common::matches_event_code(diagnostic, "parameters/missing")
             && diagnostic["message"].as_str().is_some_and(|message| message.contains(property))
     })
 }
@@ -165,7 +165,7 @@ fn a_trigger_saved_invalid_loses_its_properties_while_a_valid_neighbor_changes()
     assert!(requires(&current, "gamma"), "the neighbor's change applies: {current:#?}");
     assert!(!requires(&current, "beta"), "{current:#?}");
     assert!(
-        current.iter().all(|diagnostic| diagnostic["code"] != json!("dm.schema.prepare")),
+        current.iter().all(|diagnostic| !crate::common::matches_event_code(diagnostic, "dm.schema.prepare")),
         "a skipped trigger never fails the document: {current:#?}"
     );
     let labels = completion_labels(&mut fixture, &document_uri);
@@ -216,7 +216,7 @@ fn a_first_load_with_only_invalid_triggers_warns_on_each_and_an_unchanged_refres
     let document_diagnostics = latest_diagnostics(&mut fixture, &uri(&document_path));
     assert!(
         document_diagnostics.iter().all(|diagnostic| {
-            diagnostic["code"] != json!("dm.schema.prepare") && diagnostic["code"] != json!("dm.schema.invalid_trigger")
+            !crate::common::matches_event_code(diagnostic, "dm.schema.prepare") && !crate::common::matches_event_code(diagnostic, "dm.schema.invalid_trigger")
         }),
         "the warning stays on the trigger file: {document_diagnostics:#?}"
     );
@@ -264,7 +264,7 @@ fn an_open_trigger_stays_strict_while_edited_and_keeps_its_warning_once_closed()
     );
     let edited = latest_diagnostics(&mut fixture, &envelope_uri);
     assert!(
-        edited.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare") && diagnostic["severity"] == json!(1)),
+        edited.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare") && diagnostic["severity"] == json!(1)),
         "{edited:#?}"
     );
 

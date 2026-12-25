@@ -67,6 +67,53 @@ pub struct DataSourceLocation {
     pub column: Option<usize>,
 }
 
+/// Which rule a [`DataError::Malformed`] document broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MalformedKind {
+    /// The format's parser refused the text.
+    Syntax,
+    /// A local file's bytes are not UTF-8.
+    NotUtf8,
+    /// The file was read as a format that holds no data (Markdown, PDF, text).
+    NotADataFormat,
+    /// A `header` list names a different number of columns than the first
+    /// record has fields.
+    HeaderWidth {
+        /// Columns the `header` list names.
+        names: usize,
+        /// Fields of the first record.
+        fields: usize,
+        /// The first record's 1-based line.
+        line: usize,
+    },
+    /// Header names that give no usable or distinct object key, in column order.
+    HeaderNames(Vec<HeaderNameProblem>),
+}
+
+impl MalformedKind {
+    /// The snake_case token a user-event template branches on.
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::Syntax => "syntax",
+            Self::NotUtf8 => "not_utf8",
+            Self::NotADataFormat => "not_a_data_format",
+            Self::HeaderWidth { .. } => "header_width",
+            Self::HeaderNames(_) => "header_names",
+        }
+    }
+}
+
+/// One header column whose name gives no usable or distinct object key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderNameProblem {
+    /// The 1-based column.
+    pub column: usize,
+    /// The header text as written.
+    pub name: String,
+    /// The earlier column whose key this one repeats, with the shared key.
+    pub collides_with: Option<(usize, String)>,
+}
+
 /// A `load_data` failure, kept typed until diagnostic projection.
 #[derive(Debug, thiserror::Error)]
 pub enum DataError {
@@ -125,10 +172,14 @@ pub enum DataError {
         identity: DataSourceIdentity,
         /// The format the document was read as.
         format: DataFormat,
+        /// Which rule the text broke; only [`MalformedKind::Syntax`] makes
+        /// `message` the format parser's own words.
+        kind: Box<MalformedKind>,
         /// The parser's message.
         message: String,
-        /// Where the parser located the failure.
-        location: DataSourceLocation,
+        /// Where the parser located the failure. Boxed so the error stays
+        /// within the result-size budget on Windows, whose paths are wider.
+        location: Box<DataSourceLocation>,
     },
 
     /// The data parsed but does not satisfy the contract.
@@ -149,21 +200,26 @@ pub enum DataError {
         /// For CSV and TSV, the table the rows were built from and how: a
         /// pointer `/i/<column>` (object rows) or `/i/<n>` (list rows) names
         /// [`TabularSource::row`] `i`, whose fields carry their raw source
-        /// offsets. `None` for every other format.
-        table: Option<TabularSource>,
+        /// offsets. `None` for every other format. Boxed to keep the variant
+        /// within the error-size budget on Windows.
+        table: Option<Box<TabularSource>>,
         /// Whether the parsed root was a scalar wrapped in a one-element
         /// array: a pointer under `/0` then names the document's root.
         wrapped: bool,
+        /// For a rendered list, the rows the contract judged and where each
+        /// of their values was authored: a pointer `/i/...` names the
+        /// rendered row `i`, placed through its origins in the list source.
+        list: Option<Arc<crate::markdown::lists::RenderedList>>,
     },
 
     /// An option of the options object cannot apply to this call. It names no
     /// position in a data file: it is decided before the file is read.
-    #[error("{}", super::options::invalid_options_message(key, reason))]
+    #[error("{}", super::options::invalid_options_message(key, &reason.to_string()))]
     InvalidOptions {
         /// The option key (`format`, `delimiter`, or `header`).
         key: &'static str,
-        /// Why the value cannot apply, naming what is accepted.
-        reason: String,
+        /// Why the value cannot apply; its display names what is accepted.
+        reason: super::options::InvalidOption,
     },
 
     /// The contract is not a valid SimplifiedSchema type, or names a type its
@@ -341,12 +397,12 @@ mod tests {
 
     #[test]
     fn invalid_options_has_its_own_code_and_names_no_contract() {
-        let error = DataError::InvalidOptions { key: "delimiter", reason: "must be one character".into() };
+        let error = DataError::InvalidOptions { key: "delimiter", reason: super::super::options::InvalidOption::InvalidDelimiter };
         assert_eq!(error.code(), Some(INVALID_OPTIONS_CODE));
         assert!(DATA_DIAGNOSTIC_CODES.contains(&INVALID_OPTIONS_CODE));
         assert_eq!(error.written_contract(), None);
         assert!(!error.is_deferral());
-        assert_eq!(error.to_string(), "load_data(): option `delimiter` is invalid: must be one character");
+        assert_eq!(error.to_string(), format!("load_data(): option `delimiter` is invalid: {}", super::super::options::InvalidOption::InvalidDelimiter));
         assert!(matches!(ExpressionError::from(Arc::new(error)), ExpressionError::Data(_)));
     }
 
@@ -387,7 +443,7 @@ mod tests {
     fn contract_failures_name_the_written_contract() {
         let error = DataError::ContractSchema {
             written: "strng[]".into(),
-            source: Arc::new(SchemaError::Convert { property: "as".into(), message: "unknown type".into() }),
+            source: Arc::new(SchemaError::Convert { property: "as".into(), message: "unknown type".into(), cause: None }),
         };
         assert_eq!(error.written_contract(), Some("strng[]"));
         assert!(error.to_string().contains("strng[]"), "{error}");

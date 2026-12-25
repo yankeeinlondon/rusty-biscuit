@@ -68,7 +68,7 @@ fn a_frontmatter_field_its_schema_refuses_stops_before_any_effect() {
     let fixture = CliProcessFixture::named("loader-frontmatter-field");
     let (doc, text, marker) = document(&fixture, "$schema:\n  count: number(required)\ncount: many\n");
     let ran = compose(&fixture, &doc);
-    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "at 4:8"]);
+    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "doc.md:4:8"]);
 }
 
 // ── Raw JSON Schema ────────────────────────────────────────────────────────
@@ -105,7 +105,7 @@ fn a_field_a_raw_json_schema_refuses_stops_before_any_effect() {
     fixture.write_file("cwd/schema.json", RAW_SCHEMA);
     let (doc, text, marker) = document(&fixture, "$schema: ./schema.json\ncount: [1]\n");
     let ran = compose(&fixture, &doc);
-    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "at 3:8"]);
+    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "doc.md:3:8"]);
 }
 
 // ── User configuration ─────────────────────────────────────────────────────

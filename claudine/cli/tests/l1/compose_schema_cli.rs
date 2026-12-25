@@ -4,7 +4,7 @@
 //! `claudine` binary end-to-end against seeded prompts that declare a
 //! `$schema` and asserts:
 //!
-//! - Non-interactive runs surface a `MissingProperties`-style report on
+//! - Non-interactive runs surface classified missing-parameter entries on
 //!   stderr (declaration-order names plus the prompt path) when required
 //!   values are absent.
 //! - The provider stub is never invoked when validation fails.
@@ -29,6 +29,17 @@ use common::completion::{
 use common::CliProcessFixture;
 #[cfg(unix)]
 use common::{strip_ansi, write_executable};
+
+#[cfg(unix)]
+fn has_user_entry(text: &str, severity: &str, code: &str) -> bool {
+    let prefix = format!("{severity}: ");
+    let code = format!("({code})");
+    text.split("■ ").any(|entry| {
+        entry.starts_with(&prefix)
+            && entry.lines().take_while(|line| !line.trim_start().starts_with('┃'))
+                .collect::<String>().contains(&code)
+    })
+}
 
 // ============================================================================
 // Non-interactive MissingProperties surface
@@ -105,8 +116,7 @@ mod compose_and_inline_reject_a_bare_sidecar_without_a_schema_property {
                 "{subcommand} (silent={silent}) must name the sidecar; output:\n{output}"
             );
             assert!(
-                squashed.contains(&squash("is not a valid schema definition"))
-                    && squashed.contains(&squash("no `$schema` property")),
+                squashed.contains(&squash("cannot serve as a schema here: it has no top-level $schema")),
                 "{subcommand} (silent={silent}) must explain the rejection; output:\n{output}"
             );
             assert!(
@@ -133,7 +143,7 @@ fn compose_missing_required_property_reports_without_launching_provider() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 ---
 Plan for {{topic}}.
 "#,
@@ -157,15 +167,13 @@ Plan for {{topic}}.
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // Strong assertion: error must be Claudine's typed CompositionError
-    // surface, not Darkmatter's raw MarkdownError. Catches regressions
-    // where the preflight compose pass runs before schema validation.
+    // Missing-input findings share the classified parameter record across both routes.
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -205,7 +213,7 @@ finalize:
         (
             "staged",
             "initialize:\n    - {append_line: [\"events.log\", \"initialize\"]}\n",
-            vec!["initialize", "blocked composition.missing_properties plan=[]", "finalize"],
+            vec!["initialize", "blocked parameters/missing plan=[]", "finalize"],
         ),
     ] {
         let fixture = CliProcessFixture::named("compose-schema-cli");
@@ -214,7 +222,7 @@ finalize:
         let md_file = fixture.cwd().join("plan.md");
         fs::write(
             &md_file,
-            format!("---\n$schema:\n  topic: 'string(required)'\n{initialize}{STACKS}---\nPlan for {{{{topic}}}}.\n"),
+            format!("---\n$schema:\n  topic: 'string(required; eager)'\n{initialize}{STACKS}---\nPlan for {{{{topic}}}}.\n"),
         )
         .unwrap();
         write_executable(
@@ -228,7 +236,7 @@ finalize:
             .failure();
 
         let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
-        assert!(plain.to_lowercase().contains("missing properties"), "{case}: {plain}");
+        assert!(has_user_entry(&plain, "Error", "parameters/missing"), "{case}: {plain}");
         assert!(!plain.contains("undefined variable") && !plain.contains("unknown root"), "{case}: {plain}");
         assert!(!count_path.exists(), "{case}: no provider session may launch");
         let log = fs::read_to_string(fixture.cwd().join("events.log")).unwrap_or_default();
@@ -237,9 +245,9 @@ finalize:
     }
 }
 
-/// AC9a / AC13, compose half: a required property authored as a conditional
-/// expression is judged *after* the document's own expression has had its
-/// chance. With no caller value the expression yields `null`, which — with
+/// AC9a / AC13, compose half: an eager required property authored as a
+/// conditional expression is judged *after* the document's own expression has
+/// had its chance. With no caller value the expression yields `null`, which — with
 /// Interactive Mode denied on a non-TTY — is a launch error naming the
 /// property, not a wrong-type failure and not a silent launch. Supplying the
 /// input the expression depends on makes the same run succeed.
@@ -256,7 +264,7 @@ fn compose_conditional_required_property_fails_before_launch_when_interaction_is
             "---\n",
             "$schema:\n",
             "  spec: 'string'\n",
-            "  foo: 'string(required)'\n",
+            "  foo: 'string(required; eager)'\n",
             "foo: \"{{ spec ? spec + '-derived' : null }}\"\n",
             "---\n",
             "Plan for {{foo}}.\n",
@@ -282,7 +290,7 @@ fn compose_conditional_required_property_fails_before_launch_when_interaction_is
     let assert = run(&[]).failure();
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "a null-resolving required property is a missing-property gap, not a type \
          failure; stderr:\n{plain}"
     );
@@ -315,7 +323,7 @@ fn compose_frontmatter_interactive_true_still_reports_missing_on_non_tty() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 interactive: true
 ---
 Plan for {{topic}}.
@@ -339,11 +347,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -366,7 +374,7 @@ fn compose_set_override_satisfies_required_schema() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 ---
 Plan for {{topic}}.
 "#,
@@ -426,14 +434,13 @@ Plan for {{count}}.
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // Strong assertion: error must be Claudine's typed CompositionError
-    // surface, not Darkmatter's raw MarkdownError.
+    // The report names the schema failure that stopped the run.
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        has_user_entry(&plain, "Error", "parameters/invalid-type"),
         "expected a schema validation error; stderr:\n{plain}"
     );
     assert!(
@@ -483,7 +490,7 @@ fn compose_schema_grammar_error_reports_invalid_schema_without_launching_provide
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("invalid schema"),
+        has_user_entry(&plain, "Error", "schema/malformed"),
         "expected the `invalid schema` (SchemaParse) header; stderr:\n{plain}"
     );
     assert!(
@@ -502,11 +509,9 @@ fn compose_schema_grammar_error_reports_invalid_schema_without_launching_provide
 
 #[cfg(unix)]
 #[test]
-fn compose_schema_grammar_error_force_color_highlights_line_and_links_file() {
-    // With color forced on (optimistic terminal), the SchemaParse report must
-    // append the frontmatter excerpt with the offending `$schema.spec` line
-    // highlighted and an OSC8 link to the prompt file. The excerpt is TTY-gated
-    // but `FORCE_COLOR=1` lifts the gate even under a piped stderr.
+fn compose_schema_grammar_error_keeps_its_authored_line_plain_on_a_pipe() {
+    // Piped entries keep their proven authored line and location, even when
+    // unrelated CLI output has color forced on.
     let fixture = CliProcessFixture::named("compose-schema-cli");
 
     let md_file = fixture.cwd().join("plan.md");
@@ -536,10 +541,10 @@ fn compose_schema_grammar_error_force_color_highlights_line_and_links_file() {
         plain.contains("spec: file(required, match(**/*spec*.md))"),
         "expected the appended frontmatter excerpt with the offending line; stderr:\n{plain}"
     );
-    // OSC8 hyperlink wrapping the prompt path survives under FORCE_COLOR.
+    // Destination stream detection keeps a pipe free of terminal controls.
     assert!(
-        stderr.contains("\u{1b}]8;;"),
-        "expected an OSC8 link to the prompt file under FORCE_COLOR; raw stderr:\n{stderr}"
+        !stderr.contains("\u{1b}"),
+        "expected a plain document entry on piped stderr; raw stderr:\n{stderr}"
     );
     assert!(
         stderr.contains("plan.md"),
@@ -654,7 +659,7 @@ fn compose_loop_missing_required_surfaces_typed_missing_properties() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 loop:
   max: 2
   while: 'loop.count < 1'
@@ -680,11 +685,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface for loop docs; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected typed MissingProperties report inside loop; stderr:\n{plain}"
     );
     assert!(
@@ -712,7 +717,7 @@ fn inline_compose_wrong_type_prompt_takes_precedence_over_schema_scrub() {
     // string }` and a non-string `prompt`, the inline-specific
     // PromptPropertyWrongType contract must surface BEFORE the schema
     // scrub silently drops `prompt` as an invalid optional. The user
-    // needs to see "must be a string, got number" — not "prompt missing".
+    // needs to see "must be string, but it is number" — not "prompt missing".
     let fixture = CliProcessFixture::named("compose-schema-cli");
     let count_path = fixture.cwd().join("call-count.txt");
 
@@ -745,11 +750,11 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("must be a string"),
+        plain.contains("`prompt` must be string"),
         "expected PromptPropertyWrongType message; stderr:\n{plain}"
     );
     assert!(
-        plain.contains("got number"),
+        plain.contains("but it is number"),
         "expected the wrong type name in the message; stderr:\n{plain}"
     );
     assert!(
@@ -802,11 +807,11 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("missing properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected MissingProperties report; stderr:\n{plain}"
     );
     assert!(
@@ -910,7 +915,7 @@ Plan for tier {{tier}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        has_user_entry(&plain, "Error", "parameters/invalid-value"),
         "expected post-shell SchemaValidation error; stderr:\n{plain}"
     );
     assert!(
@@ -959,7 +964,7 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        has_user_entry(&plain, "Error", "parameters/invalid-value"),
         "expected post-shell SchemaValidation for inline-compose; stderr:\n{plain}"
     );
     assert!(
@@ -975,10 +980,8 @@ ignored body
 #[cfg(unix)]
 #[test]
 fn compose_invalid_optional_in_file_emits_visible_warning() {
-    // Regression test for the medium finding in `review-6.md`. Optional
-    // values that fail validation are silently elided by claudine, with
-    // only a `tracing::warn!` event that is off by default. The CLI must
-    // surface a user-visible stderr warning naming the dropped property.
+    // Invalid optional values are omitted while composition continues; the
+    // warning must still name the rejected property and the removal consequence.
     let fixture = CliProcessFixture::named("compose-schema-cli");
 
     let md_file = fixture.cwd().join("plan.md");
@@ -1009,7 +1012,7 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("warning:"),
+        has_user_entry(&plain, "Warning", "parameters/invalid-type"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
@@ -1017,8 +1020,8 @@ Plan for {{topic}}.
         "expected dropped property name `count` in warning; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("dropped"),
-        "expected `dropped` in the warning message; stderr:\n{plain}"
+        plain.contains("The run discarded this optional value and goes on without it."),
+        "expected the discard in the warning message; stderr:\n{plain}"
     );
 }
 
@@ -1061,13 +1064,15 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("warning:"),
+        has_user_entry(&plain, "Warning", "parameters/invalid-type"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
         plain.contains("count"),
         "expected dropped property name `count` in warning; stderr:\n{plain}"
     );
+    assert!(plain.contains("The run discarded this optional value and goes on without it."), "the caller value was removed: {plain}");
+    assert!(plain.contains("The value comes from the caller."), "{plain}");
 }
 
 // ============================================================================
@@ -1164,17 +1169,18 @@ Implement {{plan}} from {{review}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("CompositionError"),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        has_user_entry(&plain, "Error", "parameters/missing-file"),
         "missing eager `review` must surface a schema validation error; stderr:\n{plain}"
     );
     assert!(
         plain.contains("review"),
         "expected the offending `review` property; stderr:\n{plain}"
     );
+    assert!(plain.contains("missing-review.md"), "the missing eager input must be identified: {plain}");
     assert!(
         !count_path.exists(),
         "no provider session should have been launched on a missing eager input"
@@ -1263,22 +1269,16 @@ mod compose_eager_spec_setter_anchors_before_plan_expression_from_root_and_area 
             .assert()
             .success();
         let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-        // `dirname` of the absolute eager spec keeps its absolute anchor, so
-        // the plan is named absolutely, beside the spec. The spec is anchored
-        // on the child's `current_dir()`: symlink-resolved on Unix (macOS
-        // `/var` → `/private/var`), but on Windows the launch spelling as
-        // given, 8.3 short TEMP names included, never the canonical long form.
-        let launched = if cfg!(windows) {
-            launch_dir.to_path_buf()
-        } else {
-            biscuit_file::canonicalize_simplified(launch_dir).unwrap()
-        };
+        // The eager spec is spelled from the repository root, so `dirname`
+        // of it names the plan beside the spec in the same spelling from
+        // every launch directory.
         let spec_relative = setter
             .strip_prefix("spec=")
             .expect("the setter assigns `spec`");
+        let launch_relative = launch_dir.strip_prefix(fixture.cwd()).expect("the launch directory is in the checkout");
         let spec = spec_relative
             .split('/')
-            .fold(launched, |path, component| path.join(component));
+            .fold(launch_relative.to_path_buf(), |path, component| path.join(component));
         let expected = format!(
             "Save the plan as \"{}/plan.md\"",
             biscuit_file::to_forward_slash_string(spec.parent().unwrap())
@@ -2223,12 +2223,14 @@ mod compose_late_caller_file_verdict_names_the_launch_directory {
         let (fixture, count_path, events) = staged();
         let (ok, plain) = run(&fixture, "fix");
         assert!(!ok, "`fix` names no file; stderr:\n{plain}");
-        let launch_dir = fixture.cwd().canonicalize().unwrap();
+        let launch_dir = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap();
+        let body: String = plain.replace('┃', "").split_whitespace().collect();
+        let expected: String = format!(
+            "`/spec` names `fix`, and no file exists there (resolved from {})",
+            biscuit_file::to_forward_slash_string(&launch_dir)
+        ).split_whitespace().collect();
         assert!(
-            plain.contains(&format!(
-                "/spec: no existing file matched reference `fix` while resolving from `{}`",
-                launch_dir.display()
-            )),
+            has_user_entry(&plain, "Error", "parameters/missing-file") && body.contains(&expected),
             "the verdict should name the launch directory; stderr:\n{plain}"
         );
         assert!(
@@ -2298,11 +2300,17 @@ mod compose_unresolved_caller_file_fails_before_initialize_when_non_interactive 
             .unwrap();
         let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         assert!(!output.status.success(), "{label}: stderr:\n{plain}");
+        let body: String = plain.replace('┃', "").split_whitespace().collect();
+        let expected: String = format!(
+            "names `no-such-spec`, and no file exists there (resolved from {})",
+            biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap())
+        ).split_whitespace().collect();
+        assert!(has_user_entry(&plain, "Error", "parameters/missing-file"), "{label}: {plain}");
+        assert!(!body.contains("/spec/spec"), "{label}: the parameter path must not repeat: {plain}");
+        assert!(body.contains("MissingFileforParameter:/spec(parameters/missing-file)"), "{label}: the exact parameter path: {plain}");
+        assert!(body.contains("property:/spec"), "{label}: the original property evidence: {plain}");
         assert!(
-            plain.contains(&format!(
-                "/spec: no existing file matched reference `no-such-spec` while resolving from `{}`",
-                fixture.cwd().canonicalize().unwrap().display()
-            )),
+            body.contains(&expected),
             "{label}: expected the caller-origin failure; stderr:\n{plain}"
         );
         assert!(!events.exists(), "{label}: initialize must not run; stderr:\n{plain}");
@@ -2419,7 +2427,8 @@ mod compose_caller_file_resolves_from_the_launch_directory_for_every_schema_shap
 /// Ruling D1 through `claudine compose`: a file outside an arm's contested
 /// `match` glob rules that arm out, while a single schema's glob only suggests.
 ///
-/// Only the `fix` arm requires `severity`, so an undecided union that fails on
+/// Only the `fix` arm requires `severity` (eager, so the launch gate demands
+/// it), so an undecided union that fails on
 /// a missing `severity` for a `fixes/…` path proves the `feature` arm, which
 /// would otherwise accept it, was ruled out by its glob.
 ///
@@ -2435,7 +2444,7 @@ mod compose_contested_file_match_selects_and_rejects_union_arms {
         "    spec: 'file(required;eager;match(**/features/**/spec.md))'\n",
         "  - kind: 'literal(fix)'\n",
         "    spec: 'file(required;eager;match(**/fixes/**/spec.md))'\n",
-        "    severity: 'string(required)'\n",
+        "    severity: 'string(required; eager)'\n",
     );
     const SINGLE: &str = "$schema:\n  spec: 'file(required;eager;match(**/fixes/**/spec.md))'\n";
 
@@ -2489,7 +2498,10 @@ mod compose_contested_file_match_selects_and_rejects_union_arms {
         let (launched, stderr) = run(UNION, &["spec=fixes/x/spec.md"]);
         assert!(!launched, "undecided union, fixes path: must not launch; stderr:\n{stderr}");
         assert!(stderr.contains("severity"), "the fix arm applies; stderr:\n{stderr}");
-        assert!(!stderr.contains("match(**/"), "the feature arm is ruled out; stderr:\n{stderr}");
+        // The fix arm's own `spec` line is context beside its `severity`
+        // declaration; the feature arm's glob is what must stay out.
+        assert!(!stderr.contains("match(**/features/"), "the feature arm is ruled out; stderr:\n{stderr}");
+        assert!(stderr.contains("▶     severity: 'string(required; eager)'"), "the fix arm's declaration is marked; stderr:\n{stderr}");
     }
 
     fn assert_row_launches(label: &str) {

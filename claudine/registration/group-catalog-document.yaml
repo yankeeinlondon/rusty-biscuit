@@ -1,0 +1,8 @@
+kind: schema-trigger
+name: group-catalog-document
+description: The keys of a referenced group catalog written in Markdown frontmatter
+match:
+    kind: literal(group-catalog; required)
+$schema:
+    $extends: group-catalog-file@./sequence.yaml
+    kind: literal(group-catalog; required) -> the document kind

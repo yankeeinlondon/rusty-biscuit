@@ -111,7 +111,7 @@ fn an_initialize_set_invalidates_an_exact_approval_of_the_authored_bytes() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("Approval required for 'argv-recorder {{ x }}'"), "{}", ran.stderr);
+    assert!(ran.names("The shell command `argv-recorder {{ x }}` needs approval"), "{}", ran.stderr);
     assert!(ran.names("exact argv-recorder changed"), "the audit saw the mutated bytes: {}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing ran");
@@ -154,7 +154,7 @@ fn an_exact_approval_of_the_bytes_a_composed_set_would_produce_is_refused() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("Approval required for 'argv-recorder {{ x }}'"), "{}", ran.stderr);
+    assert!(ran.names("The shell command `argv-recorder {{ x }}` needs approval"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing ran");
 }
@@ -213,12 +213,12 @@ macro_rules! refused_fills {
 }
 
 refused_fills! {
-    a_set_array_is_refused_before_the_shape_approved_shell_runs: "", "[SECRET]" => "is an array or object",
-    a_set_null_is_refused_before_the_shape_approved_shell_runs: "", "null" => "reads 'word', which is missing",
+    a_set_array_is_refused_before_the_shape_approved_shell_runs: "", "[SECRET]" => "fills `word` with a list or a mapping",
+    a_set_null_is_refused_before_the_shape_approved_shell_runs: "", "null" => "reads `word`, which has no value",
     // The document's own schema types the placeholder, as it does for a body
     // `::shell` and under Claudine.
     a_value_the_document_schema_rejects_is_refused_before_the_shell_runs:
-        "$schema:\n  word: \"string(min(8))\"\n", "SECRET" => "does not satisfy its declared type",
+        "$schema:\n  word: \"string(min(8))\"\n", "SECRET" => "is not the declared type `string(min(8))`",
 }
 
 // ── A guarded command (Claudine's `guarded-shell-*` traces) ──────────────
@@ -259,7 +259,7 @@ fn a_guarded_lifecycle_shell_with_a_null_value_passes_preflight_and_never_runs()
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    assert!(!ran.names("which is missing"), "{}", ran.stderr);
+    assert!(!ran.names("which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["composed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "the unselected command never runs");
     assert!(ran.stdout.contains("body"), "{}", ran.stdout);
@@ -278,7 +278,7 @@ fn an_unguarded_lifecycle_shell_with_a_null_value_is_refused_at_preflight() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("reads 'note', which is missing"), "{}", ran.stderr);
+    assert!(ran.names("reads `note`, which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty());
 }
@@ -294,8 +294,103 @@ fn a_guarded_value_a_set_cleared_fails_the_reached_shell_before_it_runs() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("reads 'note', which is missing"), "{}", ran.stderr);
+    assert!(ran.names("reads `note`, which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["composed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing launched");
+    assert!(!ran.stdout.contains("body"), "{}", ran.stdout);
+}
+
+// ── `shell` calls ────────────────────────────────────────────────────────
+
+/// A `shell` call resolves once, at approval, to exact bytes: an exact rule
+/// for them runs those bytes, whatever a `set` in `composed` wrote first.
+#[test]
+fn lifecycle_call_form_a_shell_call_runs_its_exactly_approved_bytes_after_a_composed_set() {
+    let document = Document::new(
+        "lifecycle-approval-call-exact",
+        &format!("---\nx: plain\ncomposed:\n  - set('x', 'changed')\n  - shell('argv-recorder ' + x)\n{CLEANUP}---\nbody\n"),
+        "exact argv-recorder plain\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(document.runs(), argv(&["plain"]));
+    assert_eq!(ran.events(), ["finalize"], "{}", ran.stderr);
+}
+
+/// A template rule covers a mapping's shape, never a call's bytes: the call
+/// beside it is refused before anything runs.
+#[test]
+fn lifecycle_call_form_a_template_rule_never_approves_a_shell_calls_bytes() {
+    let document = Document::new(
+        "lifecycle-approval-call-template-rule",
+        &format!("---\nx: plain\ncomposed:\n  - shell('argv-recorder ' + x)\n{CLEANUP}---\nbody\n"),
+        "template argv-recorder {{ string }}\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.names("argv-recorder plain"), "the refusal names the bytes: {}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
+}
+
+/// A call whose command reads a value that has none when commands are
+/// approved is refused at preparation, located at the call, and nothing runs.
+#[test]
+fn lifecycle_call_form_a_late_read_in_a_shell_call_is_refused_before_anything_runs() {
+    let document = Document::new(
+        "lifecycle-approval-call-late",
+        &format!("---\ncomposed:\n  - info: \"event:composed\"\n  - shell('argv-recorder ' + err.message)\n{CLEANUP}---\nbody\n"),
+        "prefix argv-recorder\n",
+    );
+
+    let ran = document.compose();
+
+    assert_ne!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.names("err.message"), "{}", ran.stderr);
+    assert!(ran.names("composed[1]"), "located at the call: {}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
+    assert!(!ran.events().contains(&"composed"), "{}", ran.stderr);
+}
+
+/// The refusal of a late read in a `shell` call is reported at the read,
+/// mapped back through a plain and a block scalar.
+#[test]
+fn lifecycle_call_form_a_late_shell_call_read_is_reported_at_the_read() {
+    for (name, text, location) in [
+        ("plain", "---\nfailed:\n  - shell('echo ' + err.message)\n---\nBody\n", "doc.md:3:21"),
+        ("block", "---\nfailed:\n  - |-\n    shell('echo ' + err.message)\n---\nBody\n", "doc.md:4:21"),
+    ] {
+        let document = Document::new(&format!("lifecycle-approval-call-late-at-read-{name}"), text, "");
+
+        let ran = document.compose();
+
+        assert_eq!(ran.status, Some(1), "{name}: {}", ran.stderr);
+        assert!(ran.names(location), "{name}: located at the read: {}", ran.stderr);
+    }
+}
+
+/// A `shell` call whose command reads a value that has none when commands
+/// are approved is refused there, so `failed` runs and matches its code,
+/// reading the property and the value read, and then `finalize` runs.
+#[test]
+fn lifecycle_call_form_a_refused_shell_call_runs_failed_which_matches_its_code() {
+    let document = Document::new(
+        "lifecycle-approval-call-failed-handler",
+        "---\ncomposed:\n  - when: \"message\"\n    then:\n      - shell('argv-recorder ' + message)\n\
+         failed:\n  - when: \"err.code == 'lifecycle/not-allowed/shell-call'\"\n    then:\n      \
+         - info(\"event:failed \" + err.detail.property + \" reads \" + err.detail.name)\n\
+         finalize:\n  - info: \"event:finalize\"\n---\nbody\n",
+        "prefix argv-recorder\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
+    assert!(ran.names("event:failed composed[0].then[0] reads message"), "{}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
     assert!(!ran.stdout.contains("body"), "{}", ran.stdout);
 }

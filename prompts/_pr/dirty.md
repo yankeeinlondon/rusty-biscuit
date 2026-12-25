@@ -5,9 +5,9 @@ description: |-
 
     `commit` stages the changes and hands off to `commit.md`, overlaying its `success` event so the flow continues to `_pr/push.md` once the commits exist. `abort` ends the flow.
 $schema:
-    uncommitted: enum(commit, abort; required) -> The working tree has uncommitted changes. `commit` stages them and runs the commit prompt before anything is pushed; `abort` stops the PR flow so you can deal with them yourself
-    base: string(required) -> the branch the pull request targets
-    report: string(required) -> the report file shared by every stage of the PR flow
+    uncommitted: enum(commit, abort; required; eager) -> The working tree has uncommitted changes. `commit` stages them and runs the commit prompt before anything is pushed; `abort` stops the PR flow so you can deal with them yourself
+    base: string(required; eager) -> the branch the pull request targets
+    report: string(required; eager) -> the report file shared by every stage of the PR flow
     branch: string -> the name for the proposed branch when the push stage has to create one
     title: string -> an optional pull request title
     about: string -> optional context from the caller about what this work is
@@ -31,6 +31,15 @@ start:
                   - proxy:
                         target: "{{ ctx.repo_root + '/prompts/_pr/push.md' }}"
                         with:
+                            # This proxy fires from `commit.md`, whose pinned commit
+                            # agent, model, and provider bypass (`yolo: true`) would
+                            # otherwise pass to the push stage and on to its
+                            # interactive triage. Cleared, the push stage chooses its
+                            # provider and permission mode as it does when `pr.md`
+                            # reaches it directly.
+                            agent: null
+                            model: null
+                            yolo: null
                             base: "{{ base }}"
                             branch: "{{ branch || '' }}"
                             title: "{{ title || '' }}"
@@ -39,9 +48,9 @@ start:
                             report: "{{ report }}"
                             committed: "{{ true }}"
 blocked:
-    message: "⏸️  the PR flow for `{{ctx.branch}}` stopped at its uncommitted changes: {{err.msg}}"
+    message: "⏸️  the PR flow for `{{ctx.branch}}` stopped at its uncommitted changes: {{err.message}}"
 failure:
-    message: "❌  handling the uncommitted changes on `{{ctx.branch}}` failed: {{err.msg}}"
+    message: "❌  handling the uncommitted changes on `{{ctx.branch}}` failed: {{err.message}}"
     say: "Handling the uncommitted changes failed."
 ---
 

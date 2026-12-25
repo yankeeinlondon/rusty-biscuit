@@ -281,8 +281,8 @@ fn every_pass_of_a_sequence_loop_keeps_each_documents_base() {
         ),
     );
     let sequence = tree.write(
-        tree.in_root("flows/loop/seq.md"),
-        "---\n\
+        tree.in_root("flows/loop/seq.yaml"),
+        "kind: sequence\n\
          loop:\n  \
            until: \"loop.count >= 2\"\n  \
            max: 3\n\
@@ -290,8 +290,7 @@ fn every_pass_of_a_sequence_loop_keeps_each_documents_base() {
            - name: own\n    \
              side_effect: { append_line: [marker.log, \"pass {{ loop.count }}\"] }\n  \
            - name: referenced\n    \
-             sequence: ../../parts/step.yaml\n\
-         ---\n",
+             sequence: ../../parts/step.yaml\n",
     );
 
     let (status, output) = run(&tree, "sequence", &sequence);
@@ -358,8 +357,8 @@ fn referenced_containers_write_beside_themselves_and_inline_ones_beside_their_co
                  side_effect: { append_line: [marker.log, \"catalog leg\"] }\n",
     );
     let root = tree.write(
-        tree.in_root("flows/root.md"),
-        "---\n\
+        tree.in_root("flows/root.yaml"),
+        "kind: sequence\n\
          initialize:\n  \
            - append_line: [marker.log, \"root initialize\"]\n\
          sequence:\n  \
@@ -380,8 +379,7 @@ fn referenced_containers_write_beside_themselves_and_inline_ones_beside_their_co
            - name: grouped\n    \
              group: ../groups/bundle.yaml\n  \
            - name: cataloged\n    \
-             group: selected@../catalogs/catalog.yaml\n\
-         ---\n",
+             group: selected@../catalogs/catalog.yaml\n",
     );
 
     let (status, output) = run(&tree, "sequence", &root);
@@ -419,15 +417,14 @@ fn a_foreign_referenced_sequence_is_bounded_by_the_callers_root() {
         ),
     );
     let root = tree.write(
-        tree.in_root("flows/root.md"),
+        tree.in_root("flows/root.yaml"),
         &format!(
-            "---\n\
+            "kind: sequence\n\
              sequence:\n  \
                - name: own\n    \
                  side_effect: {{ append_line: [marker.log, \"root task\"] }}\n  \
                - name: foreign\n    \
-                 sequence: {}\n\
-             ---\n",
+                 sequence: {}\n",
             yaml_path(&foreign),
         ),
     );
@@ -465,13 +462,12 @@ fn a_foreign_referenced_group_writes_absolute_in_root_targets() {
         ),
     );
     let root = tree.write(
-        tree.in_root("flows/root.md"),
+        tree.in_root("flows/root.yaml"),
         &format!(
-            "---\n\
+            "kind: sequence\n\
              sequence:\n  \
                - name: foreign\n    \
-                 group: {}\n\
-             ---\n",
+                 group: {}\n",
             yaml_path(&foreign),
         ),
     );
@@ -526,8 +522,8 @@ fn parallel_members_resolve_relative_targets_against_their_own_documents() {
         ),
     );
     let fan = tree.write(
-        tree.in_root("flows/fan.md"),
-        "---\n\
+        tree.in_root("flows/fan.yaml"),
+        "kind: sequence\n\
          sequence:\n  \
            - name: fan\n    \
              group:\n      \
@@ -536,8 +532,7 @@ fn parallel_members_resolve_relative_targets_against_their_own_documents() {
                  - { name: alpha, sequence: ../alpha/leg.yaml }\n        \
                  - { name: beta, sequence: ../beta/leg.yaml }\n        \
                  - { name: gamma, prompt: ../gamma/leg.md }\n        \
-                 - { name: inline, side_effect: { append_line: [marker.log, \"inline\"] } }\n\
-         ---\n",
+                 - { name: inline, side_effect: { append_line: [marker.log, \"inline\"] } }\n",
     );
 
     let (status, output) = run(&tree, "sequence", &fan);

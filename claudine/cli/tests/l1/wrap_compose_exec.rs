@@ -16,7 +16,7 @@ fn explicit_provider_flag_bypasses_chooser() {
     fixture.seed_user_config();
 
     let md_file = fixture.cwd().join("test.md");
-    fs::write(&md_file, "---\ntitle: test\n---\nPrompt body\n").unwrap();
+    fs::write(&md_file, "---\ntitle: test\nagent: claude\n---\nPrompt body\n").unwrap();
 
     write_executable(
         &fixture.bin_dir().join("codex"),
@@ -38,8 +38,6 @@ exit 99
         .args([
             "compose",
             "--codex",
-            "--exclude",
-            "codex",
             md_file.to_str().unwrap(),
         ])
         .assert()
@@ -323,13 +321,14 @@ fn compose_supports_mcp_runtime_and_tag_cleanup() {
     let md_file = fixture.cwd().join("test.md");
     fs::write(
         &md_file,
-        "---\ntitle: test\n---\nUse #calendar for this task\n",
+        "---\ntitle: test\n---\nUse #calendar for this task with {{ ctx.model }}\n",
     )
     .unwrap();
 
     seed_catalog(&home, &[make_server("calendar")]);
     seed_defaults(&home, &["calendar"]);
     seed_empty_provider_state(&home);
+    fs::write(home.join(".codex/config.toml"), "model = \"configured-codex\"\n").unwrap();
 
     write_executable(
         &fixture.bin_dir().join("codex"),
@@ -338,6 +337,8 @@ fn compose_supports_mcp_runtime_and_tag_cleanup() {
 {
   printf 'HOME=%s\n' "$HOME"
   printf 'CODEX_HOME=%s\n' "$CODEX_HOME"
+  printf 'MODEL=%s\n' "$MODEL"
+  printf 'ARGS=%s\n' "$*"
 } > "$CLAUDINE_ENV_FILE"
 exit 0
 "#,
@@ -357,7 +358,10 @@ exit 0
         "MCP tags should be stripped before prompt delivery; prompt: {prompt}"
     );
 
+    assert!(prompt.contains("configured-codex"), "{prompt}");
     let env_lines = fs::read_to_string(&env_path).unwrap();
+    assert!(env_lines.contains("MODEL=configured-codex\n"), "{env_lines}");
+    assert!(env_lines.contains("--model configured-codex"), "{env_lines}");
     assert!(
         env_lines.contains(&format!("HOME={}\n", home.display())),
         "runtime MCP for codex must leave HOME at the launch value; env: {env_lines}"

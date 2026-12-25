@@ -2,11 +2,11 @@
 //! output byte for byte unless resolver code intentionally changes the
 //! representation.
 //!
-//! Acyclic output is not promised byte-stable across such a change. A cyclic
-//! named type, and a structured named type used at two or more authored
-//! sites, is stored once in `$defs` and referenced with a local `$ref` at
-//! each use, so a change in what the resolver shares moves goldens without
-//! changing what they accept. The behavior tests prove that semantic
+//! Acyclic output is not promised byte-stable across such a change. Every
+//! cyclic named type, and every structured named type a schema reaches from
+//! a value (even one used once), is stored once in `$defs` and referenced
+//! with a local `$ref` at each use, so a change in what the resolver shares
+//! moves goldens without changing what they accept. The behavior tests prove that semantic
 //! preservation; these goldens only pin the bytes.
 //!
 //! `tests/fixtures/recursive_schema_golden/manifest.yaml` lists every entry:

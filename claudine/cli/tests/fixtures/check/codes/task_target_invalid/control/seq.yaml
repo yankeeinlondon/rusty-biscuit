@@ -1,0 +1,5 @@
+kind: sequence
+sequence:
+  - name: review
+    prompt: ./ask.md
+    with: { agent: claude }

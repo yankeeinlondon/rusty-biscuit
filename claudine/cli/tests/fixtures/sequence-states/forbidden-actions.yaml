@@ -1,0 +1,8 @@
+kind: list
+template:
+  shell: null
+  prompt: '{{ 1 / 0 }}'
+list:
+  - name: draft
+    task: null
+    group: []

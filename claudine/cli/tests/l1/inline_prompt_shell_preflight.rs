@@ -63,6 +63,24 @@ fn unwrapped(stderr: &str) -> String {
     stderr.chars().filter(|c| *c != '┃' && !c.is_whitespace()).collect()
 }
 
+/// The refusal links `file` only at its authored `prompt` key, with that
+/// property marked: a line of the generated document the run composes would
+/// name text this file does not hold.
+fn assert_links_only_the_prompt_key(stderr: &str, file: &Path, route: &str) {
+    let name = format!("{}:", file.file_name().unwrap().to_str().unwrap());
+    let text = fs::read_to_string(file).unwrap();
+    let key_line = 1 + text.lines().position(|line| line.starts_with("prompt:")).expect("the document writes `prompt`");
+    let linked: Vec<usize> = stderr
+        .match_indices(&name)
+        .filter_map(|(at, _)| {
+            let digits: String = stderr[at + name.len()..].chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect();
+    assert_eq!(linked, [key_line], "{route}: only the `prompt` key is linked:\n{stderr}");
+    assert!(stderr.contains("▶ prompt:"), "{route}: the `prompt` property is marked:\n{stderr}");
+}
+
 /// The refusal names the real file and its `prompt` property, never a line of
 /// the generated document the run composes (which would be past the end of
 /// this file), on the direct, initialized, and loop routes alike.
@@ -86,11 +104,11 @@ fn inline_prompt_unpermitted_command_without_a_terminal_is_refused_as_needing_ap
         assert_ne!(code, Some(0), "{route}: {stderr}");
         let unwrapped = unwrapped(&stderr);
         assert!(
-            unwrapped.contains("'echoinline-prompt-unpermitted'") && unwrapped.contains("requiresapproval"),
+            unwrapped.contains("`echoinline-prompt-unpermitted`needsapproval"),
             "{route}: the ordinary approval refusal names the prompt's command:\n{stderr}"
         );
-        assert!(unwrapped.contains("doc.md(frontmatter`prompt`)"), "{route}: names the prompt:\n{stderr}");
-        assert!(!unwrapped.contains("doc.md:"), "{route}: no generated line:\n{stderr}");
+        assert!(unwrapped.contains("Thecommandisthevalueof`prompt`."), "{route}: names the prompt:\n{stderr}");
+        assert_links_only_the_prompt_key(&stderr, &document, route);
         assert!(!stderr.contains("body-only-command"), "{route}: the body is not audited:\n{stderr}");
         assert!(!stderr.contains("pre-flight scanner"), "{route}: {stderr}");
         assert!(!argv.exists(), "{route}: the agent must not launch");
@@ -116,7 +134,7 @@ fn inline_prompt_command_failure_names_the_real_file_and_prompt() {
     assert_ne!(code, Some(0), "{stderr}");
     assert!(stderr.contains("mkdir taken"), "the failure names the command:\n{stderr}");
     assert!(stderr.contains("doc.md"), "the failure names the real file:\n{stderr}");
-    assert!(stderr.contains("frontmatter.prompt"), "the origin is the prompt property:\n{stderr}");
+    assert!(stderr.contains("written in the frontmatter key `prompt`"), "the origin is the prompt property:\n{stderr}");
     assert!(!stderr.contains("unknown"), "no unknown source:\n{stderr}");
     assert!(!stderr.contains("line 10") && !stderr.contains("Origin: line"), "no generated line:\n{stderr}");
     assert!(!argv.exists(), "the agent must not launch");
@@ -147,12 +165,13 @@ fn assert_prompt_failure_names_the_prompt(name: &str, prompt: &str) {
     let (code, stderr) = run_inline(&fixture, &document);
 
     assert_ne!(code, Some(0), "{stderr}");
+    // The run's header names the file and `prompt` too; the failure itself
+    // must name both (`unwrapped` removed the spaces).
     let flat = unwrapped(&stderr);
-    assert!(flat.contains("doc.md"), "the failure names the real file:\n{stderr}");
-    // The run's header names `prompt` too; the failure itself must name it
-    // (`unwrapped` removed the spaces).
+    let failure = flat.find('■').map_or("", |start| &flat[start..]);
+    assert!(failure.contains("doc.md"), "the failure names the real file:\n{stderr}");
     assert!(
-        flat.contains("doc.md(frontmatter`prompt`)") || flat.contains("Origin:frontmatter.prompt"),
+        failure.contains("frontmatterproperty`prompt`") || failure.contains("writteninthefrontmatterkey`prompt`"),
         "the failure names the prompt property:\n{stderr}"
     );
     assert!(!stderr.contains("unknown"), "no unknown source:\n{stderr}");
@@ -219,8 +238,8 @@ fn inline_sequence_step_prompt_command_is_approved_by_the_graph_audit() {
     common::write_shell_permissions(fixture.home(), "exact echo step-prompt-marker\n");
     let step = fixture.cwd().join("step.md");
     fs::write(&step, inline_document("echo step-prompt-marker", "")).unwrap();
-    let sequence = fixture.cwd().join("seq.md");
-    fs::write(&sequence, "---\nsequence:\n  - name: one\n    prompt: step.md\n---\nSequence\n").unwrap();
+    let sequence = fixture.cwd().join("seq.yaml");
+    fs::write(&sequence, "kind: sequence\nsequence:\n  - name: one\n    prompt: step.md\n").unwrap();
     let argv = fixture.cwd().join("argv.txt");
     install_recording_agent(&fixture, &step, &argv);
 
@@ -336,9 +355,9 @@ fn inline_retry_prompt_refusal_names_the_prompt_property() {
 
     assert_ne!(code, Some(0), "{stderr}");
     let unwrapped = unwrapped(&stderr);
-    assert!(unwrapped.contains("'echoattempt-second'"), "the retried command is refused:\n{stderr}");
-    assert!(unwrapped.contains("doc.md(frontmatter`prompt`)"), "names the prompt:\n{stderr}");
-    assert!(!unwrapped.contains("doc.md:"), "no generated line:\n{stderr}");
+    assert!(unwrapped.contains("`echoattempt-second`needsapproval"), "the retried command is refused:\n{stderr}");
+    assert!(unwrapped.contains("Thecommandisthevalueof`prompt`."), "names the prompt:\n{stderr}");
+    assert_links_only_the_prompt_key(&stderr, &document, "retry");
 }
 
 /// A proxy target's refused `prompt` command names the target's `prompt`.
@@ -367,7 +386,7 @@ fn inline_proxy_target_prompt_refusal_names_the_prompt_property() {
 
     assert_ne!(code, Some(0), "{stderr}");
     let unwrapped = unwrapped(&stderr);
-    assert!(unwrapped.contains("'echoproxy-target-unpermitted'"), "the target's command is refused:\n{stderr}");
-    assert!(unwrapped.contains("target.md(frontmatter`prompt`)"), "names the target's prompt:\n{stderr}");
-    assert!(!unwrapped.contains("target.md:"), "no generated line:\n{stderr}");
+    assert!(unwrapped.contains("`echoproxy-target-unpermitted`needsapproval"), "the target's command is refused:\n{stderr}");
+    assert!(unwrapped.contains("Thecommandisthevalueof`prompt`.target.md"), "names the target's prompt:\n{stderr}");
+    assert_links_only_the_prompt_key(&stderr, &target, "proxy target");
 }

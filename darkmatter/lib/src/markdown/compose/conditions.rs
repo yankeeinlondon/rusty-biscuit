@@ -18,15 +18,26 @@ use super::expression::{
     CtxLookup, EvaluationLookup, ExpressionError, ResolutionContext, ResolvedBinding, fm_namespace,
     evaluate,
     evaluate_observed, is_truthy,
-    parse,
+    parse, parse_spanned,
 };
 use super::interpolation::Evaluator;
-use crate::markdown::compose::ComposeWarning;
+use super::body_origin::{AuthoredBody, BodyOrigin};
+use super::directive_targets::{GuardOwner, when_value};
+use crate::markdown::Markdown;
+use crate::markdown::compose::{ComposeReport, ComposeWarning};
+use crate::user_events::{Classification, classification::Condition};
+use super::expression::{SpannedExpr, SpannedExprKind};
+use super::parse_utils::Cursor;
+use std::borrow::Cow;
 use biscuit_terminal::errors::SourceContext;
 use serde_json::Value;
 use std::ops::Range;
 use std::path::PathBuf;
 use tracing::{debug, trace};
+
+/// The code of the warning for a `when=` condition that is always false
+/// where it guards an inclusion.
+pub(crate) const CONSTANT_FALSE_CONDITION_CODE: &str = "condition/always-false";
 
 /// Errors from condition parsing or evaluation.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +49,9 @@ pub enum ConditionError {
         expr: String,
         line: usize,
         message: String,
+        /// The syntax rule the condition broke, which an event sends in
+        /// place of `message`.
+        failure: simplified_schema::expression::SyntaxFailure,
         /// Byte range in `expr` that the parser identified as problematic.
         ///
         /// When the parser reports only a single byte position, darkmatter
@@ -87,6 +101,16 @@ impl ConditionSite<'_> {
         }
     }
 
+    pub(crate) fn excluded_block(&self, condition: &str) -> crate::findings::ExcludedBlock {
+        let (context, authored) = (self.opener)(self.span).unzip();
+        crate::findings::ExcludedBlock {
+            line: authored.as_ref().map_or(self.body_line, AuthoredSpan::line),
+            authored_column: authored.as_ref().map(AuthoredSpan::column),
+            condition: condition.to_owned(),
+            excerpt: authored.zip(context).and_then(|(span, context)| span.excerpt(Some(context.display))),
+        }
+    }
+
     /// `warning`, a finding of this condition, at this site.
     pub(crate) fn locate_warning(&self, warning: ComposeWarning) -> ComposeWarning {
         let warning = warning.at_line(self.body_line);
@@ -103,7 +127,201 @@ impl ConditionSite<'_> {
         state: &L,
         observer: &mut O,
     ) -> Result<bool, ConditionError> {
-        evaluate_at(expr, state, observer, || self.located())
+        evaluate_at(expr, state, observer, || self.located()).map(|(_, holds)| holds)
+    }
+
+    /// [`Self::evaluate`] for the reached `when=` of `gate`. When `guards`
+    /// proves the gate guards an authored inclusion and the condition is
+    /// [constant](is_constant) and false, `report` also gets one
+    /// `condition/always-false` warning per authored condition.
+    pub(crate) fn evaluate_gate<L: EvaluationLookup, O: MissingRootObserver>(
+        &self,
+        expr: &str,
+        state: &L,
+        observer: &mut O,
+        guards: Option<AuthoredGuards<'_>>,
+        gate: Gate<'_>,
+        report: &mut ComposeReport,
+    ) -> Result<bool, ConditionError> {
+        let (parsed, holds) = evaluate_at(expr, state, observer, || self.located())?;
+        if !holds
+            && is_constant(&parsed)
+            && let Some(guard) = guards.and_then(|guards| guards.constant_guard(gate, expr))
+        {
+            let warning = ComposeWarning::new(
+                "condition",
+                format!(
+                    "The `{}` condition is always false, so composition skips the inclusion or region it guards.",
+                    guard.owner.token()
+                ),
+            )
+            .with_event_facts(
+                Classification::Condition(Condition::AlwaysFalse),
+                serde_json::json!({ "directive": guard.owner.token() }),
+            )
+            .at_line(self.body_line);
+            let warning = match guard.located {
+                Some((context, span)) => warning.at_authored(Some(context.display), &span),
+                None => warning,
+            };
+            report.add_constant_false_condition(guard.condition, warning);
+        }
+        Ok(holds)
+    }
+}
+
+/// Where a reached `when=` sits in the current body.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Gate<'a> {
+    /// The `::block`, `::map`, or `::filter` region at this span.
+    Region(&'a Range<usize>),
+    /// The `::file`, `::code`, or `::url` directive line at this span.
+    Inclusion(&'a Range<usize>),
+}
+
+/// What tells a reached `when=` whether it reports `condition/always-false`:
+/// the document, the map from its current body to its loaded text, and its
+/// authored body. Only composition and its preview report the warning:
+/// reference analysis and approval discovery walk the same gates and get
+/// none ([`Self::new`]).
+#[derive(Clone, Copy)]
+pub(crate) struct AuthoredGuards<'a> {
+    markdown: &'a Markdown,
+    origin: Option<&'a BodyOrigin>,
+    authored: &'a AuthoredBody,
+}
+
+/// A constant-false gate's authored facts.
+struct ConstantGuard {
+    owner: GuardOwner,
+    /// The authored condition's range in the loaded text, or in the authored
+    /// body when the document has no loaded text.
+    condition: Range<usize>,
+    located: Option<(SourceContext, AuthoredSpan)>,
+}
+
+impl<'a> AuthoredGuards<'a> {
+    /// `None` unless `options` composes `markdown` (or previews it) and its
+    /// body keeps its authored map. `origin` maps the current body to the
+    /// loaded text.
+    pub(crate) fn new(
+        markdown: &'a Markdown,
+        origin: Option<&'a BodyOrigin>,
+        authored: Option<&'a AuthoredBody>,
+        options: &crate::markdown::compose::ComposeRequest,
+    ) -> Option<Self> {
+        use super::context::options::BodyInclusionMode;
+        (options.body_inclusion_mode == BodyInclusionMode::Compose).then_some(())?;
+        Some(Self { markdown, origin, authored: authored? })
+    }
+
+    /// The authored facts of `gate` when its `when=` value, evaluated as
+    /// `evaluated`, is authored syntax copied unchanged into the current body
+    /// (compared once its quoted escapes are [decoded](decoded_value)) and the
+    /// gate guards an authored inclusion: its own, or (a region) one
+    /// in its body. `None` otherwise, including for a condition written with
+    /// `{{ }}`.
+    fn constant_guard(&self, gate: Gate<'_>, evaluated: &str) -> Option<ConstantGuard> {
+        let current = self.markdown.content();
+        let sites = self.authored.inclusion_sites();
+        let (owner, when, line_start) = match gate {
+            Gate::Region(span) => {
+                let start = self.authored.project(current, &(span.start..span.start + 1))?.start;
+                let region = sites.region_at(start)?;
+                if !sites.has_inclusion_in(&region.body) {
+                    return None;
+                }
+                (region.owner, region.when.clone()?, span.start)
+            }
+            Gate::Inclusion(span) => {
+                let line = current.get(span.clone())?;
+                let keyword = span.start + (line.len() - line.trim_start_matches([' ', '\t']).len());
+                let site = self.authored.inclusion_at(current, &(keyword..keyword + 2))?;
+                (GuardOwner::of_inclusion(site.kind)?, site.when.clone()?, span.start)
+            }
+        };
+        let written = decoded_value(self.authored.text(), &when)?;
+        if written != evaluated || written.contains("{{") {
+            return None;
+        }
+        // The value the gate read is that authored value, copied unchanged.
+        let value = when_value(current, line_start)?;
+        if self.authored.project(current, &value).as_ref() != Some(&when) {
+            return None;
+        }
+        let loaded = self
+            .origin
+            .filter(|origin| origin.describes(current))
+            .zip(self.markdown.loaded_source_context_for_errors())
+            .and_then(|(origin, context)| {
+                let range = origin.project_whole(&value, &context.content)?;
+                let span = AuthoredSpan::locate(&context.content, range.clone())?.retaining(&context.content);
+                Some((range, context, span))
+            });
+        Some(match loaded {
+            Some((range, context, span)) => ConstantGuard { owner, condition: range, located: Some((context, span)) },
+            None => ConstantGuard { owner, condition: when, located: None },
+        })
+    }
+}
+
+/// The value authored at `when` (delimiters excluded) as the gate reads it:
+/// a quoted value with its escapes decoded, a bare value as written. `None`
+/// when the quoted value does not close exactly at `when.end`.
+pub(crate) fn decoded_value<'t>(text: &'t str, when: &Range<usize>) -> Option<Cow<'t, str>> {
+    let written = text.get(when.clone())?;
+    let quote = when.start.checked_sub(1).and_then(|open| text.as_bytes().get(open));
+    let Some(&quote @ (b'"' | b'\'')) = quote else {
+        return Some(Cow::Borrowed(written));
+    };
+    if text.as_bytes().get(when.end) != Some(&quote) {
+        return Some(Cow::Borrowed(written));
+    }
+    let quoted = text.get(when.start - 1..=when.end)?;
+    let mut cursor = Cursor::new(quoted);
+    let mapped = cursor.read_quoted_value_mapped(1).ok()?;
+    cursor.is_eof().then_some(Cow::Owned(mapped.decoded))
+}
+
+/// Whether `expr` reads nothing at all: no property, global, or call in any
+/// branch, including one that evaluation skips. `null` parses as a variable
+/// read and so is not constant. `a && b` parses as the call `and(a, b)`
+/// spanning from its first operand, which tells it from an authored
+/// `and(a, b)` call: the operator is constant, the call is not.
+fn is_constant(expr: &SpannedExpr) -> bool {
+    match &expr.kind {
+        SpannedExprKind::Variable(_) | SpannedExprKind::CallbackCall { .. } => false,
+        SpannedExprKind::FunctionCall { name, args } => {
+            name == "and"
+                && args.len() == 2
+                && args[0].span.start == expr.span.start
+                && args.iter().all(is_constant)
+        }
+        SpannedExprKind::StringLiteral(_) | SpannedExprKind::NumberLiteral(_) | SpannedExprKind::BoolLiteral(_) => true,
+        SpannedExprKind::ArrayLiteral(items) => items.iter().all(is_constant),
+        SpannedExprKind::ObjectLiteral(entries) => entries.iter().all(|entry| is_constant(entry.value())),
+        SpannedExprKind::UnaryNot(inner) | SpannedExprKind::UnaryMinus(inner) | SpannedExprKind::Paren(inner) => {
+            is_constant(inner)
+        }
+        SpannedExprKind::MemberAccess { base, .. } => is_constant(base),
+        SpannedExprKind::Binary { left, right, .. }
+        | SpannedExprKind::LogicalOr { left, right }
+        | SpannedExprKind::Comparison { left, right, .. }
+        | SpannedExprKind::Index { base: left, index: right } => is_constant(left) && is_constant(right),
+        SpannedExprKind::Ternary { condition, then_branch, else_branch } => {
+            is_constant(condition) && is_constant(then_branch) && is_constant(else_branch)
+        }
+    }
+}
+
+impl ConditionError {
+    /// The one next step for this failure: its status block's hint and its
+    /// diagnostic's.
+    pub fn remedy(&self) -> String {
+        match self {
+            Self::Parse { .. } => "correct the `when=` condition's expression syntax".to_string(),
+            Self::Eval { .. } => "correct the `when=` condition, or supply the values it reads".to_string(),
+        }
     }
 }
 
@@ -119,7 +337,8 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
 
         let operator_hint = "Operators: <cyan>&&  ||  !  ==  !=  >  >=  <  <=  +  -  *  /  %  []  .</cyan> | Helpers: <cyan>has_key, contains, length, number, round, min, max, abs, first, last, is_string, is_number, is_array, is_null, is_object, is_empty, starts_with, ends_with, lower, upper, capitalize, kebab_case, snake_case, camel_case, pascal_case, title_case, is_date, is_date_time, is_today, is_yesterday, is_tomorrow, is_this_month, is_this_year</cyan>";
 
-        match self {
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             ConditionError::Parse {
                 ctx,
                 expr,
@@ -140,12 +359,12 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
                         span.start
                     )),
                     Prose::new(format!("<dim>Message:</dim> {message}")),
+                    Prose::new(operator_hint),
                 ];
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ConditionError", "parse failed"))
                     .body(body)
-                    .hint(operator_hint)
             }
 
             ConditionError::Eval {
@@ -161,14 +380,15 @@ impl biscuit_terminal::errors::BlockError for ConditionError {
                         expr
                     )),
                     ctx.excerpt_prose(*line, 1, "md"),
+                    Prose::new(crate::markdown::errors::hint_rows(&format!("<dim>Error:</dim> {cause}"))),
                 ];
 
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ConditionError", "evaluation failed"))
                     .body(body)
-                    .hint(crate::markdown::errors::hint_rows(&format!("Error: {cause}")))
             }
-        }
+        };
+        block.hint(hint)
     }
 }
 
@@ -209,18 +429,19 @@ pub(crate) fn evaluate_condition_observed<L: EvaluationLookup, O: MissingRootObs
     observer: &mut O,
 ) -> Result<bool, ConditionError> {
     trace!(expr = %expr, line, "conditions: evaluating");
-    evaluate_at(expr, state, observer, || (ctx, line, None))
+    evaluate_at(expr, state, observer, || (ctx, line, None)).map(|(_, holds)| holds)
 }
 
 /// [`evaluate_condition_observed`], asking `site` for the context, line, and
-/// authored opener a failure names only if it fails.
+/// authored opener a failure names only if it fails. Returns the parsed
+/// condition, spans kept, with its verdict.
 fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
     expr: &str,
     state: &L,
     observer: &mut O,
     site: impl FnOnce() -> (SourceContext, usize, Option<AuthoredSpan>),
-) -> Result<bool, ConditionError> {
-    let parsed = match parse(expr) {
+) -> Result<(SpannedExpr, bool), ConditionError> {
+    let parsed = match parse_spanned(expr) {
         Ok(parsed) => parsed,
         Err(error) => {
             let (ctx, line, authored) = site();
@@ -229,13 +450,14 @@ fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
                 expr: expr.to_string(),
                 line,
                 message: error.message.clone(),
+                failure: error.failure.clone(),
                 span: parse_error_span(expr, error.position),
                 authored,
             });
         }
     };
 
-    let value = match evaluate_observed(&parsed, state, observer) {
+    let value = match evaluate_observed(&parsed.erase(), state, observer) {
         Ok(value) => value,
         Err(error) => {
             let (ctx, line, authored) = site();
@@ -252,7 +474,7 @@ fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
     let result = is_truthy(&value);
     debug!(expr = %expr, result, "conditions: evaluated");
 
-    Ok(result)
+    Ok((parsed, result))
 }
 
 /// Collects context-typo warnings for a `when=` condition expression.
@@ -394,6 +616,7 @@ pub fn evaluate_condition_in(
         expr: expr.to_string(),
         line: 1,
         message: e.message.clone(),
+        failure: e.failure.clone(),
         span: parse_error_span(expr, e.position),
         authored: None,
     })?;
@@ -550,6 +773,72 @@ mod tests {
     /// The old no-context behavior: a context at `.` with process home and env.
     fn dot_context() -> FileResolutionContext {
         FileResolutionContext::new(".")
+    }
+
+    #[test]
+    fn is_constant_accepts_expressions_that_read_nothing() {
+        for expression in [
+            "false",
+            "1 > 2",
+            "0",
+            "''",
+            "!true",
+            "-1 + 1",
+            "(1 == 2)",
+            "[1, 2][0] == 2",
+            "{ a: 0 }.a",
+            "{ ...{ a: 1 } }['a'] > 1",
+            "true ? 0 : 1",
+            "false || ''",
+            "false && true",
+            "(false) && true && 1 > 2",
+            "!(false && true)",
+        ] {
+            assert!(is_constant(&parse_spanned(expression).unwrap()), "{expression}");
+        }
+    }
+
+    /// A read in a branch evaluation skips still disqualifies the condition.
+    #[test]
+    fn is_constant_rejects_any_read_or_call_in_any_branch() {
+        for expression in [
+            "draft",
+            "null",
+            "ctx.os == 'x'",
+            "env.HOME",
+            "false && file_exists('x')",
+            "true ? 0 : draft",
+            "false || length('a') > 5",
+            "[draft][0]",
+            "{ draft }.draft",
+            "lower('A') == 'b'",
+            "and(false, draft)",
+            "and(false, true)",
+            "and((false), true)",
+            "and(false, true) && true",
+            "true && and(false, true)",
+            "!and(false, true)",
+            "any([1], x => x > 1)",
+        ] {
+            assert!(!is_constant(&parse_spanned(expression).unwrap()), "{expression}");
+        }
+    }
+
+    /// A quoted `when=` is compared as the gate reads it, escapes decoded; a
+    /// bare value as written.
+    #[test]
+    fn decoded_value_decodes_a_quoted_value_and_keeps_a_bare_one() {
+        let cases: [(&str, &str, Option<&str>); 4] = [
+            (r#"::file x when="\"a\" == \"b\"""#, r#"\"a\" == \"b\""#, Some(r#""a" == "b""#)),
+            ("::file x when='1 > 2'", "1 > 2", Some("1 > 2")),
+            ("::file x when=false", "false", Some("false")),
+            (r#"::file x when="a \\ b""#, r#"a \\ b"#, Some(r"a \ b")),
+        ];
+        for (line, value, expected) in cases {
+            let start = line.find(value).unwrap();
+            let decoded = decoded_value(line, &(start..start + value.len()));
+            assert_eq!(decoded.as_deref(), expected, "{line}");
+        }
     }
 
     /// The public condition API shares the checked `ctx.*` path: a capture
@@ -1405,7 +1694,7 @@ mod tests {
             use biscuit_terminal::errors::BlockError;
             use biscuit_terminal::terminal::Terminal;
 
-            let err = ConditionError::Parse {
+            let err = ConditionError::Parse { failure: crate::markdown::compose::expression::SyntaxFailure::of(crate::markdown::compose::expression::SyntaxRule::UnexpectedToken),
                 ctx: Box::new(dummy_ctx()),
                 expr: "&& invalid".to_string(),
                 line: 1,

@@ -8,7 +8,7 @@ use super::helpers::{assert_contains_all, render};
 
 #[test]
 fn parse_directive_shows_syntax_hint() {
-    let err = TocLinkingError::ParseDirective {
+    let err = TocLinkingError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         line: 2,
         message: "unexpected token".into(),
         document: None,
@@ -77,7 +77,7 @@ fn invalid_level_shows_range() {
 #[test]
 fn unresolved_target_names_its_failure_and_hints_at_fallback_chain() {
     let err = TocLinkingError::Unresolved {
-        path: "./missing.md".into(),
+        targets: vec!["./missing.md".into()],
         line: 6,
         failure: Some(biscuit_file::ResolutionFailure::NoMatch),
         glob_hint: None,
@@ -134,11 +134,11 @@ fn an_unknown_line_shows_no_line_row() {
     use darkmatter::markdown::compose::FileLinksError;
     let rendered = |line: usize| -> Vec<String> {
         let toc = [
-            TocLinkingError::ParseDirective { line, message: "bad".into(), document: None, authored: None },
+            TocLinkingError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), line, message: "bad".into(), document: None, authored: None },
             TocLinkingError::InvalidCleanupService { service: "bogus".into(), line, document: None, authored: None },
             TocLinkingError::InvalidLevel { level: "9".into(), line, document: None, authored: None },
             TocLinkingError::Unresolved {
-                path: "./missing.md".into(),
+                targets: vec!["./missing.md".into()],
                 line,
                 failure: None,
                 glob_hint: None,
@@ -148,7 +148,7 @@ fn an_unknown_line_shows_no_line_row() {
             TocLinkingError::InvalidGlob { pattern: "[".into(), line, message: "bad".into(), document: None, authored: None },
         ];
         let links = [
-            FileLinksError::ParseDirective { line, message: "bad".into(), document: None, authored: None },
+            FileLinksError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), line, message: "bad".into(), document: None, authored: None },
             FileLinksError::InvalidDepth { value: "two".into(), line, document: None, authored: None },
             FileLinksError::MissingSourceContext { line, document: None, authored: None },
             FileLinksError::TargetNotFound { path: "./gone".into(), line, document: None, authored: None },

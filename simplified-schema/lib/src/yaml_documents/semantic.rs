@@ -19,7 +19,7 @@
 //! | `schema` | the library's parse of the accepted document without envelope admission (category entries, undeclared categories, duplicate overloads) and its named-type imports |
 //! | `schema-trigger` | the `match` grammar: `$path` globs, empty or vacuous `match`, `min-match` count bounds, match-safe conditions |
 //! | `yaml-schema` | the same parse; its export prepares and claims a finite set of kinds |
-//! | `namespace-schema` | the preparation a host's registration runs ([`crate::resolve::prepare_namespace_document`]): its labels' exact forms (an explicit `null` `description` or `types` is refused), a `$schema` written as one mapping, and its resolution with the file's private `types` |
+//! | `namespace-schema` | the preparation a host's registration runs ([`crate::resolve::prepare_namespace_document`]): its labels' exact forms (an explicit `null` `description` or `types` is refused), a `$schema` written as one mapping, its resolution with the file's private `types`, and the resolution of every `types` declaration, used or not |
 //! | `expression-schema`, `mutation-schema` | syntax only: the same parse without envelope admission (labels' exact forms, null entries, category entries, undeclared categories, each type string's grammar, duplicate overloads); nothing is resolved or imported, and the callable rules belong to the host's catalog reader |
 //!
 //! A namespace file is the one exception to the rule above: its check is
@@ -30,7 +30,9 @@
 //! document stays refused.
 //!
 //! Every problem is a [`ValidationProblemCode::KindCheck`] located in the
-//! document's text. In the file itself it is an error; the same trigger
+//! document's text. A namespace category failure also carries its typed
+//! error as [`crate::ValidationEvidence::NamespaceCategory`]; one an
+//! imported file wrote is placed at this document's `categories:` list. In the file itself it is an error; the same trigger
 //! failure found while discovering triggers for a Markdown document is that
 //! document's skipped-trigger warning instead (see
 //! [`crate::triggers::discovery`]). A user's own kind has no checks
@@ -121,6 +123,9 @@ struct Finding {
     /// The resolver's reference site, when the failure records one and no
     /// span located it: [`Self::at_reference`] moves the finding there.
     site: Option<(crate::SchemaReferenceSite, Option<String>)>,
+    /// The typed cause a host projects instead of the message, when the
+    /// check keeps one.
+    evidence: Option<crate::ValidationEvidence>,
 }
 
 impl Finding {
@@ -130,7 +135,7 @@ impl Finding {
             _ => None,
         };
         let site = super::declaration::reference_site(error).map(|(site, name)| (site.clone(), name.map(str::to_string)));
-        Self { segments, span, message: error.to_string(), site }
+        Self { segments, span, message: error.to_string(), site, evidence: None }
     }
 
     /// This finding at its reference site's declaration, when the site is in
@@ -142,7 +147,8 @@ impl Finding {
             return self;
         };
         let here = match &site.source {
-            crate::SchemaSourceId::File(source) => source == path,
+            // The resolver records the canonical spelling of a file it resolved for.
+            crate::SchemaSourceId::File(source) => source == path || *source == crate::resolve::canonical_path(path),
             crate::SchemaSourceId::InlineDocument => true,
             crate::SchemaSourceId::Embedded(_) => false,
         };
@@ -164,6 +170,7 @@ impl Finding {
         problem.message = self.message;
         problem.kind = ValidationProblemKind::Invalid;
         problem.code = ValidationProblemCode::KindCheck;
+        problem.evidence = self.evidence;
         loaded.positions.locate_all(std::slice::from_mut(&mut problem));
         if let Some(span) = self.span {
             let (line, column) = crate::line_col_of_offset(text, span.start + loaded.offset);
@@ -255,15 +262,51 @@ fn namespace_checks(body: &str, path: &Path, context: &FileResolutionContext, so
         Ok(_) => return Vec::new(),
         Err(error) => error,
     };
+    if let NamespaceDocumentError::Invalid(SchemaError::NamespaceCategory(category)) = &error {
+        return vec![category_finding(category, path, error.to_string())];
+    }
     let mut finding = match &error {
-        NamespaceDocumentError::Invalid(cause) | NamespaceDocumentError::Unresolved(cause) => definition_failure(body, cause),
-        NamespaceDocumentError::NotOneObject => Finding { segments: Vec::new(), span: None, message: String::new(), site: None },
+        NamespaceDocumentError::Invalid(cause)
+        | NamespaceDocumentError::Unresolved(cause)
+        | NamespaceDocumentError::UnresolvedTypes(cause) => definition_failure(body, cause),
+        NamespaceDocumentError::NotOneObject => {
+            Finding { segments: Vec::new(), span: None, message: String::new(), site: None, evidence: None }
+        }
     };
     if finding.segments.is_empty() && finding.span.is_none() {
-        finding.segments = vec!["$schema".to_string()];
+        let carrier = if matches!(error, NamespaceDocumentError::UnresolvedTypes(_)) { "types" } else { "$schema" };
+        finding.segments = vec![carrier.to_string()];
     }
     finding.message = error.to_string();
     vec![finding]
+}
+
+/// A namespace category failure in the document at `path`: at its own site
+/// when this document wrote it, else (an annotation an imported file wrote)
+/// at the related site this document holds, its `categories:` list. The
+/// evidence keeps both sites.
+fn category_finding(category: &crate::NamespaceCategoryError, path: &Path, message: String) -> Finding {
+    let here = |file: &Path| file == path || *file == crate::resolve::canonical_path(path);
+    let site = std::iter::once(&category.site)
+        .chain(&category.related)
+        .find(|site| here(&site.file))
+        .unwrap_or(&category.site);
+    Finding {
+        segments: authored_segments(&site.path),
+        span: site.position.as_ref().map(|position| position.span.clone()),
+        message,
+        site: None,
+        evidence: Some(crate::ValidationEvidence::NamespaceCategory(Box::new(category.clone()))),
+    }
+}
+
+/// An authored path (`categories[1]`, `types.run.count`) as instance-path
+/// segments.
+fn authored_segments(path: &str) -> Vec<String> {
+    path.split('.')
+        .flat_map(|part| part.split(['[', ']']).filter(|segment| !segment.is_empty()))
+        .map(str::to_string)
+        .collect()
 }
 
 /// A standalone document's parse or preparation failure, at the definition
@@ -275,6 +318,7 @@ fn definition_failure(body: &str, error: &SchemaError) -> Finding {
             span: located.authored_span.or(located.value_span),
             message: error.to_string(),
             site: None,
+            evidence: None,
         },
         None => {
             let mut finding = Finding::at(named_field(error), error);
@@ -297,9 +341,5 @@ fn named_field(error: &SchemaError) -> Vec<String> {
     let Some((field, _)) = message.strip_prefix('`').and_then(|rest| rest.split_once("`:")) else {
         return Vec::new();
     };
-    field
-        .split('.')
-        .flat_map(|part| part.split(['[', ']']).filter(|segment| !segment.is_empty()))
-        .map(str::to_string)
-        .collect()
+    authored_segments(field)
 }

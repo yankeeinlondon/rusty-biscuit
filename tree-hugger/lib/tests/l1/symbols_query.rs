@@ -228,9 +228,12 @@ fn passes_run_once_after_their_prerequisites() {
             .required_capabilities(),
         [Capability::Declarations, Capability::StructuredDocs, Capability::Documentation]
     );
-    // Everything the index serializes; comparison facts never are.
-    let serialized: Vec<Capability> =
-        Capability::ALL.into_iter().filter(|capability| *capability != Capability::Comparison).collect();
+    // Everything the index serializes; comparison facts and input reads
+    // never are.
+    let serialized: Vec<Capability> = Capability::ALL
+        .into_iter()
+        .filter(|capability| !matches!(capability, Capability::Comparison | Capability::InputReads))
+        .collect();
     assert_eq!(SymbolQuery::complete_index().required_capabilities(), serialized);
 }
 

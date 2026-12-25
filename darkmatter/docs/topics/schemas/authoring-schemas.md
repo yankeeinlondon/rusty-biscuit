@@ -119,7 +119,9 @@ Say {{ greeting }}
 composes to `Say hello`. The default is applied only to the composed result;
 the source file is never edited. An explicit `greeting: null` takes the default
 too; any other written value, including `""` or `false`, wins. A default
-inside an object applies only when that object is present. Expressions treat
+inside an object applies only when that object is present; when an expression
+or a `$(...)` command produces the object, the default is filled as soon as it
+does, before the values that read it. Expressions treat
 the property as present, so no null guard is needed. A default that does not
 satisfy its own definition is reported as a problem at the schema's
 `default(...)`, with no line or column in the document. See
@@ -469,8 +471,9 @@ Place the file directly in one of the five
 follows the root: a package's `schemas/` covers that package's documents, the
 repository's `schemas/` covers the whole repository, and `~/schemas` or the
 `SCHEMAS_DIR` folder covers every repository you work in. Definitions are only
-read for documents inside a repository; elsewhere only the shipped `schema`,
-`yaml-schema`, and `schema-trigger` kinds exist.
+read for documents inside a repository; elsewhere only the
+[shipped kinds](./schema-discovery.md) (`schema`, `yaml-schema`,
+`schema-trigger`, `list`, …) exist.
 
 Unlike triggers, file names never shadow each other: what matters is the kinds
 a file claims. Two definitions that claim one kind, in any roots and under any
@@ -504,10 +507,12 @@ the library's entry point is
 ### Schemas for Global Variables
 
 Every global variable has a schema, including `fm`, `ctx`, `current`, `env`,
-`err`, and `timing`. Darkmatter's built-in definitions start in
-[`darkmatter.yaml`](../../../schemas/darkmatter.yaml), which imports reusable
-named types from its `partials` directory. `ctx` and `current` share the same
-context type, so both expose properties such as `cwd` directly.
+`err`, and `timing`. Darkmatter declares each in its own file under
+`darkmatter/registration/`: `ctx` is
+[`ctx.yaml`](darkmatter/registration/ctx.yaml), whose type comes from a library
+in `registration/partials/`. `ctx` and `current` share the same
+context type, so both expose properties such as `cwd` directly. See
+[Where Darkmatter's own schemas live](./definition.md#where-darkmatters-own-schemas-live).
 
 Frontmatter is the value of `fm`. Most expressions can omit that namespace:
 `title` and `fm.title` refer to the same property. This shorthand does not change

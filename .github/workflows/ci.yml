@@ -261,6 +261,9 @@ jobs:
       # Which evidence path every later job takes. Only the read-only bucket
       # credential is offered: a fork's run has none and reads `notes`, and a
       # reading that fails is `paused`, which reuses and publishes nothing.
+      # A `main` from before the reader existed used Git notes, so it reads
+      # `notes`: without this, the change that introduces the reader could
+      # reuse no local result.
       - name: Read the evidence authority
         id: authority
         shell: bash
@@ -272,7 +275,11 @@ jobs:
           EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
         run: |
           set -uo pipefail
-          authority="$(cd authority-reader && python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          if [[ -d authority-reader/scripts/ci && ! -e authority-reader/scripts/ci/evidence_client.py ]]; then
+            authority=notes
+          else
+            authority="$(cd authority-reader && python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          fi
           case "$authority" in
             notes|paused|r2) ;;
             *) authority=paused ;;

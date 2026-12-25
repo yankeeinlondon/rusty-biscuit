@@ -338,6 +338,84 @@ fn a_transclusion_target_after_a_command_sees_its_write() {
     }
 }
 
+/// A quoted path template whose value holds the token's own quote followed
+/// by a space waits for the command before it, then reads as one target:
+/// the file the written value names is included. Without the command, the
+/// initial value names the other file.
+#[test]
+fn a_quoted_target_after_a_command_reads_as_one_token() {
+    let frontmatter = "---\np: d.toml\ns: \"{ a: { b: number } }\"\nname: \"authors' notes\"\nother: one\n---\n";
+    for guard in ["", " when=\"true\""] {
+        let directive = format!("::file './{{{{ load_data(p, s).a.b == 2 ? name : other }}}}.md'{guard}");
+        for (command, expected, unexpected) in [(true, "AUTHORS", "ONE"), (false, "ONE", "AUTHORS")] {
+            let dir = TempDir::new().unwrap();
+            write(dir.path(), "d.toml", "[a]\nb = 1\n");
+            write(dir.path(), "one.md", "ONE\n");
+            write(dir.path(), "authors' notes.md", "AUTHORS\n");
+            let shell = if command { "::shell git config --file d.toml a.b 2\n\n" } else { "" };
+            let doc = write(dir.path(), "doc.md", format!("{frontmatter}Before\n\n{shell}{directive}\n\nAfter\n"));
+            let (text, report) = composed(&doc, shell_options(dir.path(), &DataRuntime::new()));
+            assert!(text.contains(expected) && !text.contains(unexpected), "{directive} (command: {command}): {text}");
+            assert!(text.starts_with("Before") && text.ends_with("After"), "{directive}: {text}");
+            assert!(report.warnings.is_empty(), "{directive}: {:?}", report.warnings);
+        }
+    }
+}
+
+/// A guarded target reads its value once its guards hold, after the command
+/// before it, whether the whole target is one expression or a path template,
+/// and whether the guard itself reads the written value. Without the
+/// command, the same directives include the child the initial value names.
+#[test]
+fn guarded_inclusion_target_after_a_command_sees_its_write() {
+    for directive in [
+        format!("::file \"{{{{ {B} == 2 ? './two.md' : './one.md' }}}}\" when=\"file_exists('./d.toml')\""),
+        format!("::file \"./{{{{ {B} == 2 ? 'two' : 'one' }}}}.md\" when=\"{B} > 0\""),
+        format!("::block when=\"{B} > 0\"\n::file \"{{{{ {B} == 2 ? './two.md' : './one.md' }}}}\"\n::end-block"),
+    ] {
+        for (command, expected, other) in [(true, "TWO", "ONE"), (false, "ONE", "TWO")] {
+            let dir = TempDir::new().unwrap();
+            write(dir.path(), "d.toml", "[a]\nb = 1\n");
+            write(dir.path(), "one.md", "ONE\n");
+            write(dir.path(), "two.md", "TWO\n");
+            let shell = if command { "::shell git config --file d.toml a.b 2\n\n" } else { "" };
+            let doc = write(dir.path(), "doc.md", format!("Before\n\n{shell}{directive}\n\nAfter\n"));
+            let (text, report) = composed(&doc, shell_options(dir.path(), &DataRuntime::new()));
+            assert!(text.contains(expected) && !text.contains(other), "{directive} (command: {command}): {text}");
+            assert!(text.starts_with("Before") && text.ends_with("After"), "{directive}: {text}");
+            assert!(report.warnings.is_empty(), "{directive}: {:?}", report.warnings);
+        }
+    }
+}
+
+/// An inclusion guarded by the existence of the file a command before it
+/// creates includes that file: the guard is decided after the command ran.
+/// Approval discovery, which ran before it, passes over the guarded miss.
+/// Without the command, the inclusion is left out without a warning.
+#[test]
+fn guarded_inclusion_of_a_file_an_earlier_command_creates() {
+    for command in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let shell = if command { "::shell git config --file created.toml a.b 7\n\n" } else { "" };
+        let doc = write(
+            dir.path(),
+            "doc.md",
+            format!("Before\n\n{shell}::code ./created.toml when=\"file_exists('./created.toml')\"\n\nAfter\n"),
+        );
+        let request = crate::request_support::request(shell_options(dir.path(), &DataRuntime::new()).with_source_file(&doc));
+        let markdown = Markdown::try_from(doc.as_path()).expect("document loads");
+        markdown.compose_preflight(&request).unwrap_or_else(|error| panic!("discovery passes the guarded miss: {error}"));
+        assert!(!dir.path().join("created.toml").exists(), "discovery runs nothing");
+
+        let (composed, report) =
+            markdown.compose_with_warnings(&request).unwrap_or_else(|failure| panic!("{}", failure.error));
+        let text = composed.content().replace("\r\n", "\n");
+        assert_eq!(text.contains("b = 7"), command, "command: {command}: {text}");
+        assert!(text.trim().starts_with("Before") && text.trim().ends_with("After"), "{text}");
+        assert!(report.warnings.is_empty(), "command: {command}: {:?}", report.warnings);
+    }
+}
+
 fn later_argument_fixture() -> (TempDir, PathBuf) {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "d.toml", "[a]\nb = 1\n");

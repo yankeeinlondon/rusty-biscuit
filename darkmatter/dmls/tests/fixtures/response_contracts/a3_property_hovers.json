@@ -23,16 +23,16 @@
     "hover": {
       "contents": {
         "kind": "markdown",
-        "value": "**`plan`**\n\nType: **file**\n\nRequired\n\nEager: Validates a supplied value at stabilized launch. Eager alone does not require the property: absence is allowed unless `required` is also declared. `required; eager` makes presence mandatory at launch. An eager file value or item must resolve to an existing file.\n\n\n\nthe _plan file_ which is being implemented"
+        "value": "**Expression**\n\n`spec ? dirname(spec) + \"/plan.md\" : null`\n\n**`dirname(file: file | null) -> string | null | error`**\n\nReturns the directory portion of the display path; an absolute input returns its absolute parent directory. Null passes through."
       },
       "range": {
         "start": {
           "line": 15,
-          "character": 0
+          "character": 7
         },
         "end": {
           "line": 15,
-          "character": 4
+          "character": 54
         }
       }
     }

@@ -130,7 +130,7 @@ fn each_loop_pass_judges_the_check_against_its_own_values() {
         "sequence": [{ "name": "work", "shell": "echo pass" }, { "name": "again", "shell": "echo again" }],
     });
     let dir = TempDir::new().unwrap();
-    let source = write_source(dir.path(), "seq.md", &[("n", json!(0)), ("sequence", json!([outer(json!([container]))]))], "Body.\n");
+    let source = write_sequence_fixture(dir.path(), "seq.yaml", &[("n", json!(0)), ("sequence", json!([outer(json!([container]))]))]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default();

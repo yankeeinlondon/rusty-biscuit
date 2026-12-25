@@ -1,0 +1,24 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Document Is a Sequence (command/invalid-value)        [TIME]
+  ┃ `claudine inline-compose` cannot run this document: its `sequence` key
+  ┃ makes it an inline sequence, which runs its prompt once for each state. Run
+  ┃ it with `claudine sequence` instead.
+  ┃
+  ┃ doc.md:4:11
+  ┃   agent: claude
+  ┃   prompt: Review this draft.
+  ┃ ▶ sequence: []
+  ┃             ^
+  ┃   ---
+
+  ℹ not checked: preview (the invocation's prompt declaration was refused)
+
+doc.md uses Claude model default (provider default)
+
+Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 1 task.

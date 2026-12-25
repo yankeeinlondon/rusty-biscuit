@@ -2,6 +2,7 @@
 //!
 //! Splits a shell block body into logical commands, handling line continuations.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use std::ops::Range;
 
 use super::types::{ShellBlockCommand, ShellBlockError, SourceExcerpt};
@@ -146,6 +147,7 @@ pub(crate) fn split_logical_commands(
                     source_file: None,
                     note: None,
                     authored: None,
+                    syntax: e.parse_syntax(),
                 })?;
 
         let pipeline = crate::markdown::compose::shell_expansion::tokenize::parse_pipeline(
@@ -159,6 +161,7 @@ pub(crate) fn split_logical_commands(
             source_file: None,
             note: None,
             authored: None,
+            syntax: e.parse_syntax(),
         })?;
 
         if pipeline.actions.is_empty() {
@@ -169,6 +172,7 @@ pub(crate) fn split_logical_commands(
                 source_file: None,
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(ShellSyntaxRule::EmptyCommand),
             });
         }
 
@@ -194,6 +198,7 @@ pub(crate) fn split_logical_commands(
             source_file: None,
             note: None,
             authored: None,
+            syntax: ShellSyntax::of(ShellSyntaxRule::UnterminatedContinuation),
         });
     }
 

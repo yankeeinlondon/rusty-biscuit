@@ -51,6 +51,44 @@ nothing and fires no lifecycle event.
 - **More control.** The Darkmatter library offers more (see the
   `use-darkmatter` skill, `library.md`).
 
+## Pass state to a called document
+
+`build_child_inputs` builds what a called document receives (the rule in
+[composition.md](composition.md#what-a-called-document-receives)). It
+takes the caller's snapshot, the call's `with:`, and the invocation's
+setters, and returns `CallerInputLayers` that the called document's own
+preparation applies, so its authored values keep their sources.
+
+```rust
+use claudine::composition::{
+    CallInputs, DocumentInputSnapshot, InvocationInputLayers, PrepareOptions,
+    build_child_inputs, prepare_direct, resolve_composition_source_in_context,
+};
+
+let parent = prepare_direct(&resolve_composition_source_in_context("prompts/router.md", &ctx)?, PrepareOptions::new(ctx.clone()))?;
+let sender = DocumentInputSnapshot::from_prepared(&parent);   // live values, isolation, fallbacks
+let invocation = InvocationInputLayers::new(ctx.clone());       // or ::from_setters(Some(&setters), ctx.clone())
+let mut with = serde_json::Map::new();
+with.insert("topic".into(), "billing".into());
+let written_in = ctx.for_source(&parent.resolved_path);        // `with:` files resolve from the calling file
+let layers = build_child_inputs(&sender, CallInputs::lifecycle("proxy", Some(&with), &written_in), &invocation);
+
+let target = resolve_composition_source_in_context("prompts/target.md", &ctx)?;
+let child = prepare_direct(&target, layers.apply_to(PrepareOptions::new(ctx.clone())))?;
+```
+
+(This snippet was written from the signatures and has not been compiled.)
+
+- **The call site.** `CallInputs::task(with, context)` is a sequence
+  task's call and `CallInputs::lifecycle("proxy" | "prep", with, context)`
+  a handoff; `.with_defaults(&records)` adds the call's own
+  `default-values`. `None` and an empty `with:` are the same.
+- **A sender without a preparation.** `DocumentInputSnapshot::new(values,
+  context)` holds plain values; `with_isolation` and `with_runtime_write`
+  add what the sender's schemas isolate and what it wrote while it ran.
+- **Nothing is read.** The builder opens no file and never reads the
+  called document; isolation is the caller's alone.
+
 ## Providers
 
 ```rust
@@ -129,8 +167,8 @@ if let InferenceData::Prose(text) = resp.data { println!("{text}"); }
 
 | Module | What it has |
 |---|---|
-| `claudine::composition` | preparation, the source resolution used above, sequence models, and `registration` (format 3 host registration inventory and publisher) |
-| `claudine::doctor` | non-interactive setup inspection and `--fix` repair (configuration, format 3 registration, permissions handoff) |
+| `claudine::composition` | preparation, the source resolution used above, sequence models, and `registration` (the format 3 and format 4 host registration inventories and their publisher) |
+| `claudine::doctor` | non-interactive setup inspection and `--fix` repair (configuration, the registration in its installed format, permissions handoff) |
 | `claudine::config` | reading `~/.claudine/config.yaml` and the repo config |
 | `claudine::linking` | skill, command, and agent discovery and linking |
 | `claudine::mcp` | the MCP catalog |

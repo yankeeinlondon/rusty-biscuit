@@ -182,11 +182,8 @@ fn fleet_lifecycle_config_parses() {
         .collect();
     assert_eq!(reports, ["warn", "message"]);
     let timeout_guard = guard(&failure[2]).expect("the timeout branch is guarded");
-    assert!(
-        timeout_guard.contains("err.category") && timeout_guard.contains("timeout"),
-        "{timeout_guard}"
-    );
-    assert_eq!(guard(&failure[3]).as_deref(), Some("err.is_transient"));
+    assert_eq!(timeout_guard, r#"and(err.type == "session", err.subtype == "timed-out")"#);
+    assert_eq!(guard(&failure[3]).as_deref(), Some(r#"err.disposition == "transient""#));
 
     let timeout_branch = body(&failure[2]);
     let timeout_control = timeout_branch.last().expect("timeout control");
@@ -300,7 +297,7 @@ fn exhausted_remediation_fails_finalize_and_preserves_findings() {
     };
     let source_path = dir.path().join("_research.md");
     let file_resolution_context = biscuit_file::FileResolutionContext::new(dir.path());
-    let context = |signal| StackExecutionContext {
+    let context = |signal| StackExecutionContext { sender: None,
         seq: Some(&seq),
         signal,
         scope: None,
@@ -340,7 +337,7 @@ fn exhausted_remediation_fails_finalize_and_preserves_findings() {
             other => panic!("expected resume control, got {other:?}"),
         };
         let budget = *resume_budget.get_or_insert_with(|| control_budget_for(attempt, max_attempts));
-        let dispatch = decide_control(&control, attempt, budget, true, true);
+        let dispatch = decide_control(&control, attempt, budget, 0, true, true);
         if attempt < 3 {
             assert!(
                 matches!(dispatch, ControlDispatch::Resume { .. }),

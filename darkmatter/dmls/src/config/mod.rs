@@ -266,20 +266,6 @@ impl Default for SemanticTokensConfig {
     }
 }
 
-/// Diagnostics scheduling.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DiagnosticsConfig {
-    /// Debounce for immediate-tier diagnostics after the last edit.
-    pub debounce_ms: u64,
-}
-
-impl Default for DiagnosticsConfig {
-    fn default() -> Self {
-        Self { debounce_ms: 200 }
-    }
-}
-
 /// The full DMLS configuration.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -305,8 +291,6 @@ pub struct DmlsConfig {
     pub symbols: SymbolsConfig,
     /// Semantic-token behavior.
     pub semantic_tokens: SemanticTokensConfig,
-    /// Diagnostics scheduling.
-    pub diagnostics: DiagnosticsConfig,
 }
 
 impl DmlsConfig {
@@ -947,7 +931,7 @@ mod tests {
         assert!(!config.expressions.strict);
         assert!(config.hints.inlay);
         assert!(config.semantic_tokens.enable);
-        assert_eq!(config.diagnostics.debounce_ms, 200);
+        assert_eq!(config.schema.slow_validation_ms, 200);
         assert_eq!(config.formatting.markdown, MarkdownRuleOverrides::default());
         assert_eq!(
             config.workspace.include,
@@ -971,6 +955,7 @@ mod tests {
 
             [schema]
             strict = true
+            slow_validation_ms = 150
 
             [schema.extensions.prompts]
             path = "schemas/prompts.yaml"
@@ -991,9 +976,6 @@ mod tests {
             [formatting.markdown]
             list-item-padding = "none"
             fixed-width = 80
-
-            [diagnostics]
-            debounce_ms = 150
         "#;
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(CONFIG_FILE_NAME);
@@ -1028,14 +1010,14 @@ mod tests {
                 ..MarkdownRuleOverrides::default()
             }
         );
-        assert_eq!(config.diagnostics.debounce_ms, 150);
+        assert_eq!(config.schema.slow_validation_ms, 150);
     }
 
     #[test]
     fn test_partial_toml_keeps_defaults() {
         let config: DmlsConfig = toml::from_str("[wiki]\nenable = false\n").unwrap();
         assert!(!config.wiki.enable);
-        assert_eq!(config.diagnostics.debounce_ms, 200);
+        assert_eq!(config.schema.slow_validation_ms, 200);
         assert!(config.hints.inlay);
     }
 
@@ -1073,22 +1055,22 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(
             temp.path().join(CONFIG_FILE_NAME),
-            "[diagnostics]\ndebounce_ms = 150\n[wiki]\nenable = false\n",
+            "[schema]\nslow_validation_ms = 150\n[wiki]\nenable = false\n",
         )
         .unwrap();
         let mut state = ConfigState::load(vec![temp.path().to_path_buf()], None);
-        assert_eq!(state.effective().diagnostics.debounce_ms, 150);
+        assert_eq!(state.effective().schema.slow_validation_ms, 150);
 
         state.apply_client_settings(json!({
-            "dmls": { "diagnostics": { "debounce_ms": 300 } }
+            "dmls": { "schema": { "slow_validation_ms": 300 } }
         }));
         // Overlay wins where set; file survives where not.
-        assert_eq!(state.effective().diagnostics.debounce_ms, 300);
+        assert_eq!(state.effective().schema.slow_validation_ms, 300);
         assert!(!state.effective().wiki.enable);
 
         // Clearing the overlay restores the file layer.
         state.apply_client_settings(serde_json::Value::Null);
-        assert_eq!(state.effective().diagnostics.debounce_ms, 150);
+        assert_eq!(state.effective().schema.slow_validation_ms, 150);
     }
 
     #[test]
@@ -1144,9 +1126,9 @@ mod tests {
     fn test_config_state_invalid_overlay_keeps_file_layer() {
         let mut state = ConfigState::load(Vec::new(), None);
         state.apply_client_settings(json!({
-            "dmls": { "diagnostics": { "debounce_ms": "not-a-number" } }
+            "dmls": { "schema": { "slow_validation_ms": "not-a-number" } }
         }));
-        assert_eq!(state.effective().diagnostics.debounce_ms, 200);
+        assert_eq!(state.effective().schema.slow_validation_ms, 200);
         assert_eq!(state.diagnostics().len(), 1);
         assert_eq!(state.diagnostics()[0].source, ConfigSource::EditorSettings);
         assert_eq!(state.diagnostics()[0].severity, ConfigSeverity::Error);
@@ -1290,10 +1272,10 @@ mod tests {
                 json!({ "dmls": { "expressions": { "strict": 1 } } }),
                 json!({ "dmls": { "expressions": 5 } }),
             ] {
-                let (_temp, mut state) = load(Some("[expressions]\nstrict = true\n[diagnostics]\ndebounce_ms = 150\n"));
+                let (_temp, mut state) = load(Some("[expressions]\nstrict = true\n[schema]\nslow_validation_ms = 150\n"));
                 state.apply_client_settings(settings.clone());
                 assert!(strict(&state), "{settings}: the file's value applies");
-                assert_eq!(state.effective().diagnostics.debounce_ms, 150, "{settings}");
+                assert_eq!(state.effective().schema.slow_validation_ms, 150, "{settings}");
                 assert_eq!(findings(&state), vec![(ConfigSeverity::Error, true, None)], "{settings}");
             }
         }
@@ -1308,10 +1290,10 @@ mod tests {
                 "[expressions]\nstrict = true\nstrict = false\n",
                 "[expressions]\nstrict = true\n[expressions]\nstrict = false\n",
             ] {
-                let (_temp, state) = load(Some(&format!("{toml}[diagnostics]\ndebounce_ms = 150\n")));
+                let (_temp, state) = load(Some(&format!("{toml}[schema]\nslow_validation_ms = 150\n")));
                 assert!(!strict(&state), "{toml}");
                 // None of the file's settings applied.
-                assert_eq!(state.effective().diagnostics.debounce_ms, 200, "{toml}");
+                assert_eq!(state.effective().schema.slow_validation_ms, 200, "{toml}");
                 assert_eq!(state.file_path(), None, "{toml}");
                 assert_eq!(findings(&state), vec![(ConfigSeverity::Error, false, None)], "{toml}");
             }
@@ -1360,8 +1342,8 @@ mod tests {
         #[test]
         fn empty_values_are_wrong_types_not_absent() {
             for toml in ["[expressions]\nstrict = \"\"\n", "[expressions]\nstrict = []\n", "expressions = \"\"\n"] {
-                let (_temp, state) = load(Some(&format!("{toml}[diagnostics]\ndebounce_ms = 150\n")));
-                assert_eq!(state.effective().diagnostics.debounce_ms, 200, "{toml}");
+                let (_temp, state) = load(Some(&format!("{toml}[schema]\nslow_validation_ms = 150\n")));
+                assert_eq!(state.effective().schema.slow_validation_ms, 200, "{toml}");
                 assert_eq!(findings(&state), vec![(ConfigSeverity::Error, false, None)], "{toml}");
             }
             for settings in [

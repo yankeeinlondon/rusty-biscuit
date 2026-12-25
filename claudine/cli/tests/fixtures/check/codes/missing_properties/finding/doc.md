@@ -1,6 +1,6 @@
 ---
 agent: claude
 $schema:
-  topic: string(required)
+  topic: "string(required; eager)"
 ---
 Topic is {{ topic }}.

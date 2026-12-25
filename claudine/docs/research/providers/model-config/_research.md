@@ -34,7 +34,7 @@ success:
           - message: "🎉  the **Model Config** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Model Config research on **{{seq.name}}** failed to complete!"
-    warn: "The Model Config research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Model Config research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Model Config Research on {{seq.name}}
 

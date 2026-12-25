@@ -79,6 +79,97 @@ let states = vec![
 | `.theme(StatusTheme)` | Set the visual theme |
 | `.no_color_icons()` | Disable icon colorization |
 
+## Status Blocks
+
+`StatusBlock` frames a severity header above a body that sits beside a thick
+left bar in the severity color. Use it for an error, warning, or notice that
+needs more than one line.
+
+```rust
+use biscuit_terminal::components::status::StatusState;
+use biscuit_terminal::components::status_block::StatusBlock;
+use renderable::tree::RenderNode;
+
+let entry = StatusBlock::new(StatusState::Error)
+    .with_rectangle_marker()
+    .header("Error: Invalid Expression (expression/malformed)")
+    .body_nodes(vec![
+        RenderNode::paragraph(vec![RenderNode::text("interpolation failed")]),
+        RenderNode::paragraph(vec![RenderNode::text("hint: close the call")]),
+    ]);
+```
+
+Without color this renders as:
+
+```text
+■ Error: Invalid Expression (expression/malformed)
+┃ interpolation failed
+┃
+┃ hint: close the call
+```
+
+### Rectangle marker
+
+By default the header starts with the severity icon (`⤫`, `⚠`, `ℹ`, …) and
+the whole header takes the severity color. `.with_rectangle_marker()` opts
+into a log-entry header instead:
+
+- the header opens with a literal one-cell `■` in the severity color, and the
+  header text keeps the ordinary foreground
+- the marker and the bar always share one color: red for `Error`, orange for
+  `Warning`, blue for `Info`, or the color given to `.border_color(...)`
+- the body starts on the line after the header, with no blank line between
+
+Icons render at different widths across terminals and fonts, so the marker
+is the reliable way to keep the header aligned with the bar. Existing callers
+that do not opt in keep the icon header and their layout. A plain profile
+(no color) draws the same layout with no escape codes. A custom `.border(...)`
+prefix keeps the marker too.
+
+### Body content
+
+| Method | Description |
+|--------|-------------|
+| `.body(prose)` / `.body_line(prose)` | Body items as `Prose`; their markup (`<b>`, backticks) is interpreted |
+| `.header_nodes(nodes)` | Structured inline header; literal text, links, and emphasis survive Terminal, HTML, and Markdown |
+| `.header_timestamp(text)` | Caller-formatted time, without reading a clock or selecting a timezone |
+| `.render_tree_for_width(columns)` | Frame tree prepared for a known destination width; `None` keeps natural width |
+| `.body_nodes(nodes)` | Prebuilt render-tree blocks, replacing any earlier body; text nodes stay literal, so authored text cannot create styling or links |
+| `.hint(text)` | A hint after the body, in italics |
+| `.border_color(color)` | Overrides the severity color of the bar (and of the marker) |
+
+### Structured headers and time
+
+Use `header_nodes` when a header contains user-provided text or links. Unlike
+`header`, it does not interpret Prose markup in a text node. The caller includes
+the severity label so the entry remains understandable without color.
+
+```rust
+let entry = StatusBlock::new(StatusState::Warning)
+    .with_rectangle_marker()
+    .header_nodes(vec![RenderNode::text("warn: Undefined variable")])
+    .header_timestamp("09:34:00")
+    .body_nodes(vec![RenderNode::paragraph(vec![
+        RenderNode::text("Declare the variable before using it."),
+    ])]);
+```
+
+The time follows the header at its natural width in HTML and Markdown. Terminal
+rendering uses visible character columns, including wide Unicode text, to align
+it at the right edge of the available frame width. If it does not fit, it starts
+on a separate line under the title. The frame's margins and marker are included
+in that calculation. Rendering a prebuilt tree through the shared terminal
+renderer uses `render_tree_for_width(Some(columns))`; use `None` for unlimited
+width. Existing headers and layout defaults remain the same unless these
+methods are used.
+
 ## CLI
 
 Not directly exposed as a standalone CLI command.
+
+Darkmatter's `LogEntry` supplies a finished event title and Markdown body to
+this frame and preserves one occurrence time across terminal, HTML and data
+views. `md --timestamps` opts human entries into local header time; Claudine
+enables it for user entries. The UTC `at` in the record never changes. Use the
+destination stream's terminal profile so `NO_COLOR`, width and OSC 8 support
+apply where the entry is actually printed.

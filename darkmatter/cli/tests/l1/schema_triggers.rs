@@ -459,7 +459,7 @@ fn an_inaccessible_schema_root_fails_validate_and_triggers() {
         )))
         .replace('┃', "");
         assert!(!output.status.success(), "{subcommand}: {output:?}");
-        assert!(text.contains("PermissionDenied"), "{subcommand}: {output:?}");
+        assert!(text.contains("PermissionDenied") || text.contains(&compact("Permission denied")), "{subcommand}: {output:?}");
         assert!(text.contains(&compact(&schemas.display().to_string())), "{subcommand}: {output:?}");
         assert!(!text.contains("fallback_rule") && !text.contains("Schemaroots"), "{subcommand}: {output:?}");
     }
@@ -486,7 +486,7 @@ fn schema_validate_skips_a_trigger_with_a_forbidden_path_prefix() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(stdout_of(&output).contains("is valid"), "{output:?}");
     let stderr = compact(&common::unwrapped(&String::from_utf8_lossy(&output.stderr)));
-    for expected in ["ignoring invalid schema trigger", "bad.trigger.yaml", "@prompts/**"] {
+    for expected in ["(schema/malformed)", "bad.trigger.yaml:3:10"] {
         assert!(stderr.contains(&compact(expected)), "`{expected}` not in {stderr}");
     }
 }
@@ -650,9 +650,9 @@ fn an_unparseable_claimed_schema_root_file_is_skipped_with_its_yaml_location() {
     let document = fixture(&process, "kind: prompt\nowner: me");
     write(process.cwd(), "schemas/broken.yaml", "kind: schema-trigger\nmatch:\n  prompt: string(required)\nnotes: a: b\n");
     let expected = [
-        "ignoring invalid schema trigger",
-        "broken.yaml",
-        "not valid YAML at line 4, column 9",
+        "(schema/malformed)",
+        "The schema-trigger file is not valid YAML.",
+        "broken.yaml:4:9",
         "mapping values are not allowed",
     ];
     let output = process.command().arg("compose").arg(&document).output().unwrap();
@@ -678,7 +678,7 @@ fn an_unparseable_claimed_schema_root_file_is_skipped_with_its_yaml_location() {
     }
     assert!(!stderr.contains("combinators"), "{stderr}");
     let stdout = compact(&strip_ansi(&stdout_of(&output)));
-    for expected in ["broken.yaml", "dm.schema.invalid_trigger", "prompt.trigger.yaml — matched"] {
+    for expected in ["broken.yaml", "schema/malformed", "prompt.trigger.yaml — matched"] {
         assert!(stdout.contains(&compact(expected)), "`{expected}` not in {stdout}");
     }
     assert!(!stdout.contains(&compact("ignoring invalid schema trigger")), "warning repeated on stdout: {stdout}");

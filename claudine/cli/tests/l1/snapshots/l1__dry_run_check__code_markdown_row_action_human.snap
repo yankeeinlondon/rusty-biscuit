@@ -1,0 +1,30 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of review.md (no commands run)
+
+task draft (sequence[0])
+  ■ Info (composition.no_executable)
+  ┃ this task has no executable, so it composes the body of review.md
+
+task test (sequence[1])
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ Row 2 (test) of this Markdown sequence declares the `shell` action.
+  ┃
+  ┃ Markdown sequence rows supply state fields only. Move the action to a YAML
+  ┃ sequence task, and call this Markdown document from a prompt task.
+  ┃
+  ┃ review.md:6:5
+  ┃     - name: draft
+  ┃     - name: test
+  ┃ ▶     shell: just test
+  ┃       ^
+  ┃   ---
+
+  ℹ not checked: command (the task could not be read)
+
+draft uses Claude model default (provider default)
+
+Dry run found 1 error and 0 warnings; 1 check not run. Previewed 1 of 2 tasks.

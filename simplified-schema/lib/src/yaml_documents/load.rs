@@ -56,17 +56,15 @@ pub fn load_yaml_document(text: &str, path: &Path) -> Result<LoadedYaml, SchemaE
     let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
     let body = &text[offset..];
     let value = crate::numeric::load_admitted_yaml(body).map_err(|error| {
-        // Only a second document has no parser location; a duplicate key's
-        // is its mapping's start, so the repeated key is found instead.
-        let duplicate = error.to_string().contains("duplicate entry").then(|| marks::duplicate_key_marks(body)).flatten();
-        let start = duplicate
-            .map(|(_, repeated)| repeated)
-            .or_else(|| error.location().map(|location| location.index()))
-            .or_else(|| marks::second_document_start(body));
+        let duplicate = duplicate_marks(body, &error);
+        let start = load_error_start(body, &error, duplicate);
         let span = start.map(|start| {
             let start = (start + offset).min(text.len());
             start..start
         });
+        // Only the YAML parser's own words are a quotation; an admission
+        // refusal is this crate's sentence and has none.
+        let parser_message = (!crate::numeric::is_yaml_admission_error(&error)).then(|| error.to_string());
         let mut message = if crate::numeric::is_yaml_admission_error(&error) {
             error.to_string()
         } else {
@@ -83,9 +81,52 @@ pub fn load_yaml_document(text: &str, path: &Path) -> Result<LoadedYaml, SchemaE
             let (line, column) = crate::line_col_of_offset(text, first + offset);
             message.push_str(&format!("; the key is first written at line {line} column {column}"));
         }
-        load_error(path, message, span)
+        SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span, parser_message }
     })?;
     let positions = PositionMap::deferred(std::sync::Arc::from(body));
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+/// The byte offset in `body` (text after any byte-order mark) that a load
+/// failure of `body` points at, when one is known: the repeated key of a
+/// duplicate entry, else the parser's own mark, else the start of a second
+/// document. `duplicate` is [`duplicate_marks`] of the same failure.
+pub(crate) fn load_error_start(
+    body: &str, error: &serde_yaml_ng::Error, duplicate: Option<(usize, usize)>,
+) -> Option<usize> {
+    // Only a second document has no parser location; a duplicate key's
+    // is its mapping's start, so the repeated key is found instead.
+    duplicate
+        .map(|(_, repeated)| repeated)
+        .or_else(|| error.location().map(|location| location.index()))
+        .or_else(|| marks::second_document_start(body))
+}
+
+/// The first and repeated key offsets of a duplicate-entry failure of
+/// `body`; `None` for every other failure.
+pub(crate) fn duplicate_marks(body: &str, error: &serde_yaml_ng::Error) -> Option<(usize, usize)> {
+    error.to_string().contains("duplicate entry").then(|| marks::duplicate_key_marks(body)).flatten()
+}
+
+pub(super) fn admit_parsed_yaml(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap,
+) -> Result<LoadedYaml, SchemaError> {
+    let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
+    crate::numeric::admit_yaml_numbers(&text[offset..], &value)
+        .map_err(|error| {
+            let span = error.location().map(|at| {
+                let start = (at.index() + offset).min(text.len());
+                start..start
+            });
+            load_error(path, error.to_string(), span)
+        })?;
+    finish_yaml_document(text, path, value, positions, offset)
+}
+
+fn finish_yaml_document(
+    text: &str, path: &Path, value: YamlValue, positions: PositionMap, offset: usize,
+) -> Result<LoadedYaml, SchemaError> {
+    let body = &text[offset..];
     if let Some(pointer) = first_non_string_key(&value, &mut Vec::new()) {
         let span = marks::first_offender_start(body, &value, Offender::NonStringKey)
             .map(|start| start + offset..start + offset);
@@ -119,6 +160,45 @@ pub fn duplicate_key(text: &str) -> Option<DuplicateKey> {
     Some(DuplicateKey { first: first + offset, repeated: repeated + offset })
 }
 
+/// Why [`load_yaml_document`] refused text the YAML parser itself accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YamlLoadFault {
+    /// A number the value model cannot hold, as written.
+    Number {
+        #[allow(missing_docs)]
+        spelling: String,
+        #[allow(missing_docs)]
+        reason: crate::numeric::NumericAdmissionError,
+    },
+    /// A mapping key that is not a string.
+    NonStringKey,
+}
+
+impl YamlLoadFault {
+    /// The refusal as typed facts by detail field name: its `rule` token and,
+    /// for a number, the `number` as written.
+    #[must_use]
+    pub fn facts(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Number { spelling, reason } => vec![("rule", reason.token().to_string()), ("number", spelling.clone())],
+            Self::NonStringKey => vec![("rule", "non_string_key".to_string())],
+        }
+    }
+}
+
+/// The loader's own refusal of `text`, for a failure that quotes no parser;
+/// `None` when the YAML parser refused it. Only worth calling after
+/// [`load_yaml_document`] failed: it re-reads the text.
+pub fn yaml_load_fault(text: &str) -> Option<YamlLoadFault> {
+    let offset = if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
+    let body = &text[offset..];
+    if let Some((spelling, reason)) = crate::numeric::yaml_number_refusal(body) {
+        return Some(YamlLoadFault::Number { spelling, reason });
+    }
+    let value = serde_yaml_ng::from_str::<YamlValue>(body).ok()?;
+    first_non_string_key(&value, &mut Vec::new()).map(|_| YamlLoadFault::NonStringKey)
+}
+
 /// The byte offset in `text` of the first tagged value of `loaded`, which
 /// was loaded from `text`.
 pub fn first_tag_start(text: &str, loaded: &LoadedYaml) -> Option<usize> {
@@ -126,7 +206,7 @@ pub fn first_tag_start(text: &str, loaded: &LoadedYaml) -> Option<usize> {
 }
 
 fn load_error(path: &Path, message: String, span: Option<Range<usize>>) -> SchemaError {
-    SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span }
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span, parser_message: None }
 }
 
 /// The path of the mapping holding the first key, in document order, that is
@@ -158,10 +238,45 @@ fn first_non_string_key(value: &YamlValue, at: &mut Vec<String>) -> Option<Vec<S
     }
 }
 
+/// The problem with a namespace document's written `categories:` value,
+/// `categories` (`None` when omitted), by
+/// [`crate::member_envelope::written_category_list`], unlocated: a value
+/// that is not a list is a type mismatch at `/categories`, an empty list a
+/// constraint violation there, and an entry that is not a written YAML
+/// string a type mismatch at its index. `None` when the value is omitted,
+/// `null`, or well formed. Checked before any soft conversion, which would
+/// read `- 5` as `"5"`.
+pub fn namespace_category_list_problem(categories: Option<&YamlValue>) -> Option<ValidationProblem> {
+    use crate::member_envelope::CategoryListFault;
+    let fault = crate::member_envelope::written_category_list(categories).err()?;
+    let (segments, kind, code) = match fault {
+        CategoryListFault::NotAList { .. } => {
+            (vec!["categories".to_string()], crate::ValidationProblemKind::Type, crate::ValidationProblemCode::TypeMismatch)
+        }
+        CategoryListFault::Empty => (
+            vec!["categories".to_string()],
+            crate::ValidationProblemKind::Invalid,
+            crate::ValidationProblemCode::ConstraintViolation,
+        ),
+        CategoryListFault::NotAString { index, .. } => (
+            vec!["categories".to_string(), index.to_string()],
+            crate::ValidationProblemKind::Type,
+            crate::ValidationProblemCode::TypeMismatch,
+        ),
+    };
+    let mut problem = locating_problem(&segments);
+    problem.message = fault.to_string();
+    problem.kind = kind;
+    problem.code = code;
+    Some(problem)
+}
+
 /// A problem whose only purpose is to be located: the value at `segments`.
 pub fn locating_problem(segments: &[String]) -> ValidationProblem {
     let pointer = crate::JsonPointer::parse(&pointer_string(segments));
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path: pointer.as_pointer_string(),
         message: String::new(),
@@ -178,6 +293,7 @@ pub fn locating_problem(segments: &[String]) -> ValidationProblem {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: None,
         default: None,
     }
 }

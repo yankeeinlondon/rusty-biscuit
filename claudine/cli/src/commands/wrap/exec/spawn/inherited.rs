@@ -77,7 +77,7 @@ pub(crate) fn run_child(
     timeout: Option<u64>,
     interactive: bool,
     io: ChildIoOptions<'_>,
-    child_spawned: &mut bool,
+    observation: &mut super::SpawnObservation,
 ) -> Result<ProcessResult<i32>> {
     run_child_on(
         binary,
@@ -87,7 +87,7 @@ pub(crate) fn run_child(
         timeout,
         interactive,
         io,
-        child_spawned,
+        observation,
         &StreamOutput::shared(),
         ReaderBudget::default(),
     )
@@ -103,7 +103,7 @@ pub(super) fn run_child_on(
     timeout: Option<u64>,
     interactive: bool,
     io: ChildIoOptions<'_>,
-    child_spawned: &mut bool,
+    observation: &mut super::SpawnObservation,
     output: &Arc<StreamOutput>,
     budget: ReaderBudget,
 ) -> Result<ProcessResult<i32>> {
@@ -146,9 +146,8 @@ pub(super) fn run_child_on(
 
     let interrupts = ChildInterrupts::install(isolate_process_group)?;
     let spawned_at = Instant::now();
-    let mut child = command.spawn()?;
+    let mut child = super::spawn_observed(&mut command, observation)?;
     let captured_pid = child.id();
-    *child_spawned = true;
     Span::current().record("child_pid", tracing::field::display(captured_pid));
 
     // Shared first-response trackers. Each channel stamps the first

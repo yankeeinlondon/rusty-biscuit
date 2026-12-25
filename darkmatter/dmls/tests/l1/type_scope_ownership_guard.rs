@@ -15,8 +15,8 @@ const UNGUARDED: &[Unguarded] = &[
     Unguarded {
         path: "providers/dsl.rs",
         item: "with_site_scope",
-        count: 1,
-        reason: "the one editor site scope: a body offset narrows it by its enclosing guards and collection regions (`BodyScopes`), a frontmatter site has none",
+        count: 2,
+        reason: "ordinary document sites narrow by enclosing guards and collection regions; event-template sites use only their prepared facts declaration, with no document or host bindings, narrowed by enclosing guards",
     },
     Unguarded {
         path: "providers/dsl.rs",
@@ -34,7 +34,13 @@ const UNGUARDED: &[Unguarded] = &[
         path: "diagnostics/frontmatter.rs",
         item: "FrontmatterCalls::new",
         count: 1,
-        reason: "the frontmatter call check: no guard applies, since a lifecycle or task `when` is not applied to the actions it selects (composition checks them unguarded too)",
+        reason: "ordinary frontmatter starts from declarations before any stack event or guard is known",
+    },
+    Unguarded {
+        path: "diagnostics/frontmatter.rs",
+        item: "FrontmatterCalls::check_stack",
+        count: 1,
+        reason: "a lifecycle stack starts from its host's event declarations and then applies each enclosing guard through the shared scope",
     },
 ];
 
@@ -58,6 +64,13 @@ const DECISION_SITES: &[DecisionSite] = &[
         item: "transclusion_diagnostics",
         requires: &["analyze_directive_targets", "is_narrowed"],
         forbids: &["Value::Null", "is_null"],
+        null_read: None,
+    },
+    DecisionSite {
+        path: "diagnostics/frontmatter.rs",
+        item: "FrontmatterCalls::check_stack",
+        requires: &["with_event_types(", "scope.assume(", "stack_call_diagnostics("],
+        forbids: &[],
         null_read: None,
     },
     DecisionSite {
@@ -124,7 +137,7 @@ fn a_dmls_guard_algebra_or_unreviewed_scope_is_rejected() {
     let baseline = [
         (
             "providers/dsl.rs",
-            "fn with_site_scope() { let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
+            "fn with_site_scope() { if template { return TypeScope::unguarded(&facts); } let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
              fn expression_diagnostics() { let u = TypeScope::unguarded(&d); collections::scopes(t).scope_at(u, 0) }
              fn transclusion_diagnostics() { analyze_directive_targets(t); a.is_narrowed(); }",
         ),
@@ -132,7 +145,8 @@ fn a_dmls_guard_algebra_or_unreviewed_scope_is_rejected() {
         ("providers/collections.rs", "fn diagnostics() { TypeScope::unguarded(d) }"),
         (
             "diagnostics/frontmatter.rs",
-            "impl FrontmatterCalls { fn new() -> Self { Self { site: TypeScope::unguarded(d) } } }",
+            "impl FrontmatterCalls { fn new() -> Self { Self { site: TypeScope::unguarded(d) } }
+             fn check_stack() { let d = d.with_event_types(types); let scope = TypeScope::unguarded(&d); stack_call_diagnostics(scope.assume(guard, side)); } }",
         ),
     ];
     assert_eq!(violations("snippet", &snippets(&baseline), &policy()), Vec::<String>::new());

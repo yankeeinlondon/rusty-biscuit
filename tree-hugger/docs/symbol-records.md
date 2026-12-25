@@ -36,7 +36,7 @@ the record of `norm`, with its spans shortened to one line each:
 
 ```json
 {
-  "schema_version": { "major": 5, "minor": 1 },
+  "schema_version": { "major": 5, "minor": 4 },
   "id": "ea8352547f52deac7db272b1651b1c84bfec409adcff861bcc69d19350062cd9",
   "language": "Rust",
   "kind": "Method",
@@ -69,7 +69,8 @@ the record of `norm`, with its spans shortened to one line each:
     "is_synthetic": false,
     "is_deprecated": false,
     "is_experimental": false,
-    "is_test": false
+    "is_test": false,
+    "is_runnable_test": false
   },
   "docs": { "raw_doc": "Distance from the origin." },
   "type_info": {
@@ -78,7 +79,7 @@ the record of `norm`, with its spans shortened to one line each:
   },
   "relations": {},
   "semantics": {},
-  "provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.50", "parse_pass": "parse" },
+  "provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.72", "parse_pass": "parse" },
   "kind_data": {
     "kind_data_type": "Function",
     "data": {
@@ -108,7 +109,7 @@ same record then also carries:
 "metrics": { "parameters": 0, "has_docs": true, "lines": 3, "cyclomatic": 2 },
 "docs": { "raw_doc": "Distance from the origin.", "comments": [ … ],
           "parsed": { "summary": "Distance from the origin." } },
-"provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.50", "parse_pass": "docs" }
+"provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.72", "parse_pass": "docs" }
 ```
 
 ## The shape of a record
@@ -136,7 +137,7 @@ flowchart LR
 
 | Part | What it answers | Example from `norm` |
 |---|---|---|
-| `schema_version`, `id`, `language`, `kind`, `scope` | which record format, which declaration, what kind of thing, where it sits | `5.3`, a 64-character hash, `Rust`, `Method`, `Member` |
+| `schema_version`, `id`, `language`, `kind`, `scope` | which record format, which declaration, what kind of thing, where it sits | `5.4`, a 64-character hash, `Rust`, `Method`, `Member` |
 | `identity` | its names: plain, qualified, its container's, the keyword that declares it | `Point::norm`, `fn` |
 | `source` | where it is written: spans, the declaration's text and its display header | lines 10 to 12, `pub fn norm(&self) -> f64` |
 | `visibility` | its access level, and flags such as exported, deprecated, test-only | `Public`, not exported |
@@ -184,7 +185,7 @@ chosen decides which ones are requested:
 | Facts | `hug --json` / `--jsonl` | `hug --json-full` |
 |---|---|---|
 | header, `identity`, `source` spans and `signature_text`, `visibility.level`, `attributes`, `modifiers`, `type_info`, `kind_data` | yes | yes |
-| `visibility.is_test`, `visibility.is_deprecated` | yes | yes |
+| `visibility.is_test`, `visibility.is_runnable_test`, `visibility.is_deprecated` | yes | yes |
 | `source.declaration_text`, `docs.comments` | dropped from the output | yes |
 | `relations.parent`, `container`, `members` | only for commands that group by owner (`classes`) | yes |
 | `relations` reference edges, `semantics`, `docs.parsed` | no | yes |
@@ -234,7 +235,7 @@ diagnostics and, when asked for, every reference occurrence in the file.
 
 ```json
 {
-  "schema_version": { "major": 5, "minor": 1 },
+  "schema_version": { "major": 5, "minor": 4 },
   "file": "shapes.rs",
   "language": "Rust",
   "file_hash": "9826b89b1b423fd2",
@@ -258,7 +259,7 @@ and its predicates are described in
 ## Schema version
 
 Every record and file index, and every `hug` JSON envelope, carries
-`schema_version`; the current version is **5.3**. The minor number moves when
+`schema_version`; the current version is **5.4**. The minor number moves when
 the record gains a field, the major number when a field is renamed or
 removed or its meaning changes. The symbol cache serves only entries written
 in exactly the current version and recomputes anything else. The full

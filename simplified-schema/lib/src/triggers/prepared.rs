@@ -301,6 +301,7 @@ impl PreparedTriggerBundle {
                         pending: None,
                         digest: Some(digest),
                         default_files: crate::resolve::DefaultFiles::new(),
+                        contested_defaults: crate::resolve::ContestedDefaults::new(),
                     }))
                 }
             };

@@ -52,7 +52,8 @@ sharing across machines and CI. Apache-2.0.
    cacheable. User-facing binaries and test harnesses are skipped by default; link and unsupported
    compiler shapes still pass through. So `target/` continues to grow.
 4. **Store and target budgets are separate.** The repository sweep caps each target at
-   200 GB, or 120 GB below 100 GiB free, independently of the Kache store budget.
+   200 GB, or 120 GB below 100 GiB free on that target's volume (80 GB on native Windows),
+   independently of the Kache store budget.
    Targets can grow beyond those limits between sweeps.
 5. **A huge `target/` makes kache slow.** Per-crate file operations degrade badly on enormous
    trees — measured at ~18 s/crate keying on a 957k-file `target/deps`, versus ~30–170 ms on a

@@ -2617,6 +2617,24 @@
         }
       },
       {
+        "label": "dasherize(x)",
+        "kind": 3,
+        "detail": "dasherize(x: string | null) -> string | null",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "dasherize"
+        }
+      },
+      {
         "label": "ensure_leading(var, prefix)",
         "kind": 3,
         "detail": "ensure_leading(var: string | number | null, prefix: string | number | null) -> string | number | null",
@@ -4378,6 +4396,78 @@
             }
           },
           "newText": "package_area"
+        }
+      },
+      {
+        "label": "blast_radius([options])",
+        "kind": 3,
+        "detail": "blast_radius([options: {base: string(min(1)),depth: number(integer;min(1)),document_roots: string(min(1))[]}]) -> blast-radius-report | error",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "blast_radius"
+        }
+      },
+      {
+        "label": "find_symbol(query)",
+        "kind": 3,
+        "detail": "find_symbol(query: string(min(1)) | {name: string(min(1))}) -> symbol-record | null | error",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "find_symbol"
+        }
+      },
+      {
+        "label": "get_public_symbols()",
+        "kind": 3,
+        "detail": "get_public_symbols() -> string[] | error",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "get_public_symbols"
+        }
+      },
+      {
+        "label": "get_symbols(query)",
+        "kind": 3,
+        "detail": "get_symbols(query: string(min(1)) | {name: string(min(1))}) -> symbol-record[] | error",
+        "textEdit": {
+          "range": {
+            "start": {
+              "line": 37,
+              "character": 14
+            },
+            "end": {
+              "line": 37,
+              "character": 14
+            }
+          },
+          "newText": "get_symbols"
         }
       },
       {

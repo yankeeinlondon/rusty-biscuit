@@ -4,8 +4,9 @@ use biscuit_terminal::components::status::{Status, StatusState};
 use biscuit_terminal::components::table::table::TableCellContent;
 use clap::Args;
 use color_eyre::eyre::Result;
+use biscuit_terminal::terminal::Terminal;
 use darkmatter::markdown::compose::context::{
-    context_variable_descriptors, ContextVariableDescriptor,
+    context_variable_groups, ContextVariableDescriptor, ContextVariableGroup,
 };
 use darkmatter::markdown::compose::expression::{
     expression_function_catalog, ExpressionFunctionDescriptor,
@@ -47,23 +48,6 @@ pub struct ContextArgs {
 // Grouping helpers
 // ------------------------------------------------------------------
 
-fn group_context_descriptors(
-) -> Vec<((&'static str, &'static str), Vec<&'static ContextVariableDescriptor>)> {
-    let mut groups: Vec<((&'static str, &'static str), Vec<&'static ContextVariableDescriptor>)> =
-        Vec::new();
-    let mut current_key: Option<(&'static str, &'static str)> = None;
-
-    for desc in context_variable_descriptors() {
-        let key = (desc.category, desc.subsection);
-        if current_key != Some(key) {
-            current_key = Some(key);
-            groups.push((key, Vec::new()));
-        }
-        groups.last_mut().unwrap().1.push(desc);
-    }
-    groups
-}
-
 /// The function catalog grouped for display: categories in the catalog's
 /// `categories:` list order, functions alphabetical within each with their
 /// overloads together. A listed category with no functions is omitted.
@@ -91,53 +75,66 @@ fn group_expression_descriptors(
 
 fn render_default_report() {
     let term = log::terminal();
-    let groups = group_context_descriptors();
+    log::output(&default_report_text(context_variable_groups(), &term));
+}
 
-    let all_properties: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| vars.iter().map(|v| display_property(v.name)))
+fn default_report_text(groups: &[ContextVariableGroup<'_>], term: &Terminal) -> String {
+    let (property_width, type_width) = shared_column_widths(groups, term);
+    render_context_groups(groups, term, property_width, type_width, "Description", |desc| {
+        inline_code_text(desc.description, term)
+    })
+}
+
+/// The `Property` and `Type` widths every section shares, measured over the
+/// rows of all `groups` so the tables align down the whole report.
+fn shared_column_widths(groups: &[ContextVariableGroup<'_>], term: &Terminal) -> (usize, usize) {
+    let rows = || groups.iter().flat_map(|group| group.members.iter());
+    let properties: Vec<String> = rows().map(|desc| display_property(desc.name)).collect();
+    let types: Vec<String> = rows()
+        .map(|desc| format_context_value_type(&desc.display_type, term))
         .collect();
-    let all_types: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| {
-            vars.iter()
-                .map(|v| format_context_value_type(&v.display_type, &term))
-        })
-        .collect();
 
-    let property_labels: Vec<&str> = all_properties.iter().map(|s| s.as_str()).collect();
-    let type_labels: Vec<&str> = all_types.iter().map(|s| s.as_str()).collect();
-    let (property_width, type_width) = context_column_widths(&property_labels, &type_labels);
+    let property_labels: Vec<&str> = properties.iter().map(String::as_str).collect();
+    let type_labels: Vec<&str> = types.iter().map(String::as_str).collect();
+    context_column_widths(&property_labels, &type_labels)
+}
 
-    for ((category, subsection), descriptors) in &groups {
-        if subsection.is_empty() {
-            let heading = Prose::new(format!("<blue><b>{category}</b></blue>"));
-            log::data(&heading.render(&term));
-        } else {
-            let heading =
-                Prose::new(format!("<blue><b>{category}</b></blue> — <b>{subsection}</b>"));
-            log::data(&heading.render(&term));
-        }
+/// One category heading and one table per group, each line-terminated and
+/// each table followed by a blank line.
+fn render_context_groups(
+    groups: &[ContextVariableGroup<'_>],
+    term: &Terminal,
+    property_width: usize,
+    type_width: usize,
+    final_header: &str,
+    final_cell: impl Fn(&ContextVariableDescriptor) -> String,
+) -> String {
+    let mut out = String::new();
+    for group in groups {
+        let heading = Prose::new(format!("<blue><b>{}</b></blue>", group.category.name));
+        out.push_str(&heading.render(term));
+        out.push('\n');
 
         let rendered = render_context_section(
-            &term,
+            term,
             property_width,
             type_width,
-            "Description",
+            final_header,
             |table| {
-                for desc in descriptors {
+                for desc in &group.members {
                     let row: Vec<TableCellContent> = vec![
                         display_property(desc.name).into(),
-                        format_context_value_type(&desc.display_type, &term).into(),
-                        inline_code_text(desc.description, &term).into(),
+                        format_context_value_type(&desc.display_type, term).into(),
+                        final_cell(desc).into(),
                     ];
                     table.add_row(row);
                 }
             },
         );
-        log::data(&rendered);
-        log::data("");
+        out.push_str(&rendered);
+        out.push_str("\n\n");
     }
+    out
 }
 
 // ------------------------------------------------------------------
@@ -170,25 +167,17 @@ fn render_values_report() {
 /// host/repository discovery it implies) does not regress.
 fn render_values_report_with(capture: impl FnOnce() -> ComposeContext) {
     let term = log::terminal();
+    log::output(&values_report_text(context_variable_groups(), &term, capture));
+}
+
+fn values_report_text(
+    groups: &[ContextVariableGroup<'_>],
+    term: &Terminal,
+    capture: impl FnOnce() -> ComposeContext,
+) -> String {
     let ctx = capture();
     let values = ctx.values();
-    let groups = group_context_descriptors();
-
-    let all_properties: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| vars.iter().map(|v| display_property(v.name)))
-        .collect();
-    let all_types: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| {
-            vars.iter()
-                .map(|v| format_context_value_type(&v.display_type, &term))
-        })
-        .collect();
-
-    let property_labels: Vec<&str> = all_properties.iter().map(|s| s.as_str()).collect();
-    let type_labels: Vec<&str> = all_types.iter().map(|s| s.as_str()).collect();
-    let (property_width, type_width) = context_column_widths(&property_labels, &type_labels);
+    let (property_width, type_width) = shared_column_widths(groups, term);
 
     // Budget for the trailing `Value` column at the resolved render width.
     // Pre-eliding a path that would otherwise wrap keeps it whole and
@@ -197,50 +186,20 @@ fn render_values_report_with(capture: impl FnOnce() -> ComposeContext) {
     let render_width = term.width().min(MAX_REPORT_WIDTH) as usize;
     let value_budget = value_column_budget(render_width, property_width, type_width);
 
-    for ((category, subsection), descriptors) in &groups {
-        if subsection.is_empty() {
-            let heading = Prose::new(format!("<blue><b>{category}</b></blue>"));
-            log::data(&heading.render(&term));
+    render_context_groups(groups, term, property_width, type_width, "Value", |desc| {
+        let value = values.get(desc.name).unwrap_or(&serde_json::Value::Null);
+        // Single-token string values (filesystem paths) are
+        // middle-elided to the column budget so they never wrap at a
+        // path separator into a deceptively-complete parent path.
+        // Values with whitespace (CSVs, prose, lists) keep normal wrapping.
+        if value.is_null() {
+            Prose::new("<dim>null</dim>").render(term)
+        } else if let Some(s) = value.as_str().filter(|s| !s.chars().any(char::is_whitespace)) {
+            middle_elide(s, value_budget)
         } else {
-            let heading =
-                Prose::new(format!("<blue><b>{category}</b></blue> — <b>{subsection}</b>"));
-            log::data(&heading.render(&term));
+            format_value(value, term)
         }
-
-        let rendered = render_context_section(
-            &term,
-            property_width,
-            type_width,
-            "Value",
-            |table| {
-                for desc in descriptors {
-                    let value = values.get(desc.name).unwrap_or(&serde_json::Value::Null);
-                    // Single-token string values (filesystem paths) are
-                    // middle-elided to the column budget so they never wrap at a
-                    // path separator into a deceptively-complete parent path.
-                    // Values with whitespace (CSVs, prose, lists) keep normal wrapping.
-                    let value_str = if value.is_null() {
-                        Prose::new("<dim>null</dim>").render(&term)
-                    } else if let Some(s) =
-                        value.as_str().filter(|s| !s.chars().any(char::is_whitespace))
-                    {
-                        middle_elide(s, value_budget)
-                    } else {
-                        format_value(value, &term)
-                    };
-
-                    let row: Vec<TableCellContent> = vec![
-                        display_property(desc.name).into(),
-                        format_context_value_type(&desc.display_type, &term).into(),
-                        value_str.into(),
-                    ];
-                    table.add_row(row);
-                }
-            },
-        );
-        log::data(&rendered);
-        log::data("");
-    }
+    })
 }
 
 // ------------------------------------------------------------------

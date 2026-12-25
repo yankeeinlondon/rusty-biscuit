@@ -4,16 +4,25 @@ exit: 1
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.input.read_failure",
+      "code": "parameters/missing-file",
+      "type": "parameters",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "Failed to load file: \"<WS>/cwd/docs/missing.md\"",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reference": "<WS>/cwd/docs/missing.md",
-      "failure": "no-match"
+      "app": "md",
+      "at": "<at>",
+      "origin": "caller",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "document_argument",
+        "reference": "<WS>/cwd/docs/missing.md",
+        "failure": "no-match",
+        "via": "caller",
+        "certain": true
+      },
+      "title": "Missing File for Parameter: <WS>/cwd/docs/missing.md",
+      "message": "No file exists at `<WS>/cwd/docs/missing.md`. Pass the path of an existing file.\n\nCheck the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.\n\nThe value comes from the caller."
     }
   ],
   "value": null

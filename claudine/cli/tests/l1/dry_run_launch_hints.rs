@@ -61,7 +61,7 @@ fn dry_run(fixture: &CliProcessFixture) -> (Option<i32>, Value) {
         .env("PROVIDER_MARKER", marker(fixture))
         .env_remove("OPENCODE_MODEL")
         .env_remove("MODEL")
-        .args(["sequence", "seq.md", "--dry-run", "--json"])
+        .args(["sequence", "seq.yaml", "--dry-run", "--json"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -75,7 +75,7 @@ fn real_run(fixture: &CliProcessFixture) -> (Option<i32>, String) {
     let output = fixture
         .command()
         .env("PROVIDER_MARKER", marker(fixture))
-        .args(["sequence", "seq.md"])
+        .args(["sequence", "seq.yaml"])
         .output()
         .unwrap();
     (output.status.code(), strip_ansi(&String::from_utf8_lossy(&output.stderr)))
@@ -97,7 +97,7 @@ fn assert_known_only_at_launch(envelope: &Value, key: &str) {
     let rows = rows(envelope);
     for (code, message) in &rows {
         assert!(
-            !code.starts_with("composition.provider_") && code != "composition.model_required",
+            !code.starts_with("agent/"),
             "no provider or model verdict before launch: {code} {message}\n{rows:#?}"
         );
     }
@@ -120,7 +120,7 @@ fn codes(envelope: &Value) -> Vec<String> {
 /// writes `pick: goose` first.
 fn frontmatter_agent_files(written: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("seq.md", "---\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n".into()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into()),
         ("writer.md", writer(written)),
         ("reader.md", "---\npick: nosuch\nagent: \"{{ pick }}\"\n---\n\nRead.\n".into()),
     ]
@@ -134,13 +134,19 @@ fn a_frontmatter_agent_reading_a_written_key_is_unchecked() {
     assert_eq!(code, Some(0), "{envelope:#}");
 }
 
+fn selection_record(envelope: &serde_json::Value, code: &str) {
+    let record = envelope["diagnostics"].as_array().and_then(|rows| rows.iter().find(|row| row["code"] == code))
+        .unwrap_or_else(|| panic!("{envelope:#}"));
+    darkmatter::user_events::producer_contracts::check_record(&["claudine_cli.document_check_selection"], record).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+}
+
 /// R1-F4.4: an unrelated write leaves `nosuch` static; the dry run and the
 /// real non-interactive run both refuse it before any task starts.
 #[test]
 fn a_frontmatter_agent_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-frontmatter-control", &frontmatter_agent_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"composition.provider_unknown".to_string()), "{envelope:#}");
+    selection_record(&envelope, "agent/unknown");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");
@@ -153,8 +159,8 @@ fn a_frontmatter_agent_beside_an_unrelated_write_is_refused_in_both_runs() {
 fn chained_with_files(written: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\npick: claude\nmid: \"{{ pick }}\"\nchoice: \"{{ mid }}\"\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: plain.md\n    with: { agent: \"{{ choice }}\" }\n---\n".into(),
+            "seq.yaml",
+            "kind: sequence\npick: claude\nmid: \"{{ pick }}\"\nchoice: \"{{ mid }}\"\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: plain.md\n    with: { agent: \"{{ choice }}\" }\n".into(),
         ),
         ("writer.md", writer(written)),
         ("plain.md", "Plain.\n".into()),
@@ -184,7 +190,7 @@ fn the_real_run_of_the_chain_launches_the_written_provider() {
 fn a_with_agent_chain_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-chain-control", &chained_with_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"composition.provider_not_installed".to_string()), "{envelope:#}");
+    selection_record(&envelope, "agent/not-installed");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");
@@ -198,8 +204,8 @@ fn a_with_agent_chain_beside_an_unrelated_write_is_refused_in_both_runs() {
 fn late_model_files(model: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: opencode\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n".into(),
+            "seq.yaml",
+            "kind: sequence\ndefault-values: {agent: opencode}\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n".into(),
         ),
         ("writer.md", writer("pick")),
         ("reader.md", format!("---\n{model}---\n\nRead.\n")),
@@ -211,7 +217,7 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
     let fixture = staged("launch-hint-late-model", &late_model_files("pick: null\nmodel: \"{{ pick }}\"\n"), &["opencode"]);
     let (code, envelope) = dry_run(&fixture);
     let rows = rows(&envelope);
-    assert!(!codes(&envelope).iter().any(|code| code.starts_with("composition.")), "{rows:#?}");
+    assert!(!codes(&envelope).iter().any(|code| code.starts_with("agent/")), "{rows:#?}");
     let reason = "known only at launch: the task's `model` reads a value a lifecycle `set` may write before it runs";
     assert!(
         rows.iter().any(|(code, message)| code == "dm.check.not_checked"
@@ -224,7 +230,7 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
 
     let control = staged("launch-hint-late-model-control", &late_model_files(""), &["opencode"]);
     let (code, envelope) = dry_run(&control);
-    assert!(codes(&envelope).contains(&"composition.model_required".to_string()), "{envelope:#}");
+    assert!(codes(&envelope).contains(&"agent/missing".to_string()), "{envelope:#}");
     assert_eq!(code, Some(2));
 }
 
@@ -234,8 +240,8 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
 #[test]
 fn a_nested_reader_under_an_enclosing_agent_is_unchecked() {
     let files = vec![
-        ("seq.md", "---\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: outer\n    sequence: ./child.md\n---\n".to_string()),
-        ("child.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: outer\n    sequence: ./child.yaml\n".to_string()),
+        ("child.yaml", "kind: sequence\ndefault-values: {agent: goose}\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
         ("writer.md", writer("pick")),
         ("reader.md", "---\npick: nosuch\nagent: \"{{ pick }}\"\n---\n\nRead.\n".to_string()),
     ];

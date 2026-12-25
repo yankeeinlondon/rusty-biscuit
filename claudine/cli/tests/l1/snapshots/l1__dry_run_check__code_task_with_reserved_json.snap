@@ -1,0 +1,106 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
+        "line": 6,
+        "column": 28
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "review",
+          "property": "sequence[0].with.seq.index"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "with_reserved_key",
+        "task": "review",
+        "key": "seq.index",
+        "property": "sequence[0].with.seq.index",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 28,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 28,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

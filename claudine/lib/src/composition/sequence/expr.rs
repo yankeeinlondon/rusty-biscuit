@@ -49,9 +49,13 @@ pub struct SourceExpressionLookup<'a> {
     ctx: CtxLookup<'a>,
     file_resolution_context: &'a biscuit_file::FileResolutionContext,
     source_path: &'a Path,
+    compose_context: Option<&'a darkmatter::markdown::compose::ComposeContext>,
     /// Built once, on first use: Darkmatter's passive read check borrows it
     /// (`resolution_context_ref`) to see a dry run's deferred values.
     resolution: OnceCell<Option<ResolutionContext>>,
+    /// The run's schema-slot session, through which a list a `load_data`
+    /// call renders resolves its `$state`/`$schema` slots.
+    slot_session: Option<Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 }
 
 impl<'a> SourceExpressionLookup<'a> {
@@ -72,8 +76,25 @@ impl<'a> SourceExpressionLookup<'a> {
             ctx: CtxLookup::new(base_dir, file_resolution_context.env()),
             file_resolution_context,
             source_path,
+            compose_context: None,
             resolution: OnceCell::new(),
+            slot_session: None,
         }
+    }
+
+    pub(super) fn with_compose_context(mut self, context: Option<&'a darkmatter::markdown::compose::ComposeContext>) -> Self {
+        self.compose_context = context;
+        self
+    }
+
+    /// Resolve the slots of a list a `load_data` call reads through the
+    /// run's `session`, so its reads are asked about, and remembered, once
+    /// per run. Without one Darkmatter builds a session for the request that
+    /// asks nothing.
+    #[must_use]
+    pub fn with_slot_session(mut self, session: Option<&Arc<darkmatter::markdown::schemas::slots::SlotSession>>) -> Self {
+        self.slot_session = session.cloned();
+        self
     }
 
     /// Lay one item's top-level fields over the document's frontmatter.
@@ -125,10 +146,11 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
         }
         let root = path.split('.').next().unwrap_or(path);
         match root {
-            "ctx" => self.ctx.resolve_ctx(path),
+            "ctx" => path.strip_prefix("ctx.").and_then(|key| self.compose_context.and_then(|context| context.get(key).cloned()))
+                .or_else(|| self.ctx.resolve_ctx(path)),
             "env" => path
                 .strip_prefix("env.")
-                .and_then(|key| self.file_resolution_context.env().get(key).cloned())
+                .and_then(|key| self.compose_context.map_or_else(|| self.file_resolution_context.env(), |context| context.env()).get(key).cloned())
                 .map(Value::String),
             root if is_reserved_namespace(root) => None,
             _ => self.document(path),
@@ -137,6 +159,32 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
 
     fn resolve(&self, path: &str) -> Result<ResolvedBinding, ExpressionError> {
         Ok(ResolvedBinding::classify(path, self.get(path)))
+    }
+
+    /// The files bound to the invoking document's values; an item's field
+    /// replaces the document's value, and its file with it.
+    fn file_bindings(&self, path: &str) -> darkmatter::markdown::compose::FileValueBindings {
+        use darkmatter::markdown::compose::ValuePathSegment;
+        let Some(files) = self.frontmatter.file_values() else {
+            return Default::default();
+        };
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(rest)) => rest,
+            Some(FmPath::Whole) => "",
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        match self.item {
+            Some(item) if item.contains_key(root) => Default::default(),
+            Some(item) if member.is_empty() => {
+                let mut files = files.clone();
+                for key in item.keys() {
+                    files.remove_subtree(&[ValuePathSegment::Key(key.clone())]);
+                }
+                files
+            }
+            _ => darkmatter::markdown::compose::expression::document_file_bindings(files, path),
+        }
     }
 
     fn resolution_context(&self) -> Option<ResolutionContext> {
@@ -150,12 +198,19 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
             .get_or_init(|| {
                 super::super::document_expression_resolution_context(
                     self.source_path,
-                    None,
+                    self.compose_context,
                     self.file_resolution_context,
                     None,
                 )
                 .inspect_err(|error| tracing::warn!(%error, "sequence expression context is invalid"))
                 .ok()
+                .map(|context| if let Some(files) = self.frontmatter.file_values() {
+                    context.with_file_values(files)
+                } else { context })
+                .map(|context| match &self.slot_session {
+                    Some(session) => context.with_slot_session(Arc::clone(session)),
+                    None => context,
+                })
             })
             .as_ref()
     }
@@ -171,6 +226,12 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
 pub trait DocumentFrontmatter: std::fmt::Debug {
     fn top_level(&self, key: &str) -> Option<&Value>;
     fn to_object(&self) -> Map<String, Value>;
+
+    /// The files the preparation of these values bound to them; `None` for
+    /// values no preparation made.
+    fn file_values(&self) -> Option<&darkmatter::markdown::compose::FileValueBindings> {
+        None
+    }
 }
 
 impl DocumentFrontmatter for Map<String, Value> {
@@ -190,6 +251,10 @@ impl DocumentFrontmatter for SharedFrontmatter {
 
     fn to_object(&self) -> Map<String, Value> {
         self.to_map()
+    }
+
+    fn file_values(&self) -> Option<&darkmatter::markdown::compose::FileValueBindings> {
+        Some(self.bindings())
     }
 }
 

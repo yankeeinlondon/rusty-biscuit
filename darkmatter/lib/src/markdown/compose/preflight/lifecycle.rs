@@ -193,6 +193,7 @@ impl Markdown {
         let options = request.options();
         report.entries.extend(extra.entries);
         report.candidates.extend(extra.candidates);
+        let exact = extra.exact;
 
         let ctx = self.source_context_for_errors();
         let entries_by_key: HashMap<&str, &ShellCommandEntry> =
@@ -200,9 +201,9 @@ impl Markdown {
 
         // The built-in blacklist first, for every resolved-byte command and
         // every shape, before the permissions are read or anything is asked.
-        for entry in &report.entries {
+        for entry in report.entries.iter().chain(&exact) {
             if let Some(reason) = check_builtin_blacklist(&entry.executable, &entry.args) {
-                return Err(blacklisted(&ctx, &entry.normalized, reason, &entry.origin));
+                return Err(blacklisted(entry.context.as_deref().unwrap_or(&ctx), &entry.normalized, reason, &entry.origin));
             }
         }
         for candidate in &report.candidates {
@@ -213,7 +214,7 @@ impl Markdown {
             }
         }
 
-        let has_shells = !report.entries.is_empty() || !report.candidates.is_empty();
+        let has_shells = !report.entries.is_empty() || !report.candidates.is_empty() || !exact.is_empty();
         let mut policy = SitePolicy {
             source: &options.source,
             ctx: &ctx,
@@ -248,6 +249,9 @@ impl Markdown {
                 policy.decide_entry(entry)?;
             }
         }
+        for entry in &exact {
+            policy.decide_entry(entry)?;
+        }
 
         let template_sites = report
             .candidates
@@ -257,7 +261,7 @@ impl Markdown {
         Ok(ComposePreflightApprovals {
             pre_approved_commands: policy.approved,
             stats: PreflightApprovalStats {
-                total_discovered: report.entries.len() + template_sites,
+                total_discovered: report.entries.len() + exact.len() + template_sites,
                 already_whitelisted: policy.already_whitelisted,
                 user_approved: policy.user_approved,
                 slot_reads_asked,
@@ -329,6 +333,10 @@ pub struct ExtraShellSources {
     pub entries: Vec<ShellCommandEntry>,
     /// Sites holding a placeholder.
     pub candidates: Vec<ShellCandidate>,
+    /// Commands that run only as their exact bytes, one entry per chain
+    /// segment: each is decided on its bytes even when a site's shape
+    /// resolves to the same text, because that shape never lets them run.
+    pub exact: Vec<ShellCommandEntry>,
 }
 
 /// The policy one preflight approval run judges every site against, and the
@@ -348,6 +356,18 @@ struct SitePolicy<'a> {
     approved: ShellPreApprovals,
     already_whitelisted: usize,
     user_approved: usize,
+}
+
+/// `error`, a refusal of `entry`, in the context of the file that wrote the
+/// command when discovery placed it there: the origin's line and column are
+/// that file's, not the root document's.
+fn in_entry_context(mut error: ShellExpansionError, entry: &ShellCommandEntry) -> ShellExpansionError {
+    if let Some(context) = entry.context.as_deref()
+        && let Some((ctx, _)) = error.location_mut()
+    {
+        *ctx = context.clone();
+    }
+    error
 }
 
 /// The built-in blacklist's refusal of `command`.
@@ -461,8 +481,30 @@ impl SitePolicy<'_> {
         })
     }
 
-    /// Decides one command site.
+    /// Decides one command site. A refusal of a site discovery matched to
+    /// resolved commands is reported where the first of them was written
+    /// ([`in_entry_context`]); a site keeps only its line.
     fn decide_site(
+        &mut self,
+        candidate: &ShellCandidate,
+        entries: &HashMap<&str, &ShellCommandEntry>,
+    ) -> Result<(), ShellExpansionError> {
+        self.decide_site_unplaced(candidate, entries).map_err(|mut error| {
+            let written = candidate
+                .resolved
+                .as_ref()
+                .and_then(|keys| keys.first())
+                .and_then(|key| entries.get(key.as_str()).copied())
+                .filter(|entry| entry.context.is_some());
+            let Some(entry) = written else { return error };
+            if let Some((_, origin)) = error.location_mut() {
+                *origin = entry.origin.clone();
+            }
+            in_entry_context(error, entry)
+        })
+    }
+
+    fn decide_site_unplaced(
         &mut self,
         candidate: &ShellCandidate,
         entries: &HashMap<&str, &ShellCommandEntry>,
@@ -619,7 +661,7 @@ impl SitePolicy<'_> {
                 None,
                 std::slice::from_ref(&entry.executable),
             );
-            return Err(self.approval_required(&entry.normalized, &entry.origin, exclusion, rules));
+            return Err(in_entry_context(self.approval_required(&entry.normalized, &entry.origin, exclusion, rules), entry));
         };
         let request = ShellApprovalRequest {
             source: self.source.clone(),
@@ -644,7 +686,7 @@ impl SitePolicy<'_> {
             }
             ShellApprovalDecision::AllowOnce => {}
             ShellApprovalDecision::Deny | ShellApprovalDecision::AllowTemplatePersist => {
-                return Err(self.denied(&entry.normalized, &entry.origin));
+                return Err(in_entry_context(self.denied(&entry.normalized, &entry.origin), entry));
             }
         }
         self.approved.insert_exact(entry.normalized.clone());
@@ -969,6 +1011,36 @@ mod lifecycle_tests {
 
     /// A handler that replies `AllowCommandPersist` is accepted: the
     /// command is added to the pre-approved set just like `AllowOnce`.
+    /// A lifecycle `shell` call runs only its exact bytes, so a mapping whose
+    /// shape approval resolves to the same text never accounts for them: the
+    /// call's bytes are asked about on their own and approved exactly.
+    #[test]
+    fn lifecycle_call_form_a_shell_calls_bytes_need_an_exact_approval_beside_a_shape_of_the_same_text() {
+        let temp = TempDir::new().unwrap();
+        let frontmatter = serde_json::json!({
+            "area": "docs",
+            "composed": [{ "shell": "echo {{ area }}" }, "shell('echo ' + area)"],
+        });
+        let md: Markdown = "Body\n".into();
+        let request = crate::markdown::compose::test_request(build_options(temp.path()));
+        let source = std::path::Path::new("doc.md");
+        let mut config = crate::lifecycle::md_host::parse_lifecycle(&frontmatter, source, None).unwrap();
+        crate::lifecycle::md_host::stamp_lifecycle_shells(&mut config, &frontmatter, &md, &request, source).unwrap();
+        let extra = crate::lifecycle::md_host::lifecycle_shell_sources(&config, source);
+        let exact: Vec<_> = extra.exact.iter().map(|entry| entry.normalized.as_str()).collect();
+        assert_eq!(exact, ["echo docs"]);
+        let handler = Arc::new(PerCallHandler::new(|request| match request.template {
+            Some(_) => ShellApprovalDecision::AllowTemplatePersist,
+            None => ShellApprovalDecision::AllowOnce,
+        }));
+
+        let approvals = md.compose_preflight_approvals_with(&request, Some(handler.clone()), extra).unwrap();
+
+        let asked: Vec<_> = handler.calls().into_iter().map(|call| (call.normalized_exact, call.template.is_some())).collect();
+        assert_eq!(asked, [("echo docs".to_string(), true), ("echo docs".to_string(), false)], "the site, then the call's bytes");
+        assert!(approvals.pre_approved_commands.contains_exact("echo docs"));
+    }
+
     #[test]
     fn preflight_lifecycle_accepts_allow_command_persist() {
         let temp = TempDir::new().unwrap();
@@ -1079,5 +1151,51 @@ mod lifecycle_tests {
         );
         assert!(with_graph.content().contains("CHILD-FROM-LIFECYCLE-GRAPH"));
         assert!(!with_graph.content().contains("Padding that is pruned"));
+    }
+
+    /// A guarded target that names no file does not stop the approval walk:
+    /// the existing child beside it, under a false guard, still offers its
+    /// command, and rejecting it leaves every command unrun, including the
+    /// root's approved frontmatter command.
+    #[test]
+    fn guarded_inclusion_an_absent_guarded_target_still_offers_its_sibling_child_command() {
+        let temp = TempDir::new().unwrap();
+        let sentinel = temp.path().join("sentinel");
+        let sentinel_str = biscuit_file::to_forward_slash_string(&sentinel);
+        std::fs::write(temp.path().join("child.md"), "::shell echo child-cmd\n").unwrap();
+        let root_path = temp.path().join("root.md");
+        let content = format!(
+            "---\nflag: false\nsentinel: \"$(touch {sentinel_str})\"\n---\n\
+             ::file ./absent.md when=\"flag\"\n\n::block when=\"flag\"\n::file ./child.md\n::end-block\n"
+        );
+        std::fs::write(&root_path, &content).unwrap();
+        let md: Markdown = content.into();
+        let options = ComposeOptions::new()
+            .only(&[
+                ComposeOperation::FrontmatterInterpolation,
+                ComposeOperation::FrontmatterShellExpansion,
+                ComposeOperation::PageBlocks,
+                ComposeOperation::ShellExpansion,
+                ComposeOperation::BlockTransclusion,
+            ])
+            .with_config_snapshot(crate::markdown::compose::shell_expansion::test_shell_config(temp.path(), &[]))
+            .with_source_file(&root_path);
+
+        // The root's command is allowed; the child's is rejected.
+        let handler = Arc::new(PerCallHandler::new(|request| {
+            if request.normalized_exact == "echo child-cmd" {
+                ShellApprovalDecision::Deny
+            } else {
+                ShellApprovalDecision::AllowOnce
+            }
+        }));
+        let err = md
+            .compose_preflight_approvals(&crate::markdown::compose::test_request(options), Some(handler.clone()))
+            .expect_err("the rejected child command aborts the lifecycle");
+        assert!(matches!(err, ShellExpansionError::Denied { .. }), "got: {err:?}");
+
+        let offered: Vec<_> = handler.calls().into_iter().map(|call| call.normalized_exact).collect();
+        assert!(offered.contains(&"echo child-cmd".to_string()), "offered: {offered:?}");
+        assert!(!sentinel.exists(), "a command ran although the handler rejected the walk");
     }
 }

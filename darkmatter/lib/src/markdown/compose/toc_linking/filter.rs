@@ -68,7 +68,7 @@ fn compile_globs(
                 .map_err(|e| TocLinkingError::InvalidGlob {
                     pattern: g.pattern.clone(),
                     line,
-                    message: e.to_string(),
+                    message: e.to_string().into_boxed_str(),
                     document: None,
                     authored: None,
                 })

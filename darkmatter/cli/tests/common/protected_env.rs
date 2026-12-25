@@ -95,6 +95,8 @@ const RENDERING_INPUTS: &[&str] = &[
     "CODE_THEME",
     "PREFER_ITALICS",
     "TERMINAL_IMAGES",
+    // The `test-fixtures` build's stderr width for a piped stderr.
+    "MD_TEST_STDERR_COLUMNS",
 ];
 
 const APPLICATION_INPUTS: &[&str] = &[
@@ -106,6 +108,7 @@ const APPLICATION_INPUTS: &[&str] = &[
     "BASELINE_SCHEMA",
     "SCHEMAS_DIR",
     "OUTPUT_COLUMNS",
+    "SHELL",
 ];
 
 const APPLICATION_PREFIXES: &[&str] = &["DARKMATTER_", "DM_", "MD_"];

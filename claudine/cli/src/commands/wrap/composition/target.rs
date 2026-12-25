@@ -56,7 +56,7 @@ pub(crate) fn composition_dispatch_context(
     );
     context.insert(
         "resolved_model".into(),
-        serde_json::Value::String(target.model.clone().unwrap_or_default()),
+        serde_json::Value::String(target.model.clone().unwrap_or_else(|| "default".into())),
     );
     context.insert(
         "model_selection_reason".into(),
@@ -126,23 +126,6 @@ pub(crate) fn resolve_execution_target(
 
     let mode = ModelResolveMode::live(request.silent);
     let environment = request_environment(request);
-    if let Some(provider) = request.explicit_provider {
-        let (model, model_reason) = resolve_document_model(
-            &catalog,
-            provider,
-            &request.prepared.selection_hints,
-            request.model.as_deref(),
-            mode,
-            &environment,
-        );
-        return Ok(ResolvedExecutionTarget {
-            provider,
-            provider_reason: claudine::composition::ProviderResolutionReason::ExplicitFlag,
-            model,
-            model_reason,
-        });
-    }
-
     let state = classify_agent_resolution(&request.prepared.selection_hints, &snapshot);
     let selected_provider = match state {
         AgentResolutionState::Selected { provider } => Some(provider),
@@ -155,7 +138,7 @@ pub(crate) fn resolve_execution_target(
             &catalog,
             provider,
             &request.prepared.selection_hints,
-            request.model.as_deref(),
+            None,
             mode,
             &environment,
         );
@@ -173,7 +156,7 @@ pub(crate) fn resolve_execution_target(
         });
     }
 
-    let is_tty = std::io::stderr().is_terminal();
+    let is_tty = !request.silent && std::io::stderr().is_terminal();
     if is_tty {
         let provider = prompt_for_agent_state(
             &state,
@@ -186,7 +169,7 @@ pub(crate) fn resolve_execution_target(
             &catalog,
             provider,
             &request.prepared.selection_hints,
-            request.model.as_deref(),
+            None,
             mode,
             &environment,
         );
@@ -210,15 +193,13 @@ pub(crate) fn resolve_execution_target(
 /// rendered, so `{{env.AGENT}}` in the body or inline `prompt` resolves
 /// to the chosen provider.
 ///
-/// The explicit flag wins, then the frontmatter `agent` hint is classified
-/// and acted on according to the TTY-only gate ([`decide_target`]).
+/// The caller and document supply the `agent` hint classified by [`decide_target`].
 pub(crate) fn eagerly_resolve_target(
     ctx: &CompositionPrepContext,
     hints: &claudine::composition::EffectiveSelectionHints,
-    explicit_provider: Option<Provider>,
-    cli_model: Option<&str>,
-    silent: bool,
+    shared: &crate::commands::compose::SharedComposeArgs,
     source_path: &std::path::Path,
+    require_model: bool,
 ) -> Result<Option<ResolvedExecutionTarget>> {
     // Phase 2 (2026-05-09-slow-prep): the installed-provider snapshot and
     // selection config are pre-built on the shared `CompositionPrepContext`
@@ -238,24 +219,43 @@ pub(crate) fn eagerly_resolve_target(
     let inputs = TargetInputs {
         hints,
         snapshot: &ctx.installed_snapshot,
-        explicit_provider,
         favorite: selection_config.and_then(|c| c.favorite),
-        cli_model,
+        cli_model: None,
         catalog: &catalog,
         source_path,
-        is_tty: std::io::stderr().is_terminal(),
-        mode: ModelResolveMode::live(silent),
+        is_tty: !shared.silent && std::io::stderr().is_terminal(),
+        mode: ModelResolveMode::live(shared.silent),
         environment: ctx.invocation.document_environment(),
     };
     let decision = decide_target(&inputs, &mut SelectionTrace::default());
-    resolve_decided(decision, &inputs).map(Some)
+    let mut target = resolve_decided(decision, &inputs)?;
+    let non_interactive = !shared.resolve_session_interactivity(hints.interactive).value;
+    report_model_config(
+        &mut target, &ctx.invocation, &ctx.launch_workspace, non_interactive,
+        shared.provider_tail.launch_args(), shared.silent,
+    );
+    // A staged document's initialize can still supply a model or change the
+    // session mode. Its stabilized launch reaches the requirement check.
+    if require_model && non_interactive && claudine::provider::provider_info(target.provider).model_required_in_non_tty
+        && target.model.is_none()
+        && !super::super::profile::profile_for_provider(target.provider).is_some_and(|profile| {
+            super::super::flags::has_forwarded_model(profile, shared.provider_tail.launch_args())
+        })
+    {
+        let origin = if shared.provider.is_some() {
+            Some(claudine::composition::SettingOrigin::supplied("the command line (`--provider`)"))
+        } else {
+            claudine::composition::SettingOrigin::document_key(source_path, "agent")
+        };
+        return Err(CompositionError::model_required(target.provider, origin).into());
+    }
+    Ok(Some(target))
 }
 
 /// What a direct or inline composition's target resolver reads.
 pub(crate) struct TargetInputs<'a> {
     pub(crate) hints: &'a EffectiveSelectionHints,
     pub(crate) snapshot: &'a claudine::composition::InstalledProviderSnapshot,
-    pub(crate) explicit_provider: Option<Provider>,
     /// The configured `preferred_agent`, which a picker defaults to.
     pub(crate) favorite: Option<Provider>,
     pub(crate) cli_model: Option<&'a str>,
@@ -277,24 +277,11 @@ pub(crate) enum TargetDecision {
     Refused(CompositionError),
 }
 
-/// Decide a document's target: the provider flag, else its `agent` hint as
+/// Decide a document's target from its effective `agent` hint as
 /// [`classify_agent_resolution`] reads it, recording each source consulted
 /// in `trace`. Pure: it shows no picker and refreshes no catalog when
 /// `inputs.mode` says not to.
 pub(crate) fn decide_target(inputs: &TargetInputs<'_>, trace: &mut SelectionTrace) -> TargetDecision {
-    if let Some(provider) = inputs.explicit_provider {
-        trace.push("--provider flag", LinkState::Chose(provider.as_slug().to_string()));
-        let (model, model_reason) = resolve_document_model(
-            inputs.catalog, provider, inputs.hints, inputs.cli_model, inputs.mode, inputs.environment,
-        );
-        return TargetDecision::Chosen(ResolvedExecutionTarget {
-            provider,
-            provider_reason: claudine::composition::ProviderResolutionReason::ExplicitFlag,
-            model,
-            model_reason,
-        });
-    }
-    trace.push("--provider flag", LinkState::NotGiven);
     decide_classified(classify_agent_resolution(inputs.hints, inputs.snapshot), inputs, trace)
 }
 
@@ -372,7 +359,7 @@ pub(crate) fn resolve_live_target_with_tty(
     environment: &DocumentEnvironment,
 ) -> Result<ResolvedExecutionTarget> {
     let inputs = TargetInputs {
-        hints, snapshot, explicit_provider: None, favorite, cli_model, catalog, source_path, is_tty, mode, environment,
+        hints, snapshot, favorite, cli_model, catalog, source_path, is_tty, mode, environment,
     };
     let decision = decide_classified(state, &inputs, &mut SelectionTrace::default());
     resolve_decided(decision, &inputs)
@@ -627,6 +614,7 @@ pub(crate) fn refresh_for_model_validation(
         resolved_model_reason,
         Some(
             ModelResolutionReason::ExplicitCli
+                | ModelResolutionReason::TaskWith
                 | ModelResolutionReason::ProviderEnv(_)
                 | ModelResolutionReason::GenericEnv
         )
@@ -653,8 +641,47 @@ pub(crate) fn install_agent_env_for_composition(
 ) {
     let slug = target.provider.as_slug().to_string();
     env_overrides.insert("AGENT".to_string(), slug);
-    if let Some(ref model) = target.model {
+    env_overrides.remove("MODEL");
+    if let Some(ref model) = target.model
+        && !matches!(target.model_reason, ModelResolutionReason::ConfiguredDefault(_))
+    {
         env_overrides.insert("MODEL".to_string(), model.clone());
     }
     env_overrides.insert("YOLO".to_string(), yolo.to_string());
+}
+
+/// Use the actual launch directory and the provider's final structured-mode
+/// project configuration policy for both passive prediction and launch.
+pub(crate) fn complete_model(
+    target: &mut ResolvedExecutionTarget,
+    invocation: &claudine::invocation_context::InvocationContext,
+    workspace: &claudine::composition::LaunchWorkspaceContext,
+    non_interactive: bool,
+    provider_args: &[String],
+) -> Vec<claudine::provider::UnreadableConfig> {
+    use claudine::provider::{DefaultModelContext, OutputFormat, project_config_included, project_config_included_in_format};
+    let provider = target.provider;
+    let uses_stream = non_interactive && super::super::profile::profile_for_provider(provider)
+        .is_some_and(|profile| profile.supports_structured_stream());
+    let context = DefaultModelContext::new(invocation.home_baseline(), invocation.document_environment())
+        .with_project(Some(&workspace.child_cwd), workspace.repo_root.as_deref())
+        .with_project_config(project_config_included(provider, provider_args)
+            && (!uses_stream || project_config_included_in_format(provider, OutputFormat::Stream)));
+    claudine::composition::resolve_configured_model(target, invocation, &context)
+}
+
+pub(crate) fn report_model_config(
+    target: &mut ResolvedExecutionTarget,
+    invocation: &claudine::invocation_context::InvocationContext,
+    workspace: &claudine::composition::LaunchWorkspaceContext,
+    non_interactive: bool,
+    provider_args: &[String],
+    silent: bool,
+) {
+    let unreadable = complete_model(target, invocation, workspace, non_interactive, provider_args);
+    if !silent {
+        for issue in unreadable {
+            log::message(&Prose::new(Prose::escape_text(&issue.message())).render(&log::terminal()));
+        }
+    }
 }

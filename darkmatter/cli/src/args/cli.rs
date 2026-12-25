@@ -59,6 +59,10 @@ pub struct Cli {
     )]
     pub width: Option<WidthRequest>,
 
+    /// Show local occurrence times in human-readable log entry headers.
+    #[arg(long, global = true, help_heading = SHARED_HEADING)]
+    pub timestamps: bool,
+
     /// Increase verbosity for styled user-facing output (-v summary, -vv detailed)
     #[arg(
         short = 'v',
@@ -102,8 +106,19 @@ impl Cli {
     /// Whether this invocation prints a data output, which owns stderr too:
     /// nothing may be written there.
     pub fn requests_data_output(&self) -> bool {
+        self.requested_output().is_some_and(OutputTarget::is_data)
+    }
+
+    /// Whether this invocation asked for `--output plain`, which keeps stderr
+    /// plain too.
+    pub fn requests_plain_output(&self) -> bool {
+        self.requested_output() == Some(OutputTarget::Plain)
+    }
+
+    /// The `--output` the invoked command was given, if it takes one.
+    fn requested_output(&self) -> Option<OutputTarget> {
         use crate::args::{Command, SchemaTarget, ValidateTarget};
-        let target: Option<OutputTarget> = match &self.command {
+        match &self.command {
             None => self.render.output,
             Some(Command::Render(options)) => options.output,
             Some(
@@ -127,8 +142,7 @@ impl Cli {
                 },
             ) => Some(*output),
             Some(Command::Schema { target: SchemaTarget::Detect { output, .. } }) => Some(output.target()),
-        };
-        target.is_some_and(OutputTarget::is_data)
+        }
     }
 
     /// Whether this invocation is `md init`, which creates the user file a
@@ -424,7 +438,7 @@ mod tests {
             .map(|arg| arg.get_id().to_string())
             .filter(|id| !render.contains(id))
             .collect();
-        let expected = ["completions", "debug_level", "magic_roots", "verbose", "width"];
+        let expected = ["completions", "debug_level", "magic_roots", "timestamps", "verbose", "width"];
         assert_eq!(root, expected.iter().map(ToString::to_string).collect(), "root arguments");
     }
 

@@ -1,6 +1,6 @@
 //! How Claudine's triggers identify its documents. Every trigger of
-//! `claudine/registration/` identifies the host (there is no separate
-//! identifying file), and the two that type a Claudine Markdown document
+//! `claudine/registration/` but the additive `blast-radius.yaml` identifies
+//! the host (there is no separate identifying file), and the two that type a Claudine Markdown document
 //! (`composition.yaml` and `inline-composition.yaml`) select it exactly one
 //! at a time, so each receives the main host contract.
 //!
@@ -60,9 +60,16 @@ fn identifying(text: &str) -> IdentifyingTrigger {
     admit_identifying_trigger(&envelope(text).conditions, md_owned_names()).expect("admitted against md's names")
 }
 
-/// Claudine's triggers, each admitted as identifying.
+/// Whether the trigger `text` is additive (`registration-mode: additive`),
+/// so it never identifies the host.
+fn is_additive(text: &str) -> bool {
+    envelope(text).registration_mode == simplified_schema::triggers::RegistrationMode::Additive
+}
+
+/// Claudine's identifying triggers, each admitted as identifying.
 fn claudine_triggers() -> Vec<IdentifyingTrigger> {
     claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger)
+        .filter(|member| !is_additive(member.text))
         .map(|member| identifying(member.text))
         .collect()
 }
@@ -78,11 +85,13 @@ fn one(key: &str, value: Value) -> Value {
 
 #[test]
 fn every_claudine_trigger_is_admitted_as_identifying_and_no_identify_file_remains() {
-    let triggers: Vec<&str> = claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger)
-        .map(|member| member.path)
-        .collect();
-    assert_eq!(triggers, ["composition.yaml", "inline-composition.yaml", "sequence-document.yaml"]);
-    for member in claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger) {
+    let (additive, triggers): (Vec<_>, Vec<_>) =
+        claudine::composition::inventory::members_of(claudine::composition::inventory::MemberKind::Trigger)
+            .partition(|member| is_additive(member.text));
+    let paths = |members: &[&claudine::composition::inventory::InventoryMember]| members.iter().map(|member| member.path).collect::<Vec<_>>();
+    assert_eq!(paths(&triggers), ["composition.yaml", "group-catalog-document.yaml", "group-document.yaml", "inline-composition.yaml", "sequence-document.yaml", "task-document.yaml"]);
+    assert_eq!(paths(&additive), ["blast-radius.yaml"], "the one additive member identifies nothing");
+    for member in triggers {
         assert!(admit_identifying_trigger(&envelope(member.text).conditions, md_owned_names()).is_ok(), "{}", member.path);
     }
     assert!(claudine::composition::inventory::member("claudine-document.yaml").is_none(), "no identify-only file");

@@ -158,7 +158,7 @@ fn compose_dry_run_malformed_whole_value_spec_path_aborts_without_leaking() {
 
     assert_eq!(output.status.code(), Some(2), "stderr:\n{plain_err}");
     assert!(
-        plain_err.contains("parse error") && plain_err.contains("plan.md:3:"),
+        plain_err.contains("The parser expected end of expression here and found `)`") && plain_err.contains("plan.md:3:"),
         "the finding reports the parse failure at the `spec_path` line; stderr:\n{plain_err}"
     );
     // The original leak: the raw malformed template surfacing as a successful
@@ -174,8 +174,8 @@ fn compose_dry_run_malformed_whole_value_spec_path_aborts_without_leaking() {
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.expression.parse_failure", "{envelope}");
-    assert_eq!(envelope["diagnostics"][0]["source"]["line"], 3, "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "expression/malformed", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["location"]["line"], 3, "{envelope}");
     assert!(
         !count_path.exists(),
         "no provider session should have been launched; stub recorded a call"

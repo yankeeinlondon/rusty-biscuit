@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 
 use super::context::report::ComposeWarning;
 use super::expression::Severity;
+use crate::markdown::lists::ListErrorCode;
 use crate::markdown::reference::types::ReferenceKind;
 
 /// A missing hyperlink target, kept in the output under its recovery.
@@ -79,7 +80,9 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::expression::INCOMPATIBLE_CALL_CODE, "a call proven wrong (always an error)"),
     (super::expression::UNCERTAIN_CALL_CODE, "a call argument that might not bind"),
     (super::expression::ALWAYS_FALSE_CALL_CODE, "a predicate call that is always false"),
+    (super::conditions::CONSTANT_FALSE_CONDITION_CODE, "a `when=` condition that is always false, guarding an inclusion"),
     (super::expression::INVALID_SPREAD_OPERAND_CODE, "an object spread of a value that is neither an object nor null (always an error)"),
+    (super::expression::UNKNOWN_CURRENT_MEMBER_CODE, "a `current` read naming a member the document's host does not have (always an error)"),
     (super::expression::host::INCOMPLETE_ANALYSIS_CODE, "a host call the analysis cannot judge"),
     (ComposeWarning::UNDECLARED_PROPERTY_CODE, "a read of a property no schema declares"),
     (super::expression::UNDECLARED_MEMBER_CODE, "a member read the known object type does not declare"),
@@ -93,6 +96,7 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (MISSING_HYPERLINK_CODE, "a missing hyperlink target"),
     (MISSING_IMAGE_CODE, "a missing image target"),
     (MISSING_TRANSCLUSION_CODE, "a missing transclusion target"),
+    (super::report_diagnostics::PENDING_SECTION_TARGET_CODE, "a section target that depends on a frontmatter command and cannot be checked before approval (always an error)"),
     (CTX_OVERRIDE_CODE, "a non-object `ctx` replaced by the runtime context"),
     (INVALID_FRONTMATTER_ASSIGNMENT_CODE, "an invalid `set=` assignment on a `::file` directive"),
     (REASSIGNED_FRONTMATTER_PROPERTY_CODE, "a property a `::file` directive assigns twice"),
@@ -123,6 +127,17 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::collection_blocks::diagnostics::VISIT_LIMIT_CODE, "a collection iteration that exceeded the visit limit"),
     (super::collection_blocks::diagnostics::EXPANSION_LIMIT_CODE, "a collection expansion that exceeded the byte limit"),
     (simplified_schema::SCHEMA_NEAR_MISS_KEY_CODE, "a key an open object accepts as data that closely resembles a declared field"),
+    (ListErrorCode::InvalidRoot.as_str(), "a list root with an unknown key, or a missing, null, or wrong-shaped rows property (always an error)"),
+    (ListErrorCode::InvalidDeclaration.as_str(), "a malformed list template or schema declaration, or an unresolved schema reference (always an error)"),
+    (ListErrorCode::InvalidRow.as_str(), "a list row of the wrong type (always an error)"),
+    (ListErrorCode::InvalidName.as_str(), "a list row with a missing, blank, or non-string name (always an error)"),
+    (ListErrorCode::ReservedField.as_str(), "a reserved key authored in a list row or template (always an error)"),
+    (ListErrorCode::Requirement.as_str(), "a caller input that does not satisfy a list's requirements (always an error)"),
+    (ListErrorCode::State.as_str(), "a finished list row that does not satisfy `$state` (always an error)"),
+    (ListErrorCode::TemplateShell.as_str(), "authored shell expansion in a list template (always an error)"),
+    (ListErrorCode::TemplateExpression.as_str(), "a list template expression that failed (always an error)"),
+    (ListErrorCode::Cycle.as_str(), "a list that reads itself through `load_data` (always an error)"),
+    (ListErrorCode::Depth.as_str(), "a chain of nested list reads deeper than the nesting limit (always an error)"),
     (crate::findings::EMPTY_BODY_CODE, "a composed body that is proven empty"),
     (crate::findings::NOT_CHECKED_CODE, "a check that could not run, with the finding that blocked it (always info)"),
 ];
@@ -179,7 +194,7 @@ impl BlockingPolicy {
         !self.deny_all && self.denied.is_empty()
     }
 
-    /// Whether a diagnostic with `code` and `severity` blocks. An
+    /// Whether a diagnostic available only by `code` and `severity` blocks. An
     /// informational diagnostic never does; an uncoded one blocks only under
     /// [`Self::deny_all`].
     pub fn blocks(&self, code: Option<&str>, severity: Severity) -> bool {
@@ -187,17 +202,27 @@ impl BlockingPolicy {
             return false;
         }
         match code {
-            Some(code) if self.denied.contains(code) => true,
+            Some(code) if self.denied.contains(code) || crate::user_events::migration::replacement(code)
+                .is_some_and(|replacement| replacement.classifications.iter().any(|code| self.denied.contains(*code))) => true,
             Some(code) if self.exempt.contains(code) => false,
             _ => self.deny_all,
         }
     }
 
+    /// Apply the exact observed classification and any producer code used by
+    /// named policies. A routine notice has no observed classification.
+    pub fn blocks_classified(&self, producer_code: Option<&str>, classification: Option<&str>, severity: Severity) -> bool {
+        if severity == Severity::Info { return false; }
+        let matches = |codes: &BTreeSet<String>| [producer_code, classification].into_iter().flatten().any(|code| codes.contains(code));
+        matches(&self.denied) || (self.deny_all && !matches(&self.exempt))
+    }
+
     /// Whether `warning` blocks: its shared diagnostic's severity when it
     /// carries one, else a warning.
     pub fn blocks_warning(&self, warning: &ComposeWarning) -> bool {
-        let severity = warning.diagnostic.as_deref().map_or(Severity::Warning, |diagnostic| diagnostic.severity);
-        self.blocks(warning.code.as_deref(), severity)
+        let record = super::report_diagnostics::warning_diagnostic(warning);
+        let classification = record.event.occurrence().map(|event| event.facts().classification.as_str());
+        self.blocks_classified(warning.code.as_deref(), classification, record.severity)
     }
 
     /// The warnings of `warnings` that block, in order.
@@ -242,13 +267,37 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_warning_cannot_borrow_a_routine_producers_identity() {
+        for mut warning in [
+            ComposeWarning::new("context", "unclassified warning"),
+            ComposeWarning::new("shell_expansion", "unclassified warning"),
+            ComposeWarning::new("other", "unclassified warning"),
+        ] {
+            if warning.stage == "other" { warning.code = Some(ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE.into()); }
+            let record = super::super::report_diagnostics::warning_diagnostic(&warning);
+            assert_eq!(record.event.occurrence().unwrap().facts().classification.as_str(), "internal/bug");
+            assert!(BlockingPolicy::default().deny_code("internal/bug").blocks_warning(&warning));
+        }
+    }
+
+    #[test]
     fn the_catalog_lists_each_code_once() {
         let mut codes: Vec<&str> = COMPOSE_DIAGNOSTIC_CODES.iter().map(|(code, _)| *code).collect();
         let count = codes.len();
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), count);
-        assert!(codes.iter().all(|code| code.starts_with("dm.")));
+        // A code added after the switch to classifications is its classification.
+        assert!(codes.iter().all(|code| code.starts_with("dm.")
+            || crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.contains(code)));
+    }
+
+    #[test]
+    fn the_catalog_names_every_list_code() {
+        for (code, summary) in crate::markdown::lists::LIST_DIAGNOSTIC_CODES {
+            let registered = COMPOSE_DIAGNOSTIC_CODES.iter().find(|(registered, _)| *registered == code);
+            assert_eq!(registered.map(|(_, what)| *what), Some(format!("{summary} (always an error)").as_str()), "{code}");
+        }
     }
 
     /// Every warning a composition reports under its own code is nameable by

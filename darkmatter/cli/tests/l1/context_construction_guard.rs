@@ -46,7 +46,7 @@ const ALLOWLIST: &[Allowance] = &[
         "`DARKMATTER_NO_BASELINE_SCHEMA` switches the embedded baseline schema off (a feature switch, not a path)",
     ),
     allow(Gate::AmbientState, "commands/hash.rs", "std::env::var", 2, "`HASH_PROPERTY` / `HASH_IGNORE_PROPERTIES` hash configuration"),
-    allow(Gate::AmbientState, "output/mod.rs", "std::env::var", 2, "`COLUMNS` / `OUTPUT_COLUMNS` output width"),
+    allow(Gate::AmbientState, "output/mod.rs", "std::env::var", 3, "`COLUMNS` / `OUTPUT_COLUMNS` output width, and the `test-fixtures` stderr width pin"),
     allow(Gate::AmbientState, "render.rs", "std::env::var", 1, "`TERMINAL_IMAGES` image rendering mode (rendering)"),
 ];
 
@@ -107,6 +107,23 @@ mod hidden;
     );
     write("hidden.rs", "fn z() { FileResolutionContext::new(dir); }\n");
     write("bin.rs", "fn main() { std::env::var(\"Z\"); }\n");
+    write(
+        "literals.rs",
+        r###"fn after_literals<'a>(value: &'a str) {
+    let r#type = r"std::env::vars()";
+    let bytes = br#"#[cfg(test)] mod visible; std::env::var_os()"#;
+    let unicode = 'é';
+    let escaped = '\'';
+    env::vars_os();
+}
+mod visible;
+#[cfg(all(test, unix))]
+#[path = "fixtures/ignored.rs"]
+mod excluded;
+"###,
+    );
+    write("literals/visible.rs", "fn see() { env::current_dir(); }\n");
+    write("fixtures/ignored.rs", "fn ignore() { std::env::vars(); }\n");
 
     let allowlist = [
         allow(Gate::AmbientState, "lib.rs", "std::env::var", 1, "matches"),
@@ -145,6 +162,8 @@ mod hidden;
         unlisted("ambient-state", "AmbientState", ".resolve_target()", "lib.rs", "[18]", 1),
         unlisted("ambient-state", "AmbientState", context_guard::PORTABLE_WITHOUT_CTX, "lib.rs", "[19]", 1),
         unlisted("ambient-state", "AmbientState", "std::env::var", "bin.rs", "[1]", 1),
+        unlisted("ambient-state", "AmbientState", "std::env::vars_os", "literals.rs", "[6]", 1),
+        unlisted("ambient-state", "AmbientState", "std::env::current_dir", "literals/visible.rs", "[1]", 1),
     ];
     expected.sort();
     assert_eq!(problems, expected);

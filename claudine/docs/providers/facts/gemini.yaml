@@ -292,7 +292,7 @@ unmapped_native_events:
 # from lib/src/stream/providers/gemini.rs::ERROR_KEYWORDS). Sequence order IS
 # the cascade order; Gemini checks Configuration before ApiRemote in the kind
 # branch, and runs a "late ApiRemote" second pass after Interrupted.
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/agent-cli/gemini.md`.
 # The fleet's only true parent-of-provider-dir selector: the CLI creates or
 # uses a `.gemini` folder INSIDE `GEMINI_CLI_HOME`. Recording the segment here
 # is what keeps it from being hard-coded at each injection site.

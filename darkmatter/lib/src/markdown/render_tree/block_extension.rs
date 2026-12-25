@@ -35,6 +35,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CowStr, Event, Tag, TagEnd};
 
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
 use crate::markdown::block::{matches_horizontal_rule_pattern, parse_hr_attribute_block};
 use crate::markdown::inline::HorizontalRuleAttrs;
 use crate::markdown::render_tree::disclosure_style::parse_disclosure_opener_style;
@@ -135,9 +136,10 @@ const DISCLOSURE_DETAILS: &str = "::details";
 const DISCLOSURE_CLOSER: &str = "::end-disclosure";
 
 /// Builds a [`MarkdownError::MalformedDisclosure`] with a stable range.
-fn malformed_disclosure(reason: impl Into<String>, range: Range<usize>) -> MarkdownError {
+fn malformed_disclosure(reason: impl Into<String>, failure: DirectiveFailure, range: Range<usize>) -> MarkdownError {
     MarkdownError::MalformedDisclosure {
         reason: reason.into(),
+        failure,
         range,
     }
 }
@@ -295,6 +297,7 @@ where
                     | State::ClosingDisclosure { start, .. } => {
                         return Some(Err(malformed_disclosure(
                             "disclosure block is missing `::end-disclosure`",
+                            DirectiveFailure::of(DirectiveRule::Unclosed).found("::disclosure").expected("::end-disclosure"),
                             start.start..start.end,
                         )));
                     }
@@ -409,12 +412,14 @@ where
                             Event::HardBreak => {
                                 return Some(Err(malformed_disclosure(
                                     "summary region contains a hard line break",
+                                    DirectiveFailure::of(DirectiveRule::SummaryLineBreak),
                                     start.start..range.end,
                                 )));
                             }
                             Event::End(TagEnd::Paragraph) => {
                                 return Some(Err(malformed_disclosure(
                                     "summary region contains a paragraph break or block-level element",
+                                    DirectiveFailure::of(DirectiveRule::SummaryBlock),
                                     start.start..range.end,
                                 )));
                             }
@@ -436,6 +441,7 @@ where
                             | Event::TaskListMarker(_) => {
                                 return Some(Err(malformed_disclosure(
                                     "summary region contains a block-level element",
+                                    DirectiveFailure::of(DirectiveRule::SummaryBlock),
                                     start.start..range.end,
                                 )));
                             }
@@ -465,6 +471,7 @@ where
                             } else if Self::is_closer(text.as_ref()) {
                                 return Some(Err(malformed_disclosure(
                                     "disclosure block is missing `::details` before `::end-disclosure`",
+                                    DirectiveFailure::of(DirectiveRule::Expected).expected("::details").found("::end-disclosure"),
                                     start.start..range.end,
                                 )));
                             } else if Self::match_keyword(text.as_ref(), DISCLOSURE_OPENER)
@@ -472,6 +479,7 @@ where
                             {
                                 return Some(Err(malformed_disclosure(
                                     "summary region contains a nested disclosure opener",
+                                    DirectiveFailure::of(DirectiveRule::SummaryNested),
                                     start.start..range.end,
                                 )));
                             } else {
@@ -566,6 +574,7 @@ where
                         if !summary_has_content {
                             return Some(Err(malformed_disclosure(
                                 "disclosure summary region is empty",
+                                DirectiveFailure::of(DirectiveRule::EmptyValue).option("summary"),
                                 start.start..range.end,
                             )));
                         }
@@ -589,6 +598,7 @@ where
                     _ => {
                         return Some(Err(malformed_disclosure(
                             "disclosure closer must end the paragraph",
+                            DirectiveFailure::of(DirectiveRule::Misplaced).found("::end-disclosure").expected("at the end of its paragraph"),
                             start.start..range.end,
                         )));
                     }

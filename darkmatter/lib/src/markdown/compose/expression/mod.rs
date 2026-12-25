@@ -79,6 +79,7 @@ pub mod diagnostics;
 pub(crate) mod equality;
 pub(crate) mod fm_namespace;
 pub mod error;
+pub mod fault;
 pub mod file_suggestions;
 pub mod functions;
 pub mod host;
@@ -87,6 +88,7 @@ pub mod iteration;
 pub mod lexer;
 pub mod lint;
 pub mod member_check;
+pub mod current_member_check;
 pub(crate) mod path_projection;
 pub mod prepared;
 pub mod read_gate;
@@ -120,8 +122,8 @@ pub use call_binding::{
 pub use call_check::{
     ALWAYS_FALSE_CALL_CODE, AlwaysFalseFinding, ArgumentCategory, ArgumentCheck, ArgumentType, CallCheck, CallFinding,
     CallProblem, DataProblem, INVALID_SPREAD_OPERAND_CODE, PreparedCallCheck, SPREAD_CHECK_NAME, check_call,
-    check_call_with_definitions, check_expression_calls, check_prepared_calls, classify_argument,
-    classify_argument_with_definitions, expression_type,
+    check_call_with_definitions, check_call_with_registration, check_expression_calls, check_prepared_calls,
+    classify_argument, classify_argument_with_definitions, expression_type,
 };
 pub use catalog::{
     CatalogCategory, EXPRESSION_FUNCTION_PAGES, ExpressionFunctionDescriptor, ExpressionFunctionPage, FunctionCatalog,
@@ -133,11 +135,15 @@ pub use catalog::{
 pub use functions::test_hooks as function_test_hooks;
 pub use ctx::CtxLookup;
 pub use diagnostics::{
-    DataLocation, Diagnostic, DiagnosticRelated, DiagnosticSource, ExpressionDiagnostic, GrantNeeded, INCOMPATIBLE_CALL_CODE, LegacyTrailProjection, ReferenceDetails, SchemaDefaultOrigin, Severity,
-    UNCERTAIN_CALL_CODE, UNDECLARED_MEMBER_CODE,
+    ContractViolation, DataLocation, Diagnostic, DiagnosticDisplay, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ExpressionDiagnostic, GrantNeeded, INCOMPATIBLE_CALL_CODE, LegacyTrailProjection, ReferenceDetails, SchemaDefaultOrigin, Severity,
+    UNCERTAIN_CALL_CODE, UNDECLARED_MEMBER_CODE, UNKNOWN_CURRENT_MEMBER_CODE,
     call_severity, expression_call_diagnostics, one_based_position,
 };
 pub use member_check::{MemberFinding, expression_member_diagnostics, expression_member_findings};
+pub use current_member_check::{
+    CurrentMemberFinding, unknown_current_member_at, unknown_current_member_diagnostics, unknown_current_member_findings,
+    unknown_current_member_in,
+};
 pub use host::{
     FactsArtifact, HostCatalogError, HostFunctionCatalog, HostFunctionError, HostFunctionScope, HostFunctions,
     HostFunctionsBuilder, HostHandler, INCOMPLETE_ANALYSIS_CODE, IncompleteHostCall, incomplete_host_calls,
@@ -147,9 +153,10 @@ pub use deferred::{defer_templates, is_deferred_template, is_deferred_value, is_
 pub use fm_namespace::{
     FRONTMATTER_ROOT, FmPath, fm_namespace_path, resolve_fm_namespace_in_object,
 };
+pub use fault::{FunctionFault, FunctionRule};
 pub use error::{
-    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure,
-    FileReferenceDiagnostic, ProviderFailureKind, RemoteReadKind,
+    CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure, ListLoadError,
+    CallbackRule, FileReferenceDiagnostic, ProviderFailureKind, RemoteCause, RemoteReadKind, SyntaxError,
 };
 pub use file_suggestions::{collect_sibling_candidates, suggest_sibling_files};
 pub(crate) use path_projection::{
@@ -165,7 +172,7 @@ pub use scope::{
 pub use lint::{ExpressionLint, ExpressionLintKind, is_whole_value_span, lint_expression, lint_spanned};
 pub use lexer::{ExpressionFinder, ExpressionLocation, ExpressionScanResult, InterpolationLiteral, LiteralTokenLocation};
 pub use simplified_schema::expression::lexer::{
-    ComparisonOp, Lexer, LexerError, Token, identifier_prefix_start, lex_spanned,
+    ComparisonOp, Lexer, LexerError, SyntaxFailure, SyntaxRule, Token, identifier_prefix_start, lex_spanned,
 };
 pub use simplified_schema::expression::parser::{
     ParseError, Parser, parse, parse_callback, parse_callback_spanned, parse_spanned,
@@ -179,6 +186,8 @@ pub use prepared::{
 
 use absence::{AbsenceScope, MissingRootObserver};
 use serde_json::Value;
+
+use crate::markdown::compose::{EvaluatedValue, FileValueBindings, value_origin::ValuePathSegment};
 
 use simplified_schema::numeric::{self, NumberTextError, NumericAdmissionError};
 
@@ -228,10 +237,11 @@ fn require_number(value: &Value, op_label: &'static str) -> Result<f64, Expressi
     match arithmetic_operand(value) {
         ArithmeticOperand::Number(number) => Ok(number),
         ArithmeticOperand::NotNumeric => Err(ExpressionError::Arithmetic { op: op_label }),
-        ArithmeticOperand::Inadmissible(reason) => Err(ExpressionError::Other {
-            function: op_label.to_string(),
-            message: format!("The number {} {reason}", scalar_string(value)),
-        }),
+        ArithmeticOperand::Inadmissible(reason) => Err(ExpressionError::failed(
+            op_label,
+            format!("The number {} {reason}", scalar_string(value)),
+            FunctionFault::new(FunctionRule::NotFinite).with("value", scalar_string(value)),
+        )),
     }
 }
 
@@ -440,6 +450,114 @@ pub trait EvaluationLookup {
     fn lexical_scope(&self) -> Option<&std::sync::Arc<LexicalScope>> {
         None
     }
+
+    /// Which functions a call may reach. Delegating lookups forward their
+    /// inner lookup's policy.
+    fn function_dispatch(&self) -> FunctionDispatch {
+        FunctionDispatch::Standard
+    }
+
+    /// The files bound to the value [`resolve`](Self::resolve) reads at the
+    /// dotted `path`, keyed from that value.
+    ///
+    /// The default answers a document property from the files bound to the
+    /// resolution context's frontmatter
+    /// ([`ResolutionContext::with_file_values`]); a reserved namespace has
+    /// none. A lookup that keeps its own bindings (a lexical scope, a
+    /// frontmatter state written as it is interpolated) overrides this so a
+    /// value it shadowed or rewrote never takes the document's file.
+    fn file_bindings(&self, path: &str) -> FileValueBindings {
+        match self.resolution_context_ref() {
+            Some(context) => document_file_bindings(&context.file_values, path),
+            None => FileValueBindings::default(),
+        }
+    }
+}
+
+/// The files of `files`, bound to a document's frontmatter, that a read of
+/// the dotted `path` reaches: a property and its members, read bare or
+/// through `fm`. A reserved namespace reaches none.
+pub fn document_file_bindings(files: &FileValueBindings, path: &str) -> FileValueBindings {
+    if files.is_empty() {
+        return FileValueBindings::default();
+    }
+    let path = match fm_namespace_path(path) {
+        Some(FmPath::Whole) => return files.clone(),
+        Some(FmPath::Member(member)) => member,
+        None if binding::is_reserved_namespace(binding::root_of(path)) => return FileValueBindings::default(),
+        None => path,
+    };
+    files.select(&dotted_path(path))
+}
+
+/// The steps of a dotted lookup path: each segment a mapping key.
+pub(crate) fn dotted_path(path: &str) -> Vec<ValuePathSegment> {
+    path.split('.').filter(|segment| !segment.is_empty()).map(|segment| ValuePathSegment::Key(segment.to_string())).collect()
+}
+
+/// The functions an evaluation may call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FunctionDispatch {
+    /// Every registered function: thread test functions, host functions,
+    /// then built-ins.
+    #[default]
+    Standard,
+    /// Only built-ins registered [`functions::SlotClass::Pure`] (lazy and
+    /// callback functions included). Host and test functions, and every
+    /// built-in that reads, captures, or acts, are refused before any
+    /// argument is evaluated.
+    PureBuiltins,
+}
+
+/// Refuses `name` unless it dispatches to a pure built-in.
+fn admit_pure_builtin(name: &str) -> Result<(), ExpressionError> {
+    if functions::dispatches_outside_builtins(name)
+        || functions::builtin_slot_class(name) != Some(functions::SlotClass::Pure)
+    {
+        return Err(ExpressionError::violated(
+            name.to_ascii_lowercase(),
+            "only pure built-in functions may be called here",
+            FunctionFault::new(FunctionRule::PureOnly),
+        ));
+    }
+    Ok(())
+}
+
+/// Every call `expr` contains, callback bodies included, must reach a pure
+/// built-in. A callback body is evaluated through a scoped lookup, so the
+/// policy is checked over the whole body before any item is visited.
+fn admit_pure_calls(expr: &Expr) -> Result<(), ExpressionError> {
+    match expr {
+        Expr::FunctionCall { name, args } => {
+            admit_pure_builtin(name)?;
+            args.iter().try_for_each(admit_pure_calls)
+        }
+        Expr::CallbackCall { name, args } => {
+            admit_pure_builtin(name)?;
+            args.iter().try_for_each(|argument| match argument {
+                CallArgument::Value(value) => admit_pure_calls(value),
+                CallArgument::Callback(callback) => admit_pure_calls(&callback.body),
+            })
+        }
+        Expr::UnaryNot(value) | Expr::UnaryMinus(value) | Expr::Paren(value) => admit_pure_calls(value),
+        Expr::Binary { left, right, .. } | Expr::Comparison { left, right, .. } | Expr::LogicalOr { left, right } => {
+            admit_pure_calls(left)?;
+            admit_pure_calls(right)
+        }
+        Expr::Index { base, index } => {
+            admit_pure_calls(base)?;
+            admit_pure_calls(index)
+        }
+        Expr::MemberAccess { base, .. } => admit_pure_calls(base),
+        Expr::Ternary { condition, then_branch, else_branch } => {
+            admit_pure_calls(condition)?;
+            admit_pure_calls(then_branch)?;
+            admit_pure_calls(else_branch)
+        }
+        Expr::ArrayLiteral(items) => items.iter().try_for_each(admit_pure_calls),
+        Expr::ObjectLiteral(entries) => entries.iter().try_for_each(|entry| admit_pure_calls(entry.value())),
+        Expr::Variable(_) | Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => Ok(()),
+    }
 }
 
 /// The default [`EvaluationLookup::format_resolved`] rendering.
@@ -569,12 +687,24 @@ pub(crate) fn format_json_number(number: &serde_json::Number) -> String {
 /// assert_eq!(evaluate(&expr, &lookup).unwrap(), json!("Alice"));
 /// ```
 pub fn evaluate<L: EvaluationLookup>(expr: &Expr, lookup: &L) -> Result<Value, ExpressionError> {
+    evaluate_with_bindings(expr, lookup).map(EvaluatedValue::into_value)
+}
+
+/// [`evaluate`], keeping the files bound to the result's string leaves.
+///
+/// A file moves with every operation that passes a value through unchanged:
+/// a property read, a member or index selection, parentheses, the chosen arm
+/// of `?:`, `||`, and `try`, array and object constructors and spreads, and
+/// the items `map` returns or `filter` keeps (at their new positions). Every
+/// other operation builds new text, and its result is bound to nothing, even
+/// when it equals a file's spelling.
+pub fn evaluate_with_bindings<L: EvaluationLookup>(expr: &Expr, lookup: &L) -> Result<EvaluatedValue, ExpressionError> {
     // One call is one expression evaluation, which is the memo scope the lazy
     // `current` root refreshes at (Q2). The recursion below is
     // inside that scope, so it never reopens it.
     lookup.begin_expression_scope();
     let budget = evaluation_budget(lookup);
-    evaluate_expr(expr, lookup, AbsenceScope::default(), &mut (), &budget).map_err(|error| error.placed_in(expr))
+    evaluate_tracked(expr, lookup, AbsenceScope::default(), &mut (), &budget).map_err(|error| error.placed_in(expr))
 }
 
 /// [`evaluate`], reporting to `observer` every evaluated read of an unknown
@@ -591,9 +721,19 @@ pub(crate) fn evaluate_observed<L: EvaluationLookup, O: MissingRootObserver>(
     lookup: &L,
     observer: &mut O,
 ) -> Result<Value, ExpressionError> {
+    evaluate_observed_with_bindings(expr, lookup, observer).map(EvaluatedValue::into_value)
+}
+
+/// [`evaluate_observed`], keeping the result's files as
+/// [`evaluate_with_bindings`] does.
+pub(crate) fn evaluate_observed_with_bindings<L: EvaluationLookup, O: MissingRootObserver>(
+    expr: &Expr,
+    lookup: &L,
+    observer: &mut O,
+) -> Result<EvaluatedValue, ExpressionError> {
     lookup.begin_expression_scope();
     let budget = evaluation_budget(lookup);
-    let result = evaluate_expr(expr, lookup, AbsenceScope::default(), observer, &budget)
+    let result = evaluate_tracked(expr, lookup, AbsenceScope::default(), observer, &budget)
         .map_err(|error| error.placed_in(expr));
     if O::OBSERVES_MEMBERS {
         observer.finish_expression(expr);
@@ -652,6 +792,18 @@ fn lookup_index<L: EvaluationLookup>(base: &Expr, index: &Expr, lookup: &L) -> O
     }
 }
 
+/// Whether the `load_data` call `expr` may be typed by the declaration of
+/// the list it reads: its file is a string literal and its contract is
+/// omitted or a literal `null`. A dynamic file or contract stays
+/// provisional.
+fn declaration_typed_call(expr: &Expr) -> bool {
+    let Expr::FunctionCall { args, .. } = expr else {
+        return false;
+    };
+    let literal_null = |contract: &Expr| matches!(contract, Expr::Variable(name) if name == binding::NULL_ROOT);
+    matches!(args.first(), Some(Expr::StringLiteral(_))) && args.get(1).is_none_or(literal_null)
+}
+
 /// Recursive evaluation inside one already-open expression scope. `scope`
 /// says whether this position handles absence; see [`absence`].
 ///
@@ -666,6 +818,18 @@ fn evaluate_expr<L: EvaluationLookup, O: MissingRootObserver>(
     observer: &mut O,
     budget: &iteration::IterationBudget,
 ) -> Result<Value, ExpressionError> {
+    evaluate_tracked(expr, lookup, scope, observer, budget).map(EvaluatedValue::into_value)
+}
+
+/// [`evaluate_expr`], keeping the files bound to the result
+/// ([`evaluate_with_bindings`]).
+fn evaluate_tracked<L: EvaluationLookup, O: MissingRootObserver>(
+    expr: &Expr,
+    lookup: &L,
+    scope: AbsenceScope<'_>,
+    observer: &mut O,
+    budget: &iteration::IterationBudget,
+) -> Result<EvaluatedValue, ExpressionError> {
     let value = evaluate_node(expr, lookup, scope, observer, budget);
     // An editor observation keeps what each `load_data` occurrence returned,
     // and whether its bound read was headerless and uncontracted, for typing
@@ -678,7 +842,14 @@ fn evaluate_expr<L: EvaluationLookup, O: MissingRootObserver>(
     {
         let headerless = editor_reads::take_read_mode();
         if let Ok(returned) = &value {
-            editor_reads::note_call(expr, returned, headerless);
+            editor_reads::note_call(expr, returned.value(), headerless);
+        }
+        // A recognized list stops the call; its declaration types the call
+        // only when the call names a literal file and binds no contract.
+        if let Some(rows) = editor_reads::take_list_rows()
+            && declaration_typed_call(expr)
+        {
+            editor_reads::note_list_call(expr, rows);
         }
     }
     if trace::is_active() {
@@ -704,7 +875,7 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
     scope: AbsenceScope<'_>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<Value, ExpressionError> {
+) -> Result<EvaluatedValue, ExpressionError> {
     let operand = scope.operand();
     if O::OBSERVES_MEMBERS && is_member_selector(expr) {
         observer.member_read(std::ptr::from_ref(expr).addr());
@@ -713,32 +884,36 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
         Expr::Variable(_) | Expr::Index { .. } | Expr::MemberAccess { .. } => {
             select_node(expr, lookup, scope, observer, budget).map(|(value, _)| value)
         }
-        Expr::StringLiteral(s) => Ok(Value::String(s.clone())),
-        Expr::NumberLiteral(n) => number_literal(*n)
-            .ok_or_else(|| ExpressionError::Parse(format!("Invalid numeric literal: {n}"))),
-        Expr::BoolLiteral(b) => Ok(Value::Bool(*b)),
         Expr::ArrayLiteral(items) => items
             .iter()
-            .map(|item| evaluate_expr(item, lookup, operand, observer, budget))
+            .map(|item| evaluate_tracked(item, lookup, operand, observer, budget))
             .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array),
+            .map(EvaluatedValue::array),
         Expr::ObjectLiteral(entries) => {
             // Entries run once each in written order; the last one to supply
-            // a key wins, and a null spread supplies nothing.
-            let mut object = serde_json::Map::new();
+            // a key wins (with its files), and a null spread supplies nothing.
+            let mut object = EvaluatedValue::plain(Value::Object(serde_json::Map::new()));
             for entry in entries {
                 match entry {
                     ObjectEntry::Field { key, value } => {
-                        let value = evaluate_expr(value, lookup, operand, observer, budget)?;
-                        object.insert(key.clone(), value);
+                        let value = evaluate_tracked(value, lookup, operand, observer, budget)?;
+                        object.set_at(&[ValuePathSegment::Key(key.clone())], value);
                     }
                     ObjectEntry::Spread { operand: spread } => {
-                        match evaluate_expr(spread, lookup, operand, observer, budget)? {
-                            Value::Object(fields) => object.extend(fields),
+                        let spread_value = evaluate_tracked(spread, lookup, operand, observer, budget)?;
+                        match spread_value.value() {
+                            Value::Object(fields) => {
+                                for key in fields.keys() {
+                                    let at = [ValuePathSegment::Key(key.clone())];
+                                    if let Some(field) = spread_value.select(&at) {
+                                        object.set_at(&at, field);
+                                    }
+                                }
+                            }
                             Value::Null => {}
                             other => {
                                 return Err(ExpressionError::InvalidSpreadOperand {
-                                    found: crate::markdown::compose::context::merge::json_type_name(&other),
+                                    found: crate::markdown::compose::context::merge::json_type_name(other),
                                     site: spread::SpreadSite::of(spread),
                                 });
                             }
@@ -746,41 +921,21 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
                     }
                 }
             }
-            Ok(Value::Object(object))
+            Ok(object)
         }
-        Expr::Paren(inner) => evaluate_expr(inner, lookup, scope, observer, budget),
-        Expr::UnaryNot(inner) => {
-            let value = evaluate_expr(inner, lookup, operand, observer, budget)?;
-            Ok(Value::Bool(!is_truthy(&value)))
-        }
-        Expr::UnaryMinus(inner) => {
-            let value = evaluate_expr(inner, lookup, operand, observer, budget)?;
-            if value.is_null() {
-                return Ok(Value::Null);
-            }
-            let num = require_number(&value, "Unary '-'")?;
-            json_number(-num).map_err(|message| ExpressionError::Other {
-                function: "Unary '-'".to_string(),
-                message,
-            })
-        }
-        Expr::Binary { op, left, right } => {
-            let left = evaluate_expr(left, lookup, operand, observer, budget)?;
-            let right = evaluate_expr(right, lookup, operand, observer, budget)?;
-            evaluate_binary(*op, &left, &right)
-        }
+        Expr::Paren(inner) => evaluate_tracked(inner, lookup, scope, observer, budget),
         Expr::LogicalOr { left: left_expr, right } => {
-            let left = evaluate_expr(left_expr, lookup, scope.absence_check(), observer, budget)?;
-            if is_truthy(&left) {
+            let left = evaluate_tracked(left_expr, lookup, scope.absence_check(), observer, budget)?;
+            if is_truthy(left.value()) {
                 Ok(left)
             } else if O::OBSERVES {
                 // Keeps `scope`'s handling: in a chain `a || b || "d"` that is
                 // itself a left operand, `b` is handled too. The right operand
                 // is read only when the left was falsy, so it gets the false side.
                 let facts = scope.facts().assume(left_expr, scope::Polarity::False);
-                evaluate_expr(right, lookup, scope.with_facts(&facts), observer, budget)
+                evaluate_tracked(right, lookup, scope.with_facts(&facts), observer, budget)
             } else {
-                evaluate_expr(right, lookup, scope, observer, budget)
+                evaluate_tracked(right, lookup, scope, observer, budget)
             }
         }
         Expr::Ternary {
@@ -797,10 +952,55 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
             if O::OBSERVES {
                 // The chosen branch reads under its own side's facts only.
                 let facts = scope.facts().assume(condition_expr, polarity);
-                evaluate_expr(branch, lookup, scope.with_facts(&facts), observer, budget)
+                evaluate_tracked(branch, lookup, scope.with_facts(&facts), observer, budget)
             } else {
-                evaluate_expr(branch, lookup, scope, observer, budget)
+                evaluate_tracked(branch, lookup, scope, observer, budget)
             }
+        }
+        Expr::CallbackCall { name, args } => {
+            evaluate_callback_function(name, args, lookup, scope, observer, budget)
+        },
+        Expr::FunctionCall { name, args } => {
+            evaluate_function(name, args, lookup, scope, observer, budget)
+        }
+        _ => evaluate_text_node(expr, lookup, scope, observer, budget).map(EvaluatedValue::plain),
+    }
+}
+
+/// A node of [`evaluate_node`] whose value is built new, so no file is bound
+/// to it.
+fn evaluate_text_node<L: EvaluationLookup, O: MissingRootObserver>(
+    expr: &Expr,
+    lookup: &L,
+    scope: AbsenceScope<'_>,
+    observer: &mut O,
+    budget: &iteration::IterationBudget,
+) -> Result<Value, ExpressionError> {
+    let operand = scope.operand();
+    match expr {
+        Expr::StringLiteral(s) => Ok(Value::String(s.clone())),
+        Expr::NumberLiteral(n) => number_literal(*n)
+            .ok_or_else(|| ExpressionError::Parse(SyntaxError::typed(
+                format!("Invalid numeric literal: {n}"),
+                SyntaxFailure::of(SyntaxRule::InvalidNumber).found(n.to_string()),
+            ))),
+        Expr::BoolLiteral(b) => Ok(Value::Bool(*b)),
+        Expr::UnaryNot(inner) => {
+            let value = evaluate_expr(inner, lookup, operand, observer, budget)?;
+            Ok(Value::Bool(!is_truthy(&value)))
+        }
+        Expr::UnaryMinus(inner) => {
+            let value = evaluate_expr(inner, lookup, operand, observer, budget)?;
+            if value.is_null() {
+                return Ok(Value::Null);
+            }
+            let num = require_number(&value, "Unary '-'")?;
+            json_number(-num).map_err(|message| ExpressionError::failed("Unary '-'", message, FunctionFault::new(FunctionRule::NotFinite)))
+        }
+        Expr::Binary { op, left, right } => {
+            let left = evaluate_expr(left, lookup, operand, observer, budget)?;
+            let right = evaluate_expr(right, lookup, operand, observer, budget)?;
+            evaluate_binary(*op, &left, &right)
         }
         Expr::Comparison { left, op, right } => {
             let left = evaluate_expr(left, lookup, operand, observer, budget)?;
@@ -820,11 +1020,17 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
             };
             Ok(Value::Bool(outcome))
         }
-        Expr::CallbackCall { name, args } => {
-            evaluate_callback_function(name, args, lookup, scope, observer, budget)
-        },
-        Expr::FunctionCall { name, args } => {
-            evaluate_function(name, args, lookup, scope, observer, budget)
+        Expr::Variable(_)
+        | Expr::Index { .. }
+        | Expr::MemberAccess { .. }
+        | Expr::ArrayLiteral(_)
+        | Expr::ObjectLiteral(_)
+        | Expr::Paren(_)
+        | Expr::LogicalOr { .. }
+        | Expr::Ternary { .. }
+        | Expr::CallbackCall { .. }
+        | Expr::FunctionCall { .. } => {
+            evaluate_node(expr, lookup, scope, observer, budget).map(EvaluatedValue::into_value)
         }
     }
 }
@@ -838,9 +1044,9 @@ fn evaluate_selection<L: EvaluationLookup, O: MissingRootObserver>(
     scope: AbsenceScope<'_>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<(Value, Option<String>), ExpressionError> {
+) -> Result<(EvaluatedValue, Option<String>), ExpressionError> {
     if !matches!(expr, Expr::Variable(_) | Expr::Paren(_) | Expr::Index { .. } | Expr::MemberAccess { .. }) {
-        return evaluate_expr(expr, lookup, scope, observer, budget).map(|value| (value, None));
+        return evaluate_tracked(expr, lookup, scope, observer, budget).map(|value| (value, None));
     }
     // This evaluates the node itself, so it records it as `evaluate_node`
     // and `evaluate_expr` would.
@@ -872,11 +1078,11 @@ fn select_node<L: EvaluationLookup, O: MissingRootObserver>(
     scope: AbsenceScope<'_>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<(Value, Option<String>), ExpressionError> {
+) -> Result<(EvaluatedValue, Option<String>), ExpressionError> {
     use crate::markdown::compose::passive;
-    let checked = |selected: Option<String>, value: Value| {
+    let checked = |selected: Option<String>, value: EvaluatedValue| {
         if let Some(path) = &selected {
-            passive::check_selected(lookup, path, &value)?;
+            passive::check_selected(lookup, path, value.value())?;
         }
         Ok((value, selected))
     };
@@ -886,24 +1092,65 @@ fn select_node<L: EvaluationLookup, O: MissingRootObserver>(
             passive::check_read(lookup, path, &binding)?;
             observe_missing(path, &binding, scope, observer);
             let selected = passive::is_active(lookup).then(|| path.clone());
-            Ok((binding.into_value().unwrap_or(Value::Null), selected))
+            let value = binding.into_value().unwrap_or(Value::Null);
+            Ok((with_lookup_bindings(value, || lookup.file_bindings(path)), selected))
         }
         Expr::Index { base, index } => {
             if let Some(value) = lookup_index(base, index, lookup) {
-                return checked(looked_up_selection(base, index, lookup), value?);
+                let Expr::Variable(root) = base.as_ref() else {
+                    unreachable!("the lookup answers only a bare root's index");
+                };
+                let Expr::StringLiteral(key) = index.as_ref() else {
+                    unreachable!("the lookup answers only a literal key");
+                };
+                let value = with_lookup_bindings(value?, || {
+                    lookup.file_bindings(root).select(&[ValuePathSegment::Key(key.clone())])
+                });
+                return checked(looked_up_selection(base, index, lookup), value);
             }
             // Access on a handled value is still that value's absence check.
             let (base, selected) = evaluate_selection(base, lookup, scope, observer, budget)?;
             let index = evaluate_expr(index, lookup, scope.operand(), observer, budget)?;
             let selected = selected.and_then(|path| selected_key(path, &index));
-            checked(selected, evaluate_index(&base, &index))
+            let value = evaluate_index(base.value(), &index);
+            let bindings = index_step(base.value(), &index)
+                .map(|step| base.bindings().select(&[step]))
+                .unwrap_or_default();
+            checked(selected, EvaluatedValue::new(value, bindings))
         }
         Expr::MemberAccess { base, name } => {
             let (base, selected) = evaluate_selection(base, lookup, scope, observer, budget)?;
-            checked(selected.map(|path| format!("{path}.{name}")), evaluate_member(&base, name))
+            let value = evaluate_member(base.value(), name);
+            let bindings = if base.bindings().is_empty() {
+                FileValueBindings::default()
+            } else {
+                base.bindings().select(&dotted_path(name))
+            };
+            checked(selected.map(|path| format!("{path}.{name}")), EvaluatedValue::new(value, bindings))
         }
         Expr::Paren(inner) => evaluate_selection(inner, lookup, scope, observer, budget),
         _ => evaluate_node(expr, lookup, scope, observer, budget).map(|value| (value, None)),
+    }
+}
+
+/// `value` with the files `bindings` reports for it; a scalar other than a
+/// string holds none, so the lookup is not asked.
+fn with_lookup_bindings(value: Value, bindings: impl FnOnce() -> FileValueBindings) -> EvaluatedValue {
+    match value {
+        Value::String(_) | Value::Array(_) | Value::Object(_) => EvaluatedValue::new(value, bindings()),
+        _ => EvaluatedValue::plain(value),
+    }
+}
+
+/// The step `base[index]` takes into `base`, as [`evaluate_index`] reads it;
+/// `None` when it reads nothing.
+fn index_step(base: &Value, index: &Value) -> Option<ValuePathSegment> {
+    match (base, index) {
+        (Value::Array(items), _) => to_number_index(index)
+            .and_then(|n| resolve_array_index(items.len(), n))
+            .map(ValuePathSegment::Index),
+        (Value::Object(_), Value::String(key)) => Some(ValuePathSegment::Key(key.clone())),
+        _ => None,
     }
 }
 
@@ -965,28 +1212,19 @@ fn evaluate_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, E
         BinaryOp::Mul => lhs * rhs,
         BinaryOp::Div => {
             if rhs == 0.0 {
-                return Err(ExpressionError::Other {
-                    function: "division".to_string(),
-                    message: "Division by zero".to_string(),
-                });
+                return Err(ExpressionError::failed("division", "Division by zero", FunctionFault::new(FunctionRule::DivisionByZero)));
             }
             lhs / rhs
         }
         BinaryOp::Mod => {
             if rhs == 0.0 {
-                return Err(ExpressionError::Other {
-                    function: "remainder".to_string(),
-                    message: "Remainder by zero".to_string(),
-                });
+                return Err(ExpressionError::failed("remainder", "Remainder by zero", FunctionFault::new(FunctionRule::RemainderByZero)));
             }
             // C-style remainder: sign follows dividend (Rust's `%` already does this for f64).
             lhs % rhs
         }
     };
-    json_number(result).map_err(|message| ExpressionError::Other {
-        function: label.to_string(),
-        message,
-    })
+    json_number(result).map_err(|message| ExpressionError::failed(label, message, FunctionFault::new(FunctionRule::NotFinite)))
 }
 
 fn evaluate_index(base: &Value, index: &Value) -> Value {
@@ -1053,21 +1291,29 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
     scope: AbsenceScope<'_>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<Value, ExpressionError> {
+) -> Result<EvaluatedValue, ExpressionError> {
     let name = name.to_ascii_lowercase();
+    if lookup.function_dispatch() == FunctionDispatch::PureBuiltins {
+        admit_pure_builtin(&name)?;
+        args.iter().try_for_each(|argument| match argument {
+            CallArgument::Value(value) => admit_pure_calls(value),
+            CallArgument::Callback(callback) => admit_pure_calls(&callback.body),
+        })?;
+    }
     admit_editor_call(&name, lookup)?;
     let registration = functions::function_registration(&name).ok_or_else(|| unknown_function_error(&name))?;
     registration.check_arity(args.len()).map_err(|error| ExpressionError::Call(Box::new(error)))?;
-    let invalid = |message: String| ExpressionError::InvalidCallback { span: 0..0, message };
+    let invalid = |message: String, rule: CallbackRule| ExpressionError::InvalidCallback { span: 0..0, message, rule };
     if registration.evaluation() != EvaluationMode::Callback {
-        return Err(invalid(format!("{name} does not accept inline callbacks")));
+        return Err(invalid(format!("{name} does not accept inline callbacks"), CallbackRule::NotAccepted));
     }
     let [CallArgument::Value(input), CallArgument::Callback(callback)] = args else {
-        return Err(invalid(format!("{name} requires an iterable and one inline callback")));
+        return Err(invalid(format!("{name} requires an iterable and one inline callback"), CallbackRule::Arguments));
     };
     check_local_names(callback.pattern.names(), lookup.binding_view())
-        .map_err(|error| invalid(error.to_string()))?;
-    let value = evaluate_expr(input, lookup, scope.call_argument(&name, 0, args.len()), observer, budget)?;
+        .map_err(|error| invalid(error.to_string(), CallbackRule::ProtectedName(error)))?;
+    let (value, input_files) = evaluate_tracked(input, lookup, scope.call_argument(&name, 0, args.len()), observer, budget)?
+        .into_parts();
     let value = registration.bind_callback_value(0, value)
         .map_err(|error| ExpressionError::Call(Box::new(error)))?;
     let source = iterable::IterableSource::capture(value)
@@ -1084,6 +1330,14 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
     let body_scope = scope.operand().with_facts(&facts);
     let mut result = Vec::new();
     for entry in source.entries() {
+        // The files of the item at its position in the source: an element's
+        // own, or an object entry's under its `value` field.
+        let item_files = match entry.key() {
+            Some(key) => input_files
+                .select(&[ValuePathSegment::Key(key.to_string())])
+                .prefixed(&[ValuePathSegment::Key("value".to_string())]),
+            None => input_files.select(&[ValuePathSegment::Index(entry.index())]),
+        };
         let path = iteration::IterationPath::empty().pushed(iteration::IterationFrame {
             collection: name.clone(), position: entry.position(),
         });
@@ -1092,25 +1346,31 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
             function: name.clone(), position: entry.position(), source: Box::new(source),
         };
         let bindings = match &callback.pattern {
-            BindingPattern::Identifier(name) => vec![(name.clone(), entry.retained())],
+            BindingPattern::Identifier(name) => {
+                vec![(name.clone(), EvaluatedValue::new(entry.retained(), item_files.clone()))]
+            }
             BindingPattern::Fields(fields) => fields.iter().map(|field| {
-                entry.field(field).map(|value| (field.clone(), value.into_owned()))
-                    .ok_or_else(|| invalid(format!("item has no field `{field}` required by the callback pattern")))
+                let files = item_files.select(&[ValuePathSegment::Key(field.clone())]);
+                entry.field(field).map(|value| (field.clone(), EvaluatedValue::new(value.into_owned(), files)))
+                    .ok_or_else(|| invalid(
+                        format!("item has no field `{field}` required by the callback pattern"),
+                        CallbackRule::ItemMissingField(field.clone()),
+                    ))
             }).collect::<Result<Vec<_>, _>>().map_err(&wrap)?,
         };
         let frame = match lookup.lexical_scope() {
-            Some(parent) => parent.child(bindings),
-            None => LexicalScope::new(bindings),
+            Some(parent) => parent.child_tracked(bindings),
+            None => LexicalScope::new_tracked(bindings),
         };
         let local = ScopedLookup::new(lookup, frame);
-        let value = evaluate_expr(&callback.body, &local, body_scope, observer, budget).map_err(wrap)?;
+        let value = evaluate_tracked(&callback.body, &local, body_scope, observer, budget).map_err(wrap)?;
         if name == "map" {
             result.push(value);
-        } else if is_truthy(&value) {
-            result.push(entry.retained());
+        } else if is_truthy(value.value()) {
+            result.push(EvaluatedValue::new(entry.retained(), item_files));
         }
     }
-    Ok(Value::Array(result))
+    Ok(EvaluatedValue::array(result))
 }
 
 fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
@@ -1120,31 +1380,30 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     scope: AbsenceScope<'_>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<Value, ExpressionError> {
+) -> Result<EvaluatedValue, ExpressionError> {
     // Only an observer reads absence handling, so a plain evaluation skips
     // the registration lookup per argument.
     let argument = |index: usize| {
         if O::OBSERVES { scope.call_argument(name, index, args.len()) } else { scope.operand() }
     };
     let name = name.to_ascii_lowercase();
-    admit_editor_call(&name, lookup)?;
-    if let Some((registration, kind)) = functions::lazy_function(&name) {
-        return match kind {
-            functions::LazyKind::All | functions::LazyKind::Any => {
-                evaluate_lazy_function(registration, kind, args, lookup, argument, observer, budget)
-            }
-            functions::LazyKind::Recover => evaluate_recovery(registration, args, lookup, argument, observer, budget),
-        };
+    if lookup.function_dispatch() == FunctionDispatch::PureBuiltins {
+        admit_pure_builtin(&name)?;
     }
-    let mut caller_occurrence = None;
+    admit_editor_call(&name, lookup)?;
+    admit_list_call(&name, lookup)?;
+    if let Some((registration, kind)) = functions::lazy_function(&name) {
+        return evaluate_lazy(registration, kind, args, lookup, argument, observer, budget);
+    }
+    let mut operand_file = None;
     let evaluated: Vec<Value> = if functions::is_context_function(&name) {
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let argument = argument(index);
-            if index == 0 {
-                let (value, occurrence) = evaluate_caller_file_argument(arg, lookup, argument, observer, budget)?;
+            if index == 0 && functions::takes_file_operand(&name) {
+                let (value, files) = evaluate_tracked(arg, lookup, argument, observer, budget)?.into_parts();
+                operand_file = files.get(&[]).cloned();
                 values.push(value);
-                caller_occurrence = occurrence;
             } else {
                 values.push(evaluate_expr(arg, lookup, argument, observer, budget)?);
             }
@@ -1158,10 +1417,10 @@ fn evaluate_function<L: EvaluationLookup, O: MissingRootObserver>(
     };
     // Prefer the borrowed context (Finding 12) so a read-side function
     // dispatched here does not deep-clone the lookup's context.
-    let owned_ctx = owned_call_context(lookup, caller_occurrence);
+    let owned_ctx = owned_call_context(lookup, operand_file);
     let ctx = owned_ctx.as_deref().or_else(|| lookup.resolution_context_ref());
-    match functions::call_function(&name, &evaluated, ctx) {
-        Some(result) => result,
+    match functions::call_function_with_caller(&name, &evaluated, ctx, Some(lookup)) {
+        Some(result) => result.map(EvaluatedValue::plain),
         None => Err(unknown_function_error(&name)),
     }
 }
@@ -1176,9 +1435,32 @@ fn admit_editor_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), 
     }
 }
 
+/// While a list renders ([`ListAuthority::is_rendering`]), refuses a call
+/// with an effect (nested composition, a login shell, a provider API, a
+/// network probe: [`functions::SlotClass::Rejected`]) before any argument or
+/// callback is evaluated. Every other surface is unaffected.
+///
+/// [`ListAuthority::is_rendering`]: crate::markdown::lists::ListAuthority::is_rendering
+fn admit_list_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), ExpressionError> {
+    match lookup.resolution_context_ref() {
+        Some(context)
+            if context.lists.is_rendering() && functions::slot_class(name) == Some(functions::SlotClass::Rejected) =>
+        {
+            Err(ExpressionError::violated(
+                name,
+                "a list template may not call a function with an effect",
+                FunctionFault::new(FunctionRule::EffectInListTemplate),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The context a call needs owned: the lookup's own clone when it exposes no
-/// borrowed context, or one selecting the caller file `caller_occurrence`
-/// names. `None` means the borrowed context serves the call as it is.
+/// borrowed context, or one carrying `operand_file`, the file bound to a
+/// file-operand function's first argument, as its
+/// [`ResolutionContext::active_file_value`]. `None` means the borrowed context
+/// serves the call as it is.
 ///
 /// Out of line and boxed: a context held by value in
 /// [`evaluate_function`] would sit in a frame that recurs once per nested
@@ -1186,19 +1468,22 @@ fn admit_editor_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), 
 #[inline(never)]
 fn owned_call_context<L: EvaluationLookup>(
     lookup: &L,
-    caller_occurrence: Option<String>,
+    operand_file: Option<crate::markdown::compose::FileValue>,
 ) -> Option<Box<ResolutionContext>> {
     let borrowed = lookup.resolution_context_ref();
     let owned = if borrowed.is_none() { lookup.resolution_context().map(Box::new) } else { None };
-    let context = borrowed.or(owned.as_deref())?;
-    if let Some(occurrence) = caller_occurrence
-        && let Some(provenance) = context.caller_file_provenance.get(&occurrence).cloned()
-    {
-        let mut selected = Box::new(context.clone());
-        selected.active_caller_file_provenance = Some(provenance);
-        return Some(selected);
+    // A context inherited from an enclosing file-operand call still names that
+    // call's operand; a call whose own operand is unbound must not read it.
+    let stale = owned.as_deref().or(borrowed).is_some_and(|context| context.active_file_value.is_some());
+    if operand_file.is_none() && !stale {
+        return owned;
     }
-    owned
+    let mut selected = match owned {
+        Some(owned) => owned,
+        None => Box::new(borrowed?.clone()),
+    };
+    selected.active_file_value = operand_file;
+    Some(selected)
 }
 
 /// Evaluates a lazy function's operands one at a time, binding each as it is
@@ -1236,6 +1521,26 @@ fn evaluate_lazy_function<'a, L: EvaluationLookup, O: MissingRootObserver>(
     Ok(Value::Bool(!stop_on_truthy))
 }
 
+/// [`evaluate_lazy_function`] and [`evaluate_recovery`] as one tracked
+/// result: `try` passes its chosen arm's files on; `all` and `any` answer a
+/// new boolean.
+fn evaluate_lazy<'a, L: EvaluationLookup, O: MissingRootObserver>(
+    registration: &call_binding::FunctionRegistration,
+    kind: functions::LazyKind,
+    args: &[Expr],
+    lookup: &L,
+    argument: impl Fn(usize) -> AbsenceScope<'a>,
+    observer: &mut O,
+    budget: &iteration::IterationBudget,
+) -> Result<EvaluatedValue, ExpressionError> {
+    match kind {
+        functions::LazyKind::All | functions::LazyKind::Any => {
+            evaluate_lazy_function(registration, kind, args, lookup, argument, observer, budget).map(EvaluatedValue::plain)
+        }
+        functions::LazyKind::Recover => evaluate_recovery(registration, args, lookup, argument, observer, budget),
+    }
+}
+
 /// Evaluates `try(expr, fallback)`: `expr` once, and `fallback` only when
 /// `expr` failed with a recoverable read failure
 /// ([`ExpressionError::is_recoverable_read_failure`]). Any value `expr`
@@ -1252,85 +1557,21 @@ fn evaluate_recovery<'a, L: EvaluationLookup, O: MissingRootObserver>(
     argument: impl Fn(usize) -> AbsenceScope<'a>,
     observer: &mut O,
     budget: &iteration::IterationBudget,
-) -> Result<Value, ExpressionError> {
+) -> Result<EvaluatedValue, ExpressionError> {
     let call_error = |error| ExpressionError::Call(Box::new(error));
     registration.check_arity(args.len()).map_err(call_error)?;
-    let selected = match evaluate_expr(&args[0], lookup, argument(0), observer, budget) {
+    let selected = match evaluate_tracked(&args[0], lookup, argument(0), observer, budget) {
         Ok(value) => (0, value),
         Err(error) if error.is_recoverable_read_failure() => {
-            (1, evaluate_expr(&args[1], lookup, argument(1), observer, budget)?)
+            (1, evaluate_tracked(&args[1], lookup, argument(1), observer, budget)?)
         }
         Err(error) => return Err(error),
     };
     let (index, value) = selected;
+    let (value, files) = value.into_parts();
     let value = registration.bind_callback_value(index, value).map_err(call_error)?;
     registration.check_lazy_return(&value).map_err(call_error)?;
-    Ok(value)
-}
-
-fn evaluate_caller_file_argument<L: EvaluationLookup, O: MissingRootObserver>(
-    expr: &Expr,
-    lookup: &L,
-    scope: AbsenceScope<'_>,
-    observer: &mut O,
-    budget: &iteration::IterationBudget,
-) -> Result<(Value, Option<String>), ExpressionError> {
-    caller_file_selection(expr, lookup, scope, observer, budget).map(|(value, occurrence, _)| (value, occurrence))
-}
-
-/// [`evaluate_caller_file_argument`], with the path the argument selected
-/// in a dry run ([`select_node`]).
-fn caller_file_selection<L: EvaluationLookup, O: MissingRootObserver>(
-    expr: &Expr,
-    lookup: &L,
-    scope: AbsenceScope<'_>,
-    observer: &mut O,
-    budget: &iteration::IterationBudget,
-) -> Result<(Value, Option<String>, Option<String>), ExpressionError> {
-    match expr {
-        Expr::Index { base, index } => {
-            // This arm evaluates the index node itself, so it records it as
-            // `evaluate_expr` would.
-            if O::OBSERVES_MEMBERS && is_member_selector(expr) {
-                observer.member_read(std::ptr::from_ref(expr).addr());
-            }
-            if let Some(value) = lookup_index(base, index, lookup) {
-                let value = value?;
-                if let Some(path) = looked_up_selection(base, index, lookup) {
-                    crate::markdown::compose::passive::check_selected(lookup, &path, &value)?;
-                }
-                return Ok((value, None, None));
-            }
-            let (base_value, base_occurrence, selected) =
-                caller_file_selection(base, lookup, scope, observer, budget)?;
-            let index_value = evaluate_expr(index, lookup, scope.operand(), observer, budget)?;
-            let value = evaluate_index(&base_value, &index_value);
-            let selected = selected.and_then(|path| selected_key(path, &index_value));
-            if let Some(path) = &selected {
-                crate::markdown::compose::passive::check_selected(lookup, path, &value)?;
-            }
-            let occurrence = base_occurrence.and_then(|mut occurrence| {
-                selected_array_index(&base_value, &index_value).map(|index| {
-                    occurrence.push('/');
-                    occurrence.push_str(&index.to_string());
-                    occurrence
-                })
-            });
-            Ok((value, occurrence, selected))
-        }
-        Expr::Paren(inner) => caller_file_selection(inner, lookup, scope, observer, budget),
-        _ => {
-            let (value, selected) = evaluate_selection(expr, lookup, scope, observer, budget)?;
-            Ok((value, caller_file_occurrence(expr), selected))
-        }
-    }
-}
-
-fn selected_array_index(base: &Value, index: &Value) -> Option<usize> {
-    let Value::Array(items) = base else {
-        return None;
-    };
-    resolve_array_index(items.len(), to_number_index(index)?)
+    Ok(EvaluatedValue::new(value, files))
 }
 
 /// The position an index selects in a list of `len` items, counting a
@@ -1345,16 +1586,8 @@ fn resolve_array_index(len: usize, index: f64) -> Option<usize> {
     (resolved >= 0.0 && resolved < len).then_some(resolved as usize)
 }
 
-fn caller_file_occurrence(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Variable(property) => Some(format!(
-            "/{}",
-            property.replace('~', "~0").replace('/', "~1")
-        )),
-        Expr::Paren(inner) => caller_file_occurrence(inner),
-        _ => None,
-    }
-}
+#[cfg(test)]
+mod tracked_tests;
 
 #[cfg(test)]
 mod tests {

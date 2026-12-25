@@ -21,7 +21,7 @@ export function run() { return p.join("a"); }
 
 ```json
 {
-  "schema_version": { "major": 5, "minor": 3 },
+  "schema_version": { "major": 5, "minor": 4 },
   "file": "m.ts",
   "language": "TypeScript",
   "file_hash": "…",
@@ -142,12 +142,13 @@ resolution. Asking for a capability adds its prerequisites:
 | `Semantics` | Occurrences | the semantic pass |
 | `StructuredDocs` | Documentation | the docs pass |
 | `Diagnostics` | Reexports | the diagnostics pass |
-| `Flags` | Declarations | `visibility.is_test` and `is_deprecated`, read while records are built (no extra pass) |
+| `Flags` | Declarations | `visibility.is_test`, `is_runnable_test` and `is_deprecated`, read while records are built (no extra pass) |
 | `Metrics` | Declarations | the `metrics` facet, read while records are built (no extra pass) |
 | `Reexports` | Imports | `reexports` and the imports' `reexported` markers, over the whole file; no reference captures |
 | `Comparison` | Declarations | `comparison`: the file's comparison facts, over the whole file; never serialized |
 | `Documentation` | Declarations | each record's `docs` and the doc comments of its parameters, fields and variants, read while records are built (no extra pass) |
 | `Imports` | Declarations | the index's `imports` and `exports`, read from the parse (no extra pass) |
+| `InputReads` | Declarations | `input_reads`: the repository files a Rust source reads by a path it spells, over the whole file (empty in other languages); never serialized. See [Files a Package's Rust Code Reads](../input-reads.md) |
 
 Without `Documentation` a record's `docs` is empty and its parameters,
 fields and variants carry no `doc`; without `Imports` the `imports` and

@@ -1,0 +1,79 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task write (sequence[0])
+  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
+  ┃ `topic` (string) is required and has no value. A non-interactive run fails
+  ┃ here. Pass `topic=<value>` after the file, or give it a default.
+  ┃
+  ┃ write.md:4:3
+  ┃   agent: goose
+  ┃   $schema:
+  ┃ ▶   topic: string(required; eager)
+  ┃     ^
+  ┃   ---
+
+write uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Write about {{ topic }} [missing input].
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "parameters/missing",
+      "type": "parameters",
+      "subtype": "missing",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/write.md",
+        "line": 4,
+        "column": 3
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "write",
+          "property": "sequence[0]"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "missing_input",
+        "property": "topic",
+        "expected_type": "string",
+        "certain": true
+      },
+      "title": "Missing Parameter: topic",
+      "message": "`topic` (string) is required and has no value. A non-interactive run fails here. Pass `topic=<value>` after the file, or give it a default."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "write",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

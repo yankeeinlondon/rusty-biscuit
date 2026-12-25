@@ -173,7 +173,7 @@ Shared wrapper flags:
 
 | Flag | Description |
 |------|-------------|
-| `-y, --yolo` | Translate to provider-specific auto-approval mode (warn-only for OpenCode) |
+| `-y, --yolo` | Request the provider's native permission bypass (warn-only for OpenCode); Claudine shell commands still need their own approval |
 | `-i, --interactive` | Force interactive mode even when a prompt string is provided |
 | `--edit` | Draft the initial prompt in an external editor (`$EDITOR`, then `$VISUAL`, then an installed editor), optionally seeded by a positional prompt; combine with `-i` for an interactive session. Needs a terminal for the editor whatever the session mode; an empty buffer exits 0 without launching the provider. `-i` with `--timeout`/`--step-timeout` is rejected before the editor opens |
 | `-m, --model <MODEL>` | Override the model used by the provider |

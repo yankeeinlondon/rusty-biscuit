@@ -445,21 +445,7 @@
                   "description": "skip the provider run (the parser allows skip only in initialize)"
                 },
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "no_error": {
-                      "anyOf": [
-                        {
-                          "type": "null"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ],
-                      "default": false
-                    }
-                  }
+                  "$ref": "#/$defs/skip-long"
                 }
               ]
             },
@@ -679,6 +665,29 @@
                           "type": "string",
                           "pattern": "^\\s*\\x7b\\x7b[\\s\\S]*\\x7d\\x7d\\s*$",
                           "description": "a whole-value {{ … }} interpolation"
+                        }
+                      ]
+                    },
+                    "delay": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "backoff": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "enum": [
+                            "fixed",
+                            "exponential"
+                          ]
                         }
                       ]
                     },
@@ -3327,6 +3336,23 @@
   },
   "$defs": {
     "stop-long": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "no_error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "default": false
+        }
+      }
+    },
+    "skip-long": {
       "type": "object",
       "additionalProperties": false,
       "properties": {

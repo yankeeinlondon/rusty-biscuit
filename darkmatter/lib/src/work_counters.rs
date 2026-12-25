@@ -102,6 +102,12 @@ pub enum Work {
     /// A cached slot resolution's input file read again to confirm its bytes
     /// are unchanged.
     SlotInputRehash,
+    /// A directory listed to capture a symbol scope. An answer from the
+    /// scope's publication lists none.
+    SymbolScopeListing,
+    /// A source file read to capture a symbol scope. An answer from the
+    /// scope's publication reads none.
+    SymbolSourceRead,
     /// A shipped artifact's bytes decoded (any owner; counted by
     /// simplified-schema's shared loader).
     ArtifactDecode,
@@ -152,6 +158,21 @@ pub enum Work {
     /// reads a declaration; a document whose expressions read none (or that
     /// has none) never pays it.
     RawDeclarationProjection,
+    /// A user-event template's whole declaration prepared from its source
+    /// (header, detail, facts, example), whether embedded, supplied by a
+    /// caller, or an editor buffer.
+    UserEventFullPreparation,
+    /// A template's `$schema.detail` declaration checked and compiled; a
+    /// cached embedded declaration served again counts nothing.
+    UserEventDetailPreparation,
+    /// A template's declaration prepared for a reader that needs the detail
+    /// contract of a code and not the template: the first one to ask.
+    EventContractPreparation,
+    /// A template's facts schema and shape built from its detail declaration.
+    UserEventFactsPreparation,
+    /// A Markdown document parsed to find the HTML nodes reference
+    /// extraction reads.
+    HtmlReferenceParse,
 }
 
 impl Work {
@@ -185,6 +206,8 @@ impl Work {
         Work::StandaloneImportCheck,
         Work::SlotResolution,
         Work::SlotInputRehash,
+        Work::SymbolScopeListing,
+        Work::SymbolSourceRead,
         Work::ArtifactDecode,
         Work::ArtifactAccept,
         Work::ArtifactGeneration,
@@ -203,6 +226,11 @@ impl Work {
         Work::SourcePositionMapConstruction,
         Work::CanonicalSchemaSerialization,
         Work::RawDeclarationProjection,
+        Work::UserEventFullPreparation,
+        Work::UserEventDetailPreparation,
+        Work::EventContractPreparation,
+        Work::UserEventFactsPreparation,
+        Work::HtmlReferenceParse,
     ];
 
     /// Whether [`add`] records the thread this work ran on.

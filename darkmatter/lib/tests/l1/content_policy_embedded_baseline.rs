@@ -60,7 +60,7 @@ fn kind_name(kind: &ValidationProblemKind) -> &'static str {
 
 #[test]
 fn the_runtime_baseline_declares_the_policy_list() {
-    let shipped = include_str!("../../../schemas/partials/fm.yaml");
+    let shipped = include_str!("../../../registration/partials/fm.yaml");
     assert_eq!(shipped.matches(BASELINE_DECLARATION_LINE).count(), 1);
 }
 

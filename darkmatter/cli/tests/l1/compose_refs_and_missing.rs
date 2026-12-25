@@ -12,8 +12,8 @@ fn test_compose_scalar_ctx_without_allow_override_fails() {
         .write_stdin("---\nctx: hello\n---\n# Test {{ ctx.today }}")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("CtxMergeError"))
-        .stderr(predicate::str::contains("JSON object"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-type\)$").unwrap())
+        .stderr(predicate::str::contains("must be a mapping (object), but it is string"));
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn test_compose_scalar_ctx_with_allow_override_succeeds() {
         .write_stdin("---\nctx: hello\n---\n# Test")
         .assert()
         .success()
-        .stderr(predicate::str::contains("Document ctx was not an object"));
+        .stderr(predicate::str::contains("is not a mapping, so it replaced the built-in context"));
 }
 
 #[test]
@@ -50,9 +50,9 @@ fn test_compose_object_ctx_collision_emits_warning() {
         ));
 }
 
-/// - emits the error type name (`TransclusionError`) on stderr,
+/// - emits the error code (`transclude/cycle`) on stderr,
 /// - emits a human-readable summary (`cycle detected`),
-/// - emits a hint-tagged token from the rendered block.
+/// - emits the hint of its log entry.
 #[test]
 fn test_block_rendering_transclusion_cycle_tty() {
     let fixture = CliProcessFixture::named("test_block_rendering_transclusion_cycle_tty");
@@ -66,9 +66,9 @@ fn test_block_rendering_transclusion_cycle_tty() {
         .arg(&a)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("TransclusionError"))
-        .stderr(predicate::str::contains("cycle detected"))
-        .stderr(predicate::str::contains("Break the cycle"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(transclude/cycle\)$").unwrap())
+        .stderr(predicate::str::contains("already being included"))
+        .stderr(predicate::str::contains("Remove one of these inclusions"));
 }
 
 /// Non-TTY block rendering: the same cycle error must still produce
@@ -87,11 +87,11 @@ fn test_block_rendering_transclusion_cycle_non_tty() {
     assert!(!output.status.success(), "expected non-zero exit code");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("cycle detected"),
+        stderr.contains("already being included"),
         "stderr should contain human-readable summary in non-TTY mode\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("Break the cycle"),
-        "stderr should contain hint from rendered block in non-TTY mode\nstderr:\n{stderr}"
+        stderr.contains("Remove one of these inclusions"),
+        "stderr should contain the entry's remedy in non-TTY mode\nstderr:\n{stderr}"
     );
 }

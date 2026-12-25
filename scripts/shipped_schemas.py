@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate every shipped schema artifact, all or nothing.
+"""Regenerate every shipped schema artifact; validate all before publishing any.
 
 Three crates check in the prepared form of their compiled-in schema sources,
 each built over the one before it:
@@ -7,23 +7,35 @@ each built over the one before it:
     simplified-schema -> darkmatter -> claudine
 
 Each crate's `shipped_schemas` example, run without a mode flag, prepares
-its whole dependency chain from current text without reading any checked-in
-artifact, accepts its freshly generated artifact over the fresh lower
-artifacts of that same generation (the full acceptance `--check` and
-`--write` run: header, sources, dependencies, revision, and every payload
-section), and only then prints it on stdout; a refusal exits 1 and prints
-nothing. This script runs the three in dependency order and passes each one
-the candidates already emitted below it as `--lower <owner>=<path>`, so a
-generator also refuses when the lower artifact it validated against is not
-the one that will be published beside it. Claudine's generator is also
-passed `--lifecycle-output <path>`: it checks its lifecycle artifact as a
+its whole dependency chain from current text, accepts its freshly generated
+artifact over the fresh lower artifacts of that same generation (the full
+acceptance `--check` and `--write` run: header, sources, dependencies,
+revision, and every payload section), and only then prints it on stdout; a
+refusal exits 1 and prints nothing. No example's schema preparation reads its
+own crate's artifact. Claudine's does read the artifacts compiled into its
+build, though: its schema preparation reads the Simplified Schema and
+Darkmatter registries, and its lifecycle event registry reads Claudine's
+host catalog through Claudine's registry. Each registry serves its compiled-in
+artifact only when it accepts it (a lower one only when its recorded sources
+match the compiled text) and otherwise prepares from text, so generation
+still runs over stale or malformed artifacts.
+
+This script runs the three in dependency order and passes each one the
+candidates already emitted below it as `--lower <owner>=<path>`; the
+generator compares each with the lower bytes it generated itself, so it also
+refuses when the lower artifact it validated against is not the one that will
+be published beside it. Claudine's generator is also passed
+`--lifecycle-output <path>`: it checks its lifecycle artifact as a
 registration reader loads it and writes the candidate there, and the script
 stages it with the shipped artifacts. Only when every output is accepted are
-they written to sibling temporary files and renamed over the checked-in
-files; any refusal leaves every file as it was and no temporary file
-behind. Generation never reads a checked-in file, so it runs over stale or
-malformed ones. Nothing is checked after publication: the crates' freshness
-tests are the standing check that the published files match generation.
+they written to sibling temporary files and renamed over the checked-in files
+(all three shipped artifacts and Claudine's lifecycle artifact); a generation
+or validation refusal leaves every file as it was and no temporary file
+behind. Publication then replaces the changed files one at a time, so a
+filesystem failure partway through can leave earlier files replaced. The script itself
+reads a checked-in file only to skip rewriting one that is already current.
+Nothing is checked after publication: the crates' freshness tests are the
+standing check that the published files match generation.
 
 Usage (from anywhere in the repository; `just shipped-schemas` runs it):
 

@@ -1,6 +1,6 @@
 # scenario: cancelled-with-handler
-# doc: cancelled-with-handler.md
-# given: invoked as `claudine sequence --claude --yolo cancelled-with-handler.md` from the directory holding the fixture documents
+# doc: cancelled-with-handler.yaml
+# given: invoked as `claudine sequence --claude --yolo cancelled-with-handler.yaml` from the directory holding the fixture documents
 # given: group checks has fail_fast true; leg opted declares cancelled and its shell waits until bad has failed
 # given: leg bad's shell exits 1 after opted's shell started
 # given: no provider launches

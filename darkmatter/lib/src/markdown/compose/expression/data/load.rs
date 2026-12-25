@@ -15,6 +15,9 @@
 //! one-element array), then converted to the contract when there is one.
 //! Only a fully bound value is returned.
 //!
+//! An operand bound to a selected file reads that entry instead of resolving
+//! its spelling; it is gated, probed, and observed alone.
+//!
 //! A local file that resolves to nothing is judged by the same request checks
 //! ([`plan_read`]) before its miss is returned, against the extension of every
 //! file it could have been, so an invalid request fails alike whether or not
@@ -38,10 +41,12 @@ use serde_json::Value;
 use tracing::field::Empty;
 
 use super::contract::{PreparedContract, RowClassification, RowMode, judge_written_contract, require_header_rows, written_contract};
-use super::error::{DataError, TabularSource};
+use super::error::{DataError, HeaderNameProblem, MalformedKind, TabularSource};
 use super::options::{DataOptions, HeaderMode, effective_delimiter, effective_header};
 use super::parse::{decode_bytes, located_at, parse_text, strip_bom, utf8_failure};
-use super::runtime::{DataSourceIdentity, LoadedData, LoadedSource, RawSource, SourceContent, SourceKey};
+use super::runtime::{
+    DataSourceIdentity, LoadedData, LoadedSource, Observation, ObservationKind, RawSource, SourceContent, SourceKey,
+};
 use crate::markdown::compose::expression::call_binding::{BoundCall, CallBindingError};
 use crate::markdown::compose::expression::functions::{
     file_reference_diagnostic, file_reference_error, parse_file_ref, record_probed_candidates, remote_text_error,
@@ -50,7 +55,13 @@ use crate::markdown::compose::expression::functions::{
 use crate::markdown::compose::expression::functions::ReadKind;
 use crate::markdown::compose::expression::read_gate::ReadLocation;
 use crate::markdown::compose::expression::resolve_ctx::is_remote_url;
-use crate::markdown::compose::expression::{ExpressionError, FileRefFailure, ResolutionContext, trace};
+use crate::markdown::compose::expression::{EvaluationLookup, ExpressionError, FileRefFailure, ResolutionContext, trace};
+use crate::markdown::lists::authority::KindDiscovery;
+use crate::markdown::lists::{
+    ListCaller, ListDeclaration, ListError, ListErrorCode, ListFailure, ListKind, ListReason, PreparedList, RenderOptions,
+    RowKeyPolicy,
+};
+use simplified_schema::yaml_documents::{DefinitionSource, KindRegistry, RegistryScope, Selection, select_with_registered};
 
 pub(crate) const FUNCTION: &str = "load_data";
 
@@ -77,6 +88,18 @@ pub(crate) const FUNCTION: &str = "load_data";
 ///   `dm.data.invalid_options`, or `dm.data.row_shape_conflict` instead of a
 ///   miss when no file it could resolve to would accept the request (see
 ///   [`check_absent_request`]).
+pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, ExpressionError> {
+    load_data_with_caller(call, ctx, None)
+}
+
+/// [`load_data_fn`] for an evaluation whose visible values `caller` answers:
+/// a recognized list renders with them as its outer values. Without a
+/// caller (a standalone call) a list renders with no document values.
+///
+/// ## Errors
+///
+/// Every [`load_data_fn`] error, and [`ExpressionError::List`] for a
+/// recognized list that does not render.
 #[tracing::instrument(
     level = "debug",
     name = "load_data",
@@ -93,7 +116,11 @@ pub(crate) const FUNCTION: &str = "load_data";
         bind_memo = Empty
     )
 )]
-pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, ExpressionError> {
+pub(crate) fn load_data_with_caller(
+    call: &BoundCall<'_>,
+    ctx: &ResolutionContext,
+    caller: Option<&dyn EvaluationLookup>,
+) -> Result<Value, ExpressionError> {
     // Only a value this call read is a direct load; a `null` passthrough is not.
     trace::derive();
     let Some(raw) = call.args().text(0) else {
@@ -103,9 +130,12 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
     let contract = match call.args().get(1) {
         None | Some(Value::Null) => None,
         Some(carrier) => {
-            let written = written_contract(carrier).ok_or_else(|| ExpressionError::ContractViolation {
-                function: FUNCTION.to_string(),
-                message: "argument 1 did not bind to a type definition".to_string(),
+            let written = written_contract(carrier).ok_or_else(|| {
+                ExpressionError::violated(
+                    FUNCTION,
+                    "argument 1 did not bind to a type definition",
+                    crate::markdown::compose::expression::FunctionFault::unbound(1),
+                )
             })?;
             Some(ctx.data.prepare_contract(&written, ctx)?)
         }
@@ -113,8 +143,27 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
     let contract = contract.as_deref();
 
     let remote = is_remote_url(raw);
+    let bound = crate::markdown::compose::expression::functions::bound_operand(ctx);
     let identity = match url::Url::parse(raw) {
-        Ok(url) if remote => DataSourceIdentity::Remote(Box::new(url)),
+        Ok(url) if remote && bound.is_none() => DataSourceIdentity::Remote(Box::new(url)),
+        // A bound operand reads its selected entry alone; memo keys and the
+        // format follow that path, never the spelling's lookup here.
+        _ if let Some(file) = bound => {
+            let Some(path) = crate::markdown::compose::expression::functions::probe_bound(FUNCTION, raw, file, ctx)? else {
+                let absent = vec![AbsentCandidate { path: file.path().to_path_buf(), authored: None }];
+                judge_absent(absent, &options, contract).map_err(fail)?;
+                if ctx.editor.is_none()
+                    && let Some(unavailable) = crate::markdown::compose::expression::functions::bound_miss(file, ctx)
+                {
+                    return Err(unavailable);
+                }
+                return Err(file_reference_error(FUNCTION, raw, ctx, FileRefFailure::NotFound, None));
+            };
+            if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
+                return Err(ExpressionError::Unavailable(Box::new(reason)));
+            }
+            DataSourceIdentity::local(&path)
+        }
         _ => {
             let file_ref = parse_file_ref(FUNCTION, raw, ctx)?;
             // An editor observation asks its gate before each candidate is
@@ -136,7 +185,7 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
                 }
                 return Err(file_reference_error(FUNCTION, raw, ctx, FileRefFailure::NotFound, None));
             };
-            // A file the run's initializer appends to holds other rows by then.
+            // A file the run's initializer changes holds other rows by then.
             if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
                 return Err(ExpressionError::Unavailable(Box::new(reason)));
             }
@@ -251,6 +300,22 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
     span.record("bytes", source.value().bytes);
     span.record("source_memo", source.from_memo());
 
+    // A recognized list renders for this call, with this call's values and
+    // authority, so its result never enters the bind memo.
+    if let Some((kind, path, root)) = recognized_list(&identity, source.value(), ctx)? {
+        // An editor observation reads a list's declaration and never runs
+        // its templates: the call stays pending, typed by the declaration.
+        if ctx.editor.is_some() {
+            if super::super::editor_reads::is_collecting_calls()
+                && let Ok(declaration) = ListDeclaration::from_document(root, path, &kind)
+            {
+                super::super::editor_reads::note_list_rows(crate::markdown::lists::rows_shape(&declaration));
+            }
+            return Err(super::super::editor_reads::pending(FUNCTION, super::super::editor_reads::PendingReason::ListRows));
+        }
+        return render_list(&kind, path, root, source.value(), contract, &identity, caller, ctx);
+    }
+
     let contract_key = contract.map_or("", |contract| contract.key.as_str());
     let bound = ctx
         .data
@@ -266,11 +331,247 @@ pub(crate) fn load_data_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Res
         text: source.value().text.clone(),
         table: bound.value().table.clone(),
         wrapped: bound.value().wrapped,
+        list: None,
     });
     if super::super::editor_reads::is_collecting_calls() {
         super::super::editor_reads::note_read_mode(contract.is_none() && header == Some(HeaderMode::None));
     }
     Ok(bound.value().value.clone())
+}
+
+/// A recognized list: its kind, its file, and its parsed root.
+type RecognizedList<'s> = (ListKind, &'s Path, &'s serde_json::Map<String, Value>);
+
+/// The list a parsed source declares, when it is one: a local file parsed
+/// as YAML (whatever its extension, under a `format` override) whose root is
+/// a mapping with the string `kind` `list`, or a kind a registered host
+/// declares list metadata for and kind selection gives that host's
+/// definition. Every other source, a remote one included, is data.
+///
+/// ## Errors
+///
+/// `dm.list.invalid_root` at `/kind` when selecting a registered candidate
+/// kind fails (competing claims, an unreadable schema root).
+fn recognized_list<'s>(
+    identity: &'s DataSourceIdentity,
+    source: &'s LoadedSource,
+    ctx: &ResolutionContext,
+) -> Result<Option<RecognizedList<'s>>, ExpressionError> {
+    let (DataSourceIdentity::Local(path), DataFormat::Yaml, SourceContent::Tree(Value::Object(root))) =
+        (identity, source.format, &source.content)
+    else {
+        return Ok(None);
+    };
+    let Some(Value::String(kind)) = root.get("kind") else {
+        return Ok(None);
+    };
+    if kind == "list" {
+        return Ok(Some((ListKind::Builtin, path, root)));
+    }
+    let Some(hosts) = ctx.lists.registered_hosts() else {
+        return Ok(None);
+    };
+    if !hosts.list_kind_names().contains(kind.as_str()) {
+        return Ok(None);
+    }
+    // The list's own source context, as its render will derive it: a list
+    // in another checkout selects among that checkout's schema roots.
+    let file_context = ctx.lists.source_context(&ctx.file_resolution_context, path);
+    // Every read, a gated one (a schema slot's, an editor's) included,
+    // selects among every tier, so a higher-tier definition shadows the
+    // host's kind wherever the file is read; a gated read discovers only
+    // through what its gate admits, else it is refused.
+    let discovery = match ctx.lists.kind_registry() {
+        Some(registry) => supplied_discovery(registry),
+        None => ctx.lists.kind_discovery_for(&file_context, || discover_kinds(&file_context, ctx))?,
+    };
+    discovery.observations.iter().cloned().for_each(|observation| ctx.data.observe(observation));
+    let registry = discovery.registry;
+    let mut selector = serde_yaml_ng::Mapping::new();
+    selector.insert("kind".into(), kind.as_str().into());
+    let selector = serde_yaml_ng::Value::Mapping(selector);
+    let selection = select_with_registered(&registry, Some(hosts.yaml_kinds()), &selector).map_err(|error| {
+        list_error(
+            ListError::new(ListErrorCode::InvalidRoot, format!("the list kind `{kind}` cannot be selected: {error}"))
+                .with_source(path.clone())
+                .at("/kind")
+                .with_key("kind")
+                .with_reason(ListReason::Invalid)
+                .with_cause(error),
+            path,
+            &source.text,
+        )
+    })?;
+    let Selection::Kind { definition, .. } = selection else {
+        return Ok(None);
+    };
+    let DefinitionSource::Registered(registered) = definition.source() else {
+        // A built-in or schema-root definition shadows the host's kind.
+        return Ok(None);
+    };
+    Ok(hosts
+        .list_kind(registered)
+        .map(|list| (ListKind::Registered(Arc::new(RowKeyPolicy::from_rendering(&list.rendering))), path.as_path(), root)))
+}
+
+/// The kind registry of the schema roots of `context` (a list file's own),
+/// with what it depends on. Each definition file is read only when `ctx`'s
+/// slot gate admits it, asked before the file is opened.
+///
+/// ## Errors
+///
+/// The gate's first refusal, an [`ExpressionError::SlotReadRefused`]: the
+/// decision needs a file the read may not open, so the read is refused
+/// rather than decided from the definitions it could see.
+fn discover_kinds(
+    context: &biscuit_file::FileResolutionContext,
+    ctx: &ResolutionContext,
+) -> Result<KindDiscovery, ExpressionError> {
+    let ((registry, refusal), texts) = simplified_schema::resolve::buffers::recording(|| {
+        ctx.gate_schema_reads(FUNCTION, || {
+            KindRegistry::from_filesystem(
+                context,
+                RegistryScope::for_context(context),
+                crate::markdown::schemas::yaml_documents::kind_host(),
+            )
+        })
+    });
+    if let Some(refusal) = refusal {
+        return Err(refusal);
+    }
+    let observations = discovery_observations(&registry, |file| super::runtime::read_text_hash(&texts, file));
+    Ok(KindDiscovery { registry: Arc::new(registry), observations: observations.into() })
+}
+
+/// A registry the request supplied, with what it depends on as the files
+/// hold now.
+fn supplied_discovery(registry: &Arc<KindRegistry>) -> KindDiscovery {
+    let observations = discovery_observations(registry, |file| {
+        let text = simplified_schema::resolve::buffers::read(file).ok()?;
+        Some(biscuit_hash::blake3_hash_bytes(&text))
+    });
+    KindDiscovery { registry: Arc::clone(registry), observations: observations.into() }
+}
+
+/// What deciding a kind from `registry` depends on: a listing of each
+/// schema root it searched or found absent (creating one, or a file in one,
+/// is a change), each file it read, hashed by `hash` (`None`: the read
+/// failed), and each other location a definition's imports probed.
+fn discovery_observations(
+    registry: &KindRegistry,
+    hash: impl Fn(&Path) -> Option<[u8; 32]>,
+) -> Vec<Observation> {
+    use simplified_schema::roots::SchemaRootState;
+    let mut listed = std::collections::BTreeSet::new();
+    let mut observations = Vec::new();
+    for entry in registry.roots().entries() {
+        let (SchemaRootState::Searched(folder) | SchemaRootState::Absent(folder)) = &entry.state else {
+            continue;
+        };
+        if !listed.insert(folder.clone()) {
+            continue;
+        }
+        let names = std::fs::read_dir(folder)
+            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        observations.push(Observation::listing(
+            ObservationKind::Listing,
+            DataSourceIdentity::local(folder).read_set_entry(),
+            names,
+        ));
+    }
+    for file in registry.dependencies() {
+        observations.push(Observation {
+            entry: DataSourceIdentity::local(file).read_set_entry(),
+            kind: ObservationKind::File,
+            hash: hash(file),
+        });
+    }
+    let dependencies = registry.dependencies();
+    for probe in registry.searched_locations() {
+        if !listed.contains(probe) && !dependencies.contains(probe) {
+            observations.push(Observation {
+                entry: DataSourceIdentity::local(probe).read_set_entry(),
+                kind: ObservationKind::MissingProbe,
+                hash: None,
+            });
+        }
+    }
+    observations
+}
+
+/// Renders the recognized list `root` (read from `path`) for this call and
+/// returns its rows, converted to `contract` when there is one.
+#[allow(clippy::too_many_arguments)]
+fn render_list(
+    kind: &ListKind,
+    path: &Path,
+    root: &serde_json::Map<String, Value>,
+    source: &LoadedSource,
+    contract: Option<&PreparedContract>,
+    identity: &DataSourceIdentity,
+    caller: Option<&dyn EvaluationLookup>,
+    ctx: &ResolutionContext,
+) -> Result<Value, ExpressionError> {
+    let failed = |failure: ListFailure| match failure {
+        ListFailure::List(error) => list_error(*error, path, &source.text),
+        ListFailure::Expression(error) => *error,
+    };
+    let declaration = ListDeclaration::from_document(root, path, kind).map_err(|error| list_error(error, path, &source.text))?;
+    let mut list_caller = match caller {
+        Some(caller) => ListCaller::new(caller, ctx),
+        None => ListCaller::standalone(ctx),
+    };
+    if let Some(isolated) = ctx.lists.isolated_keys() {
+        list_caller = list_caller.with_isolated(Arc::clone(isolated));
+    }
+    if let Some(document) = ctx.file_resolution_context.source_path() {
+        list_caller = list_caller.with_document(document.to_path_buf());
+    }
+    let prepared = PreparedList::prepare(declaration, &list_caller).map_err(failed)?;
+    let rendered = Arc::new(prepared.render(&list_caller, &RenderOptions::default()).map_err(failed)?);
+    let rows = rendered.to_value();
+    let value = match contract {
+        None => rows,
+        Some(contract) => match simplified_schema::coercion::bind(&contract.shape, &rows) {
+            Ok(bound) => bound.into_value(),
+            Err(failure) => {
+                return Err(ExpressionError::from(Arc::new(DataError::ContractMismatch {
+                    identity: identity.clone(),
+                    format: source.format,
+                    written: contract.written.clone(),
+                    failure,
+                    text: source.text.clone(),
+                    table: None,
+                    wrapped: false,
+                    list: Some(rendered),
+                })));
+            }
+        },
+    };
+    tracing::Span::current().record("items", item_count(&value));
+    trace::record_load(|| trace::LoadOrigin {
+        identity: identity.clone(),
+        format: source.format,
+        text: source.text.clone(),
+        table: None,
+        wrapped: false,
+        list: Some(Arc::clone(&rendered)),
+    });
+    // A list is never a headerless read, whatever its templates read.
+    if super::super::editor_reads::is_collecting_calls() {
+        super::super::editor_reads::note_read_mode(false);
+    }
+    Ok(value)
+}
+
+/// `error` as the expression failure of a list read from `path`, keeping
+/// `text` (the list's source text) when the error is in that file or is in
+/// a schema file the list names from it.
+fn list_error(error: ListError, path: &Path, text: &Arc<str>) -> ExpressionError {
+    let list_file = error.reference().map(|(file, _)| file).or(error.source_file());
+    let text = (list_file == Some(path)).then(|| Arc::clone(text));
+    ExpressionError::List(Box::new(crate::markdown::compose::expression::ListLoadError { error, text }))
 }
 
 /// Where a source's text comes from: a local file still to be read, or a
@@ -301,9 +602,8 @@ enum Refusal {
     /// No `format` option, and the source's extension names no data format.
     /// The error is built by the caller, which alone knows what to name.
     UnsupportedExtension(Option<String>),
-    /// The options or contract cannot apply to the effective format. Boxed:
-    /// a `DataError` with this enum's tag crosses the workspace's
-    /// `large-error-threshold` on Windows, where `PathBuf` is wider.
+    /// The options or contract cannot apply to the effective format. Boxed to
+    /// keep this wrapper's layout independent of the size of `DataError`.
     Invalid(Box<DataError>),
 }
 
@@ -531,8 +831,9 @@ fn bind_source(
             written: contract.written.clone(),
             failure,
             text: source.text.clone(),
-            table,
+            table: table.map(Box::new),
             wrapped,
+            list: None,
         })),
     }
 }
@@ -570,6 +871,7 @@ fn tabular_source(
                 return Err(malformed(
                     source,
                     identity,
+                    MalformedKind::HeaderWidth { names: names.len(), fields: first.fields.len(), line: first.line },
                     format!(
                         "the `header` list names {} column{}, but the first record on line {} has {} field{}",
                         names.len(),
@@ -626,15 +928,18 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     let mut seen: HashMap<String, (usize, &str)> = HashMap::new();
     let mut keys = Vec::with_capacity(header.fields.len());
     let mut problems = Vec::new();
+    let mut typed = Vec::new();
     let mut first_offset = None;
     for (index, field) in header.fields.iter().enumerate() {
         let column = index + 1;
         let key = crate::markdown::compose::expression::functions::strings::to_camel_case(&field.text);
+        let mut collides_with = None;
         let problem = if field.text.is_empty() {
             Some(format!("column {column} has no name"))
         } else if key.is_empty() {
             Some(format!("column {column} (`{}`) has no letters or digits to name a field", field.text))
         } else if let Some((earlier, original)) = seen.get(&key) {
+            collides_with = Some((*earlier, key.clone()));
             Some(format!("columns {earlier} (`{original}`) and {column} (`{}`) both name the field `{key}`", field.text))
         } else {
             seen.insert(key.clone(), (column, &field.text));
@@ -643,6 +948,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
         if let Some(problem) = problem {
             first_offset.get_or_insert(field.offset);
             problems.push(problem);
+            typed.push(HeaderNameProblem { column, name: field.text.clone(), collides_with });
         }
         keys.push(key);
     }
@@ -652,6 +958,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     Err(malformed(
         source,
         identity,
+        MalformedKind::HeaderNames(typed),
         format!(
             "the header on line {} cannot name object fields: {}; name the columns with a `header` list, or read rows by position with `header: false` or a `tuple([…])[]` contract",
             header.line,
@@ -661,12 +968,13 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     ))
 }
 
-fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, message: String, offset: usize) -> Arc<DataError> {
+fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, kind: MalformedKind, message: String, offset: usize) -> Arc<DataError> {
     Arc::new(DataError::Malformed {
         identity: identity.clone(),
         format: source.format,
+        kind: Box::new(kind),
         message,
-        location: located_at(&source.text, offset),
+        location: Box::new(located_at(&source.text, offset)),
     })
 }
 

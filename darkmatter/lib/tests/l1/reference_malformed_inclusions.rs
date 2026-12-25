@@ -46,8 +46,10 @@ fn document(repo: &TempDir, content: &str) -> Markdown {
 /// Which typed error composition raises for a malformed inclusion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Family {
-    /// `TransclusionError::ParseDirective` (body directive or frontmatter
-    /// field); the local query reports it as `ReferenceError::ParseDirective`.
+    /// `TransclusionError::ParseDirective` (a body directive) or
+    /// `TransclusionError::SectionShape` (a frontmatter field), both under
+    /// the directive parse code; the local query preserves the typed
+    /// `ReferenceError::SectionShape` for a frontmatter field.
     Directive,
     TocLinking,
     FileLinks,
@@ -56,10 +58,12 @@ enum Family {
 /// The family of a graph or composition error, `None` for any other error.
 fn family(error: &MarkdownError) -> Option<Family> {
     match error {
-        MarkdownError::Transclusion(inner) if matches!(inner.as_ref(), TransclusionError::ParseDirective { .. }) => {
+        MarkdownError::Transclusion(inner)
+            if matches!(inner.as_ref(), TransclusionError::ParseDirective { .. } | TransclusionError::SectionShape { .. }) =>
+        {
             Some(Family::Directive)
         }
-        MarkdownError::Reference(inner) if matches!(inner.as_ref(), ReferenceError::ParseDirective { .. }) => {
+        MarkdownError::Reference(inner) if matches!(inner.as_ref(), ReferenceError::ParseDirective { .. } | ReferenceError::SectionShape { .. }) => {
             Some(Family::Directive)
         }
         MarkdownError::TocLinking(_) => Some(Family::TocLinking),
@@ -84,6 +88,11 @@ fn assert_refused(repo: &TempDir, md: &Markdown, expected: Family, line: Option<
     for (reader, result) in results {
         let error = result.expect_err(&format!("{shape}: {reader} must refuse a malformed inclusion"));
         assert_eq!(family(&error), Some(expected), "{shape}: {reader}: {error:?}");
+        if matches!(&error, MarkdownError::Reference(inner) if matches!(inner.as_ref(), ReferenceError::SectionShape { .. })) {
+            let records = error_diagnostics(&error);
+            assert_eq!(records[0].code, "dm.directive.parse_failure");
+            assert_eq!(records[0].user_event().unwrap().facts().classification.as_str(), "parameters/invalid-type");
+        }
         if let Some(line) = line {
             assert!(error.to_string().contains(&format!("line {line}")), "{shape}: {reader}: {error}");
         }

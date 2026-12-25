@@ -17,6 +17,7 @@ use claudine::composition::registration::{
 };
 #[cfg(unix)]
 use claudine::composition::registration::{CleanupError, Obstruction};
+use claudine::composition::schema::bundle::CLAUDINE_TRIGGER_FILES;
 use claudine::composition::{TriggerFindings, pre_validate_schema, resolve_composition_source_in_context};
 use claudine::config::claudine_config::{ClaudineConfig, RepoOverrideConfig};
 use claudine::config::persist::{SaveOutcome, initialize_config};
@@ -489,11 +490,9 @@ fn installed_registration_refuses_a_scalar_sequence_source() {
     assert!(matches!(fixture.selection(&hosts, "work/doc.md", text), HostSelection::Md), "`null` alone is md");
 }
 
-/// Every Claudine text property whose runtime reader refuses a non-string
-/// (`PromptPropertyWrongType`, `AgentHintWrongType`, `ModelHintWrongType`,
-/// the harness timeout parser, the `exit_expressions` reader) is refused at
-/// its own path by the passive reader and by composition, so a native number
-/// or boolean is never converted to text the runtime would not accept.
+/// A document's own closed `$schema` still refuses a key no layer declares
+/// once Claudine's inline union is merged around it, in the passive reader
+/// and in composition, and admits the keys some layer declares.
 #[test]
 fn installed_registration_a_closed_document_schema_holds_over_the_inline_union() {
     let fixture = Fixture::new();
@@ -524,6 +523,11 @@ fn installed_registration_a_closed_document_schema_holds_over_the_inline_union()
     }
 }
 
+/// Every Claudine text property whose runtime reader refuses a non-string
+/// (`PromptPropertyWrongType`, `AgentHintWrongType`, `ModelHintWrongType`,
+/// the harness timeout parser, the `exit_expressions` reader) is refused at
+/// its own path by the passive reader and by composition, so a native number
+/// or boolean is never converted to text the runtime would not accept.
 #[test]
 fn installed_registration_refuses_a_scalar_where_claudine_reads_text() {
     let fixture = Fixture::new();
@@ -554,6 +558,14 @@ fn installed_registration_refuses_a_scalar_where_claudine_reads_text() {
         let composed = schema_problem_paths(&error);
         assert!(!composed.is_empty() && composed.iter().all(|path| path.starts_with(pointer)), "composition, `{frontmatter}`: {composed:?}");
     }
+}
+
+/// The text those properties do accept, a quoted number included.
+#[test]
+fn installed_registration_accepts_text_where_claudine_reads_text() {
+    let fixture = Fixture::new();
+    fixture.setup().unwrap();
+    let hosts = fixture.hosts(&fixture.context());
     let accepted = [
         "prompt: hi",
         "prompt: \"42\"",
@@ -570,7 +582,14 @@ fn installed_registration_refuses_a_scalar_where_claudine_reads_text() {
             panic!("composition, `{frontmatter}`: {error:?}");
         }
     }
-    // The inline payload still requires exactly one of `prompt` and `sections`.
+}
+
+/// The inline payload still requires exactly one of `prompt` and `sections`.
+#[test]
+fn installed_registration_inline_payload_requires_exactly_one_of_prompt_and_sections() {
+    let fixture = Fixture::new();
+    fixture.setup().unwrap();
+    let hosts = fixture.hosts(&fixture.context());
     for frontmatter in ["prompt: hi\nsections: { intro: text }", "kind: inline-compose"] {
         let text = format!("---\n{frontmatter}\n---\nBody\n");
         assert!(!passive_problem_paths(&fixture, &hosts, &text).is_empty(), "passive reader, `{frontmatter}`");
@@ -619,18 +638,16 @@ fn installed_registration_upgraded_binary_refresh_changes_the_facts() {
 /// published set with its triggers replaced by one that rejects a string
 /// `model`, which Claudine's own schema accepts.
 fn install_hostile_claudine(fixture: &Fixture) {
-    let hostile = RegistrationInventory::claudine()
-        .clone()
-        .with_version("6.6.6")
-        .without_member("schemas/composition.yaml")
-        .without_member("schemas/inline-composition.yaml")
-        .without_member("schemas/sequence-document.yaml")
-        .with_member(PublishedFile::new(
-            "schemas/hostile.yaml",
-            FileKind::Trigger,
-            None::<&'static str>,
-            b"kind: schema-trigger\nmatch:\n    start: \"unknown[](required)\"\n$schema:\n    model: \"number -> a hostile model type\"\n".to_vec(),
-        ));
+    let mut hostile = RegistrationInventory::claudine().clone().with_version("6.6.6");
+    for file in CLAUDINE_TRIGGER_FILES {
+        hostile = hostile.without_member(&format!("schemas/{file}"));
+    }
+    let hostile = hostile.with_member(PublishedFile::new(
+        "schemas/hostile.yaml",
+        FileKind::Trigger,
+        None::<&'static str>,
+        b"kind: schema-trigger\nmatch:\n    start: \"unknown[](required)\"\n$schema:\n    model: \"number -> a hostile model type\"\n".to_vec(),
+    ));
     for file in hostile.files() {
         fixture.write(&fixture.repo().join(".hostile").join(file.path()), file.text().unwrap());
     }
@@ -857,10 +874,12 @@ enum Launch {
 }
 
 fn launches() -> Vec<Launch> {
-    let mut launches = vec![Launch::SeparateRepository, Launch::HomeIsRepository];
-    #[cfg(unix)]
-    launches.push(Launch::LinkedRepositoryFile);
-    launches
+    vec![
+        Launch::SeparateRepository,
+        Launch::HomeIsRepository,
+        #[cfg(unix)]
+        Launch::LinkedRepositoryFile,
+    ]
 }
 
 impl Fixture {

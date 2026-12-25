@@ -367,13 +367,14 @@ fn reference_commands_refuse_a_malformed_inclusion() {
                 let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
                 let diagnostic = json["diagnostics"]
                     .as_array()
-                    .and_then(|all| all.iter().find(|d| d["code"] == "dm.directive.parse_failure"))
+                    .and_then(|all| all.iter().find(|d| d["code"] == "directive/malformed"))
                     .unwrap_or_else(|| panic!("{args:?}: {stdout}"));
                 assert!(
-                    diagnostic["source"]["file"].as_str().is_some_and(|file| file.ends_with("doc.md")),
+                    diagnostic["location"]["file"].as_str().is_some_and(|file| file.ends_with("doc.md")),
                     "{args:?}: {diagnostic}"
                 );
-                assert!(diagnostic["message"].as_str().is_some_and(|m| m.contains("line 3")), "{args:?}: {diagnostic}");
+                assert_eq!(diagnostic["location"]["line"], 3, "{args:?}: {diagnostic}");
+                assert_eq!(diagnostic["detail"]["reason"], "parse_directive", "{args:?}: {diagnostic}");
             }
         }
     }
@@ -382,8 +383,8 @@ fn reference_commands_refuse_a_malformed_inclusion() {
 /// R10-F2.16–.18: a failure keeps its specific code at every command
 /// boundary. A `::toc-linking` or `::file-links` failure `md compose`
 /// tolerates is a warning under its own code (and `--deny` takes that code),
-/// a `when=` that does not parse is `dm.expression.parse_failure` at its
-/// authored line, and an invalid file reference is `dm.reference.failure` from
+/// a `when=` that does not parse is `expression/malformed` at its
+/// authored line, and an invalid file reference is a located malformed-path event from
 /// `md graph` as from `md validate refs`.
 #[test]
 fn commands_keep_specific_codes_for_tolerated_failures_conditions_and_references() {
@@ -406,16 +407,16 @@ fn commands_keep_specific_codes_for_tolerated_failures_conditions_and_references
     };
 
     for (directive, code) in [
-        ("::toc-linking ./files/a.md filter=\"[\"", "dm.toc_linking.invalid_filter"),
-        ("::file-links ./files/[.md", "dm.file_links.invalid_glob"),
-        ("::file-links --dir ./absent", "dm.reference.failure"),
-        ("::file-links --dir ./notdir.md", "dm.file_links.not_a_directory"),
+        ("::toc-linking ./files/a.md filter=\"[\"", "directive/invalid-option"),
+        ("::file-links ./files/[.md", "directive/invalid-option"),
+        ("::file-links --dir ./absent", "transclude/missing-file"),
+        ("::file-links --dir ./notdir.md", "directive/invalid-option"),
     ] {
         let content = format!("# Doc\n\n{directive}\n");
         let (status, json) = run(&["compose"], &content);
         assert_eq!(status, Some(0), "{directive}: tolerated: {json:#}");
         let record = only(&json, directive);
-        assert_eq!((record["code"].as_str(), record["severity"].as_str()), (Some(code), Some("warning")), "{directive}: {record:#}");
+        assert_eq!((record["code"].as_str(), record["severity"].as_str()), (Some(code), Some("warn")), "{directive}: {record:#}");
         let (status, json) = run(&["compose", "--deny", code], &content);
         assert_eq!(status, Some(1), "{directive}: `--deny {code}` blocks it: {json:#}");
     }
@@ -427,23 +428,23 @@ fn commands_keep_specific_codes_for_tolerated_failures_conditions_and_references
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&stdin.stdout).unwrap();
     assert_eq!(stdin.status.code(), Some(0), "{json:#}");
-    assert_eq!(only(&json, "stdin")["code"], "dm.file_links.missing_source", "{json:#}");
+    assert_eq!(only(&json, "stdin")["code"], "transclude/not-ready", "{json:#}");
 
     let commands = [&["compose"][..], &["validate", "refs"], &["graph"], &["graph", "--validate"]];
     for args in commands {
         let (status, json) = run(args, "# Doc\n\n::file ./files/a.md when=\"1 +\"\n");
         assert_eq!(status, Some(1), "{args:?}: {json:#}");
         let record = only(&json, "when");
-        assert_eq!(record["code"], "dm.expression.parse_failure", "{args:?}: {record:#}");
-        assert_eq!(record["source"]["line"], 3, "{args:?}: {record:#}");
+        assert_eq!(record["code"], "expression/malformed", "{args:?}: {record:#}");
+        assert_eq!(record["location"]["line"], 3, "{args:?}: {record:#}");
     }
     for content in ["# Doc\n\n::file @\n", "---\nprologue: \"@\"\n---\n# Doc\n"] {
         for args in &commands[1..] {
             let (status, json) = run(args, content);
             assert_eq!(status, Some(1), "{content:?} {args:?}: {json:#}");
             let record = only(&json, content);
-            assert_eq!(record["code"], "dm.reference.failure", "{content:?} {args:?}: {record:#}");
-            assert_eq!(record["failure"], "invalid-reference", "{content:?} {args:?}: {record:#}");
+            assert_eq!(record["code"], "transclude/malformed-path", "{content:?} {args:?}: {record:#}");
+            assert_eq!(record["detail"]["failure"], "invalid-reference", "{content:?} {args:?}: {record:#}");
         }
     }
 }
@@ -472,21 +473,21 @@ fn compose_and_reference_commands_report_inclusion_failures_alike() {
     let mut cases: Vec<Case> = vec![
         // `md compose`'s baseline schema rejects the shape first, at the same
         // line; without it, the parser's own error.
-        (prologue, compose, 1, "dm.schema.constraint", "doc.md", Some(3)),
-        (prologue, without_baseline, 1, "dm.directive.parse_failure", "doc.md", Some(3)),
+        (prologue, compose, 1, "parameters/invalid-value", "doc.md", Some(3)),
+        (prologue, without_baseline, 1, "parameters/invalid-type", "doc.md", Some(3)),
     ];
     for command in references {
-        cases.push((prologue, command, 1, "dm.directive.parse_failure", "doc.md", Some(3)));
+        cases.push((prologue, command, 1, "parameters/invalid-type", "doc.md", Some(3)));
     }
     for command in [compose].into_iter().chain(references) {
         cases.extend([
-            (toc, command, 1, "dm.toc_linking.invalid_level", "doc.md", None),
-            (depth, command, 1, "dm.file_links.invalid_depth", "doc.md", None),
-            (when, command, 1, "dm.expression.evaluation_failure", "doc.md", Some(3)),
+            (toc, command, 1, "directive/invalid-option", "doc.md", None),
+            (depth, command, 1, "directive/invalid-option", "doc.md", None),
+            (when, command, 1, "expression/arguments/invalid-value", "doc.md", Some(3)),
         ]);
     }
     for command in [compose].into_iter().chain(references) {
-        cases.push((child, command, 1, "dm.frontmatter.yaml_parse", "bad.md", None));
+        cases.push((child, command, 1, "frontmatter/malformed", "bad.md", None));
     }
     for (content, args, exit, code, file, line) in cases {
         let input = fixture.write_file("cwd/doc.md", content);
@@ -499,13 +500,13 @@ fn compose_and_reference_commands_report_inclusion_failures_alike() {
             .and_then(|all| all.iter().find(|d| d["code"] == code))
             .unwrap_or_else(|| panic!("{content:?} {args:?}: no {code}: {stdout}"));
         assert!(
-            diagnostic["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)),
+            diagnostic["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)),
             "{content:?} {args:?}: {diagnostic}"
         );
         if let Some(line) = line {
-            assert_eq!(diagnostic["source"]["line"].as_u64(), Some(line), "{content:?} {args:?}: {diagnostic}");
+            assert_eq!(diagnostic["location"]["line"].as_u64(), Some(line), "{content:?} {args:?}: {diagnostic}");
         }
-        assert!(!diagnostic["message"].as_str().unwrap_or_default().contains("line 0"), "{diagnostic}");
+        assert!(!diagnostic["detail"]["reason"].as_str().unwrap_or_default().contains("line 0"), "{diagnostic}");
     }
 }
 
@@ -537,10 +538,10 @@ fn reference_commands_accept_inline_frontmatter_and_suppressed_toc_chains() {
                 let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
                 let missing = json["diagnostics"]
                     .as_array()
-                    .and_then(|all| all.iter().find(|d| d["failure"] == "no-match"))
+                    .and_then(|all| all.iter().find(|d| d["detail"]["failure"] == "no-match"))
                     .unwrap_or_else(|| panic!("{content:?} {args:?}: no missing-target record: {stdout}"));
-                assert_eq!(missing["reference"], "./missing.md", "{content:?} {args:?}: {missing:#}");
-                assert_eq!(missing["construct"], construct, "{content:?} {args:?}: {missing:#}");
+                assert_eq!(missing["detail"]["reference"], "./missing.md", "{content:?} {args:?}: {missing:#}");
+                assert_eq!(missing["detail"]["construct"], construct, "{content:?} {args:?}: {missing:#}");
             }
         }
     }
@@ -549,7 +550,7 @@ fn reference_commands_accept_inline_frontmatter_and_suppressed_toc_chains() {
 /// R11-F2: a malformed body directive after a frontmatter header and a false
 /// page block is reported at its line in the file by `md compose` (its
 /// command scan and composition), `md graph`, and `md validate refs`, in the
-/// message and in the record's `source.line`; the valid spelling passes.
+/// record's `location.line`; the valid spelling passes.
 #[test]
 fn directive_parse_failures_report_their_authored_line() {
     let fixture = CliProcessFixture::named("directive_parse_failures_authored_line");
@@ -559,9 +560,9 @@ fn directive_parse_failures_report_their_authored_line() {
     let header = "---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n# Doc\n";
     let commands = [&["compose"][..], &["graph"], &["validate", "refs"]];
     for (directive, code) in [
-        ("::file", "dm.directive.parse_failure"),
-        ("::toc-linking ./side.md level=h9", "dm.toc_linking.invalid_level"),
-        ("::file-links --dir ./docs --depth two", "dm.file_links.invalid_depth"),
+        ("::file", "directive/malformed"),
+        ("::toc-linking ./side.md level=h9", "directive/invalid-option"),
+        ("::file-links --dir ./docs --depth two", "directive/invalid-option"),
         ("::file ./side.md", ""),
     ] {
         let input = fixture.write_file("cwd/doc.md", &format!("{header}{directive}\n"));
@@ -578,8 +579,11 @@ fn directive_parse_failures_report_their_authored_line() {
                 panic!("{directive} {args:?}: one record: {stdout}");
             };
             assert_eq!(record["code"], code, "{directive} {args:?}: {record:#}");
-            assert_eq!(record["source"]["line"], 10, "{directive} {args:?}: {record:#}");
-            assert!(record["message"].as_str().unwrap().contains("line 10"), "{directive} {args:?}: {record:#}");
+            assert_eq!(record["location"]["line"], 10, "{directive} {args:?}: {record:#}");
+            // The line is the location's alone: the reason is a token, never
+            // prose that could restate a body-relative line.
+            let reason = record["detail"]["reason"].as_str().unwrap_or_default();
+            assert!(!reason.is_empty() && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{directive} {args:?}: {record:#}");
         }
     }
 }
@@ -604,25 +608,27 @@ fn shell_failures_report_their_authored_line() {
     };
 
     let parse = record("---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n# Doc\n::shell echo \"open\n");
-    assert_eq!(parse["code"], "dm.directive.parse_failure", "{parse:#}");
-    assert_eq!((&parse["source"]["line"], &parse["source"]["column"]), (&10.into(), &1.into()), "{parse:#}");
-    assert!(parse["message"].as_str().unwrap().contains("line 10"), "{parse:#}");
+    assert_eq!(parse["code"], "shell/malformed", "{parse:#}");
+    assert_eq!((&parse["location"]["line"], &parse["location"]["column"]), (&10.into(), &1.into()), "{parse:#}");
+    let detail = &parse["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["syntax"].as_str(), detail["quote"].as_str()), (Some("parse_directive"), Some("unterminated_quote"), Some("double")), "{parse:#}");
+    assert!(parse["message"].as_str().unwrap().contains("A double quote is opened and never closed."), "{parse:#}");
 
     let approval = record("---\nv: \"a\\nb\\nc\\nd\"\n---\n\n{{ v }}\n\n::shell darkmatter-r11f2-unapproved\n");
-    assert_eq!(approval["code"], "dm.shell.failure", "{approval:#}");
-    let message = approval["message"].as_str().unwrap();
-    // Line 7 as written; the prepared body, three lines longer, counts 10.
-    assert!(message.contains("Approval required") && message.contains("line 7"), "{approval:#}");
-    assert!(!message.contains("line 10"), "{approval:#}");
+    assert_eq!(approval["code"], "shell/not-approved/non-interactive", "{approval:#}");
+    assert_eq!(approval["detail"]["reason"], "approval_required", "{approval:#}");
+    // The prepared body, three lines longer than the file, counts 10: the
+    // refusal names the directive's opener in the file, never that line.
+    assert_eq!((&approval["location"]["line"], &approval["location"]["column"]), (&7.into(), &1.into()), "{approval:#}");
+    assert!(!approval["message"].as_str().unwrap().contains("line 10"), "{approval:#}");
 
     // A block command that does not tokenize, refused by pre-flight before
     // anything runs: the stage's own code, file line 10 (prepared body line
     // 2), and no tokenizer `line 0`.
     let block = record("---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n::shell-block\necho \"open\n::end-block\n");
-    assert_eq!(block["code"], "dm.shell.failure", "{block:#}");
-    assert_eq!((&block["source"]["line"], &block["source"]["column"]), (&10.into(), &1.into()), "{block:#}");
-    let message = block["message"].as_str().unwrap();
-    assert!(message.contains("line 10") && !message.contains("line 0") && !message.contains("line 2"), "{block:#}");
+    assert_eq!(block["code"], "shell/malformed", "{block:#}");
+    assert_eq!((&block["location"]["line"], &block["location"]["column"]), (&10.into(), &1.into()), "{block:#}");
+    assert!(block["detail"]["reason"].as_str().is_some_and(|reason| !reason.contains(' ')), "the reason is a token: {block:#}");
 }
 
 /// A loopback HTTP server answering every request with `200 OK`, its URL, and
@@ -654,8 +660,8 @@ fn missing_references(stdout: &str) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|diagnostic| diagnostic["failure"] == "no-match")
-        .map(|diagnostic| diagnostic["reference"].as_str().unwrap_or_default().to_string())
+        .filter(|diagnostic| diagnostic["detail"]["failure"] == "no-match")
+        .map(|diagnostic| diagnostic["detail"]["reference"].as_str().unwrap_or_default().to_string())
         .collect()
 }
 
@@ -719,8 +725,8 @@ fn graph_validate_reports_a_fragment_shaped_toc_target_as_missing() {
 }
 
 /// Runs `md compose`, `md validate refs`, and `md graph --validate` on
-/// `input` and asserts each refuses it with one `dm.reference.failure`
-/// record whose `source` names `file` at `line`.
+/// `input` and asserts each refuses it with one `transclude/malformed-path`
+/// event whose location names `file` at `line`.
 fn assert_target_failure_site(fixture: &CliProcessFixture, input: &std::path::Path, file: &str, line: u64) {
     for args in [&["compose"][..], &["validate", "refs"], &["graph", "--validate"]] {
         let output = fixture.command().args(args).arg(input).args(["--output", "json"]).output().unwrap();
@@ -730,10 +736,10 @@ fn assert_target_failure_site(fixture: &CliProcessFixture, input: &std::path::Pa
         let [record] = json["diagnostics"].as_array().unwrap().as_slice() else {
             panic!("{args:?}: one record: {stdout}");
         };
-        assert_eq!(record["code"], "dm.reference.failure", "{args:?}: {record:#}");
-        let named = record["source"]["file"].as_str().unwrap_or_default();
+        assert_eq!(record["code"], "transclude/malformed-path", "{args:?}: {record:#}");
+        let named = record["location"]["file"].as_str().unwrap_or_default();
         assert!(std::path::Path::new(named).ends_with(file), "{args:?}: {record:#}");
-        assert_eq!(record["source"]["line"], line, "{args:?}: {record:#}");
+        assert_eq!(record["location"]["line"], line, "{args:?}: {record:#}");
     }
 }
 
@@ -772,7 +778,7 @@ fn a_nested_invalid_target_reports_the_child() {
 
 /// A link or image target that is no file reference (`[x](@)`) fails
 /// `md validate refs`, `md graph --validate`, and `md compose`'s reference
-/// check as one located `dm.reference.failure` record per reference, with
+/// check as one located malformed-link or malformed-image event per reference, with
 /// reason `invalid file reference` and class `invalid-reference`; the
 /// missing link beside them keeps its own code.
 #[test]
@@ -791,26 +797,26 @@ fn an_invalid_link_target_is_reported_at_its_position() {
             .unwrap()
             .iter()
             .map(|record| {
-                let named = record["source"]["file"].as_str().unwrap_or_default();
+                let named = record["location"]["file"].as_str().unwrap_or_default();
                 assert!(std::path::Path::new(named).ends_with("doc.md"), "{args:?}: {record:#}");
                 (
                     record["code"].as_str().unwrap_or_default().to_string(),
-                    record["source"]["line"].as_u64(),
-                    record["source"]["column"].as_u64(),
-                    record["reason"].as_str().unwrap_or_default().to_string(),
-                    record["failure"].as_str().unwrap_or_default().to_string(),
+                    record["location"]["line"].as_u64(),
+                    record["location"]["column"].as_u64(),
+                    record["detail"]["reason"].as_str().unwrap_or_default().to_string(),
+                    record["detail"]["failure"].as_str().unwrap_or_default().to_string(),
                 )
             })
             .collect();
-        let invalid = |line, column| {
-            ("dm.reference.failure".to_string(), Some(line), Some(column), "invalid file reference".to_string(), "invalid-reference".to_string())
+        let invalid = |code: &str, line, column| {
+            (code.to_string(), Some(line), Some(column), "invalid_reference".to_string(), "invalid-reference".to_string())
         };
         assert_eq!(
             records,
             vec![
-                invalid(3, 1),
-                invalid(5, 1),
-                ("dm.reference.missing_hyperlink".to_string(), Some(7), Some(1), "file not found".to_string(), "no-match".to_string()),
+                invalid("link/malformed", 3, 1),
+                invalid("image/malformed-url", 5, 1),
+                ("link/missing-file".to_string(), Some(7), Some(1), "missing_local_target".to_string(), "no-match".to_string()),
             ],
             "{args:?}: {stdout}"
         );
@@ -831,9 +837,9 @@ fn assert_admission_refusal(fixture: &CliProcessFixture, input: &std::path::Path
             panic!("{args:?}: one record: {stdout}");
         };
         assert_eq!(record["code"], code, "{args:?}: {record:#}");
-        let named = record["source"]["file"].as_str().unwrap_or_default();
+        let named = record["location"]["file"].as_str().unwrap_or_default();
         assert!(std::path::Path::new(named).ends_with("doc.md"), "{args:?}: {record:#}");
-        assert_eq!(record["source"]["line"], line, "{args:?}: {record:#}");
+        assert_eq!(record["location"]["line"], line, "{args:?}: {record:#}");
     }
 }
 
@@ -847,12 +853,14 @@ fn validating_commands_refuse_a_text_file_inclusion_at_its_directive() {
     fixture.write_file("cwd/side.md", "# Side\n");
     fixture.write_file("cwd/side.txt", "plain\n");
     let input = fixture.write_file("cwd/doc.md", "---\ntitle: x\n---\n\n# Doc\n\n::file \"./side.txt\"\n");
-    assert_admission_refusal(&fixture, &input, &[], "dm.transclusion.failure", 7);
+    assert_admission_refusal(&fixture, &input, &[], "transclude/invalid-option", 7);
 
     let output = fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap();
     let human = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{human}");
-    assert!(human.contains("unsupported file type") && human.contains("Line: 7"), "{human}");
+    assert!(output.stdout.is_empty(), "{human}");
+    assert!(human.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(transclude/invalid-option)")), "{human}");
+    assert!(human.contains("is not a file type that can be transcluded as Markdown") && human.contains("┃ doc.md:7:1\n"), "{human}");
 
     let control = fixture.write_file("cwd/doc.md", "---\ntitle: x\n---\n\n# Doc\n\n::file ./side.md\n");
     for args in [&["validate", "refs"][..], &["graph", "--validate"]] {
@@ -873,7 +881,7 @@ fn validating_commands_refuse_a_relative_url_inclusion_without_a_request() {
     let scheme_relative = url.trim_start_matches("http:").to_string();
     for target in ["./side.md", scheme_relative.as_str()] {
         let input = fixture.write_file("cwd/doc.md", &format!("---\ntitle: x\n---\n\n# Doc\n\n::url {target}\n"));
-        assert_admission_refusal(&fixture, &input, &["--remote", "--timeout", "2"], "dm.transclusion.failure", 7);
+        assert_admission_refusal(&fixture, &input, &["--remote", "--timeout", "2"], "transclude/malformed-url", 7);
     }
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
 
@@ -910,11 +918,12 @@ fn commands_report_an_unreadable_toc_target_at_its_directive() {
         let [record] = json["diagnostics"].as_array().unwrap().as_slice() else {
             panic!("{args:?}: one record: {stdout}");
         };
-        assert_eq!(record["code"], "dm.input.read_failure", "{args:?}: {record:#}");
-        assert!(record["message"].as_str().unwrap_or_default().contains("utf16.md"), "{args:?}: {record:#}");
-        let named = record["source"]["file"].as_str().unwrap_or_default();
+        assert_eq!(record["code"], "transclude/not-readable", "{args:?}: {record:#}");
+        assert_eq!(record["detail"]["reason"], "io", "{args:?}: {record:#}");
+        assert!(record["detail"]["os_error"].as_str().unwrap_or_default().contains("utf16.md"), "{args:?}: {record:#}");
+        let named = record["location"]["file"].as_str().unwrap_or_default();
         assert!(std::path::Path::new(named).ends_with("nested.md"), "{args:?}: {record:#}");
-        assert_eq!(record["source"]["line"], 11, "{args:?}: {record:#}");
+        assert_eq!(record["location"]["line"], 11, "{args:?}: {record:#}");
     }
 
     let output = fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap();
@@ -930,4 +939,33 @@ fn commands_report_an_unreadable_toc_target_at_its_directive() {
         let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(json["diagnostics"].as_array().map_or(0, Vec::len), 0, "{args:?}: {stdout}");
     }
+}
+
+/// `md validate refs` omits the targets of inclusions whose guard is known to
+/// be false (an own `when="false"`, a `::block when="false"` region, and a
+/// quoted null target behind `file_exists`), keeps a concrete active
+/// reference, and still reports a missing active sibling.
+#[test]
+fn guarded_inclusion_targets_are_omitted_while_active_references_are_checked() {
+    let fixture = CliProcessFixture::named("validate_refs_guarded_inclusion");
+    assert!(fixture.initialize_repository());
+    fixture.write_file("cwd/present.md", "# Present\n");
+    let inactive = "---\nfocus: null\n---\n# Doc\n\n::file ./gone-own.md when=\"false\"\n\n::block when=\"false\"\n::file ./gone-block.md\n::end-block\n\n::file \"{{focus}}\" when=\"file_exists(focus)\"\n\n::file ./present.md\n";
+    let validate = |name: &str, content: &str| {
+        let input = fixture.write_file(format!("cwd/{name}"), content);
+        let output = fixture.command().args(["validate", "refs"]).arg(&input).args(["--output", "json"]).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+
+    let (status, stdout) = validate("inactive.md", inactive);
+    assert_eq!(status, Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((&report["references_scanned"], &report["references_valid"]), (&1.into(), &1.into()), "{report:#}");
+
+    let (status, stdout) = validate("active.md", &format!("{inactive}\n::file ./gone-active.md when=\"true\"\n"));
+    assert_eq!(status, Some(1), "{stdout}");
+    assert_eq!(missing_references(&stdout), vec!["./gone-active.md"], "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((&report["references_scanned"], &report["references_valid"]), (&2.into(), &1.into()), "{report:#}");
+    assert!(!stdout.contains("gone-own") && !stdout.contains("gone-block"), "{stdout}");
 }

@@ -158,6 +158,11 @@ pub enum PreflightTargetKind {
     Code,
     /// `::toc-linking`
     TocLinking,
+    /// A repeated `::file` or `::url` naming a remote Markdown child that
+    /// discovery could not read: its host is denied or still needs an
+    /// approval, or the fetch failed. The copy is matched by its site, and
+    /// composition reports the read's own failure if it reaches the copy.
+    UnreadRemoteMarkdown,
 }
 
 /// A directive target pre-flight resolved without walking it.
@@ -165,13 +170,19 @@ pub enum PreflightTargetKind {
 /// `::code` and `::toc-linking` insert text that is never composed as
 /// Markdown, so their targets hold no shell commands to approve. Pre-flight
 /// still resolves each one so a broken reference fails here exactly as a
-/// `::file` target does; it does not read or fetch the target. These are not
+/// `::file` target does; it does not read or fetch the target. A repeated
+/// remote Markdown child discovery could not read is recorded the same way
+/// ([`PreflightTargetKind::UnreadRemoteMarkdown`]). These are not
 /// [`PreflightGraphEdge`]s and never feed the transclusion resolution cache.
 #[derive(Debug, Clone)]
 pub struct PreflightTargetEdge {
     /// Where the directive was repeated; see [`PreflightGraphEdge::site`].
     pub site: Option<ScopedSite>,
     pub kind: PreflightTargetKind,
+    /// The explicit values the child would compose with (see
+    /// [`PreflightGraphEdge::parameters`]): `Some` for an unread Markdown
+    /// child, `None` for `::code` and `::toc-linking`, which hand none.
+    pub parameters: Option<u64>,
     /// 1-based line of the directive in its file.
     pub line: usize,
     /// The target as authored; for a `::toc-linking` chain, the alternative
@@ -220,8 +231,10 @@ pub struct PreflightGraphNode {
     /// bumps, not a subtree deep-clone — Finding 16), followed by frontmatter
     /// prologue/epilogue children, which have no directive edge.
     pub children: Vec<Arc<PreflightGraphNode>>,
-    /// `::code` and `::toc-linking` targets of this document, in directive
-    /// order. A suppressed `::toc-linking` chain (`| false`) has none.
+    /// `::code` and `::toc-linking` targets of this document, and its
+    /// repeated remote Markdown children discovery could not read, in
+    /// directive order. A suppressed `::toc-linking` chain (`| false`) has
+    /// none.
     pub targets: Vec<PreflightTargetEdge>,
 }
 
@@ -252,10 +265,9 @@ impl PreflightGraphNode {
         self.edges.iter().find(|edge| edge.site.as_ref() == Some(site))
     }
 
-    /// The `::code` / `::toc-linking` target a repeated directive at `site`
-    /// was discovered as.
-    pub(crate) fn scoped_target(&self, site: &ScopedSite) -> Option<&PreflightTargetEdge> {
-        self.targets.iter().find(|target| target.site.as_ref() == Some(site))
+    /// The target of `kind` a repeated directive at `site` was discovered as.
+    pub(crate) fn scoped_target(&self, site: &ScopedSite, kind: PreflightTargetKind) -> Option<&PreflightTargetEdge> {
+        self.targets.iter().find(|target| target.kind == kind && target.site.as_ref() == Some(site))
     }
 
     pub(crate) fn child_for_source(&self, path: &Path) -> Option<&Arc<PreflightGraphNode>> {

@@ -40,12 +40,16 @@ impl Fixture {
     /// A workspace whose active document lives in its own directory, so a test
     /// can make *only* the document's directory unwritable.
     fn new(document_text: &str) -> Self {
+        Self::with_document("doc.md", document_text)
+    }
+
+    fn with_document(name: &str, document_text: &str) -> Self {
         let workspace = CliProcessFixture::named("inline-completion-lifecycle");
         let bin = workspace.bin_dir().to_path_buf();
         let docs = workspace.cwd().join("docs");
         fs::create_dir_all(&docs).unwrap();
         workspace.seed_user_config();
-        let document = docs.join("doc.md");
+        let document = docs.join(name);
         fs::write(&document, document_text).unwrap();
         Self {
             workspace,
@@ -138,7 +142,7 @@ fn a_missing_completion_property_fails_the_run_and_keeps_the_written_artifact() 
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        prose.contains("does not satisfy its `$schema`"),
+        prose.contains("did not satisfy the schema it is checked against"),
         "the completion-schema block must render:\n{stderr}"
     );
     let written = fixture.document_text();
@@ -206,7 +210,7 @@ fn a_direct_compose_run_fails_completion_when_a_start_effect_invalidates_a_prope
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.completion_schema"),
+        stderr.contains("FAILURE code=output/invalid-value"),
         "`failure` must fire with the typed err:\n{stderr}"
     );
     assert!(
@@ -333,7 +337,7 @@ fn an_empty_candidate_body_is_refused_and_rolled_back() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("did not update"),
+        stderr.contains("(output/empty)") && stderr.contains("The agent left the body of"),
         "an empty body is reported as a body rejection:\n{stderr}"
     );
     assert_eq!(fixture.document_text(), RESEARCH_DOC);
@@ -365,7 +369,7 @@ fn a_duplicate_owned_key_is_refused_and_rolled_back() {
     let stderr = stderr_of(&assert);
     let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("agent frontmatter rejected") && flat.contains("(line 3)"),
+        flat.contains("cannot be saved") && flat.contains("docs/doc.md:3") && flat.contains("The key `prompt` appears more than once"),
         "a duplicate owned key is refused and names the agent's line:\n{stderr}"
     );
     assert_eq!(
@@ -400,8 +404,12 @@ fn a_failed_rollback_reports_the_typed_cause_and_keeps_the_initiating_error() {
     fs::set_permissions(&docs_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
     let stderr = stderr_of(&assert);
+    assert!(stderr.contains("(system/file/not-writable)"), "{stderr}");
+    assert!(!stderr.contains("CompositionError:"), "{stderr}");
     assert!(
-        stderr.contains("could not restore"),
+        // A long temp path moves the terminal's wrap point into the sentence.
+        stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+            .contains("could not be restored to what it held before the run"),
         "a failed rollback must be reported with its own typed cause:\n{stderr}"
     );
     assert!(
@@ -587,7 +595,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
         "success:\n",
         "  info: 'SUCCESS-SENTINEL'\n",
         "failure:\n",
-        "  info: 'FAILURE code={{ err.code }} category={{ err.category }}'\n",
+        "  info: 'FAILURE code={{ err.code }} category={{ err.type }}'\n",
         "finalize:\n",
         "  info: 'FINALIZE-SENTINEL'\n",
         "---\n",
@@ -602,7 +610,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.completion_schema category=composition"),
+        stderr.contains("FAILURE code=output/invalid-value category=output"),
         "the failure stack must see the typed completion err:\n{stderr}"
     );
     assert!(!stderr.contains("SUCCESS-SENTINEL"), "{stderr}");
@@ -615,7 +623,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
     );
 }
 
-/// A refused body carries `composition.body_unchanged` rather than the schema
+/// A refused body carries `output/unchanged` rather than the schema
 /// code, so a `failure` stack can tell the two verdict halves apart.
 #[test]
 fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
@@ -624,7 +632,7 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
         "prompt: Research VoIP handsets\n",
         "agent: goose\n",
         "failure:\n",
-        "  info: 'FAILURE code={{ err.code }} reason={{ err.detail.reason }}'\n",
+        "  info: 'FAILURE code={{ err.code }} reason={{ err.subtype }}'\n",
         "---\n",
         "original body\n",
     );
@@ -638,7 +646,7 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.body_unchanged reason=unchanged"),
+        stderr.contains("FAILURE code=output/unchanged reason=unchanged"),
         "the body half projects its own code and reason:\n{stderr}"
     );
 }
@@ -651,11 +659,11 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
 /// `fail_fast` stops the run before step 3 launches.
 #[test]
 fn a_sequence_applies_the_verdict_per_step_and_fail_fast_stops_at_step_two() {
-    let fixture = Fixture::new(concat!(
-        "---\nagent: goose\nsequence:\n",
+    let fixture = Fixture::with_document("sequence.yaml", concat!(
+        "kind: sequence\nagent: goose\nsequence:\n",
         "  - {name: alpha, prompt: step.md}\n",
         "  - {name: beta, prompt: step.md}\n",
-        "  - {name: gamma, prompt: step.md}\n---\n",
+        "  - {name: gamma, prompt: step.md}\n",
     ));
     fs::write(
         fixture.document.parent().unwrap().join("step.md"),
@@ -688,9 +696,9 @@ fn a_sequence_applies_the_verdict_per_step_and_fail_fast_stops_at_step_two() {
     );
     let stderr = stderr_of(&assert);
     // The step summary is word-wrapped, so compare on collapsed whitespace.
-    let normalized = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        normalized.contains("does not satisfy its schema at completion"),
+        normalized.contains("did not satisfy the schema it is checked against"),
         "step 2 must fail on the completion verdict, not on launch:\n{stderr}"
     );
 }
@@ -889,17 +897,15 @@ mod sequence_task_with_satisfies_the_referenced_documents_completion_schema {
     /// The plan, its referenced `research.md` member, and the rewriting agent stub.
     fn staged() -> (Fixture, std::path::PathBuf) {
         let plan = concat!(
-            "---\n",
+            "kind: sequence\n",
             "agent: goose\n",
             "sequence:\n",
             "  - name: research\n",
             "    prompt: research.md\n",
             "    with:\n",
             "      researched_by: \"{{ seq.name }}\"\n",
-            "---\n",
-            "plan body\n",
         );
-        let fixture = Fixture::new(plan);
+        let fixture = Fixture::with_document("sequence.yaml", plan);
         let member = fixture.document.parent().unwrap().join("research.md");
         let member_source = concat!(
             "---\n",
@@ -968,12 +974,11 @@ mod sequence_task_with_satisfies_the_referenced_documents_completion_schema {
 }
 
 /// A required-but-not-eager property whose authored expression resolves to
-/// `null`: launch does not demand the property, but the value written for it
-/// is still judged by its declared type, and `null` is not a string, so the
-/// inline launch is refused before the agent runs. (An *omitted* non-eager
-/// property is deferred to completion instead.)
+/// `null` is a placeholder the document leaves for the agent: the inline
+/// launch defers it as it defers an omitted one, and the completion verdict
+/// refuses the run when the agent leaves it unset.
 #[test]
-fn a_conditional_required_property_resolved_to_null_fails_the_inline_launch() {
+fn a_conditional_required_property_resolved_to_null_is_deferred_to_completion() {
     let source = concat!(
         "---\n",
         "$schema:\n",
@@ -1009,13 +1014,13 @@ fn a_conditional_required_property_resolved_to_null_fails_the_inline_launch() {
         .assert()
         .failure();
 
+    let stderr = stderr_of(&assert);
     assert_eq!(
         fs::read_to_string(&calls).unwrap_or_default().len(),
-        0,
-        "the launch is refused before the agent runs; stderr:\n{}",
-        stderr_of(&assert)
+        1,
+        "the launch leaves the placeholder to the agent; stderr:\n{stderr}"
     );
-    let stderr = stderr_of(&assert);
+    assert!(stderr.contains("(output/invalid-value)"), "the completion verdict refuses the run:\n{stderr}");
     assert!(stderr.contains("foo"), "the refusal names the property:\n{stderr}");
 
     // Supplying `spec` lets the document's own expression fill `foo`, and the

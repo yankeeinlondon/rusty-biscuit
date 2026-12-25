@@ -31,6 +31,7 @@ _publish_use_skills dest="":
     fi
     md="$(just _repo_md)"
     mkdir -p "${dest}"
+    area="$(git rev-parse --show-prefix)"
     for skill_dir in "${src}"/*/; do
         skill="$(basename "${skill_dir}")"
         if [ ! -f "${skill_dir}SKILL.md" ]; then
@@ -48,7 +49,14 @@ _publish_use_skills dest="":
                 # `--deny all`: a warning (such as an undeclared name in a
                 # transcluded docs example) fails publication instead of
                 # silently publishing an evaluated example.
-                "${md}" compose --frontmatter --deny all "${file}" > "${staging}/${rel}"
+                #
+                # Composition spells a link to a neighboring skill file from
+                # the repository root, which the installed copy does not have.
+                up="$(printf '%s' "${rel}" | tr -cd / | sed 's,/,../,g')"
+                in_skill="${area}${skill_dir}"
+                "${md}" compose --frontmatter --deny all "${file}" |
+                    LC_ALL=C sed -e "s|](\(<*\)${in_skill}|](\1${up:-./}|g" \
+                        -e "s|=\([\"']*\)${in_skill}|=\1${up:-./}|g" > "${staging}/${rel}"
             else
                 cp "${file}" "${staging}/${rel}"
             fi

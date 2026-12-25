@@ -89,7 +89,7 @@ const TIMING_CONTROL: &[(&str, bool)] = &[
     ("timing:\n  document_ms: word", false),
 ];
 
-/// `darkmatter/schemas/partials/timing.yaml`: the tagged envelope's `types`
+/// `darkmatter/registration/partials/timing.yaml`: the tagged envelope's `types`
 /// map and its one named type `timing`, imported as `timing@file` by the
 /// `Validates` cells.
 const TAGGED_CELLS: &[Cell] = &[

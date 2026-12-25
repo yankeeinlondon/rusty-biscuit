@@ -1,0 +1,1453 @@
+{
+  "name": "err",
+  "description": "the active failure",
+  "definition": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": true,
+    "properties": {
+      "err": {
+        "anyOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "agent/exited",
+                      "agent/launch-failed",
+                      "agent/malformed",
+                      "agent/missing",
+                      "agent/not-authorized",
+                      "agent/not-authorized/forbidden",
+                      "agent/not-authorized/invalid-key",
+                      "agent/not-authorized/logged-out",
+                      "agent/not-authorized/missing-key",
+                      "agent/not-installed",
+                      "agent/out-of-credit",
+                      "agent/plan-capped",
+                      "agent/plan-capped/5-hour",
+                      "agent/plan-capped/weekly",
+                      "agent/rate-limited",
+                      "agent/unknown",
+                      "agent/unsupported",
+                      "blast-radius/ambiguous-symbol",
+                      "blast-radius/git-observation-failed",
+                      "blast-radius/invalid-base",
+                      "blast-radius/invalid-document-root",
+                      "blast-radius/invalid-symbol-query",
+                      "blast-radius/listing-invalid",
+                      "blast-radius/malformed-entry",
+                      "blast-radius/missing-path",
+                      "blast-radius/missing-symbol",
+                      "blast-radius/no-checkout",
+                      "blast-radius/outdated-entry",
+                      "blast-radius/symbol-index-unavailable",
+                      "blast-radius/uncheckable-entry",
+                      "body/empty",
+                      "changes/missing",
+                      "changes/unexpected",
+                      "code-block/unknown",
+                      "collection/invalid-type",
+                      "collection/not-iterable",
+                      "collection/untyped-source",
+                      "command/invalid-type",
+                      "command/invalid-value",
+                      "command/malformed",
+                      "command/malformed-url",
+                      "condition/always-false",
+                      "condition/undefined-untyped",
+                      "config/invalid-value",
+                      "config/malformed",
+                      "config/malformed-path",
+                      "config/missing-file",
+                      "data/ambiguous",
+                      "data/invalid-option",
+                      "data/invalid-type",
+                      "data/malformed",
+                      "data/not-allowed",
+                      "data/unsupported",
+                      "directive/invalid-option",
+                      "directive/malformed",
+                      "directive/not-allowed",
+                      "directive/unclosed",
+                      "directive/unknown",
+                      "directive/unopened",
+                      "expression/arguments/ambiguous",
+                      "expression/arguments/invalid-type",
+                      "expression/arguments/invalid-value",
+                      "expression/arguments/missing",
+                      "expression/arguments/too-many",
+                      "expression/invalid-type",
+                      "expression/malformed",
+                      "expression/not-allowed",
+                      "expression/runaway",
+                      "expression/unknown",
+                      "frontmatter/malformed",
+                      "heading/conflict",
+                      "heading/invalid-value",
+                      "image/empty",
+                      "image/malformed-url",
+                      "image/missing-file",
+                      "image/unsupported",
+                      "integration/always-true",
+                      "integration/ambiguous",
+                      "integration/conflict",
+                      "integration/malformed",
+                      "integration/missing-file",
+                      "internal/bug",
+                      "interpolate/not-allowed",
+                      "interpolate/undefined-untyped",
+                      "lifecycle/conflict",
+                      "lifecycle/failed",
+                      "lifecycle/invalid-type",
+                      "lifecycle/invalid-value",
+                      "lifecycle/invalid-value/call-shape",
+                      "lifecycle/invalid-value/duration",
+                      "lifecycle/invalid-value/set-destination",
+                      "lifecycle/not-allowed",
+                      "lifecycle/not-allowed/resume",
+                      "lifecycle/not-allowed/resume-setting",
+                      "lifecycle/not-allowed/shell",
+                      "lifecycle/not-allowed/shell-call",
+                      "lifecycle/removed",
+                      "lifecycle/unknown",
+                      "link/deprecated",
+                      "link/empty",
+                      "link/malformed",
+                      "link/malformed-url",
+                      "link/missing-anchor",
+                      "link/missing-file",
+                      "link/not-portable",
+                      "list/cycle",
+                      "list/empty",
+                      "list/invalid-type",
+                      "list/invalid-value",
+                      "list/malformed",
+                      "list/missing",
+                      "list/not-allowed",
+                      "list/runaway",
+                      "list/unknown",
+                      "loop/never-ends",
+                      "output/empty",
+                      "output/invalid-value",
+                      "output/missing",
+                      "output/required-property",
+                      "output/unchanged",
+                      "parameters/ambiguous",
+                      "parameters/invalid-type",
+                      "parameters/invalid-value",
+                      "parameters/malformed-path",
+                      "parameters/missing",
+                      "parameters/missing-file",
+                      "parameters/removed",
+                      "parameters/unknown",
+                      "schema/conflict",
+                      "schema/cycle",
+                      "schema/empty",
+                      "schema/invalid-type",
+                      "schema/malformed",
+                      "schema/malformed-path",
+                      "schema/missing-file",
+                      "schema/not-allowed",
+                      "schema/not-approved",
+                      "schema/not-approved/non-interactive",
+                      "schema/not-approved/rejected",
+                      "schema/not-readable",
+                      "schema/unknown",
+                      "sequence/conflict",
+                      "sequence/invalid-type",
+                      "sequence/missing",
+                      "sequence/missing-file",
+                      "sequence/not-allowed",
+                      "session/conflict",
+                      "session/context/low",
+                      "session/incomplete",
+                      "session/interrupted",
+                      "session/runaway",
+                      "session/runaway/exit-pattern",
+                      "session/runaway/repeating",
+                      "session/runaway/too-much-output",
+                      "session/timed-out",
+                      "session/timed-out/silence",
+                      "session/timed-out/wall-clock",
+                      "shell/allowlist/malformed",
+                      "shell/failed",
+                      "shell/malformed",
+                      "shell/not-approved",
+                      "shell/not-approved/non-interactive",
+                      "shell/not-approved/rejected",
+                      "shell/timed-out",
+                      "style/conflict",
+                      "style/deprecated",
+                      "style/empty",
+                      "style/invalid-type",
+                      "style/invalid-value",
+                      "style/unknown",
+                      "system/file/not-allowed",
+                      "system/file/not-readable",
+                      "system/file/not-writable",
+                      "system/file/unrepresentable-reference",
+                      "system/network/error-response",
+                      "system/network/failed",
+                      "system/network/slow",
+                      "system/network/unreachable",
+                      "system/program/launch-failed",
+                      "transclude/conflict",
+                      "transclude/cycle",
+                      "transclude/invalid-option",
+                      "transclude/malformed-path",
+                      "transclude/malformed-url",
+                      "transclude/missing",
+                      "transclude/missing-file",
+                      "transclude/not-approved",
+                      "transclude/not-approved/non-interactive",
+                      "transclude/not-approved/rejected",
+                      "transclude/not-readable",
+                      "transclude/not-ready"
+                    ],
+                    "x-darkmatter-generated": true
+                  },
+                  {
+                    "const": "composition.cancelled",
+                    "x-darkmatter-generated": true
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "agent",
+                      "blast-radius",
+                      "body",
+                      "changes",
+                      "code-block",
+                      "collection",
+                      "command",
+                      "condition",
+                      "config",
+                      "data",
+                      "directive",
+                      "expression",
+                      "frontmatter",
+                      "heading",
+                      "image",
+                      "integration",
+                      "internal",
+                      "interpolate",
+                      "lifecycle",
+                      "link",
+                      "list",
+                      "loop",
+                      "output",
+                      "parameters",
+                      "schema",
+                      "sequence",
+                      "session",
+                      "shell",
+                      "style",
+                      "system",
+                      "transclude"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "subtype": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "allowlist",
+                      "always-false",
+                      "always-true",
+                      "ambiguous",
+                      "ambiguous-symbol",
+                      "arguments",
+                      "bug",
+                      "conflict",
+                      "context",
+                      "cycle",
+                      "deprecated",
+                      "empty",
+                      "exited",
+                      "failed",
+                      "file",
+                      "git-observation-failed",
+                      "incomplete",
+                      "interrupted",
+                      "invalid-base",
+                      "invalid-document-root",
+                      "invalid-option",
+                      "invalid-symbol-query",
+                      "invalid-type",
+                      "invalid-value",
+                      "launch-failed",
+                      "listing-invalid",
+                      "malformed",
+                      "malformed-entry",
+                      "malformed-path",
+                      "malformed-url",
+                      "missing",
+                      "missing-anchor",
+                      "missing-file",
+                      "missing-path",
+                      "missing-symbol",
+                      "network",
+                      "never-ends",
+                      "no-checkout",
+                      "not-allowed",
+                      "not-approved",
+                      "not-authorized",
+                      "not-installed",
+                      "not-iterable",
+                      "not-portable",
+                      "not-readable",
+                      "not-ready",
+                      "out-of-credit",
+                      "outdated-entry",
+                      "plan-capped",
+                      "program",
+                      "rate-limited",
+                      "removed",
+                      "required-property",
+                      "runaway",
+                      "symbol-index-unavailable",
+                      "timed-out",
+                      "unchanged",
+                      "uncheckable-entry",
+                      "unclosed",
+                      "undefined-untyped",
+                      "unexpected",
+                      "unknown",
+                      "unopened",
+                      "unsupported",
+                      "untyped-source"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "5-hour",
+                      "ambiguous",
+                      "call-shape",
+                      "duration",
+                      "error-response",
+                      "exit-pattern",
+                      "failed",
+                      "forbidden",
+                      "invalid-key",
+                      "invalid-type",
+                      "invalid-value",
+                      "launch-failed",
+                      "logged-out",
+                      "low",
+                      "malformed",
+                      "missing",
+                      "missing-key",
+                      "non-interactive",
+                      "not-allowed",
+                      "not-readable",
+                      "not-writable",
+                      "rejected",
+                      "repeating",
+                      "resume",
+                      "resume-setting",
+                      "set-destination",
+                      "shell",
+                      "shell-call",
+                      "silence",
+                      "slow",
+                      "too-many",
+                      "too-much-output",
+                      "unreachable",
+                      "unrepresentable-reference",
+                      "wall-clock",
+                      "weekly"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "error",
+                      "warn",
+                      "info",
+                      "debug"
+                    ],
+                    "x-darkmatter-generated": true
+                  },
+                  {
+                    "const": "warning",
+                    "x-darkmatter-generated": true
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "app": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "md",
+                      "claudine",
+                      "dmls"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "message": {
+                "type": "string",
+                "x-darkmatter-generated": true
+              },
+              "origin": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "author",
+                      "caller",
+                      "provider",
+                      "environment",
+                      "internal"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "disposition": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "enum": [
+                      "transient",
+                      "throttled",
+                      "correctable",
+                      "needs_input",
+                      "unrecoverable"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "at": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "format": "darkmatter-datetime"
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "retry_at": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "format": "darkmatter-datetime"
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "minimum": 1,
+                            "type": "integer",
+                            "x-darkmatter-integer": true
+                          }
+                        ]
+                      },
+                      "column": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "minimum": 1,
+                            "type": "integer",
+                            "x-darkmatter-integer": true
+                          }
+                        ]
+                      },
+                      "section": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "file"
+                    ]
+                  }
+                ],
+                "x-darkmatter-generated": true
+              },
+              "trail": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame": {
+                          "const": "included"
+                        },
+                        "file": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "line": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-darkmatter-integer": true
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame": {
+                          "const": "iteration"
+                        },
+                        "collection": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "minimum": 0,
+                              "type": "integer",
+                              "x-darkmatter-integer": true
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame",
+                        "collection",
+                        "label"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "frame": {
+                          "enum": [
+                            "task",
+                            "group",
+                            "sequence"
+                          ]
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "property": {
+                          "type": "string"
+                        },
+                        "file": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "line": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-darkmatter-integer": true
+                            }
+                          ]
+                        },
+                        "column": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "minimum": 1,
+                              "type": "integer",
+                              "x-darkmatter-integer": true
+                            }
+                          ]
+                        },
+                        "section": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "frame",
+                        "label",
+                        "property"
+                      ]
+                    }
+                  ]
+                },
+                "x-darkmatter-generated": true
+              },
+              "related": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string"
+                    },
+                    "line": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "minimum": 1,
+                          "type": "integer",
+                          "x-darkmatter-integer": true
+                        }
+                      ]
+                    },
+                    "column": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "minimum": 1,
+                          "type": "integer",
+                          "x-darkmatter-integer": true
+                        }
+                      ]
+                    },
+                    "section": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "note": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "file",
+                    "note"
+                  ]
+                },
+                "x-darkmatter-generated": true
+              },
+              "detail": {
+                "type": "object",
+                "x-darkmatter-generated": true
+              },
+              "cause": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "code": {
+                        "enum": [
+                          "agent/exited",
+                          "agent/launch-failed",
+                          "agent/malformed",
+                          "agent/missing",
+                          "agent/not-authorized",
+                          "agent/not-authorized/forbidden",
+                          "agent/not-authorized/invalid-key",
+                          "agent/not-authorized/logged-out",
+                          "agent/not-authorized/missing-key",
+                          "agent/not-installed",
+                          "agent/out-of-credit",
+                          "agent/plan-capped",
+                          "agent/plan-capped/5-hour",
+                          "agent/plan-capped/weekly",
+                          "agent/rate-limited",
+                          "agent/unknown",
+                          "agent/unsupported",
+                          "blast-radius/ambiguous-symbol",
+                          "blast-radius/git-observation-failed",
+                          "blast-radius/invalid-base",
+                          "blast-radius/invalid-document-root",
+                          "blast-radius/invalid-symbol-query",
+                          "blast-radius/listing-invalid",
+                          "blast-radius/malformed-entry",
+                          "blast-radius/missing-path",
+                          "blast-radius/missing-symbol",
+                          "blast-radius/no-checkout",
+                          "blast-radius/outdated-entry",
+                          "blast-radius/symbol-index-unavailable",
+                          "blast-radius/uncheckable-entry",
+                          "body/empty",
+                          "changes/missing",
+                          "changes/unexpected",
+                          "code-block/unknown",
+                          "collection/invalid-type",
+                          "collection/not-iterable",
+                          "collection/untyped-source",
+                          "command/invalid-type",
+                          "command/invalid-value",
+                          "command/malformed",
+                          "command/malformed-url",
+                          "condition/always-false",
+                          "condition/undefined-untyped",
+                          "config/invalid-value",
+                          "config/malformed",
+                          "config/malformed-path",
+                          "config/missing-file",
+                          "data/ambiguous",
+                          "data/invalid-option",
+                          "data/invalid-type",
+                          "data/malformed",
+                          "data/not-allowed",
+                          "data/unsupported",
+                          "directive/invalid-option",
+                          "directive/malformed",
+                          "directive/not-allowed",
+                          "directive/unclosed",
+                          "directive/unknown",
+                          "directive/unopened",
+                          "expression/arguments/ambiguous",
+                          "expression/arguments/invalid-type",
+                          "expression/arguments/invalid-value",
+                          "expression/arguments/missing",
+                          "expression/arguments/too-many",
+                          "expression/invalid-type",
+                          "expression/malformed",
+                          "expression/not-allowed",
+                          "expression/runaway",
+                          "expression/unknown",
+                          "frontmatter/malformed",
+                          "heading/conflict",
+                          "heading/invalid-value",
+                          "image/empty",
+                          "image/malformed-url",
+                          "image/missing-file",
+                          "image/unsupported",
+                          "integration/always-true",
+                          "integration/ambiguous",
+                          "integration/conflict",
+                          "integration/malformed",
+                          "integration/missing-file",
+                          "internal/bug",
+                          "interpolate/not-allowed",
+                          "interpolate/undefined-untyped",
+                          "lifecycle/conflict",
+                          "lifecycle/failed",
+                          "lifecycle/invalid-type",
+                          "lifecycle/invalid-value",
+                          "lifecycle/invalid-value/call-shape",
+                          "lifecycle/invalid-value/duration",
+                          "lifecycle/invalid-value/set-destination",
+                          "lifecycle/not-allowed",
+                          "lifecycle/not-allowed/resume",
+                          "lifecycle/not-allowed/resume-setting",
+                          "lifecycle/not-allowed/shell",
+                          "lifecycle/not-allowed/shell-call",
+                          "lifecycle/removed",
+                          "lifecycle/unknown",
+                          "link/deprecated",
+                          "link/empty",
+                          "link/malformed",
+                          "link/malformed-url",
+                          "link/missing-anchor",
+                          "link/missing-file",
+                          "link/not-portable",
+                          "list/cycle",
+                          "list/empty",
+                          "list/invalid-type",
+                          "list/invalid-value",
+                          "list/malformed",
+                          "list/missing",
+                          "list/not-allowed",
+                          "list/runaway",
+                          "list/unknown",
+                          "loop/never-ends",
+                          "output/empty",
+                          "output/invalid-value",
+                          "output/missing",
+                          "output/required-property",
+                          "output/unchanged",
+                          "parameters/ambiguous",
+                          "parameters/invalid-type",
+                          "parameters/invalid-value",
+                          "parameters/malformed-path",
+                          "parameters/missing",
+                          "parameters/missing-file",
+                          "parameters/removed",
+                          "parameters/unknown",
+                          "schema/conflict",
+                          "schema/cycle",
+                          "schema/empty",
+                          "schema/invalid-type",
+                          "schema/malformed",
+                          "schema/malformed-path",
+                          "schema/missing-file",
+                          "schema/not-allowed",
+                          "schema/not-approved",
+                          "schema/not-approved/non-interactive",
+                          "schema/not-approved/rejected",
+                          "schema/not-readable",
+                          "schema/unknown",
+                          "sequence/conflict",
+                          "sequence/invalid-type",
+                          "sequence/missing",
+                          "sequence/missing-file",
+                          "sequence/not-allowed",
+                          "session/conflict",
+                          "session/context/low",
+                          "session/incomplete",
+                          "session/interrupted",
+                          "session/runaway",
+                          "session/runaway/exit-pattern",
+                          "session/runaway/repeating",
+                          "session/runaway/too-much-output",
+                          "session/timed-out",
+                          "session/timed-out/silence",
+                          "session/timed-out/wall-clock",
+                          "shell/allowlist/malformed",
+                          "shell/failed",
+                          "shell/malformed",
+                          "shell/not-approved",
+                          "shell/not-approved/non-interactive",
+                          "shell/not-approved/rejected",
+                          "shell/timed-out",
+                          "style/conflict",
+                          "style/deprecated",
+                          "style/empty",
+                          "style/invalid-type",
+                          "style/invalid-value",
+                          "style/unknown",
+                          "system/file/not-allowed",
+                          "system/file/not-readable",
+                          "system/file/not-writable",
+                          "system/file/unrepresentable-reference",
+                          "system/network/error-response",
+                          "system/network/failed",
+                          "system/network/slow",
+                          "system/network/unreachable",
+                          "system/program/launch-failed",
+                          "transclude/conflict",
+                          "transclude/cycle",
+                          "transclude/invalid-option",
+                          "transclude/malformed-path",
+                          "transclude/malformed-url",
+                          "transclude/missing",
+                          "transclude/missing-file",
+                          "transclude/not-approved",
+                          "transclude/not-approved/non-interactive",
+                          "transclude/not-approved/rejected",
+                          "transclude/not-readable",
+                          "transclude/not-ready"
+                        ]
+                      },
+                      "type": {
+                        "enum": [
+                          "agent",
+                          "blast-radius",
+                          "body",
+                          "changes",
+                          "code-block",
+                          "collection",
+                          "command",
+                          "condition",
+                          "config",
+                          "data",
+                          "directive",
+                          "expression",
+                          "frontmatter",
+                          "heading",
+                          "image",
+                          "integration",
+                          "internal",
+                          "interpolate",
+                          "lifecycle",
+                          "link",
+                          "list",
+                          "loop",
+                          "output",
+                          "parameters",
+                          "schema",
+                          "sequence",
+                          "session",
+                          "shell",
+                          "style",
+                          "system",
+                          "transclude"
+                        ]
+                      },
+                      "subtype": {
+                        "enum": [
+                          "allowlist",
+                          "always-false",
+                          "always-true",
+                          "ambiguous",
+                          "ambiguous-symbol",
+                          "arguments",
+                          "bug",
+                          "conflict",
+                          "context",
+                          "cycle",
+                          "deprecated",
+                          "empty",
+                          "exited",
+                          "failed",
+                          "file",
+                          "git-observation-failed",
+                          "incomplete",
+                          "interrupted",
+                          "invalid-base",
+                          "invalid-document-root",
+                          "invalid-option",
+                          "invalid-symbol-query",
+                          "invalid-type",
+                          "invalid-value",
+                          "launch-failed",
+                          "listing-invalid",
+                          "malformed",
+                          "malformed-entry",
+                          "malformed-path",
+                          "malformed-url",
+                          "missing",
+                          "missing-anchor",
+                          "missing-file",
+                          "missing-path",
+                          "missing-symbol",
+                          "network",
+                          "never-ends",
+                          "no-checkout",
+                          "not-allowed",
+                          "not-approved",
+                          "not-authorized",
+                          "not-installed",
+                          "not-iterable",
+                          "not-portable",
+                          "not-readable",
+                          "not-ready",
+                          "out-of-credit",
+                          "outdated-entry",
+                          "plan-capped",
+                          "program",
+                          "rate-limited",
+                          "removed",
+                          "required-property",
+                          "runaway",
+                          "symbol-index-unavailable",
+                          "timed-out",
+                          "unchanged",
+                          "uncheckable-entry",
+                          "unclosed",
+                          "undefined-untyped",
+                          "unexpected",
+                          "unknown",
+                          "unopened",
+                          "unsupported",
+                          "untyped-source"
+                        ]
+                      },
+                      "kind": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "enum": [
+                              "5-hour",
+                              "ambiguous",
+                              "call-shape",
+                              "duration",
+                              "error-response",
+                              "exit-pattern",
+                              "failed",
+                              "forbidden",
+                              "invalid-key",
+                              "invalid-type",
+                              "invalid-value",
+                              "launch-failed",
+                              "logged-out",
+                              "low",
+                              "malformed",
+                              "missing",
+                              "missing-key",
+                              "non-interactive",
+                              "not-allowed",
+                              "not-readable",
+                              "not-writable",
+                              "rejected",
+                              "repeating",
+                              "resume",
+                              "resume-setting",
+                              "set-destination",
+                              "shell",
+                              "shell-call",
+                              "silence",
+                              "slow",
+                              "too-many",
+                              "too-much-output",
+                              "unreachable",
+                              "unrepresentable-reference",
+                              "wall-clock",
+                              "weekly"
+                            ]
+                          }
+                        ]
+                      },
+                      "app": {
+                        "enum": [
+                          "md",
+                          "claudine",
+                          "dmls"
+                        ],
+                        "description": "the tool reporting the event"
+                      },
+                      "at": {
+                        "type": "string",
+                        "format": "darkmatter-datetime"
+                      },
+                      "retry_at": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string",
+                            "format": "darkmatter-datetime"
+                          }
+                        ]
+                      },
+                      "location": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "file": {
+                                "type": "string"
+                              },
+                              "line": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "minimum": 1,
+                                    "type": "integer",
+                                    "x-darkmatter-integer": true
+                                  }
+                                ]
+                              },
+                              "column": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "minimum": 1,
+                                    "type": "integer",
+                                    "x-darkmatter-integer": true
+                                  }
+                                ]
+                              },
+                              "section": {
+                                "anyOf": [
+                                  {
+                                    "type": "null"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "file"
+                            ]
+                          }
+                        ]
+                      },
+                      "trail": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "frame": {
+                                  "const": "included"
+                                },
+                                "file": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ]
+                                },
+                                "line": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-darkmatter-integer": true
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "frame"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "frame": {
+                                  "const": "iteration"
+                                },
+                                "collection": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "minimum": 0,
+                                      "type": "integer",
+                                      "x-darkmatter-integer": true
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "frame",
+                                "collection",
+                                "label"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "frame": {
+                                  "enum": [
+                                    "task",
+                                    "group",
+                                    "sequence"
+                                  ]
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "property": {
+                                  "type": "string"
+                                },
+                                "file": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ]
+                                },
+                                "line": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-darkmatter-integer": true
+                                    }
+                                  ]
+                                },
+                                "column": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "minimum": 1,
+                                      "type": "integer",
+                                      "x-darkmatter-integer": true
+                                    }
+                                  ]
+                                },
+                                "section": {
+                                  "anyOf": [
+                                    {
+                                      "type": "null"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "frame",
+                                "label",
+                                "property"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "related": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "file": {
+                              "type": "string"
+                            },
+                            "line": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-darkmatter-integer": true
+                                }
+                              ]
+                            },
+                            "column": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "minimum": 1,
+                                  "type": "integer",
+                                  "x-darkmatter-integer": true
+                                }
+                              ]
+                            },
+                            "section": {
+                              "anyOf": [
+                                {
+                                  "type": "null"
+                                },
+                                {
+                                  "type": "string"
+                                }
+                              ]
+                            },
+                            "note": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "file",
+                            "note"
+                          ]
+                        }
+                      },
+                      "detail": {
+                        "type": "object"
+                      },
+                      "severity": {
+                        "enum": [
+                          "error",
+                          "warn",
+                          "info",
+                          "debug"
+                        ]
+                      },
+                      "origin": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "enum": [
+                              "author",
+                              "caller",
+                              "provider",
+                              "environment",
+                              "internal"
+                            ]
+                          }
+                        ]
+                      },
+                      "disposition": {
+                        "anyOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "enum": [
+                              "transient",
+                              "throttled",
+                              "correctable",
+                              "needs_input",
+                              "unrecoverable"
+                            ]
+                          }
+                        ]
+                      },
+                      "title": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "type",
+                      "subtype",
+                      "app",
+                      "at",
+                      "trail",
+                      "related",
+                      "detail",
+                      "severity",
+                      "title",
+                      "message"
+                    ],
+                    "x-darkmatter-error-record": "classified"
+                  }
+                ],
+                "x-darkmatter-generated": true
+              }
+            }
+          }
+        ],
+        "description": "the active failure"
+      }
+    }
+  },
+  "availability": {
+    "initialize": "unavailable: lifecycle.no-error-before-composition",
+    "composed": "unavailable: lifecycle.composition-succeeded",
+    "failed": "available",
+    "finalize": "available",
+    "cancelled": "execution-dependent"
+  }
+}

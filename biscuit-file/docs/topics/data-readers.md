@@ -160,6 +160,29 @@ let offset = locate_json(text, "/servers/1/port").expect("located");
 assert_eq!(source_position(text, offset), Some((2, 37)));
 ```
 
+When several diagnostics point into one source, construct
+`JsonLocations::json5(text)` for JSON or JSON5, or
+`JsonLocations::json_lines(text)` for JSON Lines. Reuse its `key_offset`
+and `value_offset` methods for each JSON Pointer. Pair it with
+`SourcePositions::new(text)` so converting offsets reuses the source's
+line starts and UTF-8 character boundaries.
+
+```rust
+use biscuit_file::{JsonLocations, SourcePositions};
+
+let text = "{rows: [{first: 1, second: 2}]}";
+let locations = JsonLocations::json5(text).expect("valid JSON5");
+let lines = SourcePositions::new(text);
+let first = locations.key_offset("/rows/0/first").expect("key");
+let second = locations.key_offset("/rows/0/second").expect("key");
+assert_eq!(lines.position(first), Some((1, 10)));
+assert_eq!(lines.position(second), Some((1, 20)));
+```
+
+For YAML diagnostics that need exact block keys and single-line values,
+`yaml::YamlLocations` reuses the lexical source map. Its lookups follow
+the same block-path rules as `locate_yaml_key` and `locate_yaml_value`.
+
 ### Lines and columns
 
 `source_position` counts the same way for every format:
@@ -207,6 +230,8 @@ array index is `0` or digits without a leading zero.
 | `locate_jsonl` | none | JSON Lines | The first segment indexes the non-blank records (`/0` is the first record even after blank lines); the rest is located inside that record. The root is the first record. |
 | `locate_toml` | `toml` | TOML | Handles `[[array of tables]]`, dotted keys, inline tables and arrays, and a `[super]` table written after its `[super.sub]` table. A table written as a header starts at its header line. The root is byte 0. |
 | `locate_json5` | `json5` | JSON5 | Comments, trailing commas, unquoted and single-quoted keys, and escapes are handled; a signed number starts at its sign; a duplicate key resolves to its last occurrence. |
+| `locate_json5_key` | `json5` | JSON and JSON5 | Points to the object key at the pointer. The root and array elements have no key position. |
+| `locate_jsonl_key` | `json5` | JSON Lines | Points to the object key in the selected nonblank record. |
 
 ```rust
 use biscuit_file::{locate_toml, source_position};

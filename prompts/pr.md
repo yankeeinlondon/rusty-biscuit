@@ -35,7 +35,7 @@ initialize:
     - when: "remote_vendor() != 'github'"
       then:
           - error: "the PR flow opens pull requests with `gh`, but this repository's remote is hosted on `{{ remote_vendor() || 'an unrecognized provider' }}`"
-    - ensure_dir: "{{ dirname(report) }}"
+    - ensure_dir: "{{ dirname(absolute(report)) }}"
     - ensure_file: "{{ report }}"
     - set_frontmatter: ["{{ report }}", "status", "pending"]
     - set_frontmatter: ["{{ report }}", "base", "{{ base }}"]
@@ -62,10 +62,10 @@ initialize:
               on-failure: "{{ on-failure }}"
               report: "{{ report }}"
 blocked:
-    message: "💥  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before any stage started: {{err.msg}}"
+    message: "💥  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before any stage started: {{err.message}}"
     say: "The pull request flow was blocked before it started."
 failure:
-    message: "❌  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed before any stage started: {{err.msg}}"
+    message: "❌  the PR flow for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed before any stage started: {{err.message}}"
     say: "The pull request flow failed before it started."
 ---
 

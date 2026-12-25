@@ -2,24 +2,22 @@
 description: |-
     Implements a plan phase by phase.
 
-    - if an appropriately named _specification_ or _design_ file is found in the same directory then they will be referenced to in the log's frontmatter as well as the prose content
+    - if an appropriately named _specification_ or _design_ file is found in the same directory then they will be referenced to in the log's frontmatter as well as the prose content 
 $schema:
     phase: number(required;default(1)) -> the phase of the plan to start with
     total-phases: number(required) -> the total number of phases the plan has
     plan: file(eager; required; match(**/*plan*.md)) -> the _plan file_ which is being implemented
     spec: file(eager; match(**/*spec*.md)) -> the _specification file_ which the plan was based on
-    pass-icon: string
-    commit-phase: boolean -> explicitly authorize a signed commit for each verified phase
-    commit-message: string -> optional message for the signed commit
+    commit-message: string -> if you pass in a git commit message then it will be used as the git message instead of using AI to calcuate it
     log: file -> the implementation's log file
     stop-before-phase: number -> read from the plan; the first phase that must not start (a hold placed on the plan)
 yolo: true
-commit-phase: false
+agent: claude
+model: opus
 commit-message: ""
 plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start-phase') || 1 : null }}"
-area: "{{ ctx.area ? ctx.area : ctx.is_monorepo ? 'monorepo-root' : 'repo-root' }}"
-pass-icon: "{{ loop.is_last ? '✅' : '🧑‍💻' }}"
+area: "{{ ctx.area ? '**area:** ' + ctx.area + ', ' : '' }}"
 total-phases: |-
     {{
         file_exists(plan)
@@ -37,11 +35,10 @@ spec: |-
 stop-before-phase: "{{ file_exists(plan) ? frontmatter(plan, 'stop-before-phase') : null }}"
 # The implementation's log file
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-env-allow: "{{ frontmatter(plan, 'env-allow') || [] }}"
 # `depends-on` entries are `{date}-{name}` directories beside the spec or under
 # its `_completed/` folder. The expression language has no list iteration, so
 # the first three are checked explicitly; a longer list only warns.
-dependency-dir: "{{ spec ? dirname(dirname(spec)) : null }}"
+dependency-dir: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
 dependencies: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
 dependency-0: "{{ length(dependencies) > 0 ? (file_exists(dependency-dir + '/' + dependencies[0] + '/spec.md') ? dependency-dir + '/' + dependencies[0] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[0] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[0] + '/spec.md' : null) : null }}"
 dependency-1: "{{ length(dependencies) > 1 ? (file_exists(dependency-dir + '/' + dependencies[1] + '/spec.md') ? dependency-dir + '/' + dependencies[1] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[1] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[1] + '/spec.md' : null) : null }}"
@@ -68,10 +65,11 @@ initialize:
 
                 {{ as_ordered_list(frontmatter(spec, 'required-rulings') || []) }}
           - error: "the spec {{spec}} sets `needs-rulings: true`; record the rulings (or set `needs-rulings: false`) before running the implementation"
+    - ensure_file: "{{log}}"
     - when: "!total-phases || total-phases <= 0"
       then:
-          - warn: "The plan `{{plan}}` does not provide metadata on how many _phases_ the plan has!"
-          - message: "The plan `{{plan}}` does not provide metadata on how many _phases_ the plan has!"
+          - warn: "The plan `{{plan}}` does not provide metedata on how many _phases_ the plan has!"
+          - message: "The plan `{{plan}}` does not provide metedata on how many _phases_ the plan has!"
           - error: "for a plan to be implemented using the **implement-plan** prompt, you need to ensure the plan ({{plan}}) has set either `total-phases` or `phases` Frontmatter property!"
     - when: "!is_empty(frontmatter(plan, 'open-questions'))"
       then:
@@ -80,78 +78,83 @@ initialize:
 
                 {{ as_ordered_list(frontmatter(plan, 'open-questions')) }}
           - error: "the plan `{{parent_dir(plan)}}` has unresolved `open-questions`; implementation will not start until they are resolved"
-    - ensure_file: "{{log}}"
-start:
     - when: "total-phases && phase > total-phases"
       then:
-        - info: "every phase of `{{parent_dir(plan)}}` is already implemented"
-        - break: { code: 0 }
+          - message: "every phase of `{{parent_dir(plan)}}` is already implemented (`phase` is {{phase}} of {{total-phases}})"
+          - error: "nothing to implement: the plan ({{plan}}) records `phase: {{phase}}`, past its last phase ({{total-phases}})"
+
+start:
     # Checked in `start` so every loop pass, not only the first, honors the
     # hold before an agent launches.
     - when: "stop-before-phase && phase >= stop-before-phase"
       then:
           - message: "⛔  `{{parent_dir(plan)}}` is on hold before phase **#{{stop-before-phase}}**; see the hold in {{link(plan)}}"
           - error: "the plan {{plan}} sets `stop-before-phase: {{stop-before-phase}}`; phase {{phase}} must not start until the hold is lifted"
-    # A result left by an earlier attempt must never satisfy this one.
-    - when: "frontmatter(log, 'phase-result')"
-      then:
-        - delete_frontmatter: ["{{log}}", "phase-result"]
-    - message: "🎬  implementing phase **#{{phase}}** of `{{parent_dir(plan)}}` (**area:** {{ ctx.area || ctx.repo }}, **agent:** {{ctx.agent}}/{{ctx.model}}, **branch:** {{ctx.branch}}, **host:** {{ctx.hostname}})"
+    - message: "🎬  implementing phase **#{{phase}}** of `{{parent_dir(plan)}}` (**repo**: {{ctx.repo}},{{area}} **agent:** {{ctx.agent}}/{{ctx.model}}, **branch:** {{ctx.branch}}, **host:** {{ctx.hostname}})"
     # `start` (not `initialize`) because a loop re-enters each phase here; the
     # body renders the same message for the agent itself.
-    - when: "frontmatter(log, 'message-to-agent')"
+    - when: "file_exists(log) && frontmatter(log, 'message-to-agent')"
       then:
           - message: |-
                 The previous phase's agent has passed a message to this agent:
 
-                {{frontmatter(log, 'message-to-agent')}}
-success:
-    # A provider can exit 0 without finishing; only the agent's own result for
-    # this phase, read from disk, may advance the plan.
-    - set: { recorded: "{{ frontmatter(log, 'phase-result') || null }}" }
-    - when: "!recorded || recorded.phase != phase"
-      then:
-        - error: "phase {{phase}} ended without recording its `phase-result` in {{log}}"
-    - when: "recorded.status == 'blocked'"
-      then:
-        - error: "phase {{phase}} is blocked: {{ recorded.reason || 'no reason recorded' }} Prerequisite: {{ recorded.prerequisite || 'none recorded' }} (see `phase-result` in {{log}})"
-    - when: "recorded.status != 'complete' || is_empty(recorded.checks)"
-      then:
-        - error: "phase {{phase}} recorded a `phase-result` in {{log}} that is not `status: complete` with its `checks`"
-    - set_frontmatter: ["{{plan}}", "phase", "{{phase + 1}}"]
-    - set_frontmatter: ["{{log}}", "completed-phase", "{{phase}}"]
-    - when: "phase >= total-phases"
-      then:
-        - set_frontmatter: ["{{plan}}", "implemented", true]
-        - set_frontmatter: ["{{plan}}", "completed-phase", "{{phase}}"]
-        - set_frontmatter: ["{{log}}", "implemented", true]
-        - when: "spec"
-          then:
-            - set_frontmatter: ["{{spec}}", "implemented", true]
-            - set_frontmatter: ["{{spec}}", "implemented-by", "{{ctx.agent}}/{{ctx.model || 'default'}}"]
-    - when: "commit-phase == true"
-      then:
-        - set:
-            phase-commit-message: "{{ commit-message || 'Implement ' + basename(dirname(plan)) + ' phase ' + phase }}"
-            phase-staged: "$(git add -A)::result::no-cache"
-        - when: "phase-staged.ok && phase-commit-message"
-          then:
-            - set: { phase-commit: "$(git commit -S -m {{ phase-commit-message }})::result::no-cache" }
-        # The commit records the work and the next-phase pointer together; a
-        # refused commit leaves the work in place and the plan on this phase.
-        - when: "!phase-staged.ok || !phase-commit || !phase-commit.ok"
-          then:
-            - set_frontmatter: ["{{plan}}", "phase", "{{phase}}"]
-            - error: "the signed commit for phase {{phase}} failed; the work is left in the worktree and the plan stays on phase {{phase}}"
+                {{file_exists(log) ? frontmatter(log, 'message-to-agent') : null}}
+success: 
     - success: "Completed the implementation of <b>phase <yellow>{{phase}}</yellow></b> of the {{link(plan)}} plan (_on **{{ctx.hostname}}** host)"
-    - message: "{{pass-icon}}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
+    - message: "{{ loop.is_last ? '✅' : '🧑‍💻' }}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
     - say: "Phase {{phase}} of the plan in the {{area}} {{ctx.area_description}}, was implemented successfully"
+    # The agent writes the completion flags; this only surfaces a final
+    # phase that exited without them, since marking them here could claim
+    # gates the agent never finished.
+    - when: "phase >= total-phases && (!frontmatter(plan, 'implemented') || (spec && !frontmatter(spec, 'implemented')))"
+      then:
+        - warn: "the final phase of `{{parent_dir(plan)}}` finished without setting `implemented: true` on the plan and spec; check the log before treating it as complete"
+        - message: "⚠️  final phase of `{{parent_dir(plan)}}` finished without `implemented: true` on the plan and spec; check the log before treating it as complete"
+    # Persisted before the commit so a rerun resumes after this phase; the
+    # loop's counter lives only in memory. Not a `shell` action: those resolve
+    # at pre-flight from the plan on disk, not this iteration's `phase`.
+    - set_frontmatter: ["{{plan}}", "phase", "{{phase + 1}}"]
+    - when: "ctx.dirty_files && !commit-message"
+      then:
+        - message: |-
+            staging dirty files [{{ length(ctx.dirty_files) }}] from phase **#{{phase}}** in preparation for the git commit:
+
+            {{ as_unordered_list(ctx.dirty_files) }}
+        - shell: "git add {{ctx.repo_root}}"
+        - shell: just commit
+    - when: "ctx.dirty_files && commit-message"
+      then:
+        - message: |-
+            staging all files from phase **#{{phase}}** in preparation for the git commit:
+
+            {{ as_unordered_list(ctx.dirty_files) }}
+        - shell: git add ..
+        - shell: git commit -m "{{commit-message}}"
+    - when: "!ctx.dirty_files"
+      then:
+          - message: phase {{phase}} of the plan made no file changes!
+          - warn: phase {{phase}} of the plan made no file changes!
+    # Reaching a hold is a successful stop: end the loop after this phase's
+    # commit instead of entering the held phase and failing in `start`.
+    - when: "stop-before-phase && phase + 1 >= stop-before-phase"
+      then:
+          - message: "⏸️  `{{parent_dir(plan)}}` stopped at its hold before phase **#{{stop-before-phase}}**; {{link(plan)}} says how to resume"
+          - break: "plan hold"
 blocked:
     message: "💥  phase **{{phase}}** (_of {{total-phases}}_) was **blocked** because it has shell commands which were not approved for execution!"
 failure:
-    say: "Phase {{phase}} of a plan in {{ctx.area || ctx.repo }}, ran into problems!"
-    message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.msg}}."
-    effect: sad-trombone
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ phase **{{phase}}** of the plan `{{parent_dir(plan)}}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - say: "Phase {{phase}} of a plan in {{ctx.area || ctx.repo }}, ran into problems!"
+      message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.message}}."
+      effect: sad-trombone
 loop:
     until: "phase >= total-phases"
     action: "increment(phase)"
@@ -187,6 +190,7 @@ You will log your implementation progress to: {{log}}
 
 ::block when="!file_exists(log) || (markdown_body_empty(log) && is_empty(frontmatter(log)))"
 - the log file for this implementation has not been started yet
+- make sure the log file ({{log}}) exists -- it may already exist as an empty file -- and then write to it
 - add the following sections:
     - `# Implementation Log for {{parent_dir(spec)}} ({{total-phases}} phases)` for the logs title
     - `## Phase {{phase}}` for the log entries of this phase
@@ -254,7 +258,7 @@ pre-existing failure.
 You are done when:
 
 - all functionality defined in phase {{phase}} has been implemented
-- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and none is slow (see "A Slow Test Is a Failing Test")
+- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and every slow test has had its two attempts and is reported (see "Slow Tests: Two Attempts, Then Report")
 - all tests meet the design requirements for testing (stated above)
 - all lints are passing (using `just lint` in the {{ctx.current_package_area}} package area)
 - all GFM tasks/todos in the plan have been completed (and have been marked as complete)
@@ -269,7 +273,7 @@ the phase's edits (including plan, log, and spec frontmatter) are saved:
 
 ```sh
 git status --porcelain --untracked-files=all | awk '{print $NF}' \
-  | xargs python3 scripts/ci/affected_scope.py
+  | xargs scripts/ci/ci-planner.sh calc select --
 ```
 
 The uncommitted working tree is exactly this phase's changes, because each
@@ -329,15 +333,9 @@ the artifact, keep going, and let the review pick it up.
 - if later work depends on a decision a human might reverse, build it on your
   decision anyway; redoing it after review costs less than a stalled run
 - the only reason to stop is that the phase **cannot be completed at all**
-  because something outside this repository is missing: a credential, a
-  host or service you cannot reach, or an action only the author can take
-  (a merge, a production change, an account setup). Then fail the phase: say
-  exactly what is blocked in your final output and in the log, and record a
-  `blocked` result (see "Record the Phase Result")
-- work you can do in this checkout is never a reason to stop, however large:
-  code, tests, fixtures, workflows, docs, migrations, or rerunning a gate. A
-  failing test, including one that guards older behavior this phase replaces,
-  is work to finish, not a blocker. Keep going until it is done
+  (for example, a required credential or host is unavailable). Then fail the
+  phase: say exactly what is blocked in your final output and in the log, and
+  exit with an error, so the pipeline does not treat the run as finished
 
 ### Handoff to the Next Phase
 
@@ -352,60 +350,32 @@ Set this property on the implementation log ({{log}}), never on the spec or plan
 The following Frontmatter properties must be set on the spec file ({{spec}}):
 
 ::block when="!frontmatter(spec, '$schema')"
-::file ../_set_spec_schema.md
+::file ../_set_spec_schema.md 
 ::end-block
 ::end-block
 
 ::block when="phase == total-phases"
-### Final Phase Metadata
+### Final Phase: Mark the Implementation Complete
 
-After the work and gates are finished, set `source-code` and `documentation`
-on the plan ({{plan}}) and log ({{log}}) to list the files created or updated
-across all phases.
+This is the **last** phase of the plan. Once its work and gates are finished,
+and before your final summary, set these Frontmatter properties:
+
+- on the plan ({{plan}}) **and** the implementation log ({{log}}):
+    - `source-code`: every source code file created or updated across all phases of the plan
+    - `documentation`: every documentation file created or updated across all phases of the plan
+    - `completed-phase`: `{{phase}}`
+    - `implemented`: `true`
+::block when="spec"
+- on the spec ({{spec}}):
+    - `implemented`: `true`
+    - `implemented-by`: "{{ctx.agent}}/{{ctx.model}}"
 ::end-block
 
-### Record the Phase Result
+The pipeline reads these flags to decide what runs next, so the plan is not
+complete until they are saved to disk.
+::end-block
 
-The runner advances the plan only when the log ({{log}}) holds a
-`phase-result` whose `phase` is the number {{phase}} (unquoted; the examples
-below use 2). It removes any earlier result before you
-start and owns the phase pointer, `completed-phase`, and the final
-`implemented` flags; do not set those yourself.
-
-After checking off the phase tasks and recording every required check, write
-the result as your final file edit. Use a nonempty `checks` list with one
-entry per required check. Each entry needs the command, its outcome, and
-evidence such as the test count or a report path.
-
-```yaml
-phase-result:
-  phase: 2
-  status: complete
-  checks:
-    - command: just test
-      outcome: passed
-      evidence: "1,200 tests passed, zero slow tests"
-```
-
-For any check the affected-scope calculator exempts, use `outcome: scope-exempt`
-and add `scope: { packages: [], change_class: <reported change class> }` to
-the entry.
-
-Record `status: blocked` only for a prerequisite outside this repository (see
-"Decisions Are Yours"), never for work left in this checkout. The
-`prerequisite` names what someone other than you must provide. Record the
-problem and any work that finished, using an empty list when applicable.
-
-```yaml
-phase-result:
-  phase: 2
-  status: blocked
-  reason: "The required verification command could not reach the test host."
-  prerequisite: "Restore access to the test host."
-  completed-work: []
-```
-
-**IMPORTANT:**
+**IMPORTANT:** 
 
 ::block when="ctx.area && has_skill(ctx.area)"
 - use the '{{area}}' skill during the implementation

@@ -72,7 +72,7 @@ fn test_rm_nonexistent_key_fails() {
         .args(["rm", file.to_str().unwrap(), "missing"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("not found in frontmatter"));
+        .stderr(predicate::str::contains("These properties are not in the frontmatter, so nothing was removed"));
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn test_rm_partial_nonexistent_fails() {
         .args(["rm", file.to_str().unwrap(), "title", "missing"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("not found in frontmatter"));
+        .stderr(predicate::str::contains("These properties are not in the frontmatter, so nothing was removed"));
 
     // File should be unchanged when command fails
     let content = std::fs::read_to_string(&file).unwrap();

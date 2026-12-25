@@ -220,6 +220,7 @@ fn scan_and_replace(
             range: mat.start()..mat.end(),
             replacement_len: value.len(),
             origin: origin_of(&rule.key),
+            bound: None,
         });
     }
     result.push_str(&content[last_end..]);

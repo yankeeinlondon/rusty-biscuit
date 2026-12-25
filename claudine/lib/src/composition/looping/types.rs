@@ -53,6 +53,9 @@ pub struct LoopIterationContext {
     pub frontmatter: Map<String, Value>,
     /// The `loop` global's values for this iteration.
     pub ambient: LoopAmbient,
+    /// The keys of [`Self::frontmatter`] the run produced: control variables
+    /// lifted from the composed seed and the loop actions' results.
+    pub produced: std::collections::BTreeSet<String>,
 }
 
 impl LoopIterationContext {
@@ -62,16 +65,17 @@ impl LoopIterationContext {
     /// current frontmatter on top. The loop values are not frontmatter: they
     /// are the `loop` global ([`LoopAmbient::to_value`]), never an override.
     ///
-    /// A frontmatter key is authored only while it still holds exactly the
-    /// value `caller` supplied as authored (a CLI setter carried through the
-    /// seed). Everything else was produced by the run — a control variable
-    /// lifted from the composed seed or a loop action result — so it is data,
-    /// and its `{{ … }}` or `$( … )` is never scanned again.
+    /// A frontmatter key is authored only when `caller` supplied it as
+    /// authored (a CLI setter carried through the seed) and the run did not
+    /// produce it ([`Self::produced`]). A control variable lifted from the
+    /// composed seed or a loop action result is data, even when it equals a
+    /// setter's text, and its `{{ … }}` or `$( … )` is never scanned again.
     pub fn as_layered_overrides(&self, caller: &LayeredOverrides) -> LayeredOverrides {
         let mut overrides = caller.clone();
         for (key, value) in &self.frontmatter {
             let typed_by_caller = caller.origin_of(key) == OverrideOrigin::Authored
-                && caller.values().get(key) == Some(value);
+                && caller.values().contains_key(key)
+                && !self.produced.contains(key);
             let origin = if typed_by_caller {
                 OverrideOrigin::Authored
             } else {
@@ -140,6 +144,13 @@ pub struct LoopIterationOutput {
     /// so a gate action or a template filled after the pass reads every
     /// property the pass had, not only the ones the loop controls.
     pub frontmatter: Option<Map<String, Value>>,
+    /// The pass's document as the sender of its gate's calls, as the
+    /// preparation that produced [`Self::frontmatter`] recorded it. `None`
+    /// sends as the loop's own sender.
+    pub sender: Option<crate::composition::CallSender>,
+    /// The cell of the pass's last provider attempt. The gate and the
+    /// condition read its child as `current.agent_pid`; `None` reads `null`.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 impl LoopIterationOutput {
@@ -157,6 +168,8 @@ impl LoopIterationOutput {
             handoff: None,
             context: None,
             frontmatter: None,
+            sender: None,
+            attempt_pid: None,
         }
     }
 
@@ -174,6 +187,8 @@ impl LoopIterationOutput {
             handoff: None,
             context: None,
             frontmatter: None,
+            sender: None,
+            attempt_pid: None,
         }
     }
 
@@ -310,5 +325,27 @@ impl LoopExecutionResult {
     pub fn with_handoff(mut self, handoff: SurfacedHandoff) -> Self {
         self.handoff = Some(handoff);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A loop action that leaves a setter's own template text in a key is
+    /// data: the run produced it, and its text is never scanned again.
+    #[test]
+    fn a_produced_value_equal_to_an_authored_setter_is_data() {
+        let caller = LayeredOverrides::authored(Some(&json!({ "note": "{{ secret }}", "kept": "{{ topic }}" })));
+        let context = LoopIterationContext {
+            iteration: 2,
+            frontmatter: json!({ "note": "{{ secret }}", "kept": "{{ topic }}" }).as_object().unwrap().clone(),
+            ambient: LoopAmbient::new(2, false, false, "", 0),
+            produced: std::collections::BTreeSet::from(["note".to_string()]),
+        };
+        let overrides = context.as_layered_overrides(&caller);
+        assert_eq!(overrides.origin_of("note"), OverrideOrigin::Data, "the run produced it");
+        assert_eq!(overrides.origin_of("kept"), OverrideOrigin::Authored, "the setter the run never touched");
     }
 }

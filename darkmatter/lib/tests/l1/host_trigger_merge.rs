@@ -347,6 +347,34 @@ fn review_model_schemas(schema: &serde_json::Value) -> Vec<serde_json::Value> {
     arms.iter().filter_map(|arm| arm.pointer("/properties/review-model").cloned()).collect()
 }
 
+/// [`review_model_schemas`] with every `#/$defs/…` reference replaced by
+/// its body: a stored type's key may be re-keyed (`Model-2`) when two
+/// layers' tables merge, so declarations compare by body.
+fn stored_bodies(schema: &serde_json::Value) -> Vec<serde_json::Value> {
+    review_model_schemas(schema).iter().map(|fragment| dereferenced(fragment, schema)).collect()
+}
+
+/// `fragment` with every `#/$defs/…` reference replaced by its body in
+/// `root`'s table, the reference's siblings kept beside it. Acyclic only.
+fn dereferenced(fragment: &serde_json::Value, root: &serde_json::Value) -> serde_json::Value {
+    match fragment {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            if let Some(key) = map.get("$ref").and_then(serde_json::Value::as_str).and_then(|pointer| pointer.strip_prefix("#/$defs/")) {
+                let body = root["$defs"].get(key).unwrap_or_else(|| panic!("`#/$defs/{key}` resolves"));
+                let serde_json::Value::Object(body) = dereferenced(body, root) else { panic!("a definition body is an object") };
+                out.extend(body);
+            }
+            for (key, value) in map.iter().filter(|(key, _)| *key != "$ref") {
+                assert!(out.insert(key.clone(), dereferenced(value, root)).is_none(), "a use-site `{key}` beside a body that sets it");
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => items.iter().map(|item| dereferenced(item, root)).collect(),
+        other => other.clone(),
+    }
+}
+
 /// For three payload forms (two objects, and either one the same key in
 /// both arms of a root union) and both declaration orders of `wide` and
 /// `narrow` (trigger files): the layer prepares, every arm's `review-model`
@@ -356,7 +384,7 @@ fn review_model_schemas(schema: &serde_json::Value) -> Vec<serde_json::Value> {
 /// narrowing to strings alone shows in the schema.)
 fn narrows(wide: &str, narrow: &str, accepted: &str, rejected: Option<&str>) {
     let alone = Case::new(&bundle(&[(B, narrow)]), &document(&format!("prompt: hi\n{accepted}")));
-    let [expected] = review_model_schemas(&alone.effective().json_schema).try_into().expect("one declaration");
+    let [expected] = stored_bodies(&alone.effective().json_schema).try_into().expect("one declaration");
     let object: fn(&str) -> String = str::to_string;
     for (wide_form, narrow_form) in [(object, object), (in_both_arms as fn(&str) -> String, object), (object, in_both_arms)] {
         let (wide, narrow) = (form_of(wide, wide_form), form_of(narrow, narrow_form));
@@ -366,7 +394,7 @@ fn narrows(wide: &str, narrow: &str, accepted: &str, rejected: Option<&str>) {
             let Ok(Some(effective)) = case.schemas.effective_for(&case.markdown) else {
                 panic!("{wide} narrows to {narrow}: {:?}", case.schemas.effective_for(&case.markdown).err())
             };
-            let kept = review_model_schemas(&effective.json_schema);
+            let kept = stored_bodies(&effective.json_schema);
             assert!(!kept.is_empty() && kept.iter().all(|schema| *schema == expected), "the narrow declaration is kept whole: {kept:#?}");
             let winner = if files[0].1 == narrow { A } else { B };
             assert_eq!(effective.origins.get("review-model").and_then(|origin| origin.source.clone()), Some(SchemaSourceId::File(case.path(winner))));

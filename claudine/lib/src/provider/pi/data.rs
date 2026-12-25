@@ -397,7 +397,7 @@ pub(in crate::provider) static PI_INFO: ProviderInfo = ProviderInfo {
         },
     ],
     model_catalog_source: ModelCatalogSource::None,
-    model_env_vars: &["PI_OFFLINE"],
+    model_env_vars: &[],
     cli_sensitive_axes: CliSensitiveAxes {
         read_path: false,
         write_path: false,

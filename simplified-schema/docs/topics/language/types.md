@@ -57,7 +57,7 @@ For a practical introduction with worked examples, see
 | `boolean`    | Any JSON boolean; a boolean word converts to one ([Type Coercion](../conversion.md#conversion-rules)). | Constraints: `default`, `required`.                                                                                                                                             |
 | `boolish`    | What `boolean` accepts: a JSON boolean **or** a boolean word (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`, any case). | Compiles to `{ "type": ["boolean", "string"], "format": "darkmatter-boolish" }`. The value is validated and kept **exactly as written** (see [Type Coercion](../conversion.md#numberlike-and-boolish-keep-what-was-written)). |
 | `object`     | Any YAML/JSON object.                                                                                  | No nested-schema authoring in v1 — `object` accepts any shape. Reference an external file for deeper typing.                                                                    |
-| `file`       | A file reference parsed via `biscuit-file::FileReference`. Single or array form.                       | Constraints: `eager`, `match(glob, ...)` (each glob a prefixed glob reference such as `^**/*spec*.md`), `required`. **Lazy by default**; `file(eager)` resolves and checks existence (implicit paths from the document directory first, then the repository root; explicit `./`/`../` from the document directory only). Schema-selected file values materialize as absolute native paths at the request boundary; lazy values use the first unprobed candidate. See [Files](#files).        |
+| `file`       | A file reference parsed via `biscuit-file::FileReference`. Single or array form.                       | Constraints: `eager`, `match(glob, ...)` (each glob a prefixed glob reference such as `^**/*spec*.md`), `required`. **Lazy by default**; `file(eager)` resolves and checks existence (implicit paths from the document directory first, then the repository root; explicit `./`/`../` from the document directory only). A composition shows a selected file by its repository-relative spelling. See [Files](#files).        |
 | `enum`       | A value from an explicit set.                                                                          | Constraints required — the members are the constraint. See [Enumerations](#enumerations).                                                                                       |
 | `literal`    | Exactly one scalar value, of any scalar type.form                                                      | Compiles to JSON Schema `const`. Bare `true`/`2` are typed; quoting forces string. Constraints: `required`, an equal `default`. See [Literals](#literals).                       |
 | `url`        | A string parseable as an absolute URL.                                                                 | Constraints: `scheme(...)`, `default`, `required`.                                                                                                                              |
@@ -278,8 +278,8 @@ definitions:
     - [number, { nested: boolean }]
 ```
 
-Only the universal `required`, `eager`, `default(...)`, and `generated`
-constraints, [`not-empty`](#empty-values-not-empty), and each meta-type's own
+Only the universal `required`, `eager`, `default(...)`, `generated`, and
+`isolated` constraints, [`not-empty`](#empty-values-not-empty), and each meta-type's own
 [declaration options](schema-types.md#narrowing-a-declaration), apply to these
 nominal types. The options judge one declaration, so they are rejected on the
 array forms (`schema[](mapping)` is a schema error).
@@ -320,7 +320,70 @@ Every type accepts:
   `x-darkmatter-category: Name` annotation and never changes what validates.
   A schema file that declares a [`categories:` list](schema-documents.md#categories) only allows
   the names it lists.
+
+  ```yaml
+  branch: string(category(Repository))
+  # the lowered property carries "x-darkmatter-category": "Repository"
+  ```
+
+  The annotation itself is non-asserting: it does not change presence,
+  `null` handling, coercion, defaults, or which values validate, so any other
+  JSON Schema validator ignores it. Category names get a validation role only
+  from a `categories:` list, and that check runs when the schema is loaded,
+  not against values: a namespace schema's list, for example, refuses a
+  member annotated with a name it does not list
+  ([Namespace categories](schema-documents.md#namespace-categories)).
 - `generated` — marks a property whose value the **host tool supplies at compose time** (for example the `ctx.*` context values in the Darkmatter base schema). It emits the `x-darkmatter-generated: true` annotation and suppresses the property's static `required` entry, so an authored document validates before the host fills the value in; the typed (non-null) arm is preserved. `datetime(generated; required)` therefore reads "required once generated", not "must be authored".
+- `isolated` — marks a property that belongs to the document that declares it,
+  for a host that passes a parent document's values down to the documents it
+  calls. A host leaves an isolated property out of everything it passes
+  from parent to child, so each child keeps its own value or none: Darkmatter
+  does so for transclusion and `as_markdown`
+  ([Keys a Child Never Inherits](darkmatter/docs/topics/frontmatter-recursion.md#keys-a-child-never-inherits))
+  and for a list document read with `load_data`, whose templates read the
+  key as unset and whose `$schema` requirements cannot be met by it
+  ([Isolated keys stay with the caller](darkmatter/docs/topics/list-documents.md#isolated-keys-stay-with-the-caller));
+  Claudine also checks the callee's schema when a sequence calls a child.
+  A key stays isolated if any applicable schema layer marks it, even
+  when a later layer declares it again without the marker.
+  Simplified Schema only records the mark: `isolated` never changes what validates, and,
+  unlike `generated`, it never removes the property from `required`. It emits
+  `x-darkmatter-isolated: true` on the property's top-level schema, which is
+  the one place a reader needs to look:
+
+  ```yaml
+  $schema:
+      summary: string(isolated) -> Human-readable summary
+      kind: literal(sequence; required; isolated)
+  ```
+
+  ```json
+  {
+    "properties": {
+      "summary": {
+        "anyOf": [{ "type": "null" }, { "type": "string" }],
+        "description": "Human-readable summary",
+        "x-darkmatter-isolated": true
+      },
+      "kind": { "const": "sequence", "x-darkmatter-isolated": true }
+    },
+    "required": ["kind"]
+  }
+  ```
+
+  The mark is lifted above an optional property's `null` wrapper (as shown
+  for `summary`) and above a property union's alternatives, so it is never
+  found only inside an `anyOf` arm. It is written the same way on every form
+  of property: a primitive or meta-type (`"$schema": schema(isolated)`), a
+  list (`string[](isolated)`; on a named type write it after `[]`, as in
+  `policy[](min(1); isolated)@./policy.yaml`), an object
+  (`{ … }(isolated)` or [`$constraints: { isolated: true }`](objects-and-named-types.md#yaml-mapping-vs-inline-object)),
+  a named or imported reference (`steps(required; isolated)@./sequence.yaml`),
+  and a [property union](unions.md#isolated-on-a-union), where marking one
+  alternative marks the whole property. Writing it both on a named type and
+  where the type is used is the same as writing it once. A root
+  `$constraints` refuses it, because the root object is not a property. It is
+  not a matching condition, so a trigger `match:` refuses it too.
 
 - `deferred` — a value here that is a `{{ … }}` template is **supplied later**,
   when whatever consumes it renders the template, so schema validation accepts
@@ -393,6 +456,7 @@ SimplifiedSchema without mutating the instance or authored schema:
 | `required` | Key not demanded yet; a written value is still judged by the declared type | Key required |
 | `required; eager` | Key required, and the value is validated eagerly | Key required |
 | `generated; required` | Key not demanded while the host can supply it | Key required |
+| `generated; eager; required` | Key not demanded while the host can supply it; a written value is validated eagerly | Key required |
 
 A phase changes only whether a key is demanded, never the value type. A
 written `null` meets presence at every phase and is judged by the type, so
@@ -592,7 +656,7 @@ $schema:
 | `min(n)`       | Minimum length (Unicode code points).                                                             | `minLength`             |
 | `max(n)`       | Maximum length.                                                                                   | `maxLength`             |
 | `not-empty`    | Disallow empty / all-whitespace.                                                                  | `pattern: "\\S"`        |
-| `pattern(re)`  | ECMA-262 regex compiled with `jsonschema::PatternOptions::regex()` (ReDoS-safe, linear-time).     | `pattern`               |
+| `pattern(re)`  | ECMA-262 regex compiled with `jsonschema::PatternOptions::regex()` (ReDoS-safe, linear-time; no lookaround or backreferences unless a [lookaround pattern key](./objects-and-named-types.md#pattern--dictionary-keys) switches the schema to `fancy-regex`). Double a backslash inside the argument: `pattern('^\\d+$')` means `^\d+$`. | `pattern`               |
 | `no-coerce`    | Accept only text as written: a native number or boolean is a type mismatch, never converted.      | `x-darkmatter-no-coerce: true` (annotation) |
 | `default(s)`   | Default string.                                                                                   | `default`               |
 | `required`     | Property is required.                                                                             | parent `required` entry |
@@ -821,6 +885,8 @@ resolution works. Each position takes one shape of value:
 
 A pattern from a slot is capped so data never moves a schema onto the
 backtracking regex engine that lookaround needs; an authored pattern is not
+capped, but it does not switch engines either: only a lookaround in a
+`patternProperties` regex does
 ([The pattern cap](./slots.md#the-pattern-cap)).
 
 ### Expressions
@@ -848,7 +914,7 @@ Validation checks **parseability only**:
 
 #### JSON Schema Emission and Constraints
 
-Emits `{ "type": "string", "format": "darkmatter-expression" }`, backed by a pure parse check. Constraint applicability, optional-nullability, and the `$()` / `{{ }}` pending-value deferral rules mirror `yaml` / `json` exactly: it permits the universal `required`, `default(...)`, and `generated` constraints plus array constraints when suffixed with `[]`; string constraints and `suggest(...)` are rejected. A `default(...)` value must itself parse as an expression, or the schema fails to load.
+Emits `{ "type": "string", "format": "darkmatter-expression" }`, backed by a pure parse check. Constraint applicability, optional-nullability, and the `$()` / `{{ }}` pending-value deferral rules mirror `yaml` / `json` exactly: it permits the universal `required`, `default(...)`, `generated`, and `isolated` constraints plus array constraints when suffixed with `[]`; string constraints and `suggest(...)` are rejected. A `default(...)` value must itself parse as an expression, or the schema fails to load.
 
 #### Coercion
 
@@ -960,7 +1026,7 @@ the `;`, as with `enum` members.
   form, so `alphanumeric(block-leading-dash)` serializes as `alphanumeric`.
 - **Constraints.** After the `;`: `min(n)` and `max(n)` (characters),
   `not-empty`, `pattern(re)`, `suggest(...)`, `default(...)`, `example(...)`,
-  and the universal `required`, `generated`, and `eager`. Every pattern
+  and the universal `required`, `generated`, `isolated`, and `eager`. Every pattern
   applies: the option pattern, each `pattern(...)`, and `not-empty`.
 - **Defaults and suggestions must be valid values.** A `default(...)` or
   `suggest(...)` value that the type rejects fails the schema load, without
@@ -1034,8 +1100,8 @@ $schema:
   for every host. `ls | wc -l; echo done` is valid; `"   "` is not.
 - **Passive.** Validation never runs, approves, or reads anything.
 - **Constraints, coercion, and pending values mirror `expression`.**
-  `required`, `default(...)`, `generated`, `eager`, `example(...)`, and array
-  constraints after `[]` are allowed; string constraints and `suggest(...)`
+  `required`, `default(...)`, `generated`, `isolated`, `eager`, `example(...)`,
+  and array constraints after `[]` are allowed; string constraints and `suggest(...)`
   are rejected. Native booleans and numbers coerce to their text
   (`shell: true` → `"true"`); mappings and sequences are type mismatches. A
   `default(...)` is converted to text the same way and must contain a
@@ -1196,17 +1262,20 @@ The rules:
   only suggests: a file alternative of a union (`file(match(…)) | number`,
   also through a named type), a file inside an inline object, a dictionary
   value, a tuple slot, or a list of a union. That holds as well for a file
-  inside a [shared named type](objects-and-named-types.md#shared-named-types) used twice: it suggests,
-  exactly as the copied type did, while a recursive type the shared type
-  uses is still enforced. Outside a root union every glob only suggests.
+  inside a [shared named type](objects-and-named-types.md#shared-named-types), which every
+  structured named type is, even one used once: it suggests, exactly as a
+  copied type would, while a recursive type the shared type uses is still
+  enforced. Outside a root union every glob only suggests.
 
   ```yaml
   $schema:
       - node: "file(match('./notes/*.md')) | { children: node[] }"
+        entry: "{ path: file(match('./notes/*.md')) }"
         tree: node                                 # enforced, at every depth
         main: "file(match('./notes/*.md'))"        # enforced
         either: "file(match('./notes/*.md')) | number" # suggests only
         meta: "{ path: file(match('./notes/*.md')) }"  # suggests only
+        note: entry                                # suggests only: `entry` is stored and referenced
       - kind: "literal(other)"
   ```
 - Only an **existing** file is judged. A value that names no file yet (a lazy
@@ -1222,22 +1291,24 @@ The rules:
   `./`, `&`, `^`, or `@` pattern cannot steer how a sibling value is coerced.
 
 When a schema arm selects `file(eager)`, validation probes the candidate plan and
-materializes the winning **absolute native path**. A lazy `file` value materializes
-the plan's first lexically normalized absolute candidate without probing it; recursive
-lazy references are rejected because they have no single path shape without I/O.
-String-typed properties, remote URLs, absent/`null` optionals, and values still
-holding `$(...)` or unresolved `{{ ... }}` are not materialized. Markdown
-presentation uses the portable sidecar while expressions and lifecycle state retain
-the native identity.
-See [Schema Validation — Eager-`file` value normalization](../../../../darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization)
-for the full contract.
+selects the first existing regular file. A lazy `file` value a caller supplies selects
+the plan's first lexically normalized candidate without probing it; recursive lazy
+references are rejected because they have no single path shape without I/O. A
+document's own lazy value (`out: ./out/new.md`) keeps its authored text and resolves
+when something uses it. String-typed
+properties, remote URLs, absent/`null` optionals, and values still holding `$(...)`
+or unresolved `{{ ... }}` are never selected.
 
-Caller-originated eager-file overrides retain a resolved absolute native path in
-effective frontmatter because their identity belongs to the caller's captured
-launch area, not the document. Markdown body interpolation uses a separate
-portable presentation value for direct variables and static member/index
-selections. Path operations, comparisons, and lifecycle state continue to read
-the native effective value.
+SimplifiedSchema decides only whether a value parses, exists (for `eager`), and
+matches its globs. The text a selected value then shows is chosen by the host. In a
+Darkmatter or Claudine composition it is the Git-style repository-relative path with
+`/` separators (`spec=mod.md` supplied from `/work/repo/sub` shows `sub/mod.md`),
+and an absolute path outside the launch checkout, while file operations such as
+`absolute(spec)` keep addressing the selected file. See
+[Schema Definition](darkmatter/docs/topics/schemas/definition.md) and
+[Frontmatter](darkmatter/docs/topics/frontmatter.md) for that effective text, and
+[Schema Validation](darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization)
+for the full contract.
 
 ```yaml
 $schema:

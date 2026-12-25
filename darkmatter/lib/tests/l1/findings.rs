@@ -12,17 +12,178 @@ use darkmatter::findings::{
     NOT_CHECKED_CODE, Severity, Subject, Trail, TrailFrame,
 };
 use darkmatter::findings::HumanLayout;
+use darkmatter::markdown::Markdown;
+use darkmatter::markdown::compose::{CacheAccessMode, ComposeOptions, ComposeReport};
 use serde_json::json;
 use tempfile::TempDir;
+
+/// The construct a host's `prompt:` field is.
+const PROMPT: darkmatter::findings::HostConstruct =
+    darkmatter::findings::HostConstruct { property: "prompt:", noun: "prompt file" };
 
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+    term.osc_link_support = false;
     term
 }
 
 fn warning(message: &str) -> Diagnostic {
     Diagnostic::actionable("composition.selection_key_as_data", Severity::Warning, message, "move it under `with:`")
+}
+
+const FALSE_BLOCK: &str = "::block when=\"review\"\nReview.\n::end-block\n";
+const MAP: &str = "::map rows\n{{ blank }}\n::end-map\n";
+
+fn compose_body(path: &Path, options: ComposeOptions) -> (Option<EmptyBodyCause>, ComposeReport) {
+    let doc = Markdown::try_from(path).unwrap();
+    let request = crate::request_support::request_at(path.parent().unwrap(), options.with_source_file(path));
+    let (composed, report) = doc.compose_with(&request).unwrap();
+    (EmptyBodyCause::classify_composed(doc.content(), composed.content(), &report), report)
+}
+
+#[test]
+fn a_false_block_does_not_explain_other_empty_content() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    for other in [
+        "::block when=\"true\"\n{{ blank }}\n::end-block\n",
+        "{{ blank }}\n",
+        MAP,
+        "::map none\nThis row never renders.\n::end-map\n",
+        "ERASE_ME\n",
+    ] {
+        std::fs::write(&doc, format!(
+            "---\n$schema: {{ rows: 'string[](required)', none: 'string[](required)' }}\nreview: false\nblank: ''\nrows: [row]\nnone: []\nreplace: {{ ERASE_ME: '' }}\n---\n{FALSE_BLOCK}{other}"
+        )).unwrap();
+        let (cause, report) = compose_body(&doc, ComposeOptions::new());
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{other}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{other}");
+    }
+}
+
+#[test]
+fn complete_exclusion_keeps_the_first_authored_position() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    for suppressed in ["Review.", MAP, "ERASE_ME"] {
+        std::fs::write(&doc, format!(
+            "---\n$schema: {{ rows: 'string[](required)' }}\nreview: false\nrows: [row]\nreplace: {{ ERASE_ME: '' }}\n---\n  ::block when=\"review\"\n{suppressed}\n  ::end-block\n"
+        )).unwrap();
+        let (cause, report) = compose_body(&doc, ComposeOptions::new());
+        let cause = cause.unwrap();
+        assert!(matches!(&cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks.len() == 1 && blocks[0].condition == "review"),
+            "{suppressed}: {cause:?}");
+        assert_eq!(cause.authored_position(), Some((7, 3)), "{suppressed}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{suppressed}");
+    }
+}
+
+#[test]
+fn nested_exclusions_do_not_hide_enabled_content() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let nested = format!("::block when=\"true\"\n{FALSE_BLOCK}::end-block\n");
+    std::fs::write(&doc, format!("---\nreview: false\n---\n{nested}")).unwrap();
+    let (cause, report) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+    assert!(report.excluded_blocks.is_empty());
+
+    std::fs::write(&doc, format!(
+        "---\n$schema: {{ rows: 'string[](required)' }}\nreview: false\nblank: visible\nrows: [row]\n---\n{FALSE_BLOCK}{MAP}"
+    )).unwrap();
+    let (cause, report) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, None);
+    assert_eq!(report.excluded_blocks.len(), 1);
+}
+
+#[test]
+fn a_section_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let section = dir.path().join("section.md");
+    for body in ["", FALSE_BLOCK] {
+        std::fs::write(&doc, format!("---\nreview: false\nblank: ''\nprologue: ./section.md\n---\n{body}")).unwrap();
+        std::fs::write(&section, "{{ blank }}\n").unwrap();
+        let (cause, _) = compose_body(&doc, ComposeOptions::new());
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{body}");
+
+        std::fs::write(&section, "Visible prologue.\n").unwrap();
+        assert_eq!(compose_body(&doc, ComposeOptions::new()).0, None, "{body}");
+    }
+}
+
+#[test]
+fn an_inline_section_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    std::fs::write(&doc, format!(
+        "---\nreview: false\nblank: ''\nepilogue: '{{{{ blank }}}}'\n---\n{FALSE_BLOCK}"
+    )).unwrap();
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+}
+
+#[test]
+fn an_inline_section_list_entry_that_renders_to_nothing_participates_in_the_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let source = format!(
+        "---\nreview: false\nblank: ''\nprologue: ['', '{{{{ blank }}}}']\n---\n{FALSE_BLOCK}"
+    );
+    std::fs::write(&doc, source).unwrap();
+
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered));
+}
+
+#[test]
+fn explicitly_blank_sections_keep_the_complete_exclusion_cause() {
+    let dir = TempDir::new().unwrap();
+    let doc = dir.path().join("doc.md");
+    let source = format!(
+        "---\nreview: false\nprologue: ['', '  ']\nepilogue: ['  ', '']\n---\n{FALSE_BLOCK}"
+    );
+    std::fs::write(&doc, source).unwrap();
+
+    let (cause, _) = compose_body(&doc, ComposeOptions::new());
+    let cause = cause.unwrap();
+    assert!(matches!(&cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks.len() == 1));
+    assert_eq!(cause.authored_position(), Some((6, 1)));
+}
+
+#[test]
+fn an_unfiled_block_keeps_its_body_line_without_guessing_file_coordinates() {
+    let dir = TempDir::new().unwrap();
+    let doc = Markdown::try_from_content(format!("---\nreview: false\n---\n{FALSE_BLOCK}")).unwrap();
+    let request = crate::request_support::request_at(dir.path(), ComposeOptions::new());
+    let (composed, report) = doc.compose_with(&request).unwrap();
+    let cause = EmptyBodyCause::classify_composed(doc.content(), composed.content(), &report).unwrap();
+    assert_eq!(cause.authored_position(), None);
+    assert!(matches!(cause, EmptyBodyCause::ExcludedBlocks { blocks } if blocks[0].line == 1));
+}
+
+#[test]
+fn an_included_childs_exclusion_evidence_stays_child_local() {
+    let dir = TempDir::new().unwrap();
+    let child = dir.path().join("child.md");
+    std::fs::write(&child, format!("---\nreview: false\n---\n{FALSE_BLOCK}")).unwrap();
+    let (child_cause, _) = compose_body(&child, ComposeOptions::new());
+    let child_cause = child_cause.unwrap();
+    assert!(matches!(&child_cause, EmptyBodyCause::ExcludedBlocks { .. }));
+    assert_eq!(child_cause.authored_position(), Some((4, 1)));
+
+    let root = dir.path().join("root.md");
+    std::fs::write(&root, format!(
+        "---\nreview: false\n---\n{FALSE_BLOCK}\n::file ./child.md\n\n::file ./child.md\n"
+    )).unwrap();
+    for mode in [CacheAccessMode::Off, CacheAccessMode::ReadWrite] {
+        let (cause, report) = compose_body(&root, ComposeOptions::new().with_cache_access_mode(mode));
+        assert_eq!(cause, Some(EmptyBodyCause::EmptyRendered), "{mode:?}");
+        assert_eq!(report.excluded_blocks.len(), 1, "{mode:?}");
+        assert_eq!(report.excluded_blocks[0].line, 4, "{mode:?}");
+        assert_eq!(report.cache_stats.unwrap().hits > 0, matches!(mode, CacheAccessMode::ReadWrite));
+    }
 }
 
 #[test]
@@ -85,6 +246,112 @@ fn equivalent_findings_for_one_subject_collapse_and_distinct_occurrences_stay_ap
     assert_eq!(report.counts().warnings, 3);
 }
 
+/// A key for the `index`-th entry of `doc.md`'s `prologue:` naming `./clip.md`.
+fn section_key(section: darkmatter::findings::SectionKey) -> darkmatter::findings::FindingKey {
+    use darkmatter::findings::{Cause, FindingKey, Slot};
+    use darkmatter::markdown::compose::ComposeSource;
+    FindingKey::new(
+        ComposeSource::File("/work/doc.md".into()),
+        Slot::Section(section),
+        Vec::new(),
+        Cause::Reference { code: "dm.reference.missing_transclusion".to_string(), reference: Some("./clip.md".to_string()) },
+    )
+}
+
+fn reference_row(severity: Severity, message: &str, hint: Option<&str>) -> Diagnostic {
+    Diagnostic::projected("dm.reference.missing_transclusion", severity, message, hint.map(str::to_string))
+        .with_source(DiagnosticSource::file_only(Some("/work/doc.md".into())))
+}
+
+#[test]
+fn one_identity_pushed_in_either_order_is_one_finding_that_keeps_the_first_grade_and_fills_the_hint() {
+    use darkmatter::findings::SectionKey::Prologue;
+    let graph = || reference_row(Severity::Error, "file not found in prologue:", Some("create clip.md")).with_identity(section_key(Prologue));
+    let compose = || reference_row(Severity::Warning, "transclusion target not found: ./clip.md", None).with_identity(section_key(Prologue));
+    for (first, second, grade) in [(graph(), compose(), Severity::Error), (compose(), graph(), Severity::Warning)] {
+        let mut sink = FindingSink::new();
+        let subject = sink.register_subject(Subject::document("doc.md", None));
+        let id = sink.push(subject, first);
+        assert_eq!(sink.push(subject, second), id, "the same identity is the held finding");
+        let report = sink.finish();
+        let [held] = report.diagnostics()[..] else { panic!("{:#?}", report.diagnostics()) };
+        assert_eq!(held.severity, grade, "the first stage keeps its grade");
+        // The hint is filled when the first stage had none, never replaced.
+        assert_eq!(held.hint.as_deref(), Some("create clip.md"));
+    }
+}
+
+#[test]
+fn a_held_hint_and_location_are_never_replaced_but_a_missing_line_is_filled() {
+    use darkmatter::findings::SectionKey::Prologue;
+    let located = reference_row(Severity::Error, "first", Some("first hint"))
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 2, 11))
+        .with_identity(section_key(Prologue));
+    let other = reference_row(Severity::Error, "second", Some("second hint"))
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 9, 1))
+        .with_identity(section_key(Prologue));
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, located);
+    sink.push(subject, other);
+    let report = sink.finish();
+    let held = report.diagnostics()[0];
+    assert_eq!((held.message.as_str(), held.hint.as_deref()), ("first", Some("first hint")));
+    assert_eq!(held.source.as_ref().and_then(|source| source.line), Some(2));
+
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, reference_row(Severity::Error, "first", None).with_identity(section_key(Prologue)));
+    sink.push(subject, reference_row(Severity::Error, "second", None)
+        .with_source(DiagnosticSource::at(Some("/work/doc.md".into()), 2, 11))
+        .with_identity(section_key(Prologue)));
+    let report = sink.finish();
+    assert_eq!(report.diagnostics()[0].source.as_ref().and_then(|source| source.line), Some(2));
+}
+
+#[test]
+fn identical_renderings_under_different_identities_stay_two_findings() {
+    use darkmatter::findings::SectionKey::{Epilogue, Prologue};
+    let row = || reference_row(Severity::Error, "file not found in prologue:", Some("create clip.md"));
+    // The same target in both section keys.
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, row().with_identity(section_key(Prologue)));
+    sink.push(subject, row().with_identity(section_key(Epilogue)));
+    assert_eq!(sink.finish().diagnostics().len(), 2);
+    // Two entries of one list: one traversal numbers them apart, and a second
+    // traversal numbered the same way merges entry for entry.
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    let first = sink.push_all(subject, vec![row().with_identity(section_key(Prologue)), row().with_identity(section_key(Prologue))]);
+    let again = sink.push_all(subject, vec![row().with_identity(section_key(Prologue)), row().with_identity(section_key(Prologue))]);
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0], first[1]);
+    assert_eq!(first, again);
+    // Reducing the second traversal to one entry still matches the first.
+    let one = sink.push_all(subject, vec![row().with_identity(section_key(Prologue))]);
+    assert_eq!(one, first[..1]);
+    assert_eq!(sink.finish().diagnostics().len(), 2);
+}
+
+#[test]
+fn retaining_severities_keeps_order_and_drops_emptied_subjects() {
+    let mut sink = FindingSink::new();
+    let first = sink.register_subject(Subject::construct("task", "a", "sequence[0]", None));
+    let second = sink.register_subject(Subject::construct("task", "b", "sequence[1]", None));
+    let third = sink.register_subject(Subject::construct("task", "c", "sequence[2]", None));
+    sink.push(first, warning("one"));
+    sink.not_checked(second, "preview", "because", None);
+    sink.push(third, warning("two"));
+    sink.push(third, warning("two"));
+    let report = sink.finish().retaining_severities(&[Severity::Warning]);
+    let labels: Vec<_> = report.subjects().iter().map(|subject| subject.label.as_str()).collect();
+    assert_eq!(labels, ["a", "c"]);
+    let messages: Vec<_> = report.diagnostics().iter().map(|finding| finding.message.as_str()).collect();
+    assert_eq!(messages, ["one", "two"]);
+    assert_eq!(report.subject(report.entries()[1].subject()).map(|subject| subject.label.as_str()), Some("c"));
+}
+
 #[test]
 fn a_file_only_copy_of_a_finding_located_in_that_file_is_that_finding() {
     let file = || Some(std::path::PathBuf::from("/work/notes.md"));
@@ -136,7 +403,8 @@ fn a_skipped_check_is_one_info_record_per_check_linked_to_the_located_blocker() 
     let blocker = sink.push(
         task,
         Diagnostic::actionable(MISSING_DOCUMENT_CODE, Severity::Error, "the prompt file does not exist", "create it")
-            .with_source(DiagnosticSource::at(Some("/w/_fleet.yaml".into()), 12, 15)),
+            .with_source(DiagnosticSource::at(Some("/w/_fleet.yaml".into()), 12, 15))
+            .identified_by_reference(),
     );
     sink.not_checked(task, "provider", "the prompt file could not be read", Some(blocker));
     sink.not_checked(task, "inputs", "the prompt file could not be read", Some(blocker));
@@ -192,7 +460,7 @@ fn the_human_report_groups_skipped_checks_under_their_subject_and_shows_where_an
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: Some(launch.into()) });
     assert_eq!(
         rendered,
-        "task find (sequence[0])\n  ✗ this task has no executable\n      1. --provider flag  not given\n      at renderers/_fleet.yaml:10:7\n      hint: add `prompt: ./metadata.md`\n  ℹ not checked: provider, inputs (no executable)",
+        "task find (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ this task has no executable\n  ┃\n  ┃ 1. --provider flag  not given\n  ┃\n  ┃ renderers/_fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./metadata.md`\n\n  ℹ not checked: provider, inputs (no executable)",
         "a subject without findings is not shown"
     );
 }
@@ -205,8 +473,9 @@ fn a_long_message_wraps_under_its_text_at_the_layout_width() {
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: None });
     let lines: Vec<&str> = rendered.lines().collect();
     assert!(lines.iter().all(|line| line.chars().count() <= 80), "{rendered}");
-    assert!(lines[1].starts_with("  ⚠ this task has no executable"));
-    assert!(lines[2].starts_with("    ") && !lines[2].starts_with("     "), "continuation sits under the message: {rendered}");
+    assert_eq!(lines[1], "  ■ Warning (composition.selection_key_as_data)");
+    assert!(lines[2].starts_with("  ┃ this task has no executable"), "{rendered}");
+    assert!(lines[3].starts_with("  ┃ ") && lines[3].len() > 6, "the message continues beside the bar: {rendered}");
 }
 
 #[test]
@@ -216,8 +485,9 @@ fn a_confirmed_no_match_is_a_missing_document_finding_with_its_resolution_eviden
     let context = FileResolutionContext::new(dir.path());
     let resolution = FileReference::new("./_frontmatter.md").unwrap().resolve_detailed(&context);
     let mut memo = ListingMemo::new();
-    let finding = missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &resolution, &mut memo)
-        .expect("a no-match builds the finding");
+    let finding = missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &resolution, &mut memo)
+        .expect("a no-match builds the finding")
+        .identified_by_reference();
     assert_eq!(finding.code, MISSING_DOCUMENT_CODE);
     assert_eq!(finding.severity, Severity::Error);
     assert_eq!(finding.message, "the prompt file does not exist");
@@ -234,7 +504,7 @@ fn a_confirmed_no_match_is_a_missing_document_finding_with_its_resolution_eviden
     assert_eq!(memo.listed(), 1);
     // A second reference into the same directory reuses its listing.
     let again = FileReference::new("./_frontmater.md").unwrap().resolve_detailed(&context);
-    missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &again, &mut memo).unwrap();
+    missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &again, &mut memo).unwrap();
     assert_eq!(memo.listed(), 1);
 }
 
@@ -243,7 +513,7 @@ fn a_match_or_any_other_failure_is_not_a_missing_document() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("here.md"), "").unwrap();
     let context = FileResolutionContext::new(dir.path());
-    let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None };
+    let construct = DocumentConstruct { host: PROMPT, launch_dir: None };
     let matched = FileReference::new("./here.md").unwrap().resolve_detailed(&context);
     assert!(missing_document(construct, &matched, &mut ListingMemo::new()).is_none());
     // A directory where a file is required is not a no-match.
@@ -259,8 +529,8 @@ fn a_literal_glob_reference_gets_the_resolver_glob_hint() {
     let dir = TempDir::new().unwrap();
     let context = FileResolutionContext::new(dir.path());
     let resolution = FileReference::new("./*.md").unwrap().resolve_detailed(&context);
-    if let Some(finding) = missing_document(DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: None }, &resolution, &mut ListingMemo::new()) {
-        assert_eq!(finding.hint.as_deref(), resolution.glob_hint());
+    if let Some(finding) = missing_document(DocumentConstruct { host: PROMPT, launch_dir: None }, &resolution, &mut ListingMemo::new()) {
+        assert_eq!(finding.record().hint.as_deref(), resolution.glob_hint());
     }
 }
 
@@ -303,7 +573,7 @@ fn the_generic_presentation_groups_a_subjects_findings_and_escapes_authored_text
     let rendered = report.presentation().with_launch_dir("/work").render_terminal(&options).unwrap();
     assert_eq!(
         rendered,
-        "task <b>bold</b> (sequence[0])\n  ✗ no executable for <b>x</b>\n      at fleet.yaml:10:7\n      hint: add `prompt: ./a.md`\n  ℹ not checked: inputs (no executable)"
+        "task <b>bold</b> (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ no executable for <b>x</b>\n  ┃\n  ┃ fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./a.md`\n\n  ℹ not checked: inputs (no executable)"
     );
 }
 
@@ -317,7 +587,8 @@ fn the_generic_presentation_groups_a_subjects_findings_and_escapes_authored_text
 /// and optionally: `network` (the home's `permissions.network`), `dry-run`
 /// (compose passively; each deferral is a `not checked` row), `reference` (a
 /// `prompt:` reference resolved through the missing-document builder), and
-/// `warning` (an uncoded warning projected through `warning_diagnostic`:
+/// `preflight` (run the public approval-discovery check first),
+/// and `warning` (an uncoded warning projected through `warning_diagnostic`:
 /// the seam for the fallback no authored input reaches). The empty body is
 /// classified from the composition that ran, as a host does.
 mod reported_codes {
@@ -362,9 +633,9 @@ mod reported_codes {
         let subject = sink.sink.register_subject(Subject::document("doc.md", Some(doc.clone())));
         if let Some(reference) = read("reference") {
             let resolution = FileReference::new(&reference).unwrap().resolve_detailed(&FileResolutionContext::new(&work));
-            let construct = DocumentConstruct { construct: "prompt:", noun: "prompt file", launch_dir: Some(&work) };
+            let construct = DocumentConstruct { host: super::PROMPT, launch_dir: Some(&work) };
             if let Some(finding) = missing_document(construct, &resolution, &mut ListingMemo::new()) {
-                sink.push(subject, finding);
+                sink.push(subject, finding.identified_by_reference());
             }
         }
         if let Some(message) = read("warning") {
@@ -377,15 +648,23 @@ mod reported_codes {
         let request = ComposeRequest::prepare(options, &snapshot).unwrap();
         let session = request.options().passive_session().cloned();
         let markdown = Markdown::try_from(doc.as_path()).unwrap();
+        if work.join("preflight").exists() {
+            if let Err(error) = markdown.compose_preflight(&request) {
+                for diagnostic in error_diagnostics(&error) {
+                    sink.push(subject, diagnostic);
+                }
+            }
+            return (sink.sink.finish(), dir, root);
+        }
         match markdown.compose_with_warnings(&request) {
             Ok((composed, report)) => {
                 for warning in &report.warnings {
                     sink.push(subject, warning_diagnostic(warning));
                 }
-                if let Some(cause) = EmptyBodyCause::classify_composed(markdown.content(), composed.content(), &report.excluded_blocks) {
+                if let Some(cause) = EmptyBodyCause::classify_composed(markdown.content(), composed.content(), &report) {
                     sink.push(
                         subject,
-                        Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("the document {}", cause.phrase()), cause.hint())
+                        Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
                             .with_source(DiagnosticSource::file_only(Some(doc.clone()))),
                     );
                 }
@@ -433,10 +712,9 @@ mod reported_codes {
     /// written with `/`, so a snapshot is the same on every OS.
     fn portable(text: &str, root: &Path) -> String {
         let mut text = text.to_string();
-        for spelling in [root.to_string_lossy().into_owned(), biscuit_file::to_forward_slash_string(root)] {
-            for spelling in [spelling.clone(), spelling.replace('\\', "\\\\")] {
-                text = text.replace(&spelling, "[ROOT]");
-            }
+        let native = root.to_string_lossy();
+        for spelling in [native.replace(r"\.", r"\\."), native.into_owned(), biscuit_file::to_forward_slash_string(root)] {
+            text = text.replace(&spelling, "[ROOT]");
         }
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
@@ -449,6 +727,25 @@ mod reported_codes {
         }
         out.push_str(rest);
         out
+    }
+
+    fn portable_json(value: &mut serde_json::Value, root: &Path) {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => *text = portable(text, root),
+            Value::Array(items) => items.iter_mut().for_each(|item| portable_json(item, root)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| portable_json(field, root)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn portable_snapshot_keeps_line_breaks_after_escaped_windows_paths() {
+        let root = Path::new(r"C:\Temp\.tmp");
+        let message = "C:\\Temp\\\\.tmp\\work\\doc.md:3:1\n\nInspect the reference.";
+        let mut value = serde_json::json!({"message": message});
+        portable_json(&mut value, root);
+        assert_eq!(value["message"], "[ROOT]/work/doc.md:3:1\n\nInspect the reference.");
     }
 
     fn snapshot_name(code: &str) -> String {
@@ -465,14 +762,25 @@ mod reported_codes {
         assert_eq!(codes, [code], "{code} produces exactly its finding");
         let mut term = biscuit_terminal::terminal::Terminal::new_optimistic(80);
         term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
-        let plain = report.render_human(&term, &HumanLayout { width: Some(80), launch_dir: Some(root.join("work")) });
+        term.osc_link_support = false;
+        // Unwrapped: the temporary root is replaced after rendering, and its
+        // length differs by OS, so a wrapped row would break differently.
+        let plain = report.render_human(&term, &HumanLayout { width: None, launch_dir: Some(root.join("work")) });
         insta::assert_snapshot!(format!("reported_{}_plain", snapshot_name(code)), portable(&plain, &root));
-        let json = serde_json::to_string_pretty(&serde_json::json!({
+        let mut value = serde_json::json!({
             "diagnostics": report.diagnostics(),
             "counts": report.counts(),
-        }))
-        .unwrap();
-        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), portable(&json, &root));
+        });
+        for record in value["diagnostics"].as_array_mut().unwrap() {
+            if let Some(at) = record.get_mut("at") {
+                let parsed = chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+                assert_eq!(parsed.offset().local_minus_utc(), 0);
+                *at = "<at>".into();
+            }
+        }
+        portable_json(&mut value, &root);
+        let json = serde_json::to_string_pretty(&value).unwrap();
+        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), json);
     }
 
     macro_rules! reported {
@@ -496,6 +804,7 @@ mod reported_codes {
         slot_network_denied => "dm.schema.slot_network_denied",
         transclusion_failure => "dm.transclusion.failure",
         remote_needs_approval => "dm.transclusion.remote_needs_approval",
+        pending_section_target => "dm.transclusion.pending_section_target",
     );
 
     fn sorted(items: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -538,5 +847,32 @@ mod reported_codes {
 
     fn fixtures_case(code: &str, kind: &str) -> PathBuf {
         fixtures().join(code).join(kind)
+    }
+}
+
+#[test]
+fn a_skipped_check_retains_its_classified_blockers_original_reason() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("sequence.yaml");
+    let legacy = "sequence shell source requires approval";
+    for reason in ["denied", "blacklisted"] {
+        let mut sink = FindingSink::new();
+        let task = sink.register_subject(Subject::construct("task", "review", "sequence[0]", None));
+        let mut blocker = Diagnostic::projected("composition.shell_not_approved", Severity::Error, legacy, None)
+            .with_source(DiagnosticSource::at(Some(file.clone()), 4, 9));
+        let detail = json!({"command": "printf denied", "reason": reason});
+        darkmatter::user_events::document::attach(&mut blocker, "shell/not-approved/rejected", detail, true);
+        let blocker = sink.push(task, blocker);
+        sink.not_checked(task, "provider", "shell refused", Some(blocker));
+        let report = sink.finish();
+        let skipped = report.diagnostics().into_iter().find(|record| record.code == NOT_CHECKED_CODE).unwrap();
+        let value = serde_json::to_value(skipped).unwrap();
+        assert_eq!(value["code"], NOT_CHECKED_CODE);
+        let quoted = value["related"][0]["message"].as_str().unwrap();
+        assert!(quoted.contains("printf denied") && quoted != reason && quoted != legacy, "the blocker's rendered explanation is quoted: {quoted}");
+        assert_eq!(skipped.related[0].source.file.as_ref(), Some(&file));
+        assert_eq!(skipped.related[0].source.line, Some(4));
+        assert_eq!(skipped.related[0].source.column, Some(9));
+        assert_eq!(report.counts().info, 1);
     }
 }

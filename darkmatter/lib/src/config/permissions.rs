@@ -101,6 +101,7 @@ impl PolicyLayer {
                     line: None,
                     column: None,
                     message,
+                    reason: super::load::ConfigReason::CombinedPatternsInvalid,
                     reference_target: None,
                 },
             )

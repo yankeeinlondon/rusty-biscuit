@@ -1,0 +1,15 @@
+■ Error: Malformed Expression (expression/malformed)
+┃ The expression `name == ` is not valid expression syntax, so it cannot be
+┃ evaluated.
+┃
+┃ The expression is the condition of a `when=` option.
+┃
+┃ The expression ends early, where the parser expected expression. Complete it:
+┃ an operator needs a value after it, and every opening bracket needs its
+┃ closing one.
+┃
+┃ doc.md:5:1
+┃ ▶ ::block when="name == "
+┃   ^
+┃   Hello there.
+┃   ::end-block

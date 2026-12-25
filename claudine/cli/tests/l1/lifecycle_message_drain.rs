@@ -551,10 +551,10 @@ fn sequence_last_step_success_message_is_delivered_before_exit() {
     let fixture = CliProcessFixture::named("lifecycle-message-sequence");
     write_webhook_route(fixture.home());
     write_one_line_claude(fixture.bin_dir());
-    let document = fixture.cwd().join("steps.md");
+    let document = fixture.cwd().join("steps.yaml");
     write(
         &document,
-        "---\nsequence:\n  - {name: alpha, prompt: step.md}\n  - {name: beta, prompt: step.md}\n---\n",
+        "kind: sequence\nsequence:\n  - {name: alpha, prompt: step.md}\n  - {name: beta, prompt: step.md}\n",
     );
 
     write(
@@ -704,7 +704,7 @@ fn a_top_level_error_after_a_send_still_drains_and_exits_one() {
     );
 
     let (run, _) = run.await_requests(&listener, 1);
-    let run = run.await_stderr("lifecycle evaluation error");
+    let run = run.await_stderr("(expression/unknown)");
     let run = run.assert_running_for(
         WITHHOLD_WINDOW,
         "after rendering the error while the start message's reply was withheld",

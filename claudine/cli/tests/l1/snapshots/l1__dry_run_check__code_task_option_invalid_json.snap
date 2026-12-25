@@ -1,0 +1,115 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
+        "line": 6,
+        "column": 14
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "review",
+          "property": "sequence[0].timeout"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "task_option_invalid",
+        "option": "timeout",
+        "rule": "option_not_read",
+        "executable": "compose",
+        "allowed": [
+          "name",
+          "with",
+          "default-values",
+          "operation",
+          "flow",
+          "when"
+        ],
+        "property": "sequence[0].timeout",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "A `compose:` task does not take `timeout`.\n\nMove it to a task whose executable reads it. This task takes name, with, default-values, operation, flow, when."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "A `compose:` task does not take `timeout`.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "A `compose:` task does not take `timeout`.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

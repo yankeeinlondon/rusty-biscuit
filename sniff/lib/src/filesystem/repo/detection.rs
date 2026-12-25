@@ -684,6 +684,28 @@ impl<'a> PackageBuildContext<'a> {
     }
 }
 
+/// The fixed names of the files [`has_workspace_marker`] looks for.
+pub(super) const WORKSPACE_MARKERS: [&str; 18] = [
+    "Cargo.toml",          // cargo workspace
+    "nx.json",             // nx
+    "turbo.json",          // turborepo
+    "pnpm-workspace.yaml", // pnpm workspaces
+    "package.json",        // npm / yarn / bun workspaces
+    "yarn.lock",           // yarn workspaces
+    "lerna.json",          // lerna
+    "pyproject.toml",      // uv workspace
+    "go.work",             // go workspace
+    "settings.gradle",     // gradle multi-project
+    "settings.gradle.kts", // gradle multi-project (kotlin dsl)
+    "pom.xml",             // maven multi-module
+    "rush.json",           // rush stack
+    "WORKSPACE",           // bazel
+    "WORKSPACE.bazel",     // bazel
+    "MODULE.bazel",        // bazel (bzlmod)
+    "pants.toml",          // pants
+    ".buckconfig",         // buck2
+];
+
 /// Returns `true` when `root` contains at least one file that could make a
 /// workspace detector succeed.
 ///
@@ -692,27 +714,7 @@ impl<'a> PackageBuildContext<'a> {
 /// names up front lets us avoid building the manifest index (a full recursive
 /// walk) for directories that cannot possibly be a workspace root.
 fn has_workspace_marker(root: &Path) -> bool {
-    const MARKERS: [&str; 18] = [
-        "Cargo.toml",          // cargo workspace
-        "nx.json",             // nx
-        "turbo.json",          // turborepo
-        "pnpm-workspace.yaml", // pnpm workspaces
-        "package.json",        // npm / yarn / bun workspaces
-        "yarn.lock",           // yarn workspaces
-        "lerna.json",          // lerna
-        "pyproject.toml",      // uv workspace
-        "go.work",             // go workspace
-        "settings.gradle",     // gradle multi-project
-        "settings.gradle.kts", // gradle multi-project (kotlin dsl)
-        "pom.xml",             // maven multi-module
-        "rush.json",           // rush stack
-        "WORKSPACE",           // bazel
-        "WORKSPACE.bazel",     // bazel
-        "MODULE.bazel",        // bazel (bzlmod)
-        "pants.toml",          // pants
-        ".buckconfig",         // buck2
-    ];
-    if MARKERS.iter().any(|name| probe_exists(&root.join(name))) {
+    if WORKSPACE_MARKERS.iter().any(|name| probe_exists(&root.join(name))) {
         return true;
     }
     // .NET solution files have arbitrary names, so they are matched by extension

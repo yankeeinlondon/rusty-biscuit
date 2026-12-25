@@ -8,6 +8,11 @@ Part of the `rust-testing` skill; [SKILL.md](SKILL.md) is the index.
 parallel-versus-serial choice. Bypassing it leaks windows on timeout or panic and
 produces ambiguous `osascript`/PTY failures that look like regressions.
 
+Narrow a tier run with a positional module prefix, for example
+`just test-l2 level2_schema_parse_capture::`. The recipe already supplies its
+L2 `-E` filter; nextest unions multiple `-E` expressions, so adding another
+`-E` selects the whole L2 tier instead of narrowing it.
+
 ## Modes
 
 - **Parallel self-spawn (default).** No broker, no `BISCUIT_SHARED_*`, `-j N`

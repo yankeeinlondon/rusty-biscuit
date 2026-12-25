@@ -16,8 +16,8 @@ use lsp_types::{CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeveri
 
 use super::DocumentContext;
 use super::dsl::{
-    CompletionCandidate, diagnostic, frontmatter_scalar, host_catalogs, lower_candidates, markup_hover, push_line_fold,
-    schema_property_hover, text_edit_item, with_site_scope,
+    CompletionCandidate, diagnostic, frontmatter_scalar, lower_candidates, markup_hover, push_line_fold,
+    schema_property_hover, text_edit_item, with_site_scope, with_site_scopes,
 };
 use super::frontmatter;
 use crate::diagnostics::call_check;
@@ -61,7 +61,31 @@ pub(super) fn diagnostics(
     for finding in collections::region_findings(ctx.text, &site, view) {
         if let Some(range) = ctx.source_map.byte_range_to_lsp(finding.span) {
             let severity = if finding.warning { DiagnosticSeverity::WARNING } else { DiagnosticSeverity::ERROR };
-            out.push(diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message));
+            let record = diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message.clone());
+            out.push(crate::diagnostics::document_events::project(ctx, record, |record| {
+                match finding.event {
+                    // A callback header problem always carries the expression
+                    // parser's rule; one without it has no typed cause to send.
+                    collections::RegionEvent::Header { callback: true, failure } => {
+                        let detail = serde_json::json!({"reason": "invalid_callback"});
+                        let detail = match failure.syntax.clone() {
+                            Some(syntax) => darkmatter::markdown::compose::expression::CallbackRule::Syntax(syntax).with_facts(detail),
+                            None => detail,
+                        };
+                        darkmatter::user_events::document::attach(record, "expression/malformed", detail, false)
+                    }
+                    collections::RegionEvent::Header { callback: false, failure } => darkmatter::user_events::document::attach(
+                        record, "directive/malformed",
+                        failure.with_facts(serde_json::json!({"reason": "malformed_region"})), false,
+                    ),
+                    collections::RegionEvent::Recovered { reference, directive } => darkmatter::user_events::document::attach(
+                        record, "collection/untyped-source", serde_json::json!({
+                            "reason": "untyped_source", "reference": reference, "directive": directive,
+                        }), false,
+                    ),
+                    collections::RegionEvent::Error(error) => darkmatter::markdown::compose::report_diagnostics::document_events::collection(record, &error, false),
+                }
+            }));
         }
     }
 
@@ -71,18 +95,17 @@ pub(super) fn diagnostics(
         let text = &authored.site.text;
         for found in call_check::call_diagnostics(&authored.site.expression, text, &authored.site.scope, strict) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(found.span.clone())) {
-                out.push(call_check::lsp_diagnostic(range, source::COMPOSE, found));
+                let predicate = authored.site.is_predicate();
+                let site = if predicate { darkmatter::user_events::interpolation::ValueSite::Condition } else { darkmatter::user_events::interpolation::ValueSite::Interpolation };
+                out.push(call_check::lsp_diagnostic(ctx, range, source::COMPOSE, found, site));
             }
         }
         for (name, span) in expressions::unknown_function_calls(&authored.site.expression, text) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(span)) {
-                out.push(diagnostic(
-                    range,
-                    DiagnosticSeverity::ERROR,
-                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION,
-                    source::COMPOSE,
-                    expressions::unknown_function_message(&name),
-                ));
+                let record = diagnostic(range, DiagnosticSeverity::ERROR,
+                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
+                    expressions::unknown_function_message(&name));
+                out.push(crate::diagnostics::document_events::unknown_function(ctx, record, &name));
             }
         }
     }
@@ -313,13 +336,13 @@ pub(super) fn completion(ctx: &DocumentContext, offset: usize, prefix: &str) -> 
     let line_start = offset - prefix.len();
     let cursor = header_cursor(header)?;
     let keys = frontmatter::expression_property_keys(ctx);
-    let host_catalogs = host_catalogs(ctx);
+    let host_catalogs = super::dsl::presented_host_catalogs(ctx);
 
     let candidates = match cursor {
         HeaderCursor::Source { partial, start } => {
-            let items = with_site_scope(ctx, Some(line_start), |outer| {
+            let items = with_site_scopes(ctx, Some(line_start), |_, outer, presented| {
                 let host = expressions::host_global_candidates(partial, &host_catalogs);
-                expressions::scoped_completion_candidates(partial, &keys, host, outer)
+                expressions::scoped_completion_candidates(partial, &keys, host, outer, presented.map(|(_, presented)| presented))
                     .into_iter()
                     .filter(|item| item.kind != expressions::ExprCompletionKind::Function)
                     .filter(|item| {
@@ -414,10 +437,11 @@ pub(super) fn completion(ctx: &DocumentContext, offset: usize, prefix: &str) -> 
     let token_start = content_start + expression_start + partial_start;
 
     let line = ctx.text[..line_start].matches('\n').count() + 1;
-    let items = with_site_scope(ctx, None, |unguarded| {
+    let items = with_site_scopes(ctx, None, |ctx, unguarded, presented| {
         let scope = callback_scope(ctx, unguarded, line, line_start, role, pattern);
+        let presented = presented.map(|(projected, presented)| callback_scope(projected, presented, line, line_start, role, pattern));
         let host = expressions::host_global_candidates(partial, &host_catalogs);
-        expressions::scoped_completion_candidates(partial, &keys, host, &scope)
+        expressions::scoped_completion_candidates(partial, &keys, host, &scope, presented.as_ref())
     });
     Some(edit_items(ctx, token_start, offset, lower_candidates(items)))
 }
@@ -597,6 +621,7 @@ mod tests {
         .unwrap();
         let profile = ClientProfile::from_initialize(&params, PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text: &text,

@@ -3,9 +3,9 @@
 //! the paths are.
 //!
 //! Messages were once cut to 240 characters. Each run launches from a
-//! 50-character project directory under the fixture's temp workspace and
-//! writes to a target in a 50-character directory beside it, so the refusal is
-//! always longer than that old limit. The `edit` rows install the fake editor as `code`; a refused target
+//! 100-character project directory under the fixture's temp workspace and
+//! writes to a target in a 100-character directory beside it, so the two
+//! paths are together longer than that old limit wherever the workspace is. The `edit` rows install the fake editor as `code`; a refused target
 //! never reaches it.
 
 use std::path::PathBuf;
@@ -16,8 +16,8 @@ use test_toolkit::fake_editor::FAKE_EDITOR_RECORD;
 use crate::common::CliProcessFixture;
 use crate::editor_support::{editor_dir, install_fake_editor};
 
-const LONG_PROJECT: &str = "a-project-directory-with-a-fifty-character-name-xy";
-const LONG_OUTSIDE: &str = "an-outside-directory-with-a-fifty-character-name-x";
+const LONG_PROJECT: &str = "a-project-directory-with-a-one-hundred-character-name-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+const LONG_OUTSIDE: &str = "an-outside-directory-with-a-one-hundred-character-name-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 
 /// A launch directory with a long name, the refused target outside it, and
 /// the fake editor.
@@ -74,16 +74,32 @@ impl LongRoot {
         )
     }
 
-    /// `text` names the whole target and root, the refusal is longer than
-    /// the old 240-character limit, and nothing ran or was written.
+    /// `text` names the whole target and root, the two are longer than the
+    /// old 240-character limit, and nothing ran or was written.
     fn assert_full_refusal(&self, text: &str) {
         let flat = prose(text);
-        let target = prose(&self.target.display().to_string());
-        let root = prose(&self.root.display().to_string());
-        assert_eq!(flat.matches("outsidethemutationroot").count(), 1, "one refusal; output was:\n{text}");
-        assert!(flat.contains(&format!("{target}(root:{root})")), "names the whole target and root; output was:\n{text}");
-        let refusal = format!("refusing to write outside the mutation root: {} (root: {})", self.target.display(), self.root.display());
-        assert!(refusal.chars().count() > 240, "the fixture exceeds the old limit: {refusal}");
+        // The facts and the message spell paths with forward slashes on every OS.
+        let target = prose(&biscuit_file::to_forward_slash_string(&self.target));
+        let root = prose(&biscuit_file::to_forward_slash_string(&self.root));
+        assert_eq!(flat.matches("outsidethefolderthisrunmaychange").count(), 1, "one refusal; output was:\n{text}");
+        assert!(flat.contains(&format!("`{target}`")), "names the whole target; output was:\n{text}");
+        assert!(flat.contains(&format!("(`{root}`)")), "names the whole root; output was:\n{text}");
+        self.assert_nothing_ran(&target, &root);
+    }
+
+    /// `refusal` is the classified refusal, whose facts name the whole target
+    /// and root.
+    fn assert_refusal_facts(&self, refusal: &Value) {
+        let target = biscuit_file::to_forward_slash_string(&self.target);
+        let root = biscuit_file::to_forward_slash_string(&self.root);
+        assert_eq!(refusal["code"], "system/file/not-allowed", "{refusal:#}");
+        assert_eq!(refusal["detail"]["reason"], "outside_mutation_root", "{refusal:#}");
+        assert_eq!((refusal["detail"]["path"].as_str(), refusal["detail"]["root"].as_str()), (Some(target.as_str()), Some(root.as_str())), "{refusal:#}");
+        self.assert_nothing_ran(&target, &root);
+    }
+
+    fn assert_nothing_ran(&self, target: &str, root: &str) {
+        assert!(target.chars().count() + root.chars().count() > 240, "the fixture exceeds the old limit: {target} {root}");
         assert!(!self.target.exists(), "the refused target was written");
         assert!(!self.record.exists(), "the editor never runs for a refused target");
     }
@@ -94,14 +110,14 @@ fn prose(text: &str) -> String {
     text.split_whitespace().collect()
 }
 
-/// The one failure diagnostic's message in a JSON run's envelope.
-fn json_failure(status: Option<i32>, stdout: &str, stderr: &str) -> String {
+/// The one failure diagnostic in a JSON run's envelope.
+fn json_failure(status: Option<i32>, stdout: &str, stderr: &str) -> Value {
     assert_eq!(status, Some(1), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(stderr, "", "a data output keeps stderr empty");
     let envelope: Value = serde_json::from_str(stdout).expect("one JSON envelope");
     let diagnostics = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{envelope}");
-    diagnostics[0]["message"].as_str().expect("a failure message").to_string()
+    diagnostics[0].clone()
 }
 
 #[test]
@@ -120,12 +136,7 @@ fn an_effect_refusal_names_the_whole_long_root_in_json() {
 
     let (status, stdout, stderr) = staged.compose("ensure_file: TARGET", &["--output", "json"]);
 
-    let message = json_failure(status, &stdout, &stderr);
-    assert_eq!(
-        message,
-        format!("refusing to write outside the mutation root: {} (root: {})", staged.target.display(), staged.root.display())
-    );
-    staged.assert_full_refusal(&message);
+    staged.assert_refusal_facts(&json_failure(status, &stdout, &stderr));
 }
 
 #[test]
@@ -134,8 +145,7 @@ fn a_frontmatter_writer_refusal_names_the_whole_long_root_in_json() {
 
     let (status, stdout, stderr) = staged.compose("set_frontmatter: [TARGET, count, 2]", &["--output", "json"]);
 
-    let message = json_failure(status, &stdout, &stderr);
-    staged.assert_full_refusal(&message);
+    staged.assert_refusal_facts(&json_failure(status, &stdout, &stderr));
 }
 
 #[test]
@@ -145,7 +155,8 @@ fn an_edit_refusal_names_the_whole_long_target_and_root_on_the_terminal() {
     let (status, _stdout, stderr) = staged.compose("edit: TARGET", &[]);
 
     assert_eq!(status, Some(1), "{stderr}");
-    assert!(prose(&stderr).contains("`initialize[0].edit`couldnoteditthefile:"), "{stderr}");
+    assert!(prose(&stderr).contains("LifecycleActionFailed:initialize[0].edit"), "{stderr}");
+    assert!(prose(&stderr).contains("Thefileoperationwasrefused:"), "{stderr}");
     staged.assert_full_refusal(&stderr);
 }
 
@@ -155,7 +166,63 @@ fn an_edit_refusal_names_the_whole_long_target_and_root_in_json() {
 
     let (status, stdout, stderr) = staged.compose("edit: TARGET", &["--output", "json"]);
 
-    let message = json_failure(status, &stdout, &stderr);
-    assert!(message.starts_with("`initialize[0].edit` could not edit the file: "), "{message}");
-    staged.assert_full_refusal(&message);
+    let event = json_failure(status, &stdout, &stderr);
+    assert_eq!(event["detail"]["reason"], "edit_failed", "{event:#}");
+    assert_eq!(event["detail"]["property"], "initialize[0].edit", "{event:#}");
+    // The refusal is the edit failure's immediate cause, with its own facts.
+    staged.assert_refusal_facts(&event["cause"]);
+}
+
+/// A document failure caught by the lifecycle is one log entry on stderr,
+/// before what `failed` and `finalize` print, and the `failed` handler reads
+/// the same `err.*` as the data output's run of the same document.
+#[test]
+fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
+    let fixture = CliProcessFixture::named("lifecycle-document-failure-entry");
+    fixture.write_file(
+        "cwd/doc.md",
+        "---\ntitle: t\nfailed:\n  - message: \"failed saw {{ err.code }}: {{ err.detail.reason }}\"\nfinalize:\n  - message: finalized\n---\nHello {{ 3 / 0 }}\n",
+    );
+    let run = |extra: &[&str]| {
+        fixture
+            .command_builder()
+            .rendering_input("MD_TEST_STDERR_COLUMNS", "200")
+            .build()
+            .args(["compose", "doc.md"])
+            .args(extra)
+            .output()
+            .expect("md runs")
+    };
+
+    let plain = run(&[]);
+    let stderr = String::from_utf8_lossy(&plain.stderr).replace("\r\n", "\n");
+    assert_eq!(plain.status.code(), Some(1), "{stderr}");
+    assert!(plain.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&plain.stdout));
+    assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
+    assert_eq!(stderr.matches("■ Error: ").count(), 1, "the error is shown once: {stderr}");
+    let entry = stderr.find("(expression/arguments/invalid-value)").expect("the failure's entry");
+    for row in ["┃ doc.md:8:7", "┃ ▶ Hello {{ 3 / 0 }}", "┃         ^"] {
+        assert_eq!(stderr.lines().filter(|line| *line == row).count(), 1, "{row:?} in: {stderr}");
+    }
+    assert!(!stderr.contains(" │ "), "no line-number gutter: {stderr}");
+    assert_eq!(stderr.matches("The expression divides by zero. Guard the divisor.").count(), 1, "{stderr}");
+    let failed = stderr.find("failed saw ").expect("`failed` ran");
+    let finalized = stderr.find("finalized").expect("`finalize` ran");
+    assert!(entry < failed && failed < finalized, "{stderr}");
+    assert!(!stderr.contains("MarkdownError"), "no second rendering of the error: {stderr}");
+
+    let data = run(&["--output", "json"]);
+    assert_eq!(data.status.code(), Some(1));
+    assert!(data.stderr.is_empty(), "{}", String::from_utf8_lossy(&data.stderr));
+    let envelope: Value = serde_json::from_slice(&data.stdout).expect("one JSON envelope");
+    let handler = envelope["lifecycle_output"]
+        .as_array()
+        .expect("lifecycle output")
+        .iter()
+        .find(|entry| entry["stage"] == "failed")
+        .and_then(|entry| entry["text"].as_str())
+        .expect("`failed` printed")
+        .to_string();
+    assert!(handler.starts_with("failed saw "), "{handler}");
+    assert!(stderr.lines().any(|line| line.ends_with(handler.as_str())), "the handler saw the same `err.*`: {handler:?} in {stderr}");
 }

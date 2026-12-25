@@ -7,28 +7,35 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.no_executable",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 2,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "add an executable such as `prompt: ./metadata.md`",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "metadata",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "no_executable",
+        "document": "seq.yaml",
+        "yaml_source": true,
+        "certain": false
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`."
     },
     {
       "code": "dm.check.not_checked",
@@ -41,7 +48,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
+          "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 2,
@@ -70,7 +77,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
+          "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 2,
@@ -93,5 +100,6 @@ expression: envelope
     "errors": 1,
     "warnings": 0,
     "info": 2
-  }
+  },
+  "models": []
 }

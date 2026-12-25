@@ -369,6 +369,14 @@ fn an_out_of_tree_file_symlink_is_skipped_with_one_warning() {
         let target = biscuit_file::to_forward_slash_string(&std::fs::canonicalize(&secret).unwrap());
         warning.message.contains("docs/leak.md") && warning.message.contains(&target)
     };
+    let assert_routine = |warning: &ComposeWarning| {
+        use darkmatter::markdown::compose::{policy::BlockingPolicy, report_diagnostics::warning_diagnostic};
+        let record = warning_diagnostic(warning);
+        assert_eq!(record.code, ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE);
+        assert!(record.event.occurrence().is_none());
+        assert!(BlockingPolicy::default().deny_code(ComposeWarning::GLOB_SKIPPED_SYMLINK_CODE).blocks_warning(warning));
+        assert!(!BlockingPolicy::default().deny_code("link/missing-file").blocks_warning(warning));
+    };
 
     // `find_files()`, evaluated twice in one document: still one warning.
     let document = repo.join("probe.md");
@@ -387,6 +395,7 @@ fn an_out_of_tree_file_symlink_is_skipped_with_one_warning() {
     let warnings = skipped(&report);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(names_link_and_target(&warnings[0]), "{:?}", warnings[0]);
+    assert_routine(&warnings[0]);
 
     // `::file-links`.
     let (composed, report) = compose(&repo.join("index.md"), "# Index\n\n::file-links docs/*.md\n", ComposeOptions::new()).unwrap();
@@ -395,6 +404,7 @@ fn an_out_of_tree_file_symlink_is_skipped_with_one_warning() {
     let warnings = skipped(&report);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(names_link_and_target(&warnings[0]), "{:?}", warnings[0]);
+    assert_routine(&warnings[0]);
 }
 
 /// Criterion 26 for every Darkmatter glob consumer: an absolute pattern's

@@ -165,7 +165,7 @@ pub use indentation::{IndentStyle, Indentation};
 pub use list_format::{ListFormat, classify_list};
 
 // Re-export the path→text rendering boundary
-pub use path_text::{canonicalize_simplified, to_forward_slash_string, try_forward_slash_string};
+pub use path_text::{canonicalize_simplified, faithful_path_text, to_forward_slash_string, try_forward_slash_string};
 
 // Re-export format-specific types
 #[cfg(feature = "toml")]
@@ -192,9 +192,9 @@ pub use self::data_locations::{locate_json, locate_jsonl};
 pub use self::data_locations::locate_toml;
 
 #[cfg(feature = "json5")]
-pub use self::data_locations::{json5_parse_error_offset, locate_json5};
+pub use self::data_locations::{JsonLocations, json5_parse_error_offset, locate_json5, locate_json5_key, locate_jsonl_key};
 
-pub use self::source_position::source_position;
+pub use self::source_position::{SourcePositions, source_position};
 
 #[cfg(feature = "delimited")]
 pub use self::delimited::{
@@ -224,7 +224,7 @@ pub use self::file_reference::{
 pub use self::file_reference::{
     CandidatePlanOrder, CompletionEntryForm, DetailedOutcome, DetailedResolution, EntryKind, GlobListing,
     MagicSearchRoot, PartialCompletion, PlannedTarget, PreparedGlobReference, ProbeDisposition, ProbedCandidate,
-    Resolved, SkippedEntry, find_git_root,
+    Resolved, SelectedLocalTarget, SkippedEntry, find_git_root,
 };
 
 #[cfg(feature = "file-reference")]
@@ -232,6 +232,7 @@ pub use self::file_reference::{
     Attempt, AttemptOutcome, ConfigurationProblem, EnvAnchorProblem, FilterProblem, Finding, FsShadowProbe,
     InvalidTarget, NotApplicable, PORTABLE_ENV_VARIABLES, PortablePath, PortablePathError,
     PortableReference, ProbeError, ResolutionProblem, ShadowCache, ShadowProbe, SpellingProblem,
+    StoredReferenceError, reference_for_stored_file,
 };
 
 #[cfg(feature = "fetch")]

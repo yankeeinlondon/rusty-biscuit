@@ -121,6 +121,11 @@ sets the source and changes the authoring `cwd` to `source.parent()`, while
 preserving process-state inputs while selecting repository/package scopes for
 the new `cwd`. Use `for_cwd(cwd)` for an in-repository in-memory child document.
 Both methods validate the request boundary and their new authoring `cwd`.
+A `for_source` document reached through another name for the same checkout
+(macOS `/var` vs `/private/var`, a symlinked parent) is respelled into the
+tree's spelling (its `cwd` and source path); a `cwd` that names the request
+tree through such an alias stays bounded by it, spelled from the `cwd`
+(`context.rs::respelled_into_tree`, `aliased_request_boundary`).
 
 Use `for_trusted_external_source(source)` or
 `for_trusted_external_cwd(cwd)` only after a configured home, magic, or vault
@@ -200,6 +205,9 @@ failures are `Err`.
 - `probed_paths()`: those attempts as absolute, lexically normalized paths
   (no canonicalization; recursive search roots omitted), for recording
   absent nearer candidates a cache must re-check;
+- `search_roots()`: the folders a recursive reference searched, for a cache
+  that must notice a file appearing below one (`../` hops applied; also
+  listed when the search failed);
 - `outcome()`, `error()`, and `matched_path()`.
 
 `resolve_detailed_admitted(ctx, admit)` asks `admit` about each location just

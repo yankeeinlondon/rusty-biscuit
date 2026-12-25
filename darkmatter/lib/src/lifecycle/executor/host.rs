@@ -90,6 +90,26 @@ pub trait LifecycleHost {
         prior_base: &SharedFrontmatter,
     ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>>;
 
+    /// [`Self::commit_set`] with the files the written values copied whole,
+    /// keyed from the root of `updates` (`[spec]` for `set: { spec: … }`). A
+    /// host that keeps runtime writes beyond the event records them beside the
+    /// values, so a later read keeps reading the selected entry. The default
+    /// keeps the values only.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::commit_set`].
+    fn commit_set_tracked(
+        &self,
+        engine: &EffectEngine,
+        updates: &IndexMap<String, Value>,
+        files: &crate::markdown::compose::FileValueBindings,
+        prior_base: &SharedFrontmatter,
+    ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>> {
+        let _ = files;
+        self.commit_set(engine, updates, prior_base)
+    }
+
     /// Whether the evaluation runs inside a loop iteration, where `break` has
     /// a loop to end.
     fn in_loop(&self) -> bool;
@@ -152,12 +172,21 @@ pub trait LifecycleHost {
 }
 
 /// One evaluated `prep` call: the target and overlay have already resolved.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PrepRequest<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
+    /// The file the target expression copied whole, whose selected entry the
+    /// call opens; `None` for a target that is only text.
+    pub target_file: Option<&'a crate::markdown::compose::FileValue>,
     /// The evaluated `with:` overlay: data, never templates.
     pub overlay: &'a IndexMap<String, Value>,
+    /// The files the overlay's values copied whole, keyed from its root.
+    pub overlay_files: &'a crate::markdown::compose::FileValueBindings,
+    /// The calling document's working state as the directive fires, with the
+    /// writes earlier actions of the same stack made. A host that passes the
+    /// caller's state to the target reads it here.
+    pub frontmatter: &'a SharedFrontmatter,
     /// The document that authored the directive; the target resolves
     /// relative to it.
     pub caller: &'a Path,
@@ -165,6 +194,19 @@ pub struct PrepRequest<'a> {
     pub file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// The authored path of the directive, e.g. `initialize[0].prep`.
     pub property: &'a str,
+}
+
+impl std::fmt::Debug for PrepRequest<'_> {
+    /// Names the overlay's properties, never a value: the overlay and the
+    /// caller's state may carry secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrepRequest")
+            .field("target", &self.target)
+            .field("overlay", &self.overlay.keys().collect::<Vec<_>>())
+            .field("caller", &self.caller)
+            .field("property", &self.property)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a `prep` call did not return successfully.
@@ -176,8 +218,12 @@ pub enum PrepError {
     Failed {
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The failure's own diagnostic identity, when it carried one.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The target's already classified occurrence, when it carried one.
+        event: crate::user_events::catalog::EventAttachment,
     },
 }
 
@@ -250,8 +296,12 @@ pub enum LifecycleRunFailure {
         target: String,
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The target failure's own diagnostic identity.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        /// The target's already classified occurrence, when it carried one.
+        event: crate::user_events::catalog::EventAttachment,
     },
     /// A `proxy.with` or `retry.with` value failed to evaluate.
     WithEvaluationFailed {

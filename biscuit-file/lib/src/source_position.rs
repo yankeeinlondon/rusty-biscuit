@@ -40,11 +40,99 @@ pub fn source_position(text: &str, byte_offset: usize) -> Option<(usize, usize)>
     let before = text.get(..byte_offset)?;
     let line_start = before.rfind('\n').map_or(0, |index| index + 1);
     let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    Some((line, character_column(text, before, line_start)))
+}
+
+/// A line and character index for converting many offsets from one text.
+#[derive(Debug)]
+pub struct SourcePositions<T> {
+    text: T,
+    line_starts: Vec<usize>,
+    continuation_bytes: Vec<usize>,
+}
+
+impl<T: AsRef<str>> SourcePositions<T> {
+    /// Indexes the lines and UTF-8 continuation bytes in one pass.
+    #[must_use]
+    pub fn new(text: T) -> Self {
+        let mut line_starts = vec![0];
+        let mut continuation_bytes = Vec::new();
+        for (offset, byte) in text.as_ref().bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(offset + 1);
+            } else if byte & 0b1100_0000 == 0b1000_0000 {
+                continuation_bytes.push(offset);
+            }
+        }
+        Self { text, line_starts, continuation_bytes }
+    }
+
+    /// The text these offsets describe.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        self.text.as_ref()
+    }
+
+    /// Like [`source_position`], reusing the indexed line starts.
+    #[must_use]
+    pub fn position(&self, byte_offset: usize) -> Option<(usize, usize)> {
+        let text = self.text();
+        if !text.is_char_boundary(byte_offset) {
+            return None;
+        }
+        let line = self.line_starts.partition_point(|start| *start <= byte_offset);
+        let line_start = self.line_starts[line - 1];
+        let preceding_continuations = self.continuation_bytes.partition_point(|offset| *offset < byte_offset)
+            - self.continuation_bytes.partition_point(|offset| *offset < line_start);
+        let mut column = byte_offset - line_start - preceding_continuations + 1;
+        if byte_offset > line_start
+            && text.as_bytes()[byte_offset - 1] == b'\r'
+            && text.as_bytes().get(byte_offset) == Some(&b'\n')
+        {
+            column -= 1;
+        }
+        Some((line, column))
+    }
+
+    /// The text of the 1-based `line`, without its line ending: the CR of a
+    /// CRLF terminator is dropped, while a lone CR stays, since it does not
+    /// end a line.
+    ///
+    /// ## Examples
+    ///
+    /// ```rust
+    /// use biscuit_file::SourcePositions;
+    ///
+    /// let positions = SourcePositions::new("a: 1\r\nb: 2\n");
+    /// assert_eq!(positions.line(1), Some("a: 1"));
+    /// assert_eq!(positions.line(2), Some("b: 2"));
+    /// assert_eq!(positions.line(3), Some(""));
+    /// assert_eq!(positions.line(4), None);
+    /// ```
+    ///
+    /// ## Returns
+    ///
+    /// `None` for line `0` or a line past the end of the text.
+    #[must_use]
+    pub fn line(&self, one_based_line: usize) -> Option<&str> {
+        let text = self.text();
+        let start = *self.line_starts.get(one_based_line.checked_sub(1)?)?;
+        Some(match self.line_starts.get(one_based_line) {
+            Some(next) => {
+                let line = &text[start..next - 1];
+                line.strip_suffix('\r').unwrap_or(line)
+            }
+            None => &text[start..],
+        })
+    }
+}
+
+fn character_column(text: &str, before: &str, line_start: usize) -> usize {
     let current_line = &before[line_start..];
     let mut column = current_line.chars().count() + 1;
     // At the LF of a CRLF, the CR belongs to the line break, not the line.
-    if current_line.ends_with('\r') && text[byte_offset..].starts_with('\n') {
+    if current_line.ends_with('\r') && text[before.len()..].starts_with('\n') {
         column -= 1;
     }
-    Some((line, column))
+    column
 }

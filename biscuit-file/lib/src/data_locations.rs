@@ -1,8 +1,8 @@
-//! Where the value at a JSON Pointer was written, per data format.
+//! Where a JSON Pointer's value or object key was written.
 //!
 //! Each locator takes the source text and an RFC 6901 pointer (`""` is the
 //! root; `~1` decodes to `/` and `~0` to `~`) and returns the byte offset in
-//! that text at which the addressed value starts. Convert the offset with
+//! that text at which the addressed value or key starts. Convert the offset with
 //! [`source_position`](crate::source_position::source_position).
 //!
 //! A locator returns `None`, and the caller reports the pointer alone, when:
@@ -10,8 +10,9 @@
 //! - the text does not parse in that format;
 //! - the pointer is malformed (non-empty without a leading `/`, a `~` not
 //!   followed by `0` or `1`, or an array index with a sign or leading zero);
-//! - no value exists at the pointer. A caller holding a pointer to a missing
-//!   child locates its parent pointer instead.
+//! - the pointer has no value, or a key locator points to the root or to an
+//!   array element. A caller holding a pointer to a missing child can locate
+//!   its parent pointer instead.
 //!
 //! A duplicate object key resolves to its last occurrence in JSON and JSON5,
 //! matching the value the parsers keep. CSV and TSV need no locator here:
@@ -60,16 +61,21 @@ pub fn locate_json(text: &str, pointer: &str) -> Option<usize> {
 /// none.
 #[must_use]
 pub fn locate_jsonl(text: &str, pointer: &str) -> Option<usize> {
-    let records = read_json_lines(text).ok()?.line_offsets;
     if pointer.is_empty() {
+        let records = read_json_lines(text).ok()?.line_offsets;
         return Some(records.first().map_or(0, |record| record.text.start));
     }
+    let (record, rest) = jsonl_record(text, pointer)?;
+    locate_json(text.get(record.clone())?, rest).map(|offset| record.start + offset)
+}
+
+fn jsonl_record<'a>(text: &str, pointer: &'a str) -> Option<(std::ops::Range<usize>, &'a str)> {
+    let records = read_json_lines(text).ok()?.line_offsets;
     let body = pointer.strip_prefix('/')?;
     let head = body.split('/').next().unwrap_or(body);
     let rest = &body[head.len()..];
     let record = records.get(array_index(&decode_segment(head)?)?)?;
-    let located = locate_json(&text[record.text.clone()], rest)?;
-    Some(record.text.start + located)
+    Some((record.text.clone(), rest))
 }
 
 /// The byte offset in `text`, a TOML document, of the value at `pointer`.
@@ -103,16 +109,165 @@ pub fn locate_toml(text: &str, pointer: &str) -> Option<usize> {
 #[cfg(feature = "json5")]
 #[must_use]
 pub fn locate_json5(text: &str, pointer: &str) -> Option<usize> {
-    let segments = parse_pointer(pointer)?;
+    JsonLocations::json5(text)?.value_offset(pointer)
+}
+
+/// The byte offset of the object key at `pointer` in JSON or JSON5.
+///
+/// Returns `None` for the root and array elements. A duplicate key resolves
+/// to its last occurrence, like [`locate_json5`].
+#[cfg(feature = "json5")]
+#[must_use]
+pub fn locate_json5_key(text: &str, pointer: &str) -> Option<usize> {
+    JsonLocations::json5(text)?.key_offset(pointer)
+}
+
+/// The byte offset of an object key in a JSON Lines record. The first segment
+/// of `pointer` indexes nonblank records.
+#[cfg(feature = "json5")]
+#[must_use]
+pub fn locate_jsonl_key(text: &str, pointer: &str) -> Option<usize> {
+    JsonLocations::json_lines(text)?.key_offset(pointer)
+}
+
+/// Reusable object-key and value offsets in one JSON-family source.
+#[cfg(feature = "json5")]
+#[derive(Debug)]
+pub struct JsonLocations {
+    root: JsonNode,
+}
+
+#[cfg(feature = "json5")]
+impl JsonLocations {
+    /// Indexes one JSON5 document (also accepts JSON). Returns `None` on a
+    /// syntax error. Offsets are into `text`.
+    #[must_use]
+    pub fn json5(text: &str) -> Option<Self> {
+        Some(Self { root: json5_root(text, 0)? })
+    }
+
+    /// Indexes a JSON Lines source. Blank lines do not consume a record
+    /// index. An invalid record invalidates the entire source.
+    #[must_use]
+    pub fn json_lines(text: &str) -> Option<Self> {
+        let records = read_json_lines(text).ok()?.line_offsets;
+        Self::json_line_records(text, &records)
+    }
+
+    /// Indexes records already admitted by [`read_json_lines`]. The offsets
+    /// must describe the same `text`.
+    #[must_use]
+    pub fn json_line_records(text: &str, records: &[crate::json_lines::JsonLineRecord]) -> Option<Self> {
+        let children = records.iter().map(|record| {
+            json5_root(text.get(record.text.clone())?, record.text.start)
+        }).collect::<Option<Vec<_>>>()?;
+        let offset = children.first().map_or(0, |record| record.offset);
+        Some(Self { root: JsonNode { offset, children: JsonChildren::Array(children) } })
+    }
+
+    /// Byte offset of the value at an RFC 6901 pointer.
+    #[must_use]
+    pub fn value_offset(&self, pointer: &str) -> Option<usize> {
+        self.locate(pointer, false)
+    }
+
+    /// Byte offset of the member name at an RFC 6901 pointer.
+    #[must_use]
+    pub fn key_offset(&self, pointer: &str) -> Option<usize> {
+        self.locate(pointer, true)
+    }
+
+    fn locate(&self, pointer: &str, key: bool) -> Option<usize> {
+        let segments = parse_pointer(pointer)?;
+        let mut node = &self.root;
+        for (index, segment) in segments.iter().enumerate() {
+            let last_key = key && index + 1 == segments.len();
+            node = match &node.children {
+                JsonChildren::Object(Some(members)) => {
+                    let (offset, child) = members.get(segment)?;
+                    if last_key {
+                        return Some(*offset);
+                    }
+                    child
+                }
+                JsonChildren::Array(items) if !last_key => items.get(array_index(segment)?)?,
+                _ => return None,
+            };
+        }
+        (!key).then_some(node.offset)
+    }
+}
+
+#[cfg(feature = "json5")]
+#[derive(Debug)]
+struct JsonNode {
+    offset: usize,
+    children: JsonChildren,
+}
+
+#[cfg(feature = "json5")]
+#[derive(Debug)]
+enum JsonChildren {
+    // A grammatical key can fail to decode. The previous locator could
+    // still name the object itself but could not establish its members.
+    Object(Option<std::collections::HashMap<String, (usize, JsonNode)>>),
+    Array(Vec<JsonNode>),
+    Scalar,
+}
+
+#[cfg(feature = "json5")]
+fn json5_root(text: &str, base: usize) -> Option<JsonNode> {
     let tokens = json_five::tokenize_str(text).ok()?;
     json_five::model_from_tokens(&tokens).ok()?;
-    let spans: Vec<(usize, &json_five::tokenize::TokType, usize)> =
-        tokens.tok_spans.iter().map(|(start, kind, end)| (*start, kind, *end)).collect();
-    let mut at = 0;
-    for segment in &segments {
-        at = json5_child(text, &spans, at, segment)?;
-    }
-    spans.get(at).map(|(start, _, _)| *start)
+    json5_node(text, base, &tokens.tok_spans, &mut 0)
+}
+
+#[cfg(feature = "json5")]
+fn json5_node(text: &str, base: usize, spans: &[(usize, json_five::tokenize::TokType, usize)], at: &mut usize) -> Option<JsonNode> {
+    use json_five::tokenize::TokType;
+
+    let (start, token, _) = spans.get(*at)?;
+    *at += 1;
+    let children = match token {
+        TokType::LeftBrace => {
+            let mut members = Some(std::collections::HashMap::new());
+            while spans.get(*at)?.1 != TokType::RightBrace {
+                let (start, kind, end) = spans.get(*at)?;
+                *at += 2; // key and colon
+                let child = json5_node(text, base, spans, at)?;
+                if let Some(key) = json5_key(&text[*start..*end], kind) {
+                    if let Some(members) = members.as_mut() {
+                        members.insert(key, (base + start, child));
+                    }
+                } else {
+                    members = None;
+                }
+                if spans.get(*at)?.1 == TokType::Comma {
+                    *at += 1;
+                }
+            }
+            *at += 1;
+            JsonChildren::Object(members)
+        }
+        TokType::LeftBracket => {
+            let mut items = Vec::new();
+            while spans.get(*at)?.1 != TokType::RightBracket {
+                items.push(json5_node(text, base, spans, at)?);
+                if spans.get(*at)?.1 == TokType::Comma {
+                    *at += 1;
+                }
+            }
+            *at += 1;
+            JsonChildren::Array(items)
+        }
+        TokType::Plus | TokType::Minus => {
+            *at += 1;
+            JsonChildren::Scalar
+        }
+        TokType::EOF => return None,
+        _ => JsonChildren::Scalar,
+    };
+    Some(JsonNode { offset: base + start, children })
 }
 
 /// The byte offset in `text` at which reading it as a JSON5 value fails, or
@@ -261,81 +416,6 @@ fn toml_table_child<'a, 'i>(
     key: &str,
 ) -> Option<&'a toml::Spanned<toml::de::DeValue<'i>>> {
     table.iter().find(|(name, _)| name.get_ref().as_ref() == key).map(|(_, value)| value)
-}
-
-#[cfg(feature = "json5")]
-type Json5Span<'t> = (usize, &'t json_five::tokenize::TokType, usize);
-
-/// The token index of the child `segment` of the container starting at token
-/// `at`. Assumes grammatical tokens; `None` for a scalar or a missing child.
-#[cfg(feature = "json5")]
-fn json5_child(text: &str, spans: &[Json5Span<'_>], at: usize, segment: &str) -> Option<usize> {
-    use json_five::tokenize::TokType;
-
-    match spans.get(at)?.1 {
-        TokType::LeftBrace => {
-            let mut index = at + 1;
-            let mut found = None;
-            loop {
-                let (start, kind, end) = *spans.get(index)?;
-                if *kind == TokType::RightBrace {
-                    return found;
-                }
-                // key, `:`, value
-                let value = index + 2;
-                if json5_key(&text[start..end], kind)? == segment {
-                    found = Some(value);
-                }
-                index = json5_value_end(spans, value)?;
-                if *spans.get(index)?.1 == TokType::Comma {
-                    index += 1;
-                }
-            }
-        }
-        TokType::LeftBracket => {
-            let target = array_index(segment)?;
-            let mut index = at + 1;
-            for _ in 0..target {
-                if *spans.get(index)?.1 == TokType::RightBracket {
-                    return None;
-                }
-                index = json5_value_end(spans, index)?;
-                if *spans.get(index)?.1 == TokType::Comma {
-                    index += 1;
-                }
-            }
-            (*spans.get(index)?.1 != TokType::RightBracket).then_some(index)
-        }
-        _ => None,
-    }
-}
-
-/// The token index just past the value starting at token `at`.
-#[cfg(feature = "json5")]
-fn json5_value_end(spans: &[Json5Span<'_>], at: usize) -> Option<usize> {
-    use json_five::tokenize::TokType;
-
-    match spans.get(at)?.1 {
-        TokType::Plus | TokType::Minus => json5_value_end(spans, at + 1),
-        TokType::LeftBrace | TokType::LeftBracket => {
-            let mut depth = 0_usize;
-            for (index, (_, kind, _)) in spans.iter().enumerate().skip(at) {
-                match kind {
-                    TokType::LeftBrace | TokType::LeftBracket => depth += 1,
-                    TokType::RightBrace | TokType::RightBracket => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(index + 1);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
-        TokType::EOF => None,
-        _ => Some(at + 1),
-    }
 }
 
 /// A member name decoded the way json-five decodes it into a value tree.

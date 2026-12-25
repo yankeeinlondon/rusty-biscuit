@@ -1,0 +1,108 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
+        "line": 4,
+        "column": 14
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "review",
+          "property": "sequence[0].compose"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "operation_mismatch",
+        "executable": "compose",
+        "reference": "./notes.md",
+        "target": "/work/notes.md",
+        "class": "inline-compose",
+        "property": "sequence[0].compose",
+        "certain": true
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.\n\nRun it with `inline-compose:`, or with `prompt:` to choose the operation from the document's class."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 4,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 4,
+            "column": 14,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

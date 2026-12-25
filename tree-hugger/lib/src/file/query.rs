@@ -97,11 +97,16 @@ pub enum Capability {
     /// The file's import and export records (`FileSymbolIndex::imports` and
     /// `exports`). Without it both are empty.
     Imports,
+    /// The repository files the file reads by a path it spells
+    /// (`FileSymbolIndex::input_reads`): Rust embeds and joins onto the
+    /// manifest or repository root, over the whole file whatever kinds are
+    /// selected, relative to their anchors. Empty outside Rust.
+    InputReads,
 }
 
 impl Capability {
     /// Every capability, in canonical order.
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::Declarations,
         Capability::Containment,
         Capability::References,
@@ -115,6 +120,7 @@ impl Capability {
         Capability::Comparison,
         Capability::Documentation,
         Capability::Imports,
+        Capability::InputReads,
     ];
 
     fn prerequisites(self) -> &'static [Capability] {
@@ -132,6 +138,7 @@ impl Capability {
             Capability::Flags
             | Capability::Metrics
             | Capability::Comparison
+            | Capability::InputReads
             | Capability::Documentation
             | Capability::Imports => &[Capability::Declarations],
         }
@@ -213,10 +220,15 @@ impl SymbolQuery {
     /// Every kind and every capability whose result the index serializes:
     /// the complete index
     /// [`TreeFile::symbol_index_v2`](crate::TreeFile::symbol_index_v2) returns.
-    /// [`Capability::Comparison`] is left out; its facts are never part of
-    /// a serialized index, so a complete index does not pay for them.
+    /// [`Capability::Comparison`] and [`Capability::InputReads`] are left
+    /// out; their facts are never part of a serialized index, so a complete
+    /// index does not pay for them.
     pub fn complete_index() -> Self {
-        Self::new().capabilities(Capability::ALL.into_iter().filter(|capability| *capability != Capability::Comparison))
+        Self::new().capabilities(
+            Capability::ALL
+                .into_iter()
+                .filter(|capability| !matches!(capability, Capability::Comparison | Capability::InputReads)),
+        )
     }
 
     /// Every kind, with the capabilities that produce `passes`; the parse

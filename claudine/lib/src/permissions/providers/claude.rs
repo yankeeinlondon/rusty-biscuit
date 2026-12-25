@@ -133,10 +133,10 @@ impl ProviderPolicyBackend for ClaudePolicyBackend {
         let mut layers = Vec::new();
         for source in sources {
             let path = source.path.as_ref().ok_or_else(|| {
-                ClaudineError::PolicySourceDiscovery(format!(
+                ClaudineError::PolicySourceDiscovery(crate::error::Refusal::of(crate::error::Check::PolicySourceWithoutPath).name(&source.id).provider(crate::provider::Provider::Claude).text(format!(
                     "Claude source `{}` is missing a path",
                     source.id
-                ))
+                )))
             })?;
             let content = fs::read_to_string(path).await?;
             let value: Value = serde_json::from_str(&content).map_err(|error| {
@@ -752,23 +752,17 @@ fn choose_target_path(
         PolicyChangeTarget::UserConfig => user_path
             .map(|path| ("claude-user".to_owned(), path))
             .ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Claude user config path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("user_config").provider(crate::provider::Provider::Claude).text("Claude user config path is unavailable".to_owned(),))
             }),
         PolicyChangeTarget::RepoConfig => repo_path
             .map(|path| ("claude-repo".to_owned(), path))
             .ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Claude repo config path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("repository_config").provider(crate::provider::Provider::Claude).text("Claude repo config path is unavailable".to_owned(),))
             }),
         PolicyChangeTarget::LocalOverride => repo_local_path
             .map(|path| ("claude-repo-local".to_owned(), path))
             .ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Claude local override path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("local_override").provider(crate::provider::Provider::Claude).text("Claude local override path is unavailable".to_owned(),))
             }),
         PolicyChangeTarget::Auto => {
             let has_repo_source = current.sources.iter().any(|source| {
@@ -787,9 +781,7 @@ fn choose_target_path(
                 .map(|path| ("claude-user".to_owned(), path))
                 .or_else(|| repo_path.map(|path| ("claude-repo".to_owned(), path)))
                 .ok_or_else(|| {
-                    ClaudineError::PolicyAmbiguousContext(
-                        "Could not determine Claude mutation target".to_owned(),
-                    )
+                    ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyTargetUndetermined).value("settings").provider(crate::provider::Provider::Claude).text("Could not determine Claude mutation target".to_owned(),))
                 })
         }
     }
@@ -844,7 +836,7 @@ fn apply_persistent_operation(root: &mut Value, operation: &PolicyChangeOp) -> R
         other => {
             return Err(ClaudineError::PolicyUnsupportedMutation {
                 provider: Provider::Claude,
-                op: format!("{other:?}"),
+                op: format!("{other:?}"), kind: crate::error::UnsupportedPolicyChange::Operation,
             });
         }
     }
@@ -884,7 +876,7 @@ fn build_one_shot_plan(change: &PolicyChange) -> Result<Option<OneShotMutationPl
             other => {
                 return Err(ClaudineError::PolicyUnsupportedMutation {
                     provider: Provider::Claude,
-                    op: format!("{other:?}"),
+                    op: format!("{other:?}"), kind: crate::error::UnsupportedPolicyChange::Operation,
                 });
             }
         }

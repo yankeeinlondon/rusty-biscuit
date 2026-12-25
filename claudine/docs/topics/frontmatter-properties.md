@@ -17,8 +17,8 @@ authored application schema can impose its own restrictions on that data.
 |----------|-------------|---------|---------|
 | `prompt` | The inline composition request. Its string value is composed through Darkmatter (transclusion, interpolation, shell commands), then wrapped with a header naming the document's native absolute path and the file-aware guardrails, and sent to the provider. The agent writes the document itself; its final response is the caller's summary and never reaches the file. Required for `inline-compose` (satisfiable by a transient `--set` / `key=value` value that is not persisted); absent for `compose`. One of the three closure-owned properties: an agent edit is restored with a warning. | [composition.md](composition.md) | [`CompositionMode::InlineFrontmatterPrompt`](../../lib/src/composition/types.rs) · [`CompositionError::PromptPropertyMissing`](../../lib/src/composition/error/mod.rs) · [`PreparedComposition.prompt`](../../lib/src/composition/types.rs) · [`prepare_inline`](../../lib/src/composition/prepare.rs) |
 | `agent` | Selects which agentic CLI (provider) runs the composition. Accepts a single string or an ordered list of strings, fuzzy-matched against known providers. In non-TTY mode the first installed provider wins; in TTY mode it influences the default in the interactive picker. | [composition.md](composition.md) | [`AgentHint`](../../lib/src/composition/types.rs) · [`AgentResolutionState`](../../lib/src/composition/types.rs) · [`EffectiveSelectionHints.agent`](../../lib/src/composition/types.rs) · [`ProviderResolutionReason`](../../lib/src/composition/types.rs) · [`PickerInfluence`](../../lib/src/composition/types.rs) · [`parse_selection_hints_from_frontmatter`](../../lib/src/composition/prepare.rs) |
-| `model` | Specifies which model the selected provider should use. Accepts a single string or an ordered list. Resolution: CLI `--model` > provider env var > `MODEL` env var > frontmatter `model` > provider default. A frontmatter model is always passed through, with a warning when the model catalog does not recognize it; for a list, the first catalog-recognized entry wins, else the first entry. | [composition.md](composition.md) | [`ModelHint`](../../lib/src/composition/types.rs) · [`ModelResolutionReason`](../../lib/src/composition/types.rs) · [`EffectiveSelectionHints.model`](../../lib/src/composition/types.rs) · [`resolve_model`](../../lib/src/composition/select.rs) · [`resolve_model_with_catalog`](../../lib/src/composition/select.rs) |
-| `interactive` | Sets the default session mode for `compose` and `inline-compose`. Accepts `true` or `false`; absent or `null` preserves the default non-interactive behavior. Hard-rejected for `sequence` because a sequence is serial automation. Resolution precedence: `--no-interactive` > `-i`/`--interactive` > `interactive` frontmatter > default `false`. | [composition.md](composition.md) | [`SessionInteractivitySource`](../../lib/src/composition/types.rs) · [`ResolvedSessionInteractivity`](../../lib/src/composition/types.rs) · [`EffectiveSelectionHints.interactive`](../../lib/src/composition/types.rs) · [`parse_interactive_hint`](../../lib/src/composition/prepare.rs) · [`CompositionError::InteractiveHintWrongType`](../../lib/src/composition/error/mod.rs) · [`CompositionError::SequenceInteractiveRejected`](../../lib/src/composition/error/mod.rs) |
+| `model` | Specifies which model the selected provider should use. Accepts a single string or an ordered list. Resolution: the invocation's model (`--model`, `model=`), then a call's `with.model` > provider env var > `MODEL` env var > the document's effective `model` (its own, else inherited from its caller) > `default-values.model` and the schema default > the provider's configured default; see [Model Resolution](composition.md#model-resolution). A frontmatter model is always passed through, with a warning when the model catalog does not recognize it; for a list, the first catalog-recognized entry wins, else the first entry. | [composition.md](composition.md) | [`ModelHint`](../../lib/src/composition/types.rs) · [`ModelResolutionReason`](../../lib/src/composition/types.rs) · [`EffectiveSelectionHints.model`](../../lib/src/composition/types.rs) · [`resolve_model`](../../lib/src/composition/select.rs) · [`resolve_model_with_catalog`](../../lib/src/composition/select.rs) |
+| `interactive` | Sets the default session mode for `compose`, `inline-compose`, and a sequence `prompt:` task's document. Accepts `true` or `false`; absent or `null` preserves the default non-interactive behavior. Hard-rejected in a `sequence` document itself because a sequence is serial automation. Resolution precedence: `--no-interactive` > `-i`/`--interactive` > `interactive` as composed (setter > `with:` > frontmatter) > default `false`. An interactive session is refused with `agent/unsupported` or `session/conflict` (see [composition.md](composition.md#the---interactive-and---no-interactive-flags)). | [composition.md](composition.md) | [`SessionInteractivitySource`](../../lib/src/composition/types.rs) · [`ResolvedSessionInteractivity`](../../lib/src/composition/types.rs) · [`EffectiveSelectionHints.interactive`](../../lib/src/composition/types.rs) · [`parse_interactive_hint`](../../lib/src/composition/prepare.rs) · [`CompositionError::InteractiveHintWrongType`](../../lib/src/composition/error/mod.rs) · [`CompositionError::SequenceInteractiveRejected`](../../lib/src/composition/error/mod.rs) · [`CompositionError::InlineInteractiveUnsupported`](claudine/lib/src/composition/error/mod.rs) · [`CompositionError::InteractiveTimeoutConflict`](claudine/lib/src/composition/error/mod.rs) |
 | `$schema` | Declares a schema constraining the document's other frontmatter values. Accepts inline `SimplifiedSchema` mappings, external YAML/JSON file references, or raw JSON Schema. Applied last, over Claudine's [trigger schemas](schemas.md): a property it redeclares replaces the trigger's declaration and follows the authored rules. Runs between override application and shell expansion, and again at the completion verdict. `eager` controls when a present value is validated; `required` independently controls whether the value must exist. A required non-eager property is collected at launch for `compose` only and is enforced for both modes by the completion verdict. A required property with a `default(...)` is never collected: when it is absent, composition inserts its default (a refused default fails launch with `SchemaValidation`). Invalid optional non-eager values of the authored `$schema` are dropped with a warning, while present invalid eager values and invalid Claudine controls fail launch. The schema resolved at launch is the one the verdict uses, so an agent edit to `$schema` governs the *next* run. A `$schema` that cannot load, or that names a trigger file, fails with `SchemaLoad`; an invalid discovered trigger is instead skipped with one warning per invocation, carried through every preliminary check and the launch. Argument-token ownership and caller eager-file completion read this authored schema alone. | [composition.md](composition.md#schema-validation) | [`InteractiveSchemaOptions`](../../lib/src/composition/schema/mod.rs) · [`SchemaStatusReport`](../../lib/src/composition/schema/classify.rs) · [`PropertyState`](../../lib/src/composition/schema/classify.rs) · [`PreValidatedSchema`](../../lib/src/composition/schema/mod.rs) · [`MissingProperty`](../../lib/src/composition/error/mod.rs) · [`CompositionError::SchemaLoad`](../../lib/src/composition/error/mod.rs) · [`CompositionError::SchemaValidation`](../../lib/src/composition/error/mod.rs) · [`TriggerFindings`](../../lib/src/composition/schema/findings.rs) |
 | `last_updated` | Auto-managed date stamp set during inline composition closure. One of the three closure-owned properties: an agent edit is restored from the pre-run snapshot with a warning, then re-stamped. Claudine edits its source node during the final atomic textual rewrite while preserving its existing quote style and every unmanaged authored frontmatter byte. A rollback restores the pre-run value and stamps nothing. | [composition.md](composition.md) | [`InlineClosurePlan`](../../lib/src/composition/types.rs) · [`InlineClosureResult`](../../lib/src/composition/closure.rs) · [`reconcile_inline_artifact`](../../lib/src/composition/closure.rs) · [`restore_properties_text`](../../../darkmatter/lib/src/markdown/hash/write.rs) |
 | `hash` | Auto-stamped Darkmatter `Simple` content hash (`<fm>-<body>`, 16 hex per segment) written textually on every successful `inline-compose` closure. Computed with `hash` and `last_updated` excluded, so re-running on an otherwise unchanged document is a fixed point. Forced to `Simple` regardless of any pre-existing `structured`/`detailed` value. The schema accepts either the shorthand string or Darkmatter's longhand object (`{ kind, value, ignored }`), since a document may hold the longhand form before the closure rewrites it. One of the three closure-owned properties: an agent edit is restored with a warning before the fresh stamp. | [composition.md — `hash` property](composition.md#hash-property-auto-stamped) | [`reconcile_inline_artifact`](../../lib/src/composition/closure.rs) · [`apply_hash_save_text`](../../../darkmatter/lib/src/markdown/hash/write.rs) · [`inline_hash_options`](../../lib/src/composition/closure.rs) |
@@ -28,6 +28,68 @@ authored application schema can impose its own restrictions on that data.
 | `argv` | The positional arguments: every bare word after the composition file that no provider switch takes, as an array of strings in the order typed (never JSON5-parsed; the file and anything after an authored `--` are excluded). With at least one positional it overrides an authored `argv`; with none, an authored value is left alone. Reserved: an `argv=…` setter or a `--set` object holding `argv` is an error before `--`. Applied to every `sequence` step and kept through retries and `proxy` hand-offs as caller input; `inline-compose` never writes it into the document. A `$schema` that declares it validates it like any other value. | [composition.md — Positional Arguments](composition.md#positional-arguments) · [argv-normalization.md — Type-aware ownership](argv-normalization.md#type-aware-ownership) | [`ARGV_KEY`](../../lib/src/composition/ownership.rs) · [`own_arguments`](../../lib/src/composition/ownership.rs) · [`parse_composition_positionals`](../../cli/src/commands/compose/setters.rs) · [`merge_set_overrides`](../../cli/src/commands/compose/setters.rs) |
 | `title` | A user-facing document title referenced in schema validation error reporting. Not interpreted for execution control. | [composition.md](composition.md) | — |
 | `description` | A human-readable summary of the document's purpose, carried through `MissingProperties` and `SequenceMissingPropertiesEntry` errors for identification. | [composition.md](composition.md) | [`MissingProperty.description`](../../lib/src/composition/error/mod.rs) |
+
+## Sequence call inputs
+
+`default-values:` maps keys to fallback values. For example,
+`default-values: {agent: claude}` supplies an agent to prompt tasks
+whose effective frontmatter leaves it unset. A task can use its own
+`default-values` or pin the agent with `with: {agent: codex}`. The
+declaration stays local while eligible entries travel as fallbacks, in
+this order: the call's own `default-values`, the caller's, the fallbacks
+the caller received (nearest first), the called document's own, then
+schema defaults. An entry whose value is `null` supplies no fallback.
+
+The same shape rule holds on every document: omit `default-values` or
+write a mapping (`{}` supplies nothing). A whole `null`, a list, or a
+scalar is refused as `sequence/invalid-type`, and an entry named after a
+key sequences reserve (`seq`, `group`, `loop`, a generated step field, or a
+sequence declaration such as `template`) as `sequence/not-allowed`, before
+the document launches, whether it is composed directly, called by a
+sequence task, or reached through `proxy` or `prep`.
+
+A list or scalar can surface under a second code. The document's own
+schema also types `default-values` as a mapping (it admits `null`), so
+where that schema check runs before the declaration check, a list or
+scalar is refused as `parameters/invalid-type` at `/default-values`
+instead. Composing a prompt directly with `default-values: [west]` reports
+`parameters/invalid-type`, and a sequence's pre-flight reports both codes
+for a list or scalar written on a task row. A `null` passes the schema, so
+it is always `sequence/invalid-type`:
+
+```yaml
+default-values: null        # sequence/invalid-type
+default-values: [west]      # sequence/invalid-type, or parameters/invalid-type at /default-values
+default-values: { seq: 1 }  # sequence/not-allowed
+default-values: { region: null }  # valid: no fallback for `region`
+```
+
+A handler tells them apart with `err.code` and `err.detail.reason`
+(`default_values_not_mapping`, `default_values_reserved_key`, and
+`type_mismatch` for the schema refusal, whose `err.detail.property` is
+`/default-values`). To catch every malformed declaration, match both
+codes:
+
+```yaml
+failure:
+  - when: "err.code == 'sequence/invalid-type' && err.detail.reason == 'default_values_not_mapping'"
+    say: "default-values must be a mapping."
+  - when: "err.code == 'parameters/invalid-type' && err.detail.property == '/default-values'"
+    say: "default-values must be a mapping."
+```
+
+A called document, whether a sequence task, a `proxy` target, or a `prep`
+target, starts with its authored values and fills the keys it leaves unset
+from its caller's live state: what the caller authored, inherited, and wrote
+with `set`. The call's `with:` replaces a value the document authored, and
+an invocation setter (`key=value`, `--set`) replaces both. A `with:` entry
+of `null` clears the key, masking the document's value and the caller's, so
+only a fallback can fill it. A key that any schema governing the **caller**
+marks `isolated` stays with the caller, unless `with:` or a setter supplies
+it explicitly; the called document's own schema does not filter what it
+receives. See the [precedence diagram](flow-control/flow-control-reference.md#precedence)
+and [task inputs](flow-control/sequences.md#task-inputs-with) for all
+layers and examples.
 
 ## Run Controls
 
@@ -41,7 +103,29 @@ These properties bound or end the run. A document value is one layer of each con
 | `exit_expressions` | Output patterns that end the run. A bare list of entries (`pattern` or `patterns`, `kind: literal \| regex`, `ignore_case`, `scope`) merges into the configured rules; `{ mode: merge \| override, rules }` chooses how. | [timeouts.md](timeouts.md#configuration-surface) | [`extract_frontmatter_exit_expressions`](../../lib/src/runaway/config.rs) · [`ExitExpressionEntry`](../../lib/src/runaway/config.rs) |
 | `guard_settings` | Thresholds of the runaway-output guards: `repetition` (`enabled`, `max_repeats`, `max_cycle_length`) and `volume` (`enabled`, `max_lines`, `max_bytes`), non-negative integers. | [timeouts.md](timeouts.md#content-guards-runaway-output) | [`GuardSettings`](../../lib/src/runaway/config.rs) · [`resolve_guard_settings`](../../lib/src/runaway/config.rs) |
 
-`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). It does not approve Claudine's own shell pre-flight; only `--yolo` or `CLAUDINE_YOLO` do that. `operation` is **not** a document control, although the schema declares it so the editor can describe it: it comes from `--operation` or a sequence task's `operation:` field ([sequences.md](flow-control/sequences.md)), and setting it in a prompt's frontmatter changes nothing.
+`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). No form of YOLO approves a Claudine shell command: `::shell`, `$( … )`, and lifecycle `shell` still need approval ([Pre-Flight — YOLO and unattended runs](pre-flight-checks.md#yolo-and-unattended-runs)).
+
+`yolo` passes down like any other property: a sequence task, a `proxy` or `prep` target, or a transcluded document that does not author it inherits its caller's value. A called document that authors `yolo: false` stays supervised under a `yolo: true` caller, and a call's `with: { yolo: false }` turns it off whatever the document authors:
+
+```yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A caller that wants its value to go no further declares `yolo: boolean(isolated)` in its own `$schema`.
+
+Set `operation` with `--operation` or in the sequence task that runs the
+composition document. The schema declares the property for editor help.
+Setting it in the composition document's own frontmatter has no effect.
+See [Operations](flow-control/sequences.md#operations).
 
 ## Values an Agent Writes
 
@@ -109,7 +193,7 @@ success:
 > handlers are forbidden regardless of approval. Use `start` or a later event
 > for shell actions after successful preflight. See [lifecycle.md](flow-control/lifecycle.md).
 
-> **Event-time interpolation.** The seven lifecycle event keys (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`) are deferred from compose-time resolution: their `{{ … }}` spans survive raw in `effective_frontmatter` and interpolate **when the event fires**, against the live document state plus the runtime globals (`err`, `timing`, `current`). This is what lets `failure: [{message: "{{err.code}}"}]` report the real error. Resolution fails closed before any side effect dispatches. The single exception is shell commands (the short-form `shell: "…"` action and the long-form `command:` parameter), resolved against early-binding surfaces (`fm.*`/`ctx.*`/`env.*`/read-side functions) at pre-flight so the approved command is byte-identical to the executed one — a late-binding reference there is rejected at prepare time. See [lifecycle.md — When Lifecycle Properties Interpolate](flow-control/lifecycle.md#when-lifecycle-properties-interpolate).
+> **Event-time interpolation.** The seven lifecycle event keys (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`) are deferred from compose-time resolution: their `{{ … }}` spans survive raw in `effective_frontmatter` and interpolate **when the event fires**, against the live document state plus the runtime globals (`err`, `timing`, `current`). This is what lets `failure: [{message: "{{err.code}}"}]` report the real error. Resolution fails closed before any side effect dispatches. The single exception is shell commands (the short-form `shell: "…"` action and the long-form `command:` parameter), resolved against early-binding surfaces (`fm.*`/`ctx.*`/`env.*`/read-side functions) at pre-flight so the approved command is byte-identical to the executed one — a late-binding reference there requires a supported late input and an approved shell template shape in a sequence. See [lifecycle.md — When Lifecycle Properties Interpolate](flow-control/lifecycle.md#when-lifecycle-properties-interpolate).
 
 | Property | Description | Details | Symbols |
 |----------|-------------|---------|---------|
@@ -122,7 +206,7 @@ success:
 
 ### Communication Verbs
 
-These verbs appear as list items (`- say: "…"`) or as keys of a dictionary stack. Each takes its text as the short form, or `{ text: "…", no_error: true }` as the long form. A dictionary bundle runs them in this order: `stdout`, `stderr`, `info`, `warn`, `success`, `message`, `notify`, `effect`, `say`/`speak`. Audio is published to Playa in the order the actions run, so in a list `effect` before `say` plays the effect first. The full verb inventory is in [lifecycle.md](flow-control/lifecycle.md).
+These verbs appear as list items (`- say: "…"`) or as keys of a dictionary stack. Each takes its text as the short form, `{ text: "…", no_error: true }` as the long form, or an expression as a call (`- say('Review of ' + fm.title + ' done')`). A dictionary bundle runs them in this order: `stdout`, `stderr`, `info`, `warn`, `success`, `message`, `notify`, `effect`, `say`/`speak`. Audio is published to Playa in the order the actions run, so in a list `effect` before `say` plays the effect first. The full verb inventory is in [lifecycle.md](flow-control/lifecycle.md).
 
 | Property | Description | Details | Symbols |
 |----------|-------------|---------|---------|

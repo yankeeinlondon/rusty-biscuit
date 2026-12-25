@@ -1,6 +1,7 @@
 //! The `loop:` value grammar: action strings and objects, conditions, and
 //! caps. Problems come back as [`LoopIssue`]s, which the caller locates.
 
+use super::super::error::{Fault, LoopRule};
 use super::super::json_util::json_type_name;
 use super::super::types::LoopAction;
 
@@ -10,19 +11,35 @@ pub(super) struct LoopIssue {
     /// The authored path of the offending key (`loop.actions[1]`).
     pub(super) property: String,
     pub(super) message: String,
+    pub(super) fault: Fault<LoopRule>,
 }
 
 impl LoopIssue {
-    pub(super) fn new(property: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(super) fn new(property: impl Into<String>, message: impl Into<String>, fault: Fault<LoopRule>) -> Self {
         Self {
             property: property.into(),
             message: message.into(),
+            fault,
         }
     }
 }
 
 /// An action-grammar problem, located by the action it occurs in.
-type ActionError = String;
+struct ActionError {
+    message: String,
+    fault: Fault<LoopRule>,
+}
+
+fn refused(rule: LoopRule, message: impl Into<String>) -> ActionError {
+    ActionError { message: message.into(), fault: Fault::of(rule) }
+}
+
+impl ActionError {
+    fn with(mut self, operands: impl FnOnce(Fault<LoopRule>) -> Fault<LoopRule>) -> Self {
+        self.fault = operands(self.fault);
+        self
+    }
+}
 
 /// Split a `verb(arg1, arg2, …)` argument list on top-level commas.
 ///
@@ -65,7 +82,7 @@ fn split_action_args(input: &str) -> Result<Vec<String>, ActionError> {
             ']' | '}' | ')' => {
                 depth = depth
                     .checked_sub(1)
-                    .ok_or_else(|| "unbalanced action argument delimiters".to_string())?;
+                    .ok_or_else(|| refused(LoopRule::ActionSyntax, "unbalanced action argument delimiters").with(|fault| fault.value(input)))?;
                 current.push(ch);
             }
             ',' if depth == 0 => {
@@ -77,7 +94,7 @@ fn split_action_args(input: &str) -> Result<Vec<String>, ActionError> {
     }
 
     if quote.is_some() || depth != 0 {
-        return Err("unterminated action argument".to_string());
+        return Err(refused(LoopRule::ActionSyntax, "unterminated action argument").with(|fault| fault.value(input)));
     }
     if !current.trim().is_empty() || input.ends_with(',') {
         args.push(current.trim().to_string());
@@ -99,18 +116,19 @@ pub(super) fn parse_actions(
             .map(|(index, item)| {
                 let property = super::super::error::indexed_property(field, index);
                 parse_action(item)
-                    .map_err(|message| LoopIssue::new(&property, format!("`{property}`: {message}")))
+                    .map_err(|error| LoopIssue::new(&property, format!("`{property}`: {}", error.message), error.fault))
             })
             .collect(),
         serde_json::Value::String(_) | serde_json::Value::Object(_) => parse_action(value)
             .map(|action| vec![action])
-            .map_err(|message| LoopIssue::new(field, format!("`{field}`: {message}"))),
+            .map_err(|error| LoopIssue::new(field, format!("`{field}`: {}", error.message), error.fault)),
         other => Err(LoopIssue::new(
             field,
             format!(
                 "`{field}` must be a string, object, or list of strings/objects, got {}",
                 json_type_name(other)
             ),
+            Fault::of(LoopRule::ActionsType).actual_type(json_type_name(other)),
         )),
     }
 }
@@ -119,23 +137,25 @@ fn parse_action(value: &serde_json::Value) -> Result<LoopAction, ActionError> {
     match value {
         serde_json::Value::String(raw) => parse_dsl_action(raw),
         serde_json::Value::Object(map) => parse_structured_action(map),
-        other => Err(format!("action must be a string or object, got {}", json_type_name(other))),
+        other => Err(refused(LoopRule::ActionType, format!("action must be a string or object, got {}", json_type_name(other)))
+            .with(|fault| fault.actual_type(json_type_name(other)))),
     }
 }
 
 fn parse_dsl_action(raw: &str) -> Result<LoopAction, ActionError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("an action must not be empty; use `[]` for no action".to_string());
+        return Err(refused(LoopRule::ActionEmpty, "an action must not be empty; use `[]` for no action"));
     }
+    let malformed = |message: String| refused(LoopRule::ActionSyntax, message).with(|fault| fault.value(raw));
     let open = trimmed
         .find('(')
-        .ok_or_else(|| format!("invalid action `{raw}`; expected op(...)"))?;
+        .ok_or_else(|| malformed(format!("invalid action `{raw}`; expected op(...)")))?;
     let close = trimmed
         .rfind(')')
-        .ok_or_else(|| format!("invalid action `{raw}`; missing closing `)`"))?;
+        .ok_or_else(|| malformed(format!("invalid action `{raw}`; missing closing `)`")))?;
     if close != trimmed.len() - 1 || open == 0 {
-        return Err(format!("invalid action `{raw}`; expected op(...)"));
+        return Err(malformed(format!("invalid action `{raw}`; expected op(...)")));
     }
 
     let op = trimmed[..open].trim();
@@ -147,7 +167,7 @@ fn parse_dsl_action(raw: &str) -> Result<LoopAction, ActionError> {
         "append" => parse_value_action(op, args, |prop, value| LoopAction::Append { prop, value }),
         "prepend" => parse_value_action(op, args, |prop, value| LoopAction::Prepend { prop, value }),
         "merge" => parse_value_action(op, args, |prop, value| LoopAction::Merge { prop, value }),
-        other => Err(format!("unknown loop action op `{other}`")),
+        other => Err(refused(LoopRule::ActionUnknownOp, format!("unknown loop action op `{other}`")).with(|fault| fault.value(other))),
     }
 }
 
@@ -156,11 +176,11 @@ fn parse_structured_action(
 ) -> Result<LoopAction, ActionError> {
     let op = map
         .get("op")
-        .ok_or_else(|| "action object is missing `op`".to_string())
+        .ok_or_else(|| missing_field("op"))
         .and_then(|value| action_string("action.op", value))?;
     let prop = map
         .get("prop")
-        .ok_or_else(|| "action object is missing `prop`".to_string())
+        .ok_or_else(|| missing_field("prop"))
         .and_then(|value| parse_property("action.prop", value))?;
 
     match op.as_str() {
@@ -170,7 +190,7 @@ fn parse_structured_action(
         "append" => Ok(LoopAction::Append { prop, value: parse_structured_action_value(map)? }),
         "prepend" => Ok(LoopAction::Prepend { prop, value: parse_structured_action_value(map)? }),
         "merge" => Ok(LoopAction::Merge { prop, value: parse_structured_action_value(map)? }),
-        other => Err(format!("unknown loop action op `{other}`")),
+        other => Err(refused(LoopRule::ActionUnknownOp, format!("unknown loop action op `{other}`")).with(|fault| fault.value(other))),
     }
 }
 
@@ -179,7 +199,11 @@ fn parse_structured_action_value(
 ) -> Result<serde_json::Value, ActionError> {
     map.get("value")
         .cloned()
-        .ok_or_else(|| "action object is missing `value`".to_string())
+        .ok_or_else(|| missing_field("value"))
+}
+
+fn missing_field(field: &str) -> ActionError {
+    refused(LoopRule::ActionMissingField, format!("action object is missing `{field}`")).with(|fault| fault.subject(field))
 }
 
 fn parse_unary_action(
@@ -188,7 +212,8 @@ fn parse_unary_action(
     build: impl FnOnce(String) -> LoopAction,
 ) -> Result<LoopAction, ActionError> {
     if args.len() != 1 {
-        return Err(format!("`{op}` expects 1 argument, got {}", args.len()));
+        return Err(refused(LoopRule::ActionArity, format!("`{op}` expects 1 argument, got {}", args.len()))
+            .with(|fault| fault.subject(op).counts(args.len(), 1)));
     }
     parse_property(op, &serde_json::Value::String(args[0].clone())).map(build)
 }
@@ -199,7 +224,8 @@ fn parse_value_action(
     build: impl FnOnce(String, serde_json::Value) -> LoopAction,
 ) -> Result<LoopAction, ActionError> {
     if args.len() != 2 {
-        return Err(format!("`{op}` expects 2 arguments, got {}", args.len()));
+        return Err(refused(LoopRule::ActionArity, format!("`{op}` expects 2 arguments, got {}", args.len()))
+            .with(|fault| fault.subject(op).counts(args.len(), 2)));
     }
     let prop = parse_property(op, &serde_json::Value::String(args[0].clone()))?;
     Ok(build(prop, parse_dsl_value(&args[1])))
@@ -208,14 +234,15 @@ fn parse_value_action(
 fn action_string(field: &str, value: &serde_json::Value) -> Result<String, ActionError> {
     match value {
         serde_json::Value::String(value) => Ok(value.clone()),
-        other => Err(format!("`{field}` must be a string, got {}", json_type_name(other))),
+        other => Err(refused(LoopRule::ActionFieldType, format!("`{field}` must be a string, got {}", json_type_name(other)))
+            .with(|fault| fault.subject(field).actual_type(json_type_name(other)))),
     }
 }
 
 fn parse_property(field: &str, value: &serde_json::Value) -> Result<String, ActionError> {
     let prop = action_string(field, value)?;
     if prop.trim().is_empty() {
-        return Err(format!("`{field}` must not be empty"));
+        return Err(refused(LoopRule::ActionFieldEmpty, format!("`{field}` must not be empty")).with(|fault| fault.subject(field)));
     }
     Ok(prop.trim().to_string())
 }
@@ -228,12 +255,13 @@ pub(super) fn parse_condition_expression(
 ) -> Result<String, LoopIssue> {
     match value {
         serde_json::Value::String(source) if source.trim().is_empty() => {
-            Err(LoopIssue::new(field, format!("`{field}` must not be empty")))
+            Err(LoopIssue::new(field, format!("`{field}` must not be empty"), Fault::of(LoopRule::ConditionEmpty)))
         }
         serde_json::Value::String(source) => Ok(source.clone()),
         other => Err(LoopIssue::new(
             field,
             format!("`{field}` must be a string, got {}", json_type_name(other)),
+            Fault::of(LoopRule::ConditionType).actual_type(json_type_name(other)),
         )),
     }
 }
@@ -247,13 +275,14 @@ pub(super) fn parse_positive_usize(
         return Err(LoopIssue::new(
             field,
             format!("`{field}` must be a positive integer, got {}", json_type_name(value)),
+            Fault::of(LoopRule::MaxType).actual_type(json_type_name(value)),
         ));
     };
     if raw == 0 {
-        return Err(LoopIssue::new(field, format!("`{field}` must be greater than zero")));
+        return Err(LoopIssue::new(field, format!("`{field}` must be greater than zero"), Fault::of(LoopRule::MaxZero)));
     }
     usize::try_from(raw).map_err(|_| {
-        LoopIssue::new(field, format!("`{field}` is too large for this platform"))
+        LoopIssue::new(field, format!("`{field}` is too large for this platform"), Fault::of(LoopRule::MaxTooLarge).value(raw.to_string()))
     })
 }
 

@@ -12,16 +12,13 @@ use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeReport, ComposeWarning};
 use crate::markdown::reference::{
     ReferenceKind, ReferenceSyntax, ReferenceTarget,
-    html::{
-        extract_html_audio, extract_html_iframes, extract_html_images, extract_html_link_tags,
-        extract_html_links, extract_html_script_blocks, extract_html_sources,
-        extract_html_videos,
-    },
-    local::{extract_markdown_images, extract_markdown_links},
+    html::{COMPOSE_CLASSIFIERS, extract_html_groups},
+    local::{extract_markdown_images_with_inert, extract_markdown_links_with_inert},
 };
 use crate::markdown::types::MarkdownResult;
+use crate::user_events::{Classification, classification::{Config, Link, System, SystemFile}};
 use biscuit_file::{
-    FileResolutionContext, Finding, PathIdentity, PortabilityPreference, PortablePath,
+    FileResolutionContext, Finding, PathIdentity, PortabilityPreference, PortablePath, PortablePathError,
     try_forward_slash_string,
 };
 
@@ -133,17 +130,10 @@ pub fn normalize_links(
     let source = options.source.clone();
     let content = markdown.content();
 
-    let mut records = Vec::new();
-    records.extend(extract_markdown_links(content, &source));
-    records.extend(extract_markdown_images(content, &source));
-    records.extend(extract_html_links(content, &source));
-    records.extend(extract_html_images(content, &source));
-    records.extend(extract_html_videos(content, &source));
-    records.extend(extract_html_audio(content, &source));
-    records.extend(extract_html_sources(content, &source));
-    records.extend(extract_html_iframes(content, &source));
-    records.extend(extract_html_link_tags(content, &source));
-    records.extend(extract_html_script_blocks(content, &source));
+    let (html_groups, inert) = extract_html_groups(content, &source, COMPOSE_CLASSIFIERS);
+    let mut records = extract_markdown_links_with_inert(content, &source, &inert);
+    records.extend(extract_markdown_images_with_inert(content, &source, &inert));
+    records.extend(html_groups.into_iter().flatten());
 
     let mut to_normalize = Vec::new();
     for record in records {
@@ -166,9 +156,9 @@ pub fn normalize_links(
                 if let Some(text) = try_forward_slash_string(&path)
                     && split_suffix(&text).0 != text
                 {
-                    report.add_warning(ComposeWarning::new(
-                        STAGE,
-                        format!("the destination <blue>{destination}</blue> was left as a file URL because its filename contains link-suffix syntax"),
+                    let reason = format!("the destination {destination} was left as a file URL because its filename contains link-suffix syntax");
+                    report.add_warning(preserved_destination_warning(
+                        &destination, reason, "filename_suffix",
                     ));
                     continue;
                 }
@@ -217,12 +207,8 @@ pub fn normalize_links(
                 report_invalid_names(error.findings(), &mut reported_names, report);
                 let headline = error.to_string();
                 let headline = headline.lines().next().unwrap_or_default();
-                report.add_warning(ComposeWarning::new(
-                    STAGE,
-                    format!(
-                        "the destination <blue>{destination}</blue> was left exactly as authored: {headline}"
-                    ),
-                ));
+                let reason = format!("the destination {destination} was left exactly as authored: {headline}");
+                report.add_warning(normalization_failure_warning(&destination, reason, &error));
                 continue;
             }
         };
@@ -271,16 +257,85 @@ pub fn normalize_links(
 /// The warning for a destination that kept its absolute path because no
 /// portable reference reaches it.
 fn absolute_fallback_warning(destination: &str, path_text: &str) -> ComposeWarning {
-    let message = if try_forward_slash_string(Path::new(path_text)).is_none() {
-        format!(
-            "the destination <blue>{destination}</blue> has no faithful portable spelling and no relative, repository, environment, or home reference reaches it; it was left exactly as authored."
-        )
+    let (reason, token) = if try_forward_slash_string(Path::new(path_text)).is_none() {
+        (format!(
+            "the destination {destination} has no faithful portable spelling and no relative, repository, environment, or home reference reaches it; it was left exactly as authored."
+        ), "no_faithful_spelling")
     } else {
-        format!(
-            "no relative, repository, environment, or home reference reaches the destination <blue>{destination}</blue>, so it was left as an absolute path and the composed document still contains a link tied to this host."
-        )
+        (format!(
+            "no relative, repository, environment, or home reference reaches the destination {destination}, so it was left as an absolute path and the composed document still contains a link tied to this host."
+        ), "no_portable_anchor")
     };
-    ComposeWarning::new(STAGE, message)
+    preserved_destination_warning(destination, reason, token)
+}
+
+/// `reason` stays the compatibility warning's sentence; the event carries
+/// only the typed `token`.
+fn preserved_destination_warning(destination: &str, reason: String, token: &str) -> ComposeWarning {
+    let detail = serde_json::json!({
+        "reason": token, "reference": destination, "consequence": "preserved",
+    });
+    ComposeWarning::new(STAGE, reason).with_event_facts(Classification::Link(Link::NotPortable), detail)
+}
+
+fn normalization_failure_warning(destination: &str, reason: String, error: &PortablePathError) -> ComposeWarning {
+    use PortablePathError::*;
+    let mut detail = serde_json::json!({
+        "reason": reason, "reference": destination, "consequence": "preserved",
+    });
+    let code = match error {
+        // The probe's message is the operating system's.
+        ProbeFailed { error: probe, .. } | CwdUnavailable(probe) => {
+            detail = serde_json::json!({
+                "reason": if matches!(error, ProbeFailed { .. }) { "probe_failed" } else { "cwd_unavailable" },
+                "reference": destination, "operation": "probe", "path": biscuit_file::to_forward_slash_string(&probe.path),
+                "io_kind": crate::user_events::execution::io_kind_token(probe.kind), "os_error": probe.message,
+            });
+            Classification::System(System::File(SystemFile::NotReadable))
+        }
+        RepositoryDiscoveryFailed { .. } => {
+            detail = serde_json::json!({"reason": "repository_discovery_failed", "reference": destination, "operation": "probe"});
+            Classification::System(System::File(SystemFile::NotReadable))
+        }
+        InvalidConfiguration(problem) => {
+            let detail = serde_json::json!({
+                "reason": configuration_problem_token(problem), "reference": destination, "consequence": "preserved",
+            });
+            return ComposeWarning::new(STAGE, reason).with_event_facts(Classification::Config(Config::InvalidValue), detail);
+        }
+        InvalidTarget { reason: problem, .. } => {
+            detail["reason"] = match problem {
+                biscuit_file::InvalidTarget::Relative => "relative_target",
+                biscuit_file::InvalidTarget::ForeignAbsolute => "foreign_absolute_target",
+            }.into();
+            Classification::Link(Link::Malformed)
+        }
+        NoStrategyMatched { .. } | UnresolvableInput { .. }
+        | NormalizationUnsupported { .. } | UnrenderableTarget { .. } => {
+            detail["reason"] = match error {
+                NoStrategyMatched { .. } => "no_strategy_matched",
+                UnresolvableInput { .. } => "unresolvable_input",
+                NormalizationUnsupported { .. } => "normalization_unsupported",
+                _ => "unrenderable_target",
+            }.into();
+            Classification::Link(Link::NotPortable)
+        }
+    };
+    ComposeWarning::new(STAGE, reason).with_event_facts(code, detail)
+}
+
+/// The native variant of a caller's invalid portable-path configuration.
+fn configuration_problem_token(problem: &biscuit_file::ConfigurationProblem) -> &'static str {
+    use biscuit_file::ConfigurationProblem::*;
+    match problem {
+        ContextWithCwd => "context_with_cwd",
+        ContextWithBaseDir => "context_with_base_dir",
+        RelativeDirectory { .. } => "relative_directory",
+        BaseDirNotRepositoryRoot { .. } => "base_dir_not_repository_root",
+        CwdOutsideBaseDir { .. } => "cwd_outside_base_dir",
+        InvalidContext(_) => "invalid_context",
+        InvalidFilter { .. } => "invalid_filter",
+    }
 }
 
 /// Warns once per invalid `PORTABLE_ENV_VARIABLES` / `with_portable_env` name.
@@ -296,12 +351,14 @@ fn report_invalid_names(
         if let Finding::InvalidPortableVariableName { name } = finding
             && reported.insert(name.clone())
         {
-            report.add_warning(ComposeWarning::new(
-                STAGE,
-                format!(
-                    "<b>{name}</b> is not a valid portable variable name (A-Z, 0-9, and _ only); it was ignored."
-                ),
-            ));
+            let reason = format!(
+                "{name} is not a valid portable variable name (A-Z, 0-9, and _ only); it was ignored."
+            );
+            let detail = serde_json::json!({
+                "reason": "invalid_portable_variable_name", "name": name, "consequence": "ignored",
+            });
+            report.add_warning(ComposeWarning::new(STAGE, reason)
+                .with_event_facts(Classification::Config(Config::InvalidValue), detail));
         }
     }
 }
@@ -362,6 +419,36 @@ mod tests {
             .collect()
     }
 
+    fn link_event(report: &ComposeReport, code: &str) -> std::sync::Arc<crate::user_events::UserEvent> {
+        let warnings: Vec<_> = report.warnings.iter().filter(|warning| warning.stage == STAGE).collect();
+        assert_eq!(warnings.len(), 1, "{report:?}");
+        let event = crate::markdown::compose::report_diagnostics::warning_diagnostic(warnings[0])
+            .user_event().expect("normalization warning retains its verdict");
+        assert_eq!(event.facts().classification.as_str(), code);
+        assert_eq!(event.severity(), crate::user_events::EventSeverity::Warn);
+        if code.starts_with("link/") {
+            let occurrence = crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap();
+            crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.links", &occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+            assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        }
+        event
+    }
+
+    /// A destination that is not absolute on this host keeps its spelling, and
+    /// the event names the typed reason, never the normalizer's sentence.
+    #[test]
+    fn a_relative_normalization_target_is_a_typed_malformed_link() {
+        let error = PortablePathError::InvalidTarget { target: PathBuf::from("notes.md"), reason: biscuit_file::InvalidTarget::Relative };
+        let warning = normalization_failure_warning("notes.md", error.to_string(), &error);
+        let event = crate::markdown::compose::report_diagnostics::warning_diagnostic(&warning).user_event().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "link/malformed");
+        assert_eq!(event.facts().detail()["reason"], "relative_target");
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.links",
+            &crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap()).unwrap();
+        assert!(!event.message().contains(&error.to_string()), "{}", event.message());
+    }
+
     /// A repository with `docs/source.md` and the named files under `assets/`.
     struct RepoFixture {
         _dir: tempfile::TempDir,
@@ -413,7 +500,7 @@ mod tests {
 
         assert_eq!(output, "[image](<assets/image name.png#details>)\n[web](https://example.com/image.png)\n");
         assert_eq!(
-            extract_markdown_links(&output, &crate::markdown::compose::ComposeSource::Unknown).len(),
+            crate::markdown::reference::local::extract_markdown_links(&output, &crate::markdown::compose::ComposeSource::Unknown).len(),
             2
         );
         assert_eq!(report.link_normalizations_applied, 1);
@@ -431,6 +518,10 @@ mod tests {
         assert_eq!(output, content);
         assert_eq!(report.link_normalizations_applied, 0);
         assert_eq!(link_warnings(&report).len(), 1);
+        let event = link_event(&report, "link/not-portable");
+        assert_eq!(event.facts().detail()["reference"], target.as_str());
+        assert_eq!(event.facts().detail()["reason"], "filename_suffix");
+        assert_eq!(event.facts().detail()["consequence"], "preserved");
     }
 
     /// The document's own directory is the route's origin, whatever the
@@ -453,6 +544,21 @@ mod tests {
             assert_eq!(output, "![img](assets/image.png)\n", "source {source_name}");
             assert_eq!(report.link_normalizations_applied, 1, "source {source_name}");
         }
+    }
+
+    /// An absolute destination in a raw-text body is text: it keeps every
+    /// byte while the same destination on an active tag is normalized.
+    #[test]
+    fn a_raw_text_contained_tag_keeps_its_absolute_destination() {
+        let fixture = RepoFixture::new(&["image.png"]);
+        let absolute = fixture.absolute("assets/image.png");
+        let inert = format!("<textarea><img src=\"{absolute}\"></textarea>");
+        let content = format!("Note: {inert} <img src=\"{absolute}\">\n");
+
+        let (output, report) = normalize(&content, &options_with_repo(&fixture.source));
+
+        assert_eq!(output, format!("Note: {inert} <img src=\"assets/image.png\">\n"));
+        assert_eq!(report.link_normalizations_applied, 1);
     }
 
     #[test]
@@ -574,6 +680,35 @@ mod tests {
         let warnings = link_warnings(&report);
         assert_eq!(warnings.len(), 1, "one warning per invalid name: {warnings:?}");
         assert!(warnings[0].contains("bad-name"), "{warnings:?}");
+        let event = link_event(&report, "config/invalid-value");
+        assert_eq!(event.facts().detail()["name"], "bad-name");
+        assert_eq!(event.facts().detail()["consequence"], "ignored");
+        let warning = report.warnings.iter().find(|warning| warning.stage == STAGE).unwrap();
+        assert_config_producer_proven(warning, "invalid_portable_variable_name");
+    }
+
+    fn assert_config_producer_proven(warning: &ComposeWarning, reason: &str) {
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+        let occurrence = record.event.occurrence().expect("a classified normalization warning");
+        assert_eq!(occurrence.facts().detail()["reason"], reason);
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), "config/invalid-value", "the title fell back to the bare code");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+    }
+
+    /// A caller's invalid portable-path configuration keeps the link and
+    /// names the configuration problem by token.
+    #[test]
+    fn an_invalid_portable_configuration_preserves_the_link_with_a_typed_reason() {
+        let error = PortablePathError::InvalidConfiguration(biscuit_file::ConfigurationProblem::ContextWithCwd);
+        let warning = normalization_failure_warning("./notes.md", error.to_string(), &error);
+        assert_config_producer_proven(&warning, "context_with_cwd");
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(&warning);
+        let detail = record.event.occurrence().unwrap().facts().detail().clone();
+        assert_eq!(detail["reference"], "./notes.md");
+        assert_eq!(detail["consequence"], "preserved");
     }
 
     #[test]
@@ -789,6 +924,10 @@ mod tests {
             assert_eq!(warnings.len(), 1, "{label}: {warnings:?}");
             assert!(warnings[0].contains("tied to this host"), "{label}: {warnings:?}");
             assert!(warnings[0].contains(&destination), "{label}: {warnings:?}");
+            let event = link_event(&report, "link/not-portable");
+            assert_eq!(event.facts().detail()["reference"], destination, "{label}");
+            assert_eq!(event.facts().detail()["reason"], "no_portable_anchor", "{label}");
+            assert_eq!(event.facts().detail()["consequence"], "preserved", "{label}");
         }
     }
 
@@ -825,6 +964,17 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("left exactly as authored"), "{warnings:?}");
         assert!(warnings[0].contains(&destination), "{warnings:?}");
+        let event = link_event(&report, "system/file/not-readable");
+        assert_eq!(event.facts().detail()["reference"], destination);
+        let detail = event.facts().detail();
+        assert_eq!((detail["reason"].as_str(), detail["operation"].as_str()), (Some("probe_failed"), Some("probe")));
+        assert_eq!(detail["io_kind"], "not_a_directory");
+        assert!(detail["os_error"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#?}");
+        assert!(detail.get("consequence").is_none(), "{detail:#?}");
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.system",
+            &crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap()).unwrap();
+        assert!(event.message().contains("left exactly as written"), "{}", event.message());
+        assert!(!event.message().contains("left exactly as authored"), "the native sentence is not quoted: {}", event.message());
     }
 
     /// A canonical destination (`/private/var/…` on macOS) still routes from a

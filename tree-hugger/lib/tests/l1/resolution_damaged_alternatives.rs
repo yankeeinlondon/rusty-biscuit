@@ -292,37 +292,44 @@ fn withheld_lua_and_rust_wildcard_proofs_keep_their_limits() {
 /// path proves its target and, for a removal, its absence; a completed
 /// competing wildcard export is ambiguous and ends depth traversal.
 #[test]
-fn a_named_route_around_damage_and_a_competing_export_keep_their_results() {
-    for ext in ["ts", "js"] {
-        let replacement = format!("src/replacement.{ext}");
-        let repo = ecma(ext, NAMED);
-        repo.edit(&format!("src/api.{ext}"), "return 1", "return 2");
-        damage(&repo, &replacement);
-        for report in runs(&repo, 2) {
-            assert_eq!(dependents(&report, "gone"), [
-                call("resolved", ext),
-                format!("Resolved @2 src/top.{ext}#top — Call run@4:10"),
-            ]);
-            assert_eq!(limited_files(&report), std::slice::from_ref(&replacement), "{ext}");
-        }
-        assert_eq!(outgoing(&repo, &format!("src/use.{ext}")), (vec!["gone".to_string()], vec![replacement.clone()]));
+fn a_named_route_around_damage_and_a_competing_export_keep_their_results_ts() {
+    named_route_around_damage_and_a_competing_export("ts");
+}
 
-        let repo = ecma(ext, NAMED);
-        repo.write(&format!("src/api.{ext}"), "export const kept = 1;\n");
-        damage(&repo, &replacement);
-        for report in runs(&repo, 1) {
-            assert_eq!(dependents(&report, "gone"), [call("dangling", ext)], "{ext} removal around the damage");
-        }
+#[test]
+fn a_named_route_around_damage_and_a_competing_export_keep_their_results_js() {
+    named_route_around_damage_and_a_competing_export("js");
+}
 
-        let repo = ecma(ext, WILDCARD);
-        repo.write(&replacement, format!("{REPLACEMENT}export function gone() {{\n  return 3;\n}}\n"));
-        repo.recommit();
-        repo.edit(&format!("src/api.{ext}"), "return 1", "return 2");
-        for report in runs(&repo, 2) {
-            assert_eq!(dependents(&report, "gone"), [format!(
-                "NameOnly src/use.{ext}#run — Call gone@4:10 (ambiguous_binding)"
-            )]);
-        }
+fn named_route_around_damage_and_a_competing_export(ext: &str) {
+    let replacement = format!("src/replacement.{ext}");
+    let repo = ecma(ext, NAMED);
+    repo.edit(&format!("src/api.{ext}"), "return 1", "return 2");
+    damage(&repo, &replacement);
+    for report in runs(&repo, 2) {
+        assert_eq!(dependents(&report, "gone"), [
+            call("resolved", ext),
+            format!("Resolved @2 src/top.{ext}#top — Call run@4:10"),
+        ]);
+        assert_eq!(limited_files(&report), std::slice::from_ref(&replacement), "{ext}");
+    }
+    assert_eq!(outgoing(&repo, &format!("src/use.{ext}")), (vec!["gone".to_string()], vec![replacement.clone()]));
+
+    let repo = ecma(ext, NAMED);
+    repo.write(&format!("src/api.{ext}"), "export const kept = 1;\n");
+    damage(&repo, &replacement);
+    for report in runs(&repo, 1) {
+        assert_eq!(dependents(&report, "gone"), [call("dangling", ext)], "{ext} removal around the damage");
+    }
+
+    let repo = ecma(ext, WILDCARD);
+    repo.write(&replacement, format!("{REPLACEMENT}export function gone() {{\n  return 3;\n}}\n"));
+    repo.recommit();
+    repo.edit(&format!("src/api.{ext}"), "return 1", "return 2");
+    for report in runs(&repo, 2) {
+        assert_eq!(dependents(&report, "gone"), [format!(
+            "NameOnly src/use.{ext}#run — Call gone@4:10 (ambiguous_binding)"
+        )]);
     }
 }
 

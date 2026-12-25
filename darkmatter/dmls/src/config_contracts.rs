@@ -34,6 +34,7 @@ use darkmatter::config::schema::{
 };
 use simplified_schema::SchemaError;
 use simplified_schema::resolve::ResolvedSchema;
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 
 /// The virtual path Claudine's configuration schema is cited under; the
 /// same one Claudine prepares it under.
@@ -116,16 +117,39 @@ impl ConfigurationFile {
     pub fn resolved(self) -> Result<&'static ResolvedSchema, Arc<SchemaError>> {
         static CELLS: [OnceLock<Result<ResolvedSchema, Arc<SchemaError>>>; 4] =
             [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
-        let index = match (self.host, self.scope) {
+        let (source, virtual_path) = self.host.schema();
+        CELLS[self.index()]
+            .get_or_init(|| resolve_host_config_type(source, virtual_path, self.scope.config_type()).map_err(Arc::new))
+            .as_ref()
+            .map_err(Arc::clone)
+    }
+
+    /// [`Self::resolved`] under the editor's compatibility projection
+    /// ([`with_legacy_sharing`]), which hover reads: a named type the
+    /// contract uses once is inline, as written.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::resolved`].
+    pub fn presented(self) -> Result<&'static ResolvedSchema, Arc<SchemaError>> {
+        static CELLS: [OnceLock<Result<ResolvedSchema, Arc<SchemaError>>>; 4] =
+            [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        let (source, virtual_path) = self.host.schema();
+        CELLS[self.index()]
+            .get_or_init(|| {
+                with_legacy_sharing(|| resolve_host_config_type(source, virtual_path, self.scope.config_type()))
+                    .map_err(Arc::new)
+            })
+            .as_ref()
+            .map_err(Arc::clone)
+    }
+
+    fn index(self) -> usize {
+        match (self.host, self.scope) {
             (ConfigHost::Darkmatter, ConfigScope::User) => 0,
             (ConfigHost::Darkmatter, ConfigScope::Repository) => 1,
             (ConfigHost::Claudine, ConfigScope::User) => 2,
             (ConfigHost::Claudine, ConfigScope::Repository) => 3,
-        };
-        let (source, virtual_path) = self.host.schema();
-        CELLS[index]
-            .get_or_init(|| resolve_host_config_type(source, virtual_path, self.scope.config_type()).map_err(Arc::new))
-            .as_ref()
-            .map_err(Arc::clone)
+        }
     }
 }

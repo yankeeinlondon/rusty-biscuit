@@ -3,24 +3,59 @@ source: claudine/cli/tests/l1/dry_run_check.rs
 expression: envelope
 ---
 {
-  "file": "/work/seq.md",
+  "file": "/work/seq.yaml",
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.failed",
+      "code": "frontmatter/malformed",
+      "type": "frontmatter",
+      "subtype": "malformed",
       "severity": "error",
-      "message": "task file `/work/bad.yaml` is not valid YAML: YAML parse error: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/bad.yaml",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "t",
+          "property": "sequence[0]"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "source_yaml_syntax",
+        "parser_message": "did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
+        "certain": true
+      },
+      "title": "Malformed Frontmatter",
+      "message": "The file is not valid YAML, so none of its values could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: task (the task could not be read)",
+      "source": null,
       "expected_type": null,
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "hint": "Fix the YAML syntax of `/work/bad.yaml`.",
+      "related": [
+        {
+          "message": "The file is not valid YAML, so none of its values could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9`",
+          "source": {
+            "file": "/work/bad.yaml",
+            "line": 3,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ],
       "trail": [
         {
           "kind": "host",
@@ -34,6 +69,7 @@ expression: envelope
   "summary": {
     "errors": 1,
     "warnings": 0,
-    "info": 0
-  }
+    "info": 1
+  },
+  "models": []
 }

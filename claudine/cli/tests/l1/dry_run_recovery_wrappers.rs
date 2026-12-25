@@ -17,7 +17,7 @@ use crate::common::CliProcessFixture;
 use crate::dry_run_network_approval::{Responder, dry_run, fixture, rows};
 
 const APPROVAL_ROW: &str = "needs network approval (`permissions.network: ask`), which a dry run does not ask for";
-const EMPTY_BODY: &str = "dm.compose.empty_body";
+const EMPTY_BODY: &str = "body/empty";
 
 /// The guarded body, as Markdown lines.
 fn guarded(condition: &str) -> String {
@@ -39,8 +39,8 @@ fn stage(fixture: &CliProcessFixture, route: &str, condition: &str) -> (&'static
         }
         _ => {
             fs::write(fixture.cwd().join("ask.md"), format!("---\nagent: claude\n---\n{body}")).unwrap();
-            fs::write(fixture.cwd().join("seq.md"), "---\nsequence:\n  - name: ask\n    prompt: ./ask.md\n---\nBody.\n").unwrap();
-            ("sequence", "seq.md")
+            fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n").unwrap();
+            ("sequence", "seq.yaml")
         }
     }
 }
@@ -84,7 +84,12 @@ fn cell(route: &str, setting: &str, wrapper: &str, on_deny: OnDeny) {
             match on_deny {
                 OnDeny::EmptyBody => assert_eq!(errors, [EMPTY_BODY], "{rows:#?}"),
                 OnDeny::Refused => assert!(
-                    rows.iter().any(|(_, severity, message)| severity == "error" && message.contains("remote read denied for host '127.0.0.1'")),
+                    rows.iter().any(|(code, severity, message)| {
+                        code == "transclude/not-approved/rejected"
+                            && severity == "error"
+                            && message.contains("127.0.0.1")
+                            && message.contains("network policy does not allow this host")
+                    }),
                     "{rows:#?}"
                 ),
             }

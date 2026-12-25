@@ -115,8 +115,11 @@ fn a_template_type_payload_matches_and_resolves_to_the_static_equivalent() {
 
     let control = Case::new(&[(TRIGGER, &trigger("    owner: Person@./types.yaml\n"))]);
     let expected = effective(&control.schemas(None), &control.document("topic: sandbox\n")).expect("static resolves");
-    assert_eq!(resolved["properties"]["owner"], expected["properties"]["owner"]);
-    assert!(resolved["properties"]["owner"].to_string().contains(r#""required":["name"]"#), "{resolved}");
+    // `Person` is stored once in each schema's `$defs`; compare the use sites
+    // with their refs opened.
+    let owner = crate::slot_support::open_refs(&resolved, &resolved["properties"]["owner"]);
+    assert_eq!(owner, crate::slot_support::open_refs(&expected, &expected["properties"]["owner"]));
+    assert!(owner.to_string().contains(r#""required":["name"]"#), "{resolved}");
 }
 
 /// The document's own declaration wins, so the trigger's slot for the same

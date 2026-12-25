@@ -105,8 +105,11 @@ fn an_absent_stale_or_lacking_artifact_is_refused_with_its_reason() {
             "regenerate the artifact".into(),
             HostLifecycleProfile::from_artifact_at(catalog(), "0000", Path::new(ARTIFACT_PATH), FactsArtifact::Text(&text)),
         ),
-        // A format 1 artifact (a catalog hashed by its bytes) is unknown.
-        ("unknown `format_version` 1".into(), load(&edit("\"format_version\": 2", "\"format_version\": 1"))),
+        // A format 1 artifact (a catalog hashed by its bytes) is unknown, and
+        // so is format 2, which had no `errors`.
+        ("unknown `format_version` 1".into(), load(&edit("\"format_version\": 3", "\"format_version\": 1"))),
+        ("unknown `format_version` 2".into(), load(&edit("\"format_version\": 3", "\"format_version\": 2"))),
+        ("has no `errors` field".into(), load(&edit("\"errors\": [],", ""))),
         // With `global_catalog: true`, a bound global the catalog lacks.
         (
             "binds host global `walk` (`host_globals[0]`), which no namespace".into(),
@@ -227,4 +230,96 @@ fn a_profile_holds_the_shared_catalog_it_was_given_and_releases_it() {
     }
     drop(profile);
     assert_eq!(Arc::strong_count(&shared), 1, "nothing else holds the catalog");
+}
+
+/// The published error codes round-trip sorted, each with its detail names
+/// in the host's order; a host that publishes none reads as empty.
+#[test]
+fn error_codes_round_trip_sorted_with_their_detail() {
+    let registry = host_registry();
+    let errors: [(&str, &[&str]); 2] = [("test.second", &["b", "a"]), ("test.first", &[])];
+    let text = lifecycle_artifact_with_errors(&options(&registry), &[], &catalog_hash(), &errors);
+    assert!(text.find("test.first") < text.find("test.second"), "{text}");
+    let profile = load(&text).expect("the artifact reads");
+    let codes: Vec<(&str, Vec<&str>)> = profile
+        .error_codes()
+        .iter()
+        .map(|(code, detail)| (code.as_str(), detail.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(codes, [("test.first", vec![]), ("test.second", vec!["b", "a"])]);
+    assert!(load(&artifact(&registry)).expect("reads").error_codes().is_empty());
+}
+
+/// An `errors` entry the reader cannot trust refuses the whole profile, at
+/// the entry's field.
+#[test]
+fn a_malformed_error_code_entry_is_refused_at_its_field() {
+    let registry = host_registry();
+    let errors: [(&str, &[&str]); 2] = [("test.first", &["a"]), ("test.second", &[])];
+    let text = lifecycle_artifact_with_errors(&options(&registry), &[], &catalog_hash(), &errors);
+    let mut root: Value = serde_json::from_str(&text).unwrap();
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut edited = root.clone();
+        edit(&mut edited);
+        serde_json::to_string_pretty(&edited).unwrap()
+    };
+    for (needle, edited) in [
+        ("`errors` an object", with(&|root| root["errors"] = json!({}))),
+        ("`errors[0]` has unknown field `description`", with(&|root| root["errors"][0]["description"] = json!("x"))),
+        ("has no `errors[1].detail` field", with(&|root| { root["errors"][1].as_object_mut().unwrap().remove("detail"); })),
+        ("`errors[0].detail[0]` a number", with(&|root| root["errors"][0]["detail"][0] = json!(7))),
+        ("`errors[1].code` `test.first`", with(&|root| root["errors"][1]["code"] = json!("test.first"))),
+    ] {
+        let reason = load(&edited).expect_err(needle);
+        assert!(reason.contains(needle), "{needle}: {reason}");
+    }
+    root["errors"] = json!([]);
+    load(&serde_json::to_string_pretty(&root).unwrap()).expect("an empty list reads");
+}
+
+/// Every refusal carries the site the reader judged it at; the reason is
+/// never read back for it, so a field name that reads like a path, or like
+/// another reason, is still one field.
+#[test]
+fn a_refusal_carries_the_site_the_reader_judged_it_at() {
+    let text = artifact(&host_registry());
+    let root: Value = serde_json::from_str(&text).unwrap();
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut edited = root.clone();
+        edit(&mut edited);
+        serde_json::to_string_pretty(&edited).unwrap()
+    };
+    let without = |key: &'static str| with(&move |root| { root.as_object_mut().unwrap().remove(key); });
+    let site = |text: &str, hash: &str| {
+        HostLifecycleProfile::from_artifact_located(catalog(), hash, Path::new(ARTIFACT_PATH), FactsArtifact::Text(text))
+            .expect_err("the artifact is refused")
+            .1
+    };
+    let field = |segments: &[&str]| Some(ReasonSite::Field(segments.iter().map(|segment| (*segment).to_string()).collect()));
+    let hash = catalog_hash();
+    for (label, edited, expected) in [
+        ("not an object", "[]".to_string(), field(&[])),
+        ("an absent field is at the object lacking it", without("effects"), field(&[])),
+        ("an absent nullable field", without("outcome_pair"), field(&[])),
+        ("a null field is at the field", with(&|root| root["effects"] = Value::Null), field(&["effects"])),
+        ("an absent nested field", with(&|root| { root["events"][1].as_object_mut().unwrap().remove("globals"); }), field(&["events", "1"])),
+        ("a wrong type", with(&|root| root["events"][0]["name"] = json!(7)), field(&["events", "0", "name"])),
+        ("an unknown field", with(&|root| root["extra"] = json!(1)), field(&["extra"])),
+        ("an unknown field whose name reads like a path", with(&|root| root["a.b[0]"] = json!(1)), field(&["a.b[0]"])),
+        (
+            "an unknown field whose name reads like another reason",
+            with(&|root| root["records catalog hash"] = json!(1)),
+            field(&["records catalog hash"]),
+        ),
+        ("an unknown nested field", with(&|root| root["events"][1]["extra"] = json!(1)), field(&["events", "1", "extra"])),
+        ("an unknown format", with(&|root| root["format_version"] = json!(99)), field(&["format_version"])),
+        ("an unbound host global", with(&|root| root["host_globals"][0] = json!("walk")), field(&["host_globals", "0"])),
+        ("a core event listed twice", with(&|root| { let first = root["events"][0].clone(); root["events"].as_array_mut().unwrap().push(first); }), field(&["events"])),
+        ("a missing core event", with(&|root| { root["events"].as_array_mut().unwrap().remove(0); }), field(&["events"])),
+        ("a refused registration", with(&|root| root["outcome_pair"]["succeeded"] = json!("dropped")), None),
+        ("text that is not JSON", "{\n  \"host\": ".to_string(), Some(ReasonSite::Position(2, 10))),
+    ] {
+        assert_eq!(site(&edited, &hash), expected, "{label}");
+    }
+    assert_eq!(site(&text, "0000"), field(&["catalog_hash"]), "another catalog's hash");
 }

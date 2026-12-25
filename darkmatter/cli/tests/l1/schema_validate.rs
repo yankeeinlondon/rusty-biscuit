@@ -95,6 +95,33 @@ fn schema_validate_json_format_reports_problems() {
     assert!(!record["problems"].as_array().unwrap().is_empty(), "{record}");
 }
 
+/// A type mismatch keeps the per-file result's own fields; `md compose`
+/// reports the same document as a classified `parameters/invalid-type`
+/// (`compose_data_output::schema_and_parse_failures_are_located_in_the_frontmatter`).
+#[test]
+fn schema_validate_json_type_problem_keeps_per_file_fields() {
+    let process = CliProcessFixture::new();
+    let doc = write_file(
+        process.cwd(),
+        "count.md",
+        "---\ncount: hello\n$schema:\n  count: number(required)\n---\nBody\n",
+    );
+
+    let output = failing_json_run(&process, &[], &doc);
+
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let record = common::schema_validate_record(&output.stdout);
+    assert_eq!(record["valid"], false, "{record}");
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    let problem = &problems[0];
+    assert_eq!(problem["kind"], "type", "{problem}");
+    assert_eq!(problem["path"], "/count", "{problem}");
+    assert_eq!(problem["line"], 2, "{problem}");
+    assert_eq!(problem["column"], 8, "{problem}");
+    assert!(problem["message"].as_str().is_some_and(|message| !message.is_empty()), "{problem}");
+}
+
 /// A `--output json` run that must exit 1, for reading its problems.
 fn failing_json_run(process: &CliProcessFixture, extra: &[&str], doc: &Path) -> std::process::Output {
     let output = process
@@ -184,7 +211,7 @@ fn schema_validate_pretty_rejects_bare_sidecar_without_schema_property() {
         .stdout(predicate::str::contains("not a schema definition"))
         .stdout(predicate::str::contains("schema.yaml"))
         .stdout(predicate::str::contains("it has no"))
-        .stdout(predicate::str::contains("dm.schema.missing_simplified_envelope").not());
+        .stdout(predicate::str::contains("schema/missing").not());
 }
 
 #[test]
@@ -1727,6 +1754,21 @@ fn refs_below(value: &serde_json::Value) -> Vec<String> {
     found
 }
 
+/// The `$defs` pointer a chain of stored aliases starting at `pointer` ends
+/// at: a stored alias body is a bare `$ref` to the type it names.
+fn alias_target(root: &serde_json::Value, mut pointer: String) -> String {
+    while let Some(next) = root
+        .pointer(pointer.trim_start_matches('#'))
+        .and_then(|body| body.as_object())
+        .filter(|body| body.len() == 1)
+        .and_then(|body| body.get("$ref"))
+        .and_then(|next| next.as_str())
+    {
+        pointer = next.to_string();
+    }
+    pointer
+}
+
 #[test]
 fn schema_validate_accepts_a_shared_type_at_every_use() {
     let process = CliProcessFixture::new();
@@ -1734,7 +1776,9 @@ fn schema_validate_accepts_a_shared_type_at_every_use() {
         &process,
         "first:\n  name: a\n  size: 1\nsecond:\n  name: b\n  size: 2\nitems:\n  - name: c\n    size: 3\n",
     );
-    // The fixture is shared, not three inlined copies: one `$ref` at each use.
+    // The fixture is shared, not three inlined copies: one `$ref` at each use,
+    // ending at the one stored `entry` (the `item` alias is a stored
+    // reference to it).
     let schema: serde_yaml_ng::Value = serde_yaml_ng::from_str(SHARED_ENTRY_SCHEMA).unwrap();
     let context = biscuit_file::FileResolutionContext::new(process.cwd());
     let resolved = darkmatter::markdown::schemas::resolve::resolve_yaml_schema(
@@ -1744,10 +1788,16 @@ fn schema_validate_accepts_a_shared_type_at_every_use() {
     )
     .unwrap();
     let properties = &resolved.json_schema["properties"];
-    let pointer = refs_below(&properties["first"]);
+    let targets = |name: &str| -> Vec<String> {
+        refs_below(&properties[name])
+            .into_iter()
+            .map(|pointer| alias_target(&resolved.json_schema, pointer))
+            .collect()
+    };
+    let pointer = targets("first");
     assert_eq!(pointer.len(), 1, "{:#}", resolved.json_schema);
-    assert_eq!(refs_below(&properties["second"]), pointer, "{:#}", resolved.json_schema);
-    assert_eq!(refs_below(&properties["items"]), pointer, "{:#}", resolved.json_schema);
+    assert_eq!(targets("second"), pointer, "{:#}", resolved.json_schema);
+    assert_eq!(targets("items"), pointer, "{:#}", resolved.json_schema);
 
     let (code, report) = validate_json(&process, &doc, &[]);
 
@@ -1851,4 +1901,125 @@ fn schema_validate_attributes_a_missing_eager_default_target_to_the_default() {
 
     write_file(process.cwd(), "note.md", "note\n");
     process.command().args(["schema", "validate"]).arg(&doc).assert().success();
+}
+
+/// R3-F1.13: an imported eager default, a plain leaf or one arm of a union,
+/// is judged as the file it selects beside the schema file that declares
+/// it, which is the only folder holding it.
+#[test]
+fn schema_validate_judges_an_imported_default_from_its_declaring_file() {
+    for spec in ["file(eager; default(./note.md))", "\"file(eager; default(./note.md)) | literal(none)\""] {
+        let process = CliProcessFixture::new();
+        let types = process.cwd().join("types");
+        let docs = process.cwd().join("docs");
+        std::fs::create_dir_all(&types).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        write_file(&types, "types.yaml", &format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"));
+        write_file(&types, "note.md", "the declaration's note\n");
+        let doc = write_file(
+            &docs,
+            "prompt.md",
+            "---\n$schema:\n  paths: Paths@../types/types.yaml\npaths:\n  label: the note\n---\nBody\n",
+        );
+
+        process.command().args(["schema", "validate"]).arg(&doc).assert().success();
+    }
+}
+
+/// R4-F1.15: an imported or referenced eager default that selects nothing
+/// beside its declaration is refused and attributed to the default, though
+/// `docs/note.md` sits beside the document; a plain leaf's missing file is
+/// looked up from the declaring folder (R4-F1.29).
+#[test]
+fn schema_validate_refuses_a_default_whose_note_is_only_beside_the_receiver() {
+    let imported = "---\n$schema:\n  paths: Paths@../types/types.yaml\npaths:\n  label: the note\n---\nBody\n";
+    let referenced = "---\n$schema: ../types/schema.yaml\npaths:\n  label: the note\n---\nBody\n";
+    for (spec, document) in [
+        ("file(eager; default(./note.md))", imported),
+        ("\"file(eager; default(./note.md)) | literal(none)\"", imported),
+        ("\"file(eager; default(./note.md))\"", referenced),
+    ] {
+        let process = CliProcessFixture::new();
+        let types = process.cwd().join("types");
+        let docs = process.cwd().join("docs");
+        std::fs::create_dir_all(&types).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        write_file(&types, "types.yaml", &format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"));
+        write_file(&types, "schema.yaml", &format!("$schema:\n  paths:\n    spec: {spec}\n    label: string\n"));
+        write_file(&docs, "note.md", "the receiver's note\n");
+        let doc = write_file(&docs, "prompt.md", document);
+
+        let output = failing_json_run(&process, &[], &doc);
+
+        let record = common::schema_validate_record(&output.stdout);
+        let problem = record["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|problem| problem["path"] == "/paths/spec")
+            .unwrap_or_else(|| panic!("{spec}: {record}"))
+            .clone();
+        assert!(problem["default"]["value"] == "./note.md", "{spec}: attributed to the default: {problem}");
+        if !spec.contains("literal(none)") {
+            let message = problem["message"].as_str().unwrap_or_default();
+            let resolved_from = message
+                .split_once("while resolving from `")
+                .and_then(|(_, rest)| rest.split_once('`'))
+                .map(|(folder, _)| Path::new(folder).to_path_buf());
+            assert!(resolved_from.is_some_and(|folder| folder.ends_with("cwd/types")), "{spec}: resolved beside the declaration: {problem}");
+        }
+    }
+}
+
+/// R4-F2.8: a text arm a discriminator selects judges its imported default
+/// as the string `./note.md`, though `types/note.md` exists and an
+/// unselected arm types the same position an eager file. `schema` is the
+/// receiving document's `$schema` and the values beside it.
+fn assert_text_default_accepted(schema: &str) {
+    let process = CliProcessFixture::new();
+    let types = process.cwd().join("types");
+    let docs = process.cwd().join("docs");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    write_file(
+        &types,
+        "types.yaml",
+        "kind: schema\ntypes:\n  Text:\n    spec: string(max(12); default(./note.md))\n  Tagged:\n    kind: literal(text)\n    spec: string(max(12); default(./note.md))\n",
+    );
+    write_file(
+        &types,
+        "schema.yaml",
+        "$schema:\n  - kind: literal(file)\n    paths:\n      spec: file(eager)\n  - kind: literal(text)\n    paths:\n      spec: string(max(12); default(./note.md))\n",
+    );
+    write_file(&types, "note.md", "the declaration's note\n");
+    let doc = write_file(&docs, "prompt.md", &format!("---\n{schema}---\nBody\n"));
+
+    process.command().args(["schema", "validate"]).arg(&doc).assert().success();
+    process.command().arg("compose").arg(&doc).assert().success();
+}
+
+macro_rules! text_default_cases {
+    ($($name:ident: $schema:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_text_default_accepted($schema);
+            }
+        )*
+    };
+}
+
+text_default_cases! {
+    schema_validate_accepts_a_text_default_under_a_root_union:
+        "$schema:\n  - kind: literal(file)\n    paths:\n      spec: file(eager)\n  - kind: literal(text)\n    paths: Text@../types/types.yaml\nkind: text\npaths: {}\n";
+    schema_validate_accepts_a_text_default_under_an_object_union:
+        "$schema:\n  paths: \"{ kind: literal(file), spec: file(eager) } | Tagged@../types/types.yaml\"\npaths:\n  kind: text\n";
+    schema_validate_accepts_a_text_default_under_a_list_item_union:
+        "$schema:\n  paths: \"({ kind: literal(file), spec: file(eager) } | Tagged@../types/types.yaml)[]\"\npaths:\n  - kind: text\n";
+    schema_validate_accepts_a_text_default_under_a_dictionary_union:
+        "$schema:\n  paths:\n    \"<string>\": \"{ kind: literal(file), spec: file(eager) } | Tagged@../types/types.yaml\"\npaths:\n  main:\n    kind: text\n";
+    schema_validate_accepts_a_text_default_under_a_root_pattern_union:
+        "$schema:\n  \"<string>\": \"{ kind: literal(file), spec: file(eager) } | Tagged@../types/types.yaml\"\nmain:\n  kind: text\n";
+    schema_validate_accepts_a_text_default_under_a_referenced_root_union:
+        "$schema: ../types/schema.yaml\nkind: text\npaths: {}\n";
 }

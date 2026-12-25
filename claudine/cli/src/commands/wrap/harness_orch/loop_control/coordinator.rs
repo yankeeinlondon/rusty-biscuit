@@ -164,11 +164,9 @@ impl ActiveDocumentCoordinator {
         let handoff =
             commit_proxy(&mut self.ledger, request, prompt_state.file_resolution_context())?;
 
-        // Assignment, not merge: the overlay is document-scoped, so the source's
-        // is discarded with the rest of its state and the target gets only what
-        // its own `with:` evaluated to. Forwarding is explicit — an omitted
-        // `with:` commits an empty map and installs it, which is what makes a
-        // three-hop chain's middle document unable to leak into the third.
+        // The target gets the inputs the request captured from the source's
+        // state when its directive fired; the source's own layers are
+        // discarded with the rest of its state.
         self.active_provenance = Some(handoff.provenance().clone());
         Self::repoint_prompt_state(prompt_state, &handoff);
         // The document's prompt tail belonged to the source and is discarded
@@ -229,17 +227,18 @@ impl ActiveDocumentCoordinator {
                 .expect("resolved proxy target always has an authoring directory")
         });
 
-        // The source document authored the `with`, so its values keep the
-        // source's context. Named from the handoff, not the prompt state: an
-        // adopted handoff's state may already point at the target.
-        let authoring = handoff.provenance().source_path();
-        let origin = prompt_state
-            .invocation_context
-            .as_ref()
-            .and_then(|invocation| invocation.derive_source(authoring).ok())
-            .map(|source| source.file_resolution_context().clone())
-            .unwrap_or_else(|| prompt_state.file_resolution_context().for_source(authoring));
-        prompt_state.overlay = claudine::composition::AnchoredOverlay::new(handoff.overlay().clone(), &origin);
+        // The target prepares with the inputs the handoff captured from the
+        // source: nothing of the source's own layers but what belongs to the
+        // run. The context is set below, once the target's is derived.
+        let target_context = source_context.as_ref().map_or_else(
+            || prompt_state.file_resolution_context().for_source(handoff.resolved_target()),
+            |source_context| source_context.file_resolution_context().clone(),
+        );
+        prompt_state.input_layers = prompt_state.input_layers.adopting(handoff.inputs(), target_context);
+        // The source's writes reach the target in those inputs, beneath its
+        // own frontmatter, and the source's sender state ends with it.
+        prompt_state.runtime_state.hand_off();
+        prompt_state.sender = None;
         // A retry overlay belongs to the source's retried attempt, never the
         // target's.
         prompt_state.pending_retry_overlay = None;
@@ -251,12 +250,6 @@ impl ActiveDocumentCoordinator {
         // canonical read constructs its own.
         prompt_state.epoch_context = None;
         prompt_state.document_epoch = None;
-        if let Some(source_context) = source_context.as_ref() {
-            prompt_state.input_layers.file_resolution_context =
-                source_context.file_resolution_context().clone();
-        }
-        // The target is a fresh run, never an iteration of the source's loop.
-        prompt_state.input_layers.loop_values = None;
         prompt_state.source_context = source_context;
     }
 }

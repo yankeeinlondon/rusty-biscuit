@@ -4,6 +4,12 @@
 
 <img src="../assets/claudine-512.png" style="position:absolute; top:0; right: 100; width: 100" />
 
+Classified problems share slash-separated codes, prepared messages and typed
+detail across machine reports, lifecycle handlers and human entries. See
+[the user-event contract](darkmatter/docs/errors/user-events.md) for report
+migration, templates and exact or family conditions. Claudine includes local
+occurrence time in user-entry headers.
+
 ## About
 
 Claudine's primary focus is helping you to move between different Agentic CLI's with as much consistency as possible but over time we've added some features on top that benefit all Agentic CLIs.
@@ -90,6 +96,7 @@ The immediate benefits of wrapped execution are:
     - Example:
         - almost all Agents provide some sort of **yolo** mode but the nomenclature for starting in that mode varies widely
         - when you're wrapping execution you can use `--yolo`, `-y` with any Agent and it will map that into the provider's CLI appropriately
+        - YOLO only covers the provider's own tool permissions; shell commands Claudine runs for a document still need approval (see [YOLO and unattended runs](docs/topics/pre-flight-checks.md#yolo-and-unattended-runs))
     - Note:
         - no CLI functionality is lost via this approach, any CLI switch which is not a "standardized/universal" switch will be passed down to the provider as well so you can still access any feature you need
         - **OpenCode YOLO.** Claudine now correctly forwards `--dangerously-skip-permissions` to OpenCode in non-interactive sessions when `--yolo` is used.
@@ -130,8 +137,10 @@ Claudine's composition features let you use Markdown as a dynamic template for a
 Composed prompts and dry-run bodies export plain Markdown, including generated
 file listings. See [Composition](docs/topics/composition.md#direct-composition).
 
-Frontmatter errors show their [focused source excerpt](docs/topics/composition.md#frontmatter-yaml-blocks-in-errors)
-in a single panel in the terminal.
+Document errors and warnings use the same coded entries in real runs and dry
+runs, with structured details for lifecycle handlers and an authored source line
+when available. See
+[Document diagnostics](docs/topics/composition.md#document-diagnostics-and-source-excerpts).
 
 Prompt context uses the launch repository even for prompts stored elsewhere:
 `ctx.repo` provides its name independently of Git-variable references, while
@@ -149,22 +158,40 @@ Three canonical commands:
 claudine compose @prompts/review.md review="review.md" count=3 draft=true
 ```
 
+**When inputs are due.** A prompt asks for (or, unattended, refuses without) only the `$schema` properties declared `required; eager`. A plain `required` property can be filled in later, by `start`, an earlier sequence task, or the agent itself, and is checked when the run completes; `compose` refuses before launch only when nothing could supply it. A sequence or group container still needs all of its `required` inputs before its first task. See [When a required property is due](docs/topics/composition.md#when-a-required-property-is-due).
+
 All three commands share a wrapper-grade execution pipeline with full support for environment setup, system prompt resolution, harness detection, structured streaming, and lifecycle-stack recovery.
 
-**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout. It exits `2` when it finds any error or warning, else `0`; add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
+**Check before you run.** `--dry-run` on any of the three commands is a passive check: it runs no command, provider, or lifecycle event, asks nothing, and writes nothing. It reports every problem it finds (a missing `prompt:` file, a task with no provider, a missing input, a misplaced key) on stderr, grouped by task, and prints each composed prompt on stdout, including prompts supplied entirely by a `prologue:` or `epilogue:`. A top-level body step previews the invocation's prompt even when its row comes from another file. A lifecycle write that can add a section before the prompt is read leaves that section unchecked. A section target that depends on a frontmatter command is also unchecked, and approval discovery explains which static reference the section needs. When a source is unreadable, the report names the checks it blocked and continues with independent work. It exits `2` for errors, `1` for warnings alone, and `0` when the check has only informational findings or is clean. Add `--json` for one machine-readable report. A real `sequence` run that stops before its first task prints the same report. Sequence key hints point to the authored key, including keys inside child tasks supplied by a mapped data field. See [Composition → Dry Run](docs/topics/composition.md#dry-run) and [`claudine sequence` → Dry run](docs/cli/sequence.md#dry-run).
+
+When a prompt composes to nothing, dry and live diagnostics suggest where to supply text.
+Repeated inclusions get a diagnostic row for each failed occurrence.
+
+Non-interactive OpenCode requires a model. Claudine can read a
+[configured provider default](docs/topics/default-models.md) when the
+[model selection tiers](docs/topics/composition.md#model-resolution)
+leave it unset. Blank or relative configuration path overrides produce
+informational findings and leave the provider's fallback rules in effect.
 
 ```sh
 claudine sequence renderers/_fleet.yaml --dry-run           # report on stderr, previews on stdout
 claudine sequence renderers/_fleet.yaml --dry-run --json    # one JSON report for CI
 ```
 
-**Lifecycle events.** A document's frontmatter can react to its own run (`initialize`, `start`, `success`, `failure`, `finalize`, …). The lifecycle grammar and engine are [Darkmatter's](../darkmatter/docs/topics/lifecycle/index.md); Claudine is a host that adds `success`, `failure`, and `loop` and calls Darkmatter's `composed` and `failed` events `start` and `blocked`. See [Lifecycle](docs/topics/flow-control/lifecycle.md).
+An interactive document can report both a malformed duration and a conflict
+with a separate, valid hard timeout. See [Timeouts](docs/topics/timeouts.md#what-is-refused-before-launch).
+
+**Lifecycle events.** A document's frontmatter can react to its own run (`initialize`, `start`, `success`, `failure`, `finalize`, …). The lifecycle grammar and engine are [Darkmatter's](../darkmatter/docs/topics/lifecycle/index.md); Claudine is a host that adds `success`, `failure`, and `loop` and calls Darkmatter's `composed` and `failed` events `start` and `blocked`. An action is a mapping (`say: "done"`) or a call in the notation `claudine context --side-effects` prints (`set_frontmatter(spec, 'status', 'ready')`). An event can also read which processes ran the work: `current.claudine_pid` (Claudine itself) and `current.agent_pid` (the agent it started, `null` until then). See [Lifecycle](docs/topics/flow-control/lifecycle.md) and [context variables](docs/topics/state-management/context-variables.md#process-ids-in-current).
+
+**Recovery.** A `failure` handler can `retry` with a fresh session or `resume` the same one, optionally after a `delay` with `fixed` or `exponential` backoff, which lets a run wait out a temporary provider failure such as an overloaded API. A resumed session keeps the launch settings it opened with, including a `--yolo` permission bypass, and a resume that cannot keep them is refused before the agent starts again. In a sequence, a failed prompt task reports why its document failed as `err.cause`. See [Flow Control](docs/topics/flow-control/flow-control.md#resume), [Composition — Retry and resume re-entry](docs/topics/composition.md#retry-and-resume-re-entry), and [Sequences — Why a prompt task failed](docs/topics/flow-control/sequences.md#why-a-prompt-task-failed-errcause).
 
 Shell approval can fix an exact command or authorize a typed command shape,
 such as `template just clean --out {{ string }}/build`. Shape-approved commands
 validate current values and pass each containing word as one argument directly
 to the program. Later sequence tasks with placeholders require shape approval;
-missing values stop execution. See [Pre-Flight Checks](docs/topics/pre-flight-checks.md)
+missing values stop execution. A sequence command's placeholders take their
+types from the `$schema` of the sequence document the command is written in,
+however deeply it is nested there. See [Pre-Flight Checks](docs/topics/pre-flight-checks.md)
 for policy rules, supported syntax, and validation timing.
 
 **Unified Harness Execution.** Every non-dry-run `compose` and `inline-compose` run flows through `run_harness_loop` with `HarnessPromptMode::Compose` or `HarnessPromptMode::Inline`. Documents without harness frontmatter yield the empty/bare plan; the plan now carries only timeout configuration (the pre/post validation and handler-recovery DSL has been retired in favor of lifecycle stacks). The loop handles structured streaming, captured/non-structured fallback, inline closure, summary emission, and lifecycle-stack recovery (`Retry`/`Resume`/`Proxy`) through one code path.
@@ -203,6 +230,40 @@ For eager file parameters with a schema `match(...)` glob, a partial path trigge
 Sequence prompts read their current row and prior results through the
 read-only `seq` root (`seq.name`, `seq.outputs`). Runtime roots are separate
 from saved frontmatter. See [sequence bindings](docs/topics/flow-control/sequences.md#the-seq-runtime-root).
+
+A Markdown sequence runs the document prompt for each state row. Put the
+rows inline or read a shared Darkmatter `kind: list` file with
+`sequence: ./roster.yaml`. YAML and JSON-family sequence files dispatch tasks
+and can call Markdown sequences. YAML roots can also select executable rows
+from a data file. A nested call can supply values with `with:` and
+fallbacks with `default-values:`. For example, on a YAML sequence
+`--claude` supplies a provider fallback and `agent=claude` sets the agent
+for every document the run reaches. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
+and the [runnable YAML example](docs/examples/sequence-containers.yaml).
+
+**Passing state to a called document.** A sequence task, a `proxy`, and a
+`prep` all pass state the same way. The called document keeps what it
+authored and fills the rest from its caller's current values; the call's
+`with:` beats the document's own values, and command-line setters beat
+everything. Only the caller's schema can keep a key back (`isolated`), and
+`with: {key: null}` clears a key so only a fallback can fill it. See
+[What a called document receives](docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives).
+
+### Change Analysis
+
+`claudine blast-radius` answers "what can this change affect?" for the Git
+checkout you run it in: the changed declarations, the tests to run (nearest
+first, then each changed package, then its dependents), the documents that
+may need an edit, and what each search covered. `--json` prints the same
+version 1 report Darkmatter's `blast_radius()` returns, and
+`claudine blast-radius select-tests` turns the nearest tests into exact
+`just test-slice` filters for the current build. The report starts no
+build or test; `select-tests` builds and lists tests but runs none. See [Blast Radius](docs/topics/blast-radius.md).
+
+```sh
+claudine blast-radius --base main
+claudine blast-radius select-tests --base main
+```
 
 ### Performance Reporting
 
@@ -273,10 +334,13 @@ just install_claudine
 claudine hooks
 ```
 
-Setup also registers Claudine's format 3 schema bundle with Darkmatter (upgrading
-any older format 1 or format 2 installation in place), so `md` and the DMLS editor
+Setup also registers Claudine's schema bundle with Darkmatter (format 3, or the
+format 4 bundle `claudine registrations publish` installed; an older format 1 or
+format 2 installation is upgraded in place), so `md` and the DMLS editor
 integration recognize and check Claudine documents in any folder; see
 [The published host registration](./docs/topics/schemas.md#the-published-host-registration).
+Upgrade `md` and DMLS before you publish format 4; see
+[Upgrading an installation to format 4](./docs/cli/registrations.md#upgrading-an-installation-to-format-4).
 
 Prebuilt `claudine` binaries for macOS and Linux (archives, a shell installer, Homebrew, and cargo-binstall) are **planned**; see [Distributing prebuilt binaries](../docs/distribution.md), which also covers the ALSA library `claudine` needs on Linux.
 
@@ -384,4 +448,5 @@ Uses the following libraries from this monorepo:
 - `sniff` - System and environment detection (OS, hardware, git, repo context)
 
 Prompt frontmatter can set `yolo: true` to enable the agent's native permission
-bypass. See [composition permissions](docs/topics/composition.md#provider-auto-approval-with-yolo).
+bypass, and the documents it calls inherit it. It approves no shell command.
+See [composition permissions](docs/topics/composition.md#provider-auto-approval-with-yolo).

@@ -1,0 +1,62 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/rows.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/rows.yaml",
+        "line": 1,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "list_not_runnable",
+        "source": "/work/rows.yaml",
+        "property": "kind",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "A whole `kind: list` document cannot run as an executable: a list supplies data. Read its rows as states with `sequence:` in a Markdown document that has a prompt source."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: tasks (the file has no `sequence`)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "A whole `kind: list` document cannot run as an executable: a list supplies data. Read its rows as states with `sequence:` in a Markdown document that has a prompt source.",
+          "source": {
+            "file": "/work/rows.yaml",
+            "line": 1,
+            "column": 1,
+            "inserted": false
+          }
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 1
+  },
+  "models": []
+}

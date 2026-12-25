@@ -155,10 +155,18 @@ time (`file_match::definition_error`). A context-bound validator judges each
 value from its own `cwd`: the document's folder for frontmatter, the caller's
 origin for a caller-supplied value (`validate::CallerOrigins`: a top-level
 property from the schema stage's `caller_input_records`, found through the
-keyword's schema location; a value below a top-level property by its projected
-absolute text, `with_supplied_values`, since a keyword sees no instance path;
-`run_with_registry` then judges an authored copy of that exact absolute path
-again, `without_supplied_values`). Never judge `match()` from the process directory or
+keyword's schema location; a value below a top-level property by its
+occurrence, `with_supplied_occurrences(pointer, origin)`, which takes effect only
+inside `CallerOrigins::judging(instance, …)`: the scope binds the node at each
+pointer of that one instance, since a keyword sees no instance path, so an
+authored value of the same text stays the document's. Every validation of a
+projected instance runs in that scope: `EffectiveSchema::validate_instance`
+and `accepts_as_is`, `rewrite_for_effective` (and its root-arm copy), and
+`schema_validation.rs::root_schema_arm_applies`, whose
+`judging_supplied_alone` marks an arm refused only for an authored value
+outside its glob (`RootArmApplicability::Authored`), which still types the
+caller's values when no arm accepts). Never key an origin by a value's text.
+Never judge `match()` from the process directory or
 from "any containing root". `find_files()` and `::file-links <glob>` call
 `list_files` in the document's context and report skipped out-of-tree file
 symlinks as `dm.glob.skipped_symlink` (`compose/glob_listing.rs`).
@@ -193,8 +201,20 @@ and `SlotSession::for_request` (or `with_passive_observations`) fetches slot
 URLs through the held runtime for the grants' policy. A host checking one
 invocation in several passes gives each `session.sharing_observations()`
 (fresh deferrals, same observations); Claudine's `document_check::Check::session`
-and `SequenceCheckRequest::session` do. Authorization is per read: the
+and `SequenceCheckRequest::session` do. The session's `deferrals()` list
+holds each deferral once (the report), so whether one evaluation deferred is
+read from a `PassiveSession::recording_scope()` (`DeferralScope`: every
+deferral recorded while open, repeats included, from any handle sharing the
+session, scopes nesting) opened around it, never from the list's growth
+(`frontmatter_interpolation.rs` per key; Claudine's `record_prompt_reference`,
+provider prediction, and `prepare.rs::preparation_record`). There is no
+`mark`/`deferrals_since`. Authorization is per read: the
 runtime's own policy check and the slot gate run before any memo is consulted.
+`PassiveSession::forking_declarations` keeps those shared reads with a
+separate set of lifecycle write declarations. A host can declare rewritten
+frontmatter by resolved file or by a `WritePattern`. The section parser
+applies the same deferral to composition, preflight, and reference analysis,
+including a section missing from the cached frontmatter.
 Local readers in a dry run read through `local_reads()`: `RunLocalCache`
 (`with_shared_reads`, set from the session by the root pipeline and
 `graph.rs::make_cache`) for document and heading loads, `passive::read_local_source`

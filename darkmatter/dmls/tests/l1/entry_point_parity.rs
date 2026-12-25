@@ -211,7 +211,7 @@ fn link_graph(graph: &WorkspaceGraph, document: &Path, consumer: Consumer, state
 fn markdown_link_projection(state: &DocumentState) -> Observed {
     let broken: Vec<ResolutionFailure> = state
         .classified()
-        .filter(|(diagnostic, _)| diagnostic["code"] == json!("dm.links.broken_path"))
+        .filter(|(diagnostic, _)| crate::common::matches_event_code(diagnostic, "link/missing-file"))
         .map(|(_, class)| class)
         .collect();
     match (state.links.as_slice(), broken.as_slice()) {

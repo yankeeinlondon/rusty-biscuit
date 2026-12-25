@@ -20,6 +20,7 @@ use crate::markdown::compose::{
 use crate::markdown::normalize::HeadingLevel;
 use crate::markdown::span::{line_at_offset, newline_offset_table};
 use crate::markdown::types::MarkdownResult;
+use crate::user_events::{Classification, classification::Transclude};
 use pulldown_cmark::{Event, HeadingLevel as PulldownHeadingLevel, Parser, Tag, TagEnd};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -33,6 +34,11 @@ use std::path::{Path, PathBuf};
 /// the preflight walk already resolved. Only the resolved path/URL is reused —
 /// never the preflight span — so the replacement range is always re-anchored
 /// against the current transclusion-phase content.
+///
+/// Keying by text is sound because every target of one document resolves
+/// from the same site, and a target bound to a selected file is rewritten to
+/// that file's entry (`directive_targets::bound_target_text`): equal
+/// spellings bound to different files never share a key.
 pub(crate) fn build_resolution_cache(
     graph: &crate::markdown::compose::preflight::PreflightGraphNode,
 ) -> HashMap<String, crate::markdown::compose::preflight::PreflightResolvedTarget> {
@@ -46,6 +52,48 @@ pub(crate) fn build_resolution_cache(
             )
         })
         .collect()
+}
+
+/// The target text of entry `index` of `document`'s `key` section value
+/// (`prologue` or `epilogue`; `index` is ignored for a scalar), reading
+/// `reference`.
+///
+/// A value bound to a selected file (`files`, the document's bindings at
+/// that leaf, as a direct copy of a bound value holds them) is that file's
+/// entry ([`bound_target_text`](crate::markdown::compose::directive_targets::bound_target_text)),
+/// as a body directive's bound target is, so composition, its pre-flight
+/// walk, and the reference graph all select it through their ordinary
+/// lookup and admission checks. Any other value is `reference` itself.
+///
+/// ## Errors
+///
+/// The bound entry's boundary failure.
+pub(crate) fn section_target_text<'r>(
+    document: &Markdown,
+    files: &crate::markdown::compose::FileValueBindings,
+    key: &str,
+    index: usize,
+    reference: &'r str,
+) -> Result<std::borrow::Cow<'r, str>, transclusion::TransclusionError> {
+    use crate::markdown::compose::ValuePathSegment;
+    if files.is_empty() || transclusion::frontmatter_value_is_inline(reference) {
+        return Ok(std::borrow::Cow::Borrowed(reference));
+    }
+    let (path, held) = match document.frontmatter().as_map().get(key) {
+        Some(Value::Array(items)) => (
+            vec![ValuePathSegment::Key(key.to_string()), ValuePathSegment::Index(index)],
+            items.get(index),
+        ),
+        value => (vec![ValuePathSegment::Key(key.to_string())], value),
+    };
+    match files.get(&path) {
+        Some(file) if held.and_then(Value::as_str) == Some(reference) => {
+            crate::markdown::compose::directive_targets::bound_target_text(file, reference)
+                .map(std::borrow::Cow::Owned)
+                .map_err(transclusion::TransclusionError::from)
+        }
+        _ => Ok(std::borrow::Cow::Borrowed(reference)),
+    }
 }
 
 /// The leading whitespace of the line a directive at `span` occupies, when a
@@ -181,6 +229,7 @@ pub fn relevel_with_overflow(content: &str, target: HeadingLevel) -> (String, Ve
                 .at_line(*line);
                 warning.code =
                     Some(crate::markdown::compose::report_diagnostics::TRANSCLUSION_HEADING_OVERFLOW_CODE.to_string());
+                crate::markdown::compose::report_diagnostics::document_events::defer_heading_overflow(&warning, title, *new_level_raw);
                 warnings.push(warning);
             }
         }
@@ -431,6 +480,15 @@ pub(crate) enum SectionSlot {
     Epilogue(usize),
 }
 
+impl SectionSlot {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Prologue(_) => "prologue",
+            Self::Epilogue(_) => "epilogue",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ApplyTarget {
     Replace(std::ops::Range<usize>),
@@ -460,6 +518,8 @@ pub(crate) struct TransclusionEngine<'a> {
     /// The map of the body to its loaded file, which places a tolerated
     /// directive failure on the line it was written on.
     origin: Option<&'a crate::markdown::compose::body_origin::BodyOrigin>,
+    /// The body as authored, which proves a reached condition always false.
+    authored: Option<&'a crate::markdown::compose::body_origin::AuthoredBody>,
 }
 
 /// `warning`, about the directive at `site`, at its authored opener when
@@ -479,6 +539,7 @@ impl<'a> TransclusionEngine<'a> {
             markdown,
             heading_starts: std::sync::OnceLock::new(),
             origin: None,
+            authored: None,
         }
     }
 
@@ -503,6 +564,13 @@ impl<'a> TransclusionEngine<'a> {
     #[must_use]
     pub(crate) fn with_origin(mut self, origin: Option<&'a crate::markdown::compose::body_origin::BodyOrigin>) -> Self {
         self.origin = origin;
+        self
+    }
+
+    /// This engine, whose body was `authored` before any stage rewrote it.
+    #[must_use]
+    pub(crate) fn with_authored(mut self, authored: Option<&'a crate::markdown::compose::body_origin::AuthoredBody>) -> Self {
+        self.authored = authored;
         self
     }
 
@@ -545,7 +613,7 @@ impl<'a> TransclusionEngine<'a> {
         options: &crate::markdown::compose::ComposeRequest,
         transclusion_opts: &crate::markdown::compose::context::options::TransclusionOptions,
     ) -> MarkdownResult<Option<crate::markdown::compose::preflight::PreflightResolvedTarget>> {
-        use crate::markdown::compose::preflight::{PreflightResolvedTarget, parameters_identity};
+        use crate::markdown::compose::preflight::{PreflightResolvedTarget, PreflightTargetKind, parameters_identity};
         let refuse = |why: &str| -> crate::markdown::types::MarkdownError {
             crate::markdown::compose::shell_expansion::types::ShellExpansionError::NotPreApproved {
                 ctx: Box::new(self.markdown.source_context_for_errors()),
@@ -567,10 +635,17 @@ impl<'a> TransclusionEngine<'a> {
                 self.markdown.source_context_for_errors(),
             )
         };
+        // A remote Markdown child discovery could not read is matched as one
+        // it walked; reading it is left to the copy that reaches it, which
+        // reports its own network failure.
         let discovered = if directive.kind == transclusion::DirectiveKind::Code {
-            graph.scoped_target(site).map(|target| (target.resolved_target.clone(), 0))
+            graph.scoped_target(site, PreflightTargetKind::Code).map(|target| (target.resolved_target.clone(), 0))
         } else {
-            graph.scoped_edge(site).map(|edge| (edge.resolved_target.clone(), edge.parameters))
+            graph.scoped_edge(site).map(|edge| (edge.resolved_target.clone(), edge.parameters)).or_else(|| {
+                graph
+                    .scoped_target(site, PreflightTargetKind::UnreadRemoteMarkdown)
+                    .and_then(|target| Some((target.resolved_target.clone(), target.parameters?)))
+            })
         };
         let Some((discovered, parameters)) = discovered else {
             // Pre-flight never walks a copy that does not resolve: one
@@ -629,10 +704,20 @@ impl<'a> TransclusionEngine<'a> {
         scopes: &crate::markdown::compose::body_origin::ScopeRanges,
         origin: Option<&crate::markdown::compose::body_origin::BodyOrigin>,
         sites: &[Option<crate::markdown::compose::preflight::ScopedSite>],
+        reach: &[crate::markdown::compose::directive_targets::InclusionReach],
+        iteration: &crate::markdown::compose::expression::iteration::IterationBudget,
     ) -> MarkdownResult<()> {
+        use crate::markdown::compose::directive_targets::{EvaluatedDirectiveTarget, InclusionReach};
         let ignore_invalid = self.resolve_ignore_invalid(options);
         let transclusion_opts = options.transclusion_options();
-        for (directive, site) in directives.iter().zip(sites).filter(|(directive, _)| match kind {
+        let ordinary = InclusionReach::Ordinary;
+        let reach_of = |index: usize| reach.get(index).unwrap_or(&ordinary);
+        for ((directive, site), reach) in directives
+            .iter()
+            .zip(sites)
+            .enumerate()
+            .map(|(index, pair)| (pair, reach_of(index)))
+            .filter(|((directive, _), _)| match kind {
             transclusion::DirectiveKind::Code => {
                 directive.kind == transclusion::DirectiveKind::Code
             }
@@ -650,80 +735,95 @@ impl<'a> TransclusionEngine<'a> {
                 )
             };
             for unknown in &directive.options.unknown_options {
-                report.add_warning(
-                    ComposeWarning::new(
+                let warning =
+                    ComposeWarning::unknown_directive_option(
                         "transclusion",
+                        directive.kind.as_str(),
+                        unknown,
                         format!(
                             "Unknown option '{}' on ::{} directive; ignoring",
                             unknown,
                             directive.kind.as_str()
                         ),
                     )
-                    .at_line(directive.line),
-                );
+                    .at_line(directive.line);
+                let site = crate::markdown::compose::site_scope::DirectiveSite::of_span(self.markdown, origin, &directive.span);
+                report.add_warning(placed(warning, &site));
             }
 
             for error in &directive.options.deferred_set_errors {
                 match error {
                     transclusion::DeferredSetError::InvalidAssignment { raw, reason, line } => {
+                        let failure = transclusion::TransclusionError::InvalidFrontmatterAssignment {
+                            ctx: Box::new(self.markdown.source_context_for_errors()),
+                            line: *line,
+                            raw: raw.clone(),
+                            reason: reason.clone(),
+                        };
                         if options.allow_invalid_frontmatter_assignment {
+                            let message = format!(
+                                "Invalid frontmatter assignment on ::{} directive at line {}: {} (value: {})",
+                                directive.kind.as_str(),
+                                line,
+                                reason,
+                                raw
+                            );
                             report.add_warning(
-                                ComposeWarning {
-                                    code: Some(crate::markdown::compose::policy::INVALID_FRONTMATTER_ASSIGNMENT_CODE.to_string()),
-                                    ..ComposeWarning::new(
-                                        "transclusion",
-                                        format!(
-                                            "Invalid frontmatter assignment on ::{} directive at line {}: {} (value: {})",
-                                            directive.kind.as_str(),
-                                            line,
-                                            reason,
-                                            raw
-                                        ),
-                                    )
-                                }
+                                ComposeWarning::from_failure(
+                                    "transclusion",
+                                    crate::markdown::compose::policy::INVALID_FRONTMATTER_ASSIGNMENT_CODE,
+                                    message,
+                                    &failure.into(),
+                                )
                                 .at_line(*line),
                             );
                         } else {
-                            return Err(
-                                transclusion::TransclusionError::InvalidFrontmatterAssignment {
-                                    ctx: Box::new(self.markdown.source_context_for_errors()),
-                                    line: *line,
-                                    raw: raw.clone(),
-                                    reason: reason.clone(),
-                                }
-                                .into(),
-                            );
+                            return Err(failure.into());
                         }
                     }
                     transclusion::DeferredSetError::ReassignedProperty { name } => {
+                        let failure = transclusion::TransclusionError::InvalidReassignedFrontmatterProperty {
+                            ctx: Box::new(self.markdown.source_context_for_errors()),
+                            line: directive.line,
+                            name: name.clone(),
+                        };
                         if options.allow_reassigned_frontmatter_property {
+                            let message = format!(
+                                "Duplicate set property '{}' on ::{} directive at line {}; rightmost assignment wins",
+                                name,
+                                directive.kind.as_str(),
+                                directive.line
+                            );
                             report.add_warning(
-                                ComposeWarning {
-                                    code: Some(crate::markdown::compose::policy::REASSIGNED_FRONTMATTER_PROPERTY_CODE.to_string()),
-                                    ..ComposeWarning::new(
-                                        "transclusion",
-                                        format!(
-                                            "Duplicate set property '{}' on ::{} directive at line {}; rightmost assignment wins",
-                                            name,
-                                            directive.kind.as_str(),
-                                            directive.line
-                                        ),
-                                    )
-                                }
+                                ComposeWarning::from_failure(
+                                    "transclusion",
+                                    crate::markdown::compose::policy::REASSIGNED_FRONTMATTER_PROPERTY_CODE,
+                                    message,
+                                    &failure.into(),
+                                )
                                 .at_line(directive.line),
                             );
                         } else {
-                            return Err(
-                                transclusion::TransclusionError::InvalidReassignedFrontmatterProperty {
-                                    ctx: Box::new(self.markdown.source_context_for_errors()),
-                                    line: directive.line,
-                                    name: name.clone(),
-                                }
-                                .into(),
-                            );
+                            return Err(failure.into());
                         }
                     }
                 }
+            }
+
+            // Inside a block a dry run could not decide, the directive stays
+            // as written: neither its condition nor its target is read, and
+            // the block's own deferral is its only record.
+            if matches!(reach, InclusionReach::Unchecked(_)) {
+                let mut fixed_report = ComposeReport::new();
+                fixed_report.skip_unread_transclusion();
+                prepared.push(PreparedTransclusion::FixedReplace {
+                    order: *next_order,
+                    span: directive.span.clone(),
+                    replacement: self.markdown.content()[directive.span.clone()].to_string(),
+                    report: fixed_report,
+                });
+                *next_order += 1;
+                continue;
             }
 
             if let Some(expr) = &directive.options.when_expr {
@@ -757,7 +857,15 @@ impl<'a> TransclusionEngine<'a> {
                 let mut observation = crate::markdown::compose::expression::absence::Observation::default();
                 // A failing condition still reports what it read before
                 // failing; its own error then outranks a policy stop.
-                let should_include = site.evaluate(expr, &lookup, &mut observation);
+                let guards = crate::markdown::compose::conditions::AuthoredGuards::new(self.markdown, origin, self.authored, options);
+                let should_include = site.evaluate_gate(
+                    expr,
+                    &lookup,
+                    &mut observation,
+                    guards,
+                    crate::markdown::compose::conditions::Gate::Inclusion(&directive.span),
+                    report,
+                );
                 report.add_unknown_root_candidates("condition", std::mem::take(&mut observation.roots), |_| {
                     crate::markdown::compose::unknown_identifiers::directive_locus(
                         self.markdown,
@@ -796,7 +904,7 @@ impl<'a> TransclusionEngine<'a> {
                         line: Some(site.located().1),
                     });
                     let mut fixed_report = ComposeReport::new();
-                    fixed_report.transclusions_skipped = 1;
+                    fixed_report.skip_unread_transclusion();
                     prepared.push(PreparedTransclusion::FixedReplace {
                         order: *next_order,
                         span: directive.span.clone(),
@@ -809,6 +917,10 @@ impl<'a> TransclusionEngine<'a> {
                 let should_include =
                     should_include.map_err(|error| in_scope(transclusion::TransclusionError::from(error).into()))?;
                 if !should_include {
+                    // It may have reported itself always false.
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
                     let mut fixed_report = ComposeReport::new();
                     fixed_report.transclusions_skipped = 1;
                     prepared.push(PreparedTransclusion::FixedReplace {
@@ -825,9 +937,86 @@ impl<'a> TransclusionEngine<'a> {
             // A target failure names the directive's opener in its file.
             let inclusion = || {
                 let site = crate::markdown::compose::site_scope::DirectiveSite::of_span(self.markdown, origin, &directive.span);
-                transclusion::InclusionSite::of_directive(self.markdown, &site)
+                transclusion::InclusionSite::of_directive(self.markdown, &site).map(|site| site.written_by(directive.kind))
             };
             let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+
+            // Every guard around a guarded target held: it is read now, at
+            // the state the guards saw.
+            let evaluated;
+            let directive = match reach {
+                InclusionReach::Late(late) => {
+                    // The target's call advisories are due now that it is
+                    // reached; a blocking one, or any blocking finding so
+                    // far, stops before the target runs.
+                    report.deliver_held_advisories(late.authored);
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
+                    let value = crate::markdown::compose::inline::interpolation::evaluate_late_target(
+                        self.markdown,
+                        state,
+                        options,
+                        remote_fetch,
+                        iteration,
+                        scopes,
+                        origin,
+                        report,
+                        late,
+                        directive.line,
+                    )?;
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
+                    match value {
+                        None => directive,
+                        Some(EvaluatedDirectiveTarget::Concrete(value)) => {
+                            evaluated = transclusion::BlockDirective { raw_target: value, ..directive.clone() };
+                            &evaluated
+                        }
+                        // The absent-target warning is reported; the
+                        // directive includes nothing.
+                        Some(EvaluatedDirectiveTarget::Absent { .. }) => {
+                            prepared.push(PreparedTransclusion::FixedReplace {
+                                order: *next_order,
+                                span: directive.span.clone(),
+                                replacement: String::new(),
+                                report: ComposeReport::new(),
+                            });
+                            *next_order += 1;
+                            continue;
+                        }
+                        // A dry run that cannot produce the target leaves the
+                        // directive as written, unread.
+                        Some(EvaluatedDirectiveTarget::Deferred(reason)) => {
+                            let written = self.markdown.content()[directive.span.clone()].to_string();
+                            if let Some(session) = options.passive_session() {
+                                session.record(crate::markdown::compose::passive::Deferral {
+                                    construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
+                                    reason,
+                                    authored: written.trim_end().to_string(),
+                                    key: None,
+                                    line: inclusion()
+                                        .as_ref()
+                                        .and_then(transclusion::InclusionSite::authored)
+                                        .map(crate::markdown::types::AuthoredSpan::line),
+                                });
+                            }
+                            let mut fixed_report = ComposeReport::new();
+                            fixed_report.skip_unread_transclusion();
+                            prepared.push(PreparedTransclusion::FixedReplace {
+                                order: *next_order,
+                                span: directive.span.clone(),
+                                replacement: written,
+                                report: fixed_report,
+                            });
+                            *next_order += 1;
+                            continue;
+                        }
+                    }
+                }
+                InclusionReach::Ordinary | InclusionReach::Unchecked(_) => directive,
+            };
             let target = &directive.raw_target;
             // A directive a collection body repeated is matched by its
             // authored site and original item, never by target text: copies
@@ -835,7 +1024,7 @@ impl<'a> TransclusionEngine<'a> {
             // parameters, and a target no copy was discovered for was never
             // approved (an absent copy is removed, as pre-flight skipped it).
             let scoped = match (site, options.preflight_graph()) {
-                (Some(site), Some(graph)) if !graph.is_empty() => self
+                (Some(site), Some(graph)) => self
                     .scoped_resolution(directive, site, graph, options, &transclusion_opts)
                     .map_err(|error| match error {
                         crate::markdown::types::MarkdownError::Transclusion(inner) => at_directive(*inner).into(),
@@ -898,7 +1087,7 @@ impl<'a> TransclusionEngine<'a> {
                             });
                         }
                         let mut fixed_report = ComposeReport::new();
-                        fixed_report.transclusions_skipped = 1;
+                        fixed_report.skip_unread_transclusion();
                         prepared.push(PreparedTransclusion::FixedReplace {
                             order: *next_order,
                             span: directive.span.clone(),
@@ -910,7 +1099,7 @@ impl<'a> TransclusionEngine<'a> {
                     }
                     Err(err) if skips_unresolved(options, self.markdown, &err) => {
                         let mut fixed_report = ComposeReport::new();
-                        fixed_report.transclusions_skipped = 1;
+                        fixed_report.skip_unread_transclusion();
                         fixed_report.add_warning(
                             skipped_transclusion_warning(self.markdown, err, inclusion()).at_line(directive.line),
                         );
@@ -926,7 +1115,7 @@ impl<'a> TransclusionEngine<'a> {
                     Err(err) => return Err(in_scope(at_directive(err).into())),
                 }
             };
-            // A file the run's initializer appends to holds other bytes by
+            // A file the run's initializer changes holds other bytes by
             // then: left as written, unread, and not checked.
             if let transclusion::ResolvedTarget::File { path, .. } = &resolved
                 && let Some(session) = options.passive_session()
@@ -941,7 +1130,7 @@ impl<'a> TransclusionEngine<'a> {
                     line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
                 });
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
+                fixed_report.skip_unread_transclusion();
                 prepared.push(PreparedTransclusion::FixedReplace {
                     order: *next_order,
                     span: directive.span.clone(),
@@ -1017,7 +1206,7 @@ impl<'a> TransclusionEngine<'a> {
                 }
                 transclusion::ResolvedTarget::Url { url, .. } if ignore_invalid => {
                     let mut fixed_report = ComposeReport::new();
-                    fixed_report.transclusions_skipped = 1;
+                    fixed_report.skip_unread_transclusion();
                     fixed_report.add_warning(
                         skipped_transclusion_warning(
                             self.markdown,
@@ -1053,14 +1242,16 @@ impl<'a> TransclusionEngine<'a> {
         _state: &EffectiveState,
         options: &crate::markdown::compose::ComposeRequest,
         remote_fetch: &remote_fetch::RemoteFetchRuntime,
-        _report: &mut ComposeReport,
+        report: &mut ComposeReport,
         prepared: &mut Vec<PreparedTransclusion>,
         next_order: &mut usize,
     ) -> MarkdownResult<()> {
+        let reads_command = |key, index| report.pending_sections.iter().any(|entry| entry.key == key && entry.index == index);
         for (index, reference) in refs.prologue.iter().enumerate() {
             self.prepare_frontmatter_reference(
                 reference,
                 SectionSlot::Prologue(index),
+                reads_command("prologue", index),
                 options,
                 remote_fetch,
                 prepared,
@@ -1072,6 +1263,7 @@ impl<'a> TransclusionEngine<'a> {
             self.prepare_frontmatter_reference(
                 reference,
                 SectionSlot::Epilogue(index),
+                reads_command("epilogue", index),
                 options,
                 remote_fetch,
                 prepared,
@@ -1082,49 +1274,50 @@ impl<'a> TransclusionEngine<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_frontmatter_reference(
         &self,
         reference: &str,
         slot: SectionSlot,
+        reads_command: bool,
         options: &crate::markdown::compose::ComposeRequest,
         remote_fetch: &remote_fetch::RemoteFetchRuntime,
         prepared: &mut Vec<PreparedTransclusion>,
         next_order: &mut usize,
     ) -> MarkdownResult<()> {
         // A target failure names the key, or the list entry, that wrote it.
-        let inclusion = || {
-            let (key, index) = match slot {
-                SectionSlot::Prologue(index) => ("prologue", index),
-                SectionSlot::Epilogue(index) => ("epilogue", index),
-            };
-            transclusion::InclusionSite::of_frontmatter_value(self.markdown, key, index, reference)
+        let (section, index) = match slot {
+            SectionSlot::Prologue(index) => (crate::findings::SectionKey::Prologue, index),
+            SectionSlot::Epilogue(index) => (crate::findings::SectionKey::Epilogue, index),
         };
-        let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        let inclusion = || transclusion::InclusionSite::of_section_value(self.markdown, slot.key(), index, reference);
+        let supplier = || transclusion::section_supplier(self.markdown, slot.key());
+        let at_value = |error: transclusion::TransclusionError| error.in_section(section, supplier()).at_inclusion(inclusion());
         // A dry run's value it could not produce (a missing input, a command
         // it did not run) names no target: the slot contributes nothing and
         // the session records why.
+        let key = slot.key();
         if let Some((session, reason)) = options
             .passive_session()
-            .and_then(|session| Some((session, session.deferred_reference(reference)?)))
+            .and_then(|session| Some((session, session.section_read_deferral(reference, reads_command)?)))
         {
             use crate::markdown::compose::passive::{Deferral, DeferredConstruct};
             session.record(Deferral {
                 construct: DeferredConstruct::Transclusion,
                 reason,
                 authored: reference.to_string(),
-                key: Some(match slot {
-                    SectionSlot::Prologue(_) => "prologue".to_string(),
-                    SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                }),
+                key: Some(key.to_string()),
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
-            report.transclusions_skipped = 1;
+            report.skip_unread_transclusion();
             prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
             *next_order += 1;
             return Ok(());
         }
-        let file_ref = match transclusion::classify_frontmatter_reference(reference) {
+        let target = section_target_text(self.markdown, &options.file_values, key, index, reference)
+            .map_err(|error| crate::markdown::types::MarkdownError::from(at_value(error)))?;
+        let file_ref = match transclusion::classify_frontmatter_reference(&target) {
             transclusion::FrontmatterReference::Inline => {
                 prepared.push(PreparedTransclusion::FixedSection {
                     order: *next_order,
@@ -1161,23 +1354,20 @@ impl<'a> TransclusionEngine<'a> {
                         construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
                         reason,
                         authored: reference.to_string(),
-                        key: Some(match slot {
-                            SectionSlot::Prologue(_) => "prologue".to_string(),
-                            SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                        }),
+                        key: Some(key.to_string()),
                         line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
                     });
                 }
                 let mut report = ComposeReport::new();
-                report.transclusions_skipped = 1;
+                report.skip_unread_transclusion();
                 prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
                 *next_order += 1;
                 return Ok(());
             }
             Err(err) if skips_unresolved(options, self.markdown, &err) => {
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
-                fixed_report.add_warning(skipped_transclusion_warning(self.markdown, err, inclusion()));
+                fixed_report.skip_unread_transclusion();
+                fixed_report.add_warning(skipped_transclusion_warning(self.markdown, err.in_section(section, supplier()), inclusion()));
                 prepared.push(PreparedTransclusion::FixedSection {
                     order: *next_order,
                     slot,
@@ -1189,7 +1379,7 @@ impl<'a> TransclusionEngine<'a> {
             }
             Err(err) => return Err(at_value(err).into()),
         };
-        // A file the run's initializer appends to contributes nothing here
+        // A file the run's initializer changes contributes nothing here
         // and is not checked.
         if let transclusion::ResolvedTarget::File { path, .. } = &resolved
             && let Some(session) = options.passive_session()
@@ -1199,14 +1389,11 @@ impl<'a> TransclusionEngine<'a> {
                 construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
                 reason,
                 authored: reference.to_string(),
-                key: Some(match slot {
-                    SectionSlot::Prologue(_) => "prologue".to_string(),
-                    SectionSlot::Epilogue(_) => "epilogue".to_string(),
-                }),
+                key: Some(key.to_string()),
                 line: inclusion().as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
             });
             let mut report = ComposeReport::new();
-            report.transclusions_skipped = 1;
+            report.skip_unread_transclusion();
             prepared.push(PreparedTransclusion::FixedSection { order: *next_order, slot, content: None, report });
             *next_order += 1;
             return Ok(());
@@ -1251,7 +1438,7 @@ impl<'a> TransclusionEngine<'a> {
             }
             transclusion::ResolvedTarget::Url { url, .. } if ignore_invalid => {
                 let mut fixed_report = ComposeReport::new();
-                fixed_report.transclusions_skipped = 1;
+                fixed_report.skip_unread_transclusion();
                 fixed_report.add_warning(skipped_transclusion_warning(
                     self.markdown,
                     transclusion::TransclusionError::UrlExecutionDisabled { url: url.to_string() },
@@ -1329,19 +1516,19 @@ impl<'a> TransclusionEngine<'a> {
         if !remote_fetch.needs_approval(url) {
             return None;
         }
-        let written = match target {
-            ApplyTarget::Replace(span) => self.markdown.content().get(span.clone()).map(str::to_string),
-            _ => None,
+        let (written, key) = match target {
+            ApplyTarget::Replace(span) => (self.markdown.content().get(span.clone()).map(str::to_string), None),
+            ApplyTarget::Section(slot) => (None, Some(slot.key().to_string())),
         };
         session.record(Deferral {
             construct: DeferredConstruct::Transclusion,
             reason: DeferralReason::NetworkNeedsApproval { url: url.to_string() },
             authored: written.as_deref().map_or_else(|| url.to_string(), |text| text.trim_end().to_string()),
-            key: None,
+            key,
             line: inclusion.and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
         });
         let mut report = ComposeReport::new();
-        report.transclusions_skipped = 1;
+        report.skip_unread_transclusion();
         Some(ResolvedTransclusion { order, target: target.clone(), content: written, report, source_file: None })
     }
 
@@ -1350,6 +1537,7 @@ impl<'a> TransclusionEngine<'a> {
         item: PreparedTransclusion,
         state: &EffectiveState,
         state_identity: cache::hashing::PhaseStateIdentity,
+        isolated_keys: &std::collections::BTreeSet<String>,
         options: &crate::markdown::compose::ComposeRequest,
         runtime_mutex: &std::sync::Mutex<&mut shell_expansion::types::PipelineRuntime>,
     ) -> MarkdownResult<ResolvedTransclusion> {
@@ -1391,22 +1579,26 @@ impl<'a> TransclusionEngine<'a> {
             } => {
                 let mut child_runtime = {
                     let runtime = runtime_mutex.lock().unwrap();
-                    runtime.clone_for_child()
+                    runtime.clone_for_included_child()
                 };
                 let mut child_report = ComposeReport::new();
                 let content = self.render_markdown_transclusion(
                     &path,
                     opening.as_ref(),
-                    inclusion,
+                    inclusion.clone(),
                     insertion_context,
                     site.as_ref(),
                     &directive_options,
                     state,
                     state_identity,
+                    isolated_keys,
                     options,
                     &mut child_runtime,
                     &mut child_report,
-                )?;
+                );
+                adopt_failed_child_warnings(runtime_mutex, &child_runtime, inclusion.as_ref());
+                let content = content.map_err(|error| placed_failure(error, inclusion.as_ref()))?;
+                record_recovery_inclusion(&mut child_report.warnings, inclusion.as_ref());
                 let content = crate::markdown::compose::indent::indent_text(&content, &indent, None);
                 child_report.transclusions_applied += 1;
                 {
@@ -1464,7 +1656,7 @@ impl<'a> TransclusionEngine<'a> {
                 if let Some(deferred) = self.defer_unapproved_fetch(options, &remote_fetch, &url, order, &target, inclusion.as_ref()) {
                     return Ok(deferred);
                 }
-                let body_text = fetched_body(&remote_fetch, &url, inclusion)?;
+                let body_text = fetched_body(&remote_fetch, &url, inclusion.clone())?;
 
                 // Parse the fetched body as Markdown and recursively compose it.
                 // A frontmatter error keeps its own code and names the URL.
@@ -1491,40 +1683,22 @@ impl<'a> TransclusionEngine<'a> {
                 // Mirror the root pipeline's op-scoping: directive URLs follow
                 // block transclusion, expression URLs follow interpolation.
                 if options.allow_remote_transclusion {
-                    let mut child_catalog = remote::RemoteUrlCatalog::new();
-
-                    if options.is_enabled(ComposeOperation::BlockTransclusion) {
-                        let child_directives = transclusion::parse_directives(
-                            child.content(),
-                            child.source_context_for_errors(),
-                        )
-                        .unwrap_or_default();
-                        for entry in remote::discover_remote_urls_from_directives(
-                            &child_directives,
-                            &child_source,
-                        ) {
-                            child_catalog.add(entry);
-                        }
-                    }
-
-                    if options.is_enabled(ComposeOperation::Interpolation) {
-                        for entry in remote::discover_remote_urls_from_expressions_with(
-                            child.content(),
-                            &child_source,
-                            prose_enabled,
-                        ) {
-                            child_catalog.add(entry);
-                        }
-                    }
-
-                    for nested in child_catalog.urls() {
+                    for nested in remote::eager_remote_urls(
+                        child.content(),
+                        child.source_context_for_errors(),
+                        &child_source,
+                        &options.inclusion_operations(),
+                        options.is_enabled(ComposeOperation::BlockTransclusion),
+                        options.is_enabled(ComposeOperation::Interpolation),
+                        prose_enabled,
+                    ) {
                         remote_fetch.register_nested(nested);
                     }
                 }
 
                 let mut child_runtime = {
                     let runtime = runtime_mutex.lock().unwrap();
-                    runtime.clone_for_child()
+                    runtime.clone_for_included_child()
                 };
                 let child_context = child_runtime.context_epoch.context_for_source(
                     state.context(),
@@ -1545,8 +1719,9 @@ impl<'a> TransclusionEngine<'a> {
                         .or_else(|| graph.child_for_url(&url).cloned())
                 });
 
-                let child_report = child
-                    .run_compose_pipeline_internal(child_options, &mut child_runtime)?;
+                let child_report = child.run_compose_pipeline_internal(child_options, &mut child_runtime);
+                adopt_failed_child_warnings(runtime_mutex, &child_runtime, inclusion.as_ref());
+                let child_report = child_report.map_err(|error| placed_failure(error, inclusion.as_ref()))?;
                 {
                     let mut runtime = runtime_mutex.lock().unwrap();
                     runtime.merge_child(&child_runtime);
@@ -1554,6 +1729,7 @@ impl<'a> TransclusionEngine<'a> {
 
                 let mut content = child.content().to_string();
                 let mut merged_report = child_report;
+                record_recovery_inclusion(&mut merged_report.warnings, inclusion.as_ref());
                 merged_report.transclusions_applied += 1;
 
                 if let Some((offset, line)) = insertion_context
@@ -1735,7 +1911,7 @@ impl<'a> TransclusionEngine<'a> {
             line: inclusion.as_ref().and_then(transclusion::InclusionSite::authored).map(crate::markdown::types::AuthoredSpan::line),
         });
         let mut report = ComposeReport::new();
-        report.transclusions_skipped = 1;
+        report.skip_unread_transclusion();
         ResolvedTransclusion { order, target: ApplyTarget::Replace(span), content: Some(written), report, source_file: None }
     }
 
@@ -1796,21 +1972,30 @@ impl<'a> TransclusionEngine<'a> {
                     let site = self.directive_site(&span);
                     let message =
                         format!("No matching files for ::file-links directive{}", self.line_phrase(&site, directive.line));
-                    report.add_warning(placed(ComposeWarning::new("file_links", message).at_line(directive.line), &site));
+                    let reference = match &directive.mode {
+                        file_links::FileLinksMode::Glob(pattern) => pattern,
+                        file_links::FileLinksMode::Dir { path, .. } => path,
+                    };
+                    let detail = serde_json::json!({"reason": "no_matches", "directive": "file-links", "reference": reference});
+                    let warning = ComposeWarning::new("file_links", message)
+                        .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
+                        .at_line(directive.line);
+                    report.add_warning(placed(warning, &site));
                     return skipped_replace(String::new(), report);
                 }
             },
             Err(err) => {
                 if self.resolve_ignore_invalid(options) {
-                    report.transclusions_skipped = 1;
+                    report.skip_unread_transclusion();
                     let site = self.directive_site(&span);
                     let err = err.at_site(&site);
                     let message = match self.markdown.generated_identity() {
                         Some(_) => err.reason(),
                         None => err.to_string(),
                     };
-                    let code = Some(crate::markdown::compose::report_diagnostics::file_links_code(&err).to_string());
-                    let warning = ComposeWarning { code, ..ComposeWarning::new("file_links", message) }.at_line(directive.line);
+                    let code = crate::markdown::compose::report_diagnostics::file_links_code(&err);
+                    let failure = crate::markdown::MarkdownError::FileLinks(err);
+                    let warning = ComposeWarning::from_failure("file_links", code, message, &failure).at_line(directive.line);
                     report.add_warning(placed(warning, &site));
                     return skipped_replace(String::new(), report);
                 }
@@ -1825,9 +2010,7 @@ impl<'a> TransclusionEngine<'a> {
             biscuit_terminal::components::filesystem::FileSystem::new(&render.component_root)
                 .map_err(|e| {
                     let at = self.line_phrase(&self.directive_site(&span), directive.line);
-                    crate::markdown::types::MarkdownError::Transform(format!(
-                        "failed to create FileSystem for ::file-links{at}: {e}"
-                    ))
+                    crate::markdown::types::MarkdownError::FileLinksTree { at, source: Box::new(e) }
                 })?;
         fs = fs
             .with_prebuilt_tree(tree)
@@ -1894,6 +2077,7 @@ impl<'a> TransclusionEngine<'a> {
         directive_options: &transclusion::BlockOptions,
         state: &EffectiveState,
         state_identity: cache::hashing::PhaseStateIdentity,
+        isolated_keys: &std::collections::BTreeSet<String>,
         options: &crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         report: &mut ComposeReport,
@@ -1926,7 +2110,7 @@ impl<'a> TransclusionEngine<'a> {
         // document, so a self-inclusion's nested copy never waits on its own
         // in-flight entry before the cycle check stops it.
         let child_request =
-            markdown_child_options(options, state.data(), directive_options, path, opening.cloned())
+            markdown_child_options(options, state.data(), isolated_keys, directive_options, path, opening.cloned())
                 .derive(|options| options.with_request_context(child_context.clone()));
         let overlay_hash = cache::hashing::set_overlay_hash(
             directive_options.set_object.as_ref(),
@@ -2024,7 +2208,13 @@ impl<'a> TransclusionEngine<'a> {
         let cached = outcome.result;
         runtime.record_context_groups(&cached.context_groups);
 
-        report.merge(cached.report.clone());
+        let mut child_report = cached.report.clone();
+        // This inclusion composes the child again, so its conditions are
+        // observed again.
+        if outcome.reused {
+            child_report.reissue_constant_false_conditions();
+        }
+        report.merge(child_report);
 
         // ── Post-cache transforms (parent-specific, cheap) ─────────
         let mut content = cached.content.clone();
@@ -2194,6 +2384,182 @@ pub(crate) fn apply_directive_set_overlay(
     }
 }
 
+/// Records on each directive of `current` the files its setters hand the
+/// child ([`transclusion::BlockOptions::set_files`]): each `set.NAME`, and
+/// each string at any depth of the object form `set='{ … }'`.
+///
+/// A setter carries a file when its value is exactly the text one `{{ … }}`
+/// wrote and that expression's value held a bound file: a copy of a bound
+/// value, however it was selected (a computed or negative index, a function
+/// call in the index, a condition, `||`, a `ctx` read, a `::map`/`::filter`
+/// item), or a list or object holding one. The files are the ones that
+/// evaluation tracked (`data`'s [`DataRanges::bound_at`]): nothing is
+/// evaluated again. Text a setter builds anew, such as a concatenation,
+/// carries none, and neither does a value that is not the evaluated one
+/// (a template inside other text, or one the parser read differently). A
+/// `set.NAME` wins its key over the object form, as it does for the value,
+/// so it replaces the object's files under that key.
+///
+/// Composition, its pre-flight walk, and the reference graph each call this
+/// with the data map of the body they parse, so all three hand a child the
+/// same files.
+///
+/// [`DataRanges::bound_at`]: crate::markdown::compose::body_origin::DataRanges::bound_at
+pub(crate) fn bind_setter_files(
+    directives: &mut [transclusion::BlockDirective],
+    current: &str,
+    data: Option<&crate::markdown::compose::body_origin::DataRanges>,
+) {
+    use crate::markdown::compose::ValuePathSegment;
+    let Some(data) = data.filter(|data| data.has_bound() && data.describes(current)) else {
+        return;
+    };
+    for directive in directives.iter_mut() {
+        if (directive.options.set_properties.is_empty() && directive.options.set_object.is_none())
+            || directive.options.values_origin != crate::markdown::compose::OverrideOrigin::Data
+        {
+            continue;
+        }
+        let line = current[directive.span.clone()].trim_end_matches(['\n', '\r']);
+        let Some(scanned) = crate::markdown::compose::directives_api::scan_darkmatter_directives(line).into_iter().next()
+        else {
+            continue;
+        };
+        // An option's value in `current`, without the quotes that delimit it.
+        let value_range = |option: &crate::markdown::compose::directives_api::DirectiveOption| {
+            let span = option.value.as_ref()?.span.clone();
+            let raw = &line[span.clone()];
+            let quoted = raw.len() >= 2 && (raw.starts_with('\'') || raw.starts_with('"')) && raw.ends_with(&raw[..1]);
+            let inner = if quoted { span.start + 1..span.end - 1 } else { span };
+            Some(directive.span.start + inner.start..directive.span.start + inner.end)
+        };
+        // The files the evaluation that wrote exactly `range` bound, when the
+        // directive holds that evaluation's value (`held`).
+        let carried_by = |range: &std::ops::Range<usize>, held: Option<&Value>| {
+            data.bound_at(range).filter(|value| Some(value.value()) == held).map(|value| value.bindings().clone())
+        };
+        let mut carried = crate::markdown::compose::FileValueBindings::default();
+        // The object form first: every `set.NAME` outranks it, wherever written.
+        if let Some(object) = &directive.options.set_object
+            && let Some(range) =
+                scanned.options.iter().find(|option| option.key.value == "set").and_then(&value_range)
+        {
+            let held = Value::Object(object.clone());
+            if let Some(files) = carried_by(&range, Some(&held)) {
+                carried = files;
+            } else {
+                for (at, leaf) in object_leaves(current, &range, data) {
+                    let value = at.iter().try_fold(&held, |value, step| match step {
+                        ValuePathSegment::Key(key) => value.get(key),
+                        ValuePathSegment::Index(index) => value.get(index),
+                    });
+                    if let Some(files) = carried_by(&leaf, value) {
+                        carried.replace(&at, files);
+                    }
+                }
+            }
+        }
+        for option in &scanned.options {
+            let Some(name) = option.key.value.strip_prefix("set.") else {
+                continue;
+            };
+            let at = [ValuePathSegment::Key(name.to_string())];
+            // A later setter of the same name replaces an earlier one's file.
+            carried.remove_subtree(&at);
+            let held = directive.options.set_properties.iter().rev().find(|(set, _)| set == name).map(|(_, value)| value);
+            if let Some(files) = value_range(option).and_then(|range| carried_by(&range, held)) {
+                carried.replace(&at, files);
+            }
+        }
+        directive.options.set_files = carried;
+    }
+}
+
+/// Opens a token standing for one bound run in [`object_leaves`];
+/// [`TOKEN_CLOSE`] ends it.
+const TOKEN_OPEN: char = '\u{E000}';
+const TOKEN_CLOSE: char = '\u{E001}';
+
+/// Each member of the object-form setter value at `range` of `current`
+/// whose whole value is one bound run of `data`, with its path in the
+/// object and the run.
+///
+/// Each run is replaced by a token before the value is parsed: inside the
+/// string literal whose quotes delimit it exactly, or quoted itself where a
+/// list item or member value stands bare (`{ a: {{ [spec] }} }`). A member
+/// whose parsed value is a token is that run's. A run inside other text
+/// stays as written, so its member carries nothing.
+fn object_leaves(
+    current: &str,
+    range: &std::ops::Range<usize>,
+    data: &crate::markdown::compose::body_origin::DataRanges,
+) -> Vec<(Vec<crate::markdown::compose::ValuePathSegment>, std::ops::Range<usize>)> {
+    let text = &current[range.clone()];
+    let runs: Vec<std::ops::Range<usize>> = data.bound_within(range).collect();
+    if runs.is_empty() || text.contains([TOKEN_OPEN, TOKEN_CLOSE]) {
+        return Vec::new();
+    }
+    let mut masked = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (index, run) in runs.iter().enumerate() {
+        let (start, end) = (run.start - range.start, run.end - range.start);
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        let token = format!("{TOKEN_OPEN}{index}{TOKEN_CLOSE}");
+        masked.push_str(&text[cursor..start]);
+        if before.is_some_and(|quote| matches!(quote, '"' | '\'')) && before == after {
+            masked.push_str(&token);
+        } else if text[..start].trim_end().ends_with([':', '[', ','])
+            && text[end..].trim_start().starts_with([',', ']', '}'])
+        {
+            masked.push_str(&format!("\"{token}\""));
+        } else {
+            masked.push_str(&text[start..end]);
+        }
+        cursor = end;
+    }
+    masked.push_str(&text[cursor..]);
+    let Ok(parsed) = super::parser::parse_json5_value(&masked) else {
+        return Vec::new();
+    };
+    let mut leaves = Vec::new();
+    string_leaves(&parsed, &mut Vec::new(), &mut leaves);
+    leaves
+        .into_iter()
+        .filter_map(|(at, leaf)| {
+            let index = leaf.strip_prefix(TOKEN_OPEN)?.strip_suffix(TOKEN_CLOSE)?.parse::<usize>().ok()?;
+            Some((at, runs.get(index)?.clone()))
+        })
+        .collect()
+}
+
+/// Each string below `value`, with its path from `value`.
+fn string_leaves<'v>(
+    value: &'v Value,
+    path: &mut Vec<crate::markdown::compose::ValuePathSegment>,
+    leaves: &mut Vec<(Vec<crate::markdown::compose::ValuePathSegment>, &'v str)>,
+) {
+    use crate::markdown::compose::ValuePathSegment;
+    match value {
+        Value::String(text) => leaves.push((path.clone(), text)),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(ValuePathSegment::Index(index));
+                string_leaves(item, path, leaves);
+                path.pop();
+            }
+        }
+        Value::Object(members) => {
+            for (key, member) in members {
+                path.push(ValuePathSegment::Key(key.clone()));
+                string_leaves(member, path, leaves);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The options a local Markdown child composes with, given its parent's
 /// options and the parent's effective state (`parent_data`).
 ///
@@ -2201,11 +2567,13 @@ pub(crate) fn apply_directive_set_overlay(
 pub(crate) fn markdown_child_options(
     parent: &crate::markdown::compose::ComposeRequest,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &transclusion::BlockOptions,
     path: &Path,
     opening: Option<SourceOpening>,
 ) -> crate::markdown::compose::ComposeRequest {
-    inherited_child_options(parent, parent_data, directive_options).with_accepted_source_file(path.to_path_buf(), opening)
+    inherited_child_options(parent, parent_data, isolated_keys, directive_options)
+        .with_accepted_source_file(path.to_path_buf(), opening)
 }
 
 /// The prose-interpolation setting a child composes under.
@@ -2236,25 +2604,87 @@ pub(crate) fn effective_prose_interpolation(
 /// the child, and the parent's effective state reaches it as data defaults
 /// ([`child_inherited_origin`]): the parent already scanned every authored
 /// value once.
+///
+/// A key in `isolated_keys` (the parent's schema marks it `isolated`, see
+/// [`PreparedSchemas::isolated_keys_for`](crate::markdown::compose::schema_validation::PreparedSchemas::isolated_keys_for))
+/// is not inherited: a document-processing control such as `prologue` or
+/// `ctx` belongs to the document that wrote it. The filtered state is the
+/// child's `external_state`, which its cache identity already hashes.
+///
+/// The files bound to the inherited values go with them, less the isolated
+/// keys' ([`ComposeOptions::adopt_inherited_file_values`](crate::markdown::compose::ComposeOptions::adopt_inherited_file_values)
+/// binds one where the child took the value), so a child reads the file its
+/// parent's value selected, not a same-named neighbor of its own.
+///
+/// A string the parent itself inherited from another file's context keeps
+/// that source in the child ([`carried_sources`]), so the first schema to
+/// read it as a file reference resolves it where it was written. The child's
+/// cache identity hashes those sources with the state.
 pub(crate) fn inherited_child_options(
     parent: &crate::markdown::compose::ComposeRequest,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
     directive_options: &transclusion::BlockOptions,
 ) -> crate::markdown::compose::ComposeRequest {
-    // Prologue/epilogue are scoped to the defining document — never propagate.
-    // ctx is captured fresh per-document by EffectiveStateBuilder, so the
-    // parent's merged runtime context must not leak into children (it would
-    // appear as a document-defined ctx and trigger false collision warnings).
     let inherited: Map<String, Value> = parent_data
         .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "prologue" | "epilogue" | "ctx"))
+        .filter(|(key, _)| !isolated_keys.contains(key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
+    let carried = carried_sources(parent, isolated_keys);
 
     let mut child_options = directive_child_request(parent, directive_options);
+    if !carried.is_empty() {
+        child_options.inherited_frontmatter = Some(crate::markdown::compose::value_origin::InheritedFrontmatter {
+            values: std::sync::Arc::new(inherited.clone()),
+            sources: std::sync::Arc::new(carried),
+        });
+    }
     child_options.external_state = Some(Value::Object(inherited));
+    child_options.inherited_file_values = passed_file_values(parent, parent_data, isolated_keys);
     child_options.inherited_origin = child_inherited_origin(directive_options);
     child_options
+}
+
+/// The files bound to the state `parent` passes to a child, less its
+/// isolated keys: the document's bindings, with those of each key its live
+/// state rewrote (`parent_data`'s own keys) replacing them, so a plain write
+/// passes no stale file.
+fn passed_file_values(
+    parent: &crate::markdown::compose::ComposeRequest,
+    parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
+) -> crate::markdown::compose::FileValueBindings {
+    use crate::markdown::compose::value_origin::ValuePathSegment;
+    let mut passed = parent.file_values.clone();
+    for (key, _) in parent_data.owned() {
+        let at = [ValuePathSegment::Key(key.clone())];
+        passed.replace(&at, parent_data.bindings().select(&at));
+    }
+    passed.retain(|path, _| !matches!(path.first(), Some(ValuePathSegment::Key(key)) if isolated_keys.contains(key)));
+    passed
+}
+
+/// The source of each string `parent` took from a caller's live state
+/// ([`ComposeOptions::with_inherited_frontmatter`](crate::markdown::compose::ComposeOptions::with_inherited_frontmatter))
+/// and passes on to a local child, less its isolated keys. Empty when the
+/// parent inherited nothing another file's context wrote.
+fn carried_sources(
+    parent: &crate::markdown::compose::ComposeRequest,
+    isolated_keys: &std::collections::BTreeSet<String>,
+) -> crate::markdown::compose::ValueSources {
+    use crate::markdown::compose::value_origin::{SourceTier, ValuePathSegment};
+    let mut carried = crate::markdown::compose::ValueSources::new();
+    let Some(state) = parent.inherited_frontmatter.as_ref() else {
+        return carried;
+    };
+    for leaf in parent.inherited_leaves.iter() {
+        let isolated = matches!(leaf.path.first(), Some(ValuePathSegment::Key(key)) if isolated_keys.contains(key));
+        if let (false, Some(source)) = (isolated, state.sources.source_at(&leaf.path)) {
+            carried.record(leaf.path.clone(), source.clone().at_tier(SourceTier::Inherited));
+        }
+    }
+    carried
 }
 
 /// The options a remote Markdown child (a `::file` or `::url` target fetched
@@ -2280,7 +2710,10 @@ pub(crate) fn remote_child_options(
 
 /// `parent` with one inclusion's own inputs applied: its `replace=` option
 /// (a one-off map, or parent-wins precedence; neither is inherited from the
-/// inclusion of `parent`) and its folded prose setting.
+/// inclusion of `parent`) and its folded prose setting. The parent's data
+/// defaults are dropped: the child inherits the values its parent took. So
+/// is the prompt launch policy
+/// ([`ComposeOptions::with_prompt_launch_validation`](crate::markdown::compose::ComposeOptions::with_prompt_launch_validation)).
 ///
 /// Every child request is derived through this, so the request a cache key or
 /// discovery identity is taken from is the one the child composes with.
@@ -2293,7 +2726,22 @@ fn directive_child_request(
         _ => None,
     };
     let prose_interpolation = effective_prose_interpolation(parent.prose_interpolation, directive_options);
-    parent.clone().derive(|options| {
+    parent.clone().derive(|mut options| {
+        // A child inherits the value its parent took, never the fallback.
+        options.data_defaults.clear();
+        options.data_default_winners.clear();
+        // Likewise the state its parent inherited: the child takes it, less
+        // the parent's isolated keys, from the parent's composed state.
+        options.inherited_frontmatter = None;
+        options.inherited_leaves = Default::default();
+        // Bindings are derived per document; a local child takes the ones
+        // its parent passes ([`passed_file_values`]).
+        options.file_values = Default::default();
+        options.inherited_file_values = Default::default();
+        // A setter's files are this inclusion's alone.
+        options.directive_file_values = directive_options.set_files.clone();
+        // A fragment is not the prompt being launched.
+        options.prompt_launch_validation = false;
         options
             .with_replace_parent_wins(matches!(
                 directive_options.replace,
@@ -2344,16 +2792,17 @@ fn fetched_body(
     url: &url::Url,
     site: Option<transclusion::InclusionSite>,
 ) -> Result<String, transclusion::TransclusionError> {
-    let failed = |reason: String| transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason };
-    match remote_fetch.get_content(url) {
+    use crate::markdown::compose::expression::RemoteCause;
+    let failed = |reason: String, cause, config| transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason, cause, config };
+    match remote_fetch.get_content_typed(url) {
         Ok(Some(body)) => Ok(body),
-        Ok(None) => Err(failed("URL was not registered for fetching".to_string()).at_inclusion(site)),
+        Ok(None) => Err(failed("URL was not registered for fetching".to_string(), RemoteCause::NotRegistered, None).at_inclusion(site)),
         Err(_) if remote_fetch.needs_approval(url) => Err(transclusion::TransclusionError::RemoteNeedsApproval {
             url: url.to_string(),
             host: url.host_str().unwrap_or_default().to_string(),
         }
         .at_inclusion(site)),
-        Err(reason) => Err(failed(reason).at_inclusion(site)),
+        Err(failure) => Err(failed(failure.message, failure.cause, failure.config).at_inclusion(site)),
     }
 }
 
@@ -2411,7 +2860,7 @@ pub(crate) fn created_before_read(
 }
 
 /// In a dry run, whether the resolved inclusion `path` holds other bytes
-/// when the run reads it: the run's initializer appends to it first
+/// when the run reads it: the run's initializer changes its contents first
 /// ([`PassiveSession::initializer_changes`](crate::markdown::compose::passive::PassiveSession::initializer_changes)).
 pub(crate) fn changed_before_read(options: &crate::markdown::compose::ComposeRequest, path: &std::path::Path) -> bool {
     options.passive_session().is_some_and(|session| session.initializer_changes(path).is_some())
@@ -2428,6 +2877,67 @@ fn skipped_transclusion_warning(
 ) -> ComposeWarning {
     let error = crate::markdown::MarkdownError::from(err.at_inclusion(site));
     crate::markdown::compose::pipeline::phases::tolerated_failure_warning(&error, markdown.generated_identity(), None)
+}
+
+/// A child's failure, reached through the inclusion at `site`: the warnings a
+/// policy stop carries take the same identity the kept warnings do.
+fn placed_failure(
+    mut error: crate::markdown::MarkdownError,
+    site: Option<&transclusion::InclusionSite>,
+) -> crate::markdown::MarkdownError {
+    error.place_carried_warnings(&|warnings| record_recovery_inclusion(warnings, site));
+    error
+}
+
+/// The warnings a failed document under `child` kept for the root, reached
+/// through the inclusion at `site`: a failed composition reports them under
+/// the same identity a successful one does.
+fn adopt_failed_child_warnings(
+    runtime: &std::sync::Mutex<&mut shell_expansion::types::PipelineRuntime>,
+    child: &shell_expansion::types::PipelineRuntime,
+    site: Option<&transclusion::InclusionSite>,
+) {
+    runtime.lock().unwrap().adopt_failed_warnings(child, |warnings| record_recovery_inclusion(warnings, site));
+}
+
+/// The enclosing edge belongs to this use of the child, so it is added
+/// after the child report leaves the cache.
+/// The step is the inclusion's authored opener, or, for a `prologue:` or
+/// `epilogue:` value a supplier wrote or no authored position places, the
+/// including document's section key: the slot the reference graph's trail
+/// step names too.
+fn record_recovery_inclusion(warnings: &mut [ComposeWarning], site: Option<&transclusion::InclusionSite>) {
+    let step = site.and_then(|site| {
+        let section_step = |document: &Path, section| crate::markdown::reference::ReferenceTrailStep {
+            file: crate::markdown::compose::ComposeSource::File(document.to_path_buf()),
+            line: None,
+            authored_offset: None,
+            section: Some(section),
+        };
+        if let Some((document, section)) = site.supplied_slot() {
+            return Some(section_step(document, section));
+        }
+        match site.authored() {
+            Some(span) => Some(crate::markdown::reference::ReferenceTrailStep {
+                file: crate::markdown::compose::ComposeSource::File(site.file().to_path_buf()),
+                line: Some(span.line()),
+                authored_offset: Some(span.range().start),
+                section: None,
+            }),
+            None => site
+                .construct()
+                .and_then(crate::findings::AuthoredConstruct::section_key)
+                .map(|section| section_step(site.file(), section)),
+        }
+    });
+    for warning in warnings {
+        if let Some(recovery) = &mut warning.recovered_inclusion {
+            match (&mut recovery.enclosing, &step) {
+                (Some(enclosing), Some(step)) => enclosing.push(step.clone()),
+                _ => recovery.enclosing = None,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2497,15 +3007,16 @@ mod tests {
             );
             let parent = test_request_in(ComposeOptions::new(), context);
             let data = SharedFrontmatter::default();
+            let isolated = std::collections::BTreeSet::new();
 
-            let off = inherited_child_options(&parent, &data, &directive("::file ./a.md interpolate=false"));
+            let off = inherited_child_options(&parent, &data, &isolated, &directive("::file ./a.md interpolate=false"));
             assert_eq!(off.prose_interpolation, ProseInterpolation::DisabledByInclusion);
             assert_eq!(parent.prose_interpolation, ProseInterpolation::Enabled, "never escapes to the parent");
 
-            let sibling = inherited_child_options(&parent, &data, &directive("::file ./b.md"));
+            let sibling = inherited_child_options(&parent, &data, &isolated, &directive("::file ./b.md"));
             assert_eq!(sibling.prose_interpolation, ProseInterpolation::Enabled, "never reaches a sibling");
 
-            let grandchild = inherited_child_options(&off, &data, &directive("::file ./c.md interpolate=true"));
+            let grandchild = inherited_child_options(&off, &data, &isolated, &directive("::file ./c.md interpolate=true"));
             assert_eq!(grandchild.prose_interpolation, ProseInterpolation::DisabledByInclusion);
         }
     }
@@ -2614,7 +3125,7 @@ mod tests {
                     } => {
                         let bold_block = format!("\n\n**{}**\n\n", title.trim());
                         result = format!("{}{}{}", &result[..start], bold_block, &result[end..]);
-                        warnings.push(ComposeWarning {
+                        let warning = ComposeWarning {
                             code: Some(
                                 crate::markdown::compose::report_diagnostics::TRANSCLUSION_HEADING_OVERFLOW_CODE
                                     .to_string(),
@@ -2626,7 +3137,11 @@ mod tests {
                                 ),
                             )
                             .at_line(line)
-                        });
+                        };
+                        crate::markdown::compose::report_diagnostics::document_events::defer_heading_overflow(
+                            &warning, &title, new_level_raw,
+                        );
+                        warnings.push(warning);
                     }
                 }
             }

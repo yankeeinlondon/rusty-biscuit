@@ -394,7 +394,7 @@ fn run_start(
         .auto_rehash(false)
         .build();
     let fm = darkmatter::markdown::compose::SharedFrontmatter::default();
-    let context = executor::StackExecutionContext {
+    let context = executor::StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Start,
         scope: None,
@@ -449,10 +449,10 @@ struct FakeTargets {
 
 impl crate::composition::lifecycle::prep::PrepRunner for FakeTargets {
     fn run(&self, call: &crate::composition::lifecycle::prep::PrepCall<'_>) -> Result<(), crate::composition::lifecycle::prep::PrepFailure> {
-        let overlay = serde_json::to_value(call.overlay).unwrap();
+        let overlay = call.inputs.set_overrides.clone().unwrap_or_else(|| serde_json::json!({}));
         self.calls.lock().unwrap().push((call.target.to_string(), overlay));
         if self.failing.contains(&call.target) {
-            return Err(crate::composition::lifecycle::prep::PrepFailure { message: "exited with code 3".into(), snapshot: None });
+            return Err(crate::composition::lifecycle::prep::PrepFailure { message: "exited with code 3".into(), exit_code: Some(3), snapshot: None, event: Default::default() });
         }
         Ok(())
     }

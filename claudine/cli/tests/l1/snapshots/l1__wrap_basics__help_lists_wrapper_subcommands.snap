@@ -35,6 +35,9 @@ Composition:
   inline-compose    Inline composition: generate and replace body
   sequence          Run a serial sequence of composition steps from a single document
 
+Change Analysis:
+  blast-radius      Report what a working-tree change can affect and which tests to run
+
 Administration:
   config            Manage Claudine configuration with a TUI
   sync              Re-sync hook registrations with detected agents

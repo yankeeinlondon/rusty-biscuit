@@ -148,6 +148,26 @@ fn without_a_home_the_row_is_informational() {
     assert_row(&row, Severity::Info, false, "the home directory cannot be located");
 }
 
+#[test]
+fn an_explicitly_published_format_4_registration_passes_and_its_repair_keeps_format_4() {
+    let fixture = Fixture::set_up();
+    fixture.publish(RegistrationInventory::claudine_lists());
+    let manifest = fixture.root().join("manifest.yaml");
+    let format_4 = std::fs::read(&manifest).unwrap();
+
+    assert_row(&fixture.check(), Severity::Ok, false, "the registration is published and registered");
+
+    let member = fixture.root().join(native_path(crate::composition::registration::SEQUENCE_KIND_MEMBER));
+    std::fs::write(&member, "kind: yaml-schema\n").unwrap();
+    assert_row(&fixture.check(), Severity::Warn, true, "differs from the file this Claudine publishes");
+    let fixed = fixture.fix();
+
+    assert_repaired(&fixture, &fixed);
+    assert_eq!(std::fs::read(&manifest).unwrap(), format_4, "the format 4 manifest is kept");
+    let expected = RegistrationInventory::claudine_lists().file(crate::composition::registration::SEQUENCE_KIND_MEMBER).unwrap();
+    assert_eq!(std::fs::read(&member).unwrap(), expected.bytes(), "the member is repaired in format 4");
+}
+
 // ---------------------------------------------------------------- the tree
 
 #[test]
@@ -921,10 +941,12 @@ enum Launch {
 }
 
 fn launches() -> Vec<Launch> {
-    let mut launches = vec![Launch::SeparateRepository, Launch::HomeIsRepository];
-    #[cfg(unix)]
-    launches.push(Launch::LinkedRepositoryFile);
-    launches
+    vec![
+        Launch::SeparateRepository,
+        Launch::HomeIsRepository,
+        #[cfg(unix)]
+        Launch::LinkedRepositoryFile,
+    ]
 }
 
 /// A user-only grant (a home reference no repository file may hold) and a
@@ -1116,6 +1138,25 @@ fn load_installed_profile(
     let snapshot = bundle::verify_read(&manifest_path, &manifest_bytes, context, &members)
         .expect("installed bundle verifies");
     load_verified(snapshot, context, md_owned_names()).expect("installed bundle loads as a profile")
+}
+
+#[test]
+fn a_newer_claudines_manifest_is_a_manual_error_and_the_fix_changes_nothing() {
+    let fixture = Fixture::set_up();
+    let newer = crate::composition::registration::LIST_FORMAT_VERSION + 1;
+    fixture.publish(&RegistrationInventory::claudine_lists().clone().with_format_version(newer));
+    let before = fixture.snapshot();
+
+    let inspected = fixture.check();
+    assert_row(&inspected, Severity::Error, false, &format!("host registration format version {newer}, which is newer"));
+    assert!(inspected.detail.contains("claudine registrations publish"), "{inspected:#?}");
+    assert!(!inspected.detail.contains("differs from the file"), "members are not compared with another format: {inspected:#?}");
+
+    let fixed = fixture.fix();
+
+    assert_row(&fixed, Severity::Error, false, &format!("host registration format version {newer}, which is newer"));
+    assert!(!fixed.detail.contains("Repaired:"), "{fixed:#?}");
+    assert_eq!(fixture.snapshot(), before, "the manifest, its members, and the entry are kept");
 }
 
 #[test]

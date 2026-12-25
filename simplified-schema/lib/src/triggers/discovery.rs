@@ -588,10 +588,13 @@ pub(crate) fn duplicate_bundle_names(bundle: &EmbeddedSchemaBundle) -> Vec<(Stri
 /// The finding for `source`, one of the files declaring `label`, located at
 /// its `name` in `text`; `others` are the other participants.
 fn duplicate_name_finding(source: TriggerSource, text: &str, label: &str, others: &[String]) -> InvalidTriggerFinding {
+    let rule = crate::errors::TriggerMatchRule::DuplicateName { value: label.to_string(), others: others.to_vec() };
     let others = others.iter().map(|other| format!("`{other}`")).collect::<Vec<_>>().join(", ");
     let cause = SchemaError::TriggerMatch {
+        rule,
         message: format!("`name`: `{label}` is also declared by {others} in the same schema source; every file declaring it is ignored"),
         span: None,
+        field: Some("name".to_string()),
     };
     let positions = super::envelope::TriggerSourcePositions::new(text);
     let cause = super::envelope::locate_trigger_error(cause, &positions);
@@ -1602,8 +1605,10 @@ mod tests {
         let err = SchemaError::TriggerLoad {
             path: PathBuf::from("/repo/schemas/bad.trigger.yaml"),
             source: Box::new(SchemaError::TriggerMatch {
+                rule: crate::errors::TriggerMatchRule::MissingKey { key: "match" },
                 message: "missing match key".into(),
                 span: None,
+                field: None,
             }),
         };
         let msg = err.to_string();

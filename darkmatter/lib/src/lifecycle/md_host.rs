@@ -193,7 +193,9 @@ pub fn parse_lifecycle(
 pub struct MdShellAuditBindings;
 
 impl MdShellAuditBindings {
-    fn view() -> Arc<BindingView> {
+    /// The globals no lifecycle shell text can read under any host, because
+    /// its bytes are fixed before an event supplies them.
+    pub fn view() -> Arc<BindingView> {
         static VIEW: OnceLock<Arc<BindingView>> = OnceLock::new();
         VIEW.get_or_init(|| {
             Arc::new(
@@ -280,6 +282,33 @@ pub fn stamp_lifecycle_shells(
     request: &ComposeRequest,
     source_path: &Path,
 ) -> Result<(), PreflightError> {
+    stamp_bound_lifecycle_shells(
+        config,
+        effective_frontmatter,
+        &crate::markdown::compose::FileValueBindings::default(),
+        document,
+        request,
+        source_path,
+    )
+}
+
+/// [`stamp_lifecycle_shells`] over effective frontmatter whose leaves `files`
+/// binds to selected files (keyed from the frontmatter root, as
+/// [`ComposeReport::file_values`](crate::markdown::compose::ComposeReport::file_values)
+/// holds them), so a placeholder reading a bound property through a file
+/// operand (`{{ absolute(spec) }}`) addresses the file execution will.
+///
+/// ## Errors
+///
+/// [`PreflightError`] for a late, missing, or malformed placeholder.
+pub fn stamp_bound_lifecycle_shells(
+    config: &mut LifecycleConfig,
+    effective_frontmatter: &Value,
+    files: &crate::markdown::compose::FileValueBindings,
+    document: &Markdown,
+    request: &ComposeRequest,
+    source_path: &Path,
+) -> Result<(), PreflightError> {
     let owner_schema = super::shell_template::lifecycle_shell_has_placeholders(config)
         .then(|| document_schema(document, request))
         .flatten();
@@ -292,7 +321,7 @@ pub fn stamp_lifecycle_shells(
         bindings: &MdShellAuditBindings,
         options: None,
     };
-    sites.stamp(config, || Ok(request.local_expression_resolution_context()))
+    sites.stamp(config, || Ok(request.local_expression_resolution_context().with_file_values(files)))
 }
 
 /// `document`'s effective schema under `request`, or `None` when it has none
@@ -304,40 +333,48 @@ fn document_schema(document: &Markdown, request: &ComposeRequest) -> Option<Effe
 }
 
 /// The lifecycle's shell commands and sites as extra sources of the
-/// document's preflight approval, condition-blind across every event.
+/// document's preflight approval, condition-blind across every event; a
+/// `shell` call's bytes are [`ExtraShellSources::exact`].
 ///
 /// A command is one entry per chain segment, so its approval matches what
 /// [`MdShellRunner`] checks before it runs. Text that does not tokenize is
 /// one entry of its own bytes, which approval refuses like any other.
 pub fn lifecycle_shell_sources(config: &LifecycleConfig, source_path: &Path) -> ExtraShellSources {
     let audit = collect_lifecycle_shell_audit(config, &LifecycleSignal::ALL, source_path);
-    let mut entries = Vec::new();
-    for (command, property) in audit.commands {
-        let origin = ShellCommandOrigin::Frontmatter { key: property, line: None };
-        match command_pipeline(&command, source_path) {
-            Ok(pipeline) => {
-                for action in &pipeline.actions {
-                    entries.push(ShellCommandEntry {
-                        raw_command: command.clone(),
-                        executable: action.command.executable.clone(),
-                        args: action.command.args.clone(),
-                        normalized: normalize_command(&action.command.executable, &action.command.args),
-                        source_file: source_path.to_path_buf(),
-                        origin: origin.clone(),
-                    });
-                }
-            }
-            Err(_) => entries.push(ShellCommandEntry {
+    let segments = |commands: Vec<(String, String)>| {
+        commands.into_iter().flat_map(|(command, property)| command_entries(command, property, source_path)).collect()
+    };
+    ExtraShellSources { entries: segments(audit.commands), candidates: audit.candidates, exact: segments(audit.exact_calls) }
+}
+
+/// One approval entry per chain segment of `command`, authored at `property`;
+/// text that does not tokenize is one entry of its own bytes.
+fn command_entries(command: String, property: String, source_path: &Path) -> Vec<ShellCommandEntry> {
+    let origin = ShellCommandOrigin::Frontmatter { key: property, line: None };
+    match command_pipeline(&command, source_path) {
+        Ok(pipeline) => pipeline
+            .actions
+            .iter()
+            .map(|action| ShellCommandEntry {
                 raw_command: command.clone(),
-                executable: command.clone(),
-                args: Vec::new(),
-                normalized: command.clone(),
+                executable: action.command.executable.clone(),
+                args: action.command.args.clone(),
+                normalized: normalize_command(&action.command.executable, &action.command.args),
                 source_file: source_path.to_path_buf(),
-                origin,
-            }),
-        }
+                origin: origin.clone(),
+                context: None,
+            })
+            .collect(),
+        Err(_) => vec![ShellCommandEntry {
+            raw_command: command.clone(),
+            executable: command.clone(),
+            args: Vec::new(),
+            normalized: command,
+            source_file: source_path.to_path_buf(),
+            origin,
+            context: None,
+        }],
     }
-    ExtraShellSources { entries, candidates: audit.candidates }
 }
 
 /// Records on each lifecycle shell site the mode `approved` grants it.
@@ -357,18 +394,20 @@ fn source_context(command: &str, source_path: &Path) -> SourceContext {
 
 // ── Execution seams ──────────────────────────────────────────────────────
 
-/// `md`'s diagnostic catalog: it registers no codes, so every failure is
+/// `md`'s diagnostic catalog: the `dm.list.*` codes
+/// ([`ListError`](crate::markdown::lists::ListError)). Any other failure is
 /// labeled by the action that raised it.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MdDiagnostics;
 
 impl DiagnosticCatalog for MdDiagnostics {
-    fn select(&self, _: &(dyn StdError + 'static)) -> Option<DiagnosticSnapshot> {
-        None
+    fn select(&self, error: &(dyn StdError + 'static)) -> Option<DiagnosticSnapshot> {
+        crate::markdown::lists::ListError::find_in(error).map(crate::markdown::lists::ListError::snapshot)
     }
 
-    fn snapshot_for_code(&self, _: &str, _: String) -> Option<DiagnosticSnapshot> {
-        None
+    fn snapshot_for_code(&self, code: &str, message: String) -> Option<DiagnosticSnapshot> {
+        let code = crate::markdown::lists::ListErrorCode::from_code(code)?;
+        Some(crate::markdown::lists::ListError::snapshot_for_code(code, message))
     }
 
     fn snapshot_for_error_kind(&self, _: &str, _: String) -> Option<DiagnosticSnapshot> {
@@ -500,7 +539,10 @@ impl LifecycleHost for MdStackHost<'_> {
         prior_base: &SharedFrontmatter,
     ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>> {
         if let Some(key) = updates.keys().find(|key| is_reserved_namespace(key.split('.').next().unwrap_or(key))) {
-            return Err(format!("`set` cannot write `{key}`, which is a reserved root").into());
+            return Err(Box::new(super::error::ActionFaultError {
+                message: format!("`set` cannot write `{key}`, which is a reserved root"),
+                fault: super::error::ActionFault::ReservedKey { name: key.clone() },
+            }));
         }
         let mut state = self.state.0.lock().expect("runtime state lock");
         let prior = updates
@@ -550,13 +592,15 @@ impl LifecycleHost for MdStackHost<'_> {
     }
 
     fn failure(&self, failure: LifecycleRunFailure) -> LifecycleErrorInfo {
-        let (verb, message) = failure_message(failure);
-        LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, verb, message)
+        let (verb, message) = failure_message(&failure);
+        let mut info = LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, verb, message);
+        crate::user_events::execution::attach_run_failure(&failure, &mut info);
+        info
     }
 }
 
 /// The action label and message of a failure `md` classifies.
-fn failure_message(failure: LifecycleRunFailure) -> (&'static str, String) {
+fn failure_message(failure: &LifecycleRunFailure) -> (&'static str, String) {
     match failure {
         LifecycleRunFailure::UnknownEffect { event, name } => ("effect", format!("unknown effect `{name}` in `{event}`")),
         LifecycleRunFailure::ShellTemplateRefused { property, message, .. } => {
@@ -926,7 +970,7 @@ impl MdRunEnd {
 
 /// The error a cancelled run selects.
 pub fn cancellation_error() -> LifecycleErrorInfo {
-    LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, "interrupt", "interrupted by the user")
+    LifecycleErrorInfo::from_action_fault_with(&MdDiagnostics, "interrupt", "interrupted by the user", super::error::ActionFault::Interrupted)
 }
 
 /// Drives `config`'s lifecycle through a [`Run`], performing each request on
@@ -1001,7 +1045,9 @@ pub fn drive(host: &mut impl MdRunHost, config: &LifecycleConfig) -> MdRunEnd {
             RequestKind::Recover(_) => Reply::Recovery(RecoveryReply::Aborted(HostFailure {
                 stage: FailureStage::RecoveryRefused,
                 entry: EntryReason::Initial,
-                error: LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, "recover", "`md` runs no recovery"),
+                error: LifecycleErrorInfo::from_action_fault_with(
+                    &MdDiagnostics, "recover", "`md` runs no recovery", super::error::ActionFault::NoRecovery,
+                ),
             })),
         };
         let cancelled = cancel_if_interrupted(&mut run, host);
@@ -1018,11 +1064,14 @@ fn setup_failure(outcome: &LifecycleEventOutcome) -> Option<LifecycleErrorInfo> 
         return Some(error.clone());
     }
     match &outcome.control {
-        Some(StackControl::Error { reason }) => Some(LifecycleErrorInfo::from_action_failure_with(
-            &MdDiagnostics,
-            "error",
-            reason.clone().unwrap_or_else(|| "lifecycle initialize error".to_string()),
-        )),
+        Some(StackControl::Error { reason }) => {
+            Some(LifecycleErrorInfo::from_explicit_error_with(
+                &MdDiagnostics,
+                Some(MdDiagnostics.event_name(LifecycleSignal::Initialize)),
+                reason.as_deref(),
+                || "lifecycle initialize error".to_string(),
+            ))
+        },
         _ => None,
     }
 }

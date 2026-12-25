@@ -9,32 +9,37 @@
           "type": "null"
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "a": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            },
-            "b": {
-              "anyOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            }
-          }
+          "$ref": "#/$defs/X"
         }
       ]
+    }
+  },
+  "$defs": {
+    "X": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "a": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "b": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      }
     }
   }
 }

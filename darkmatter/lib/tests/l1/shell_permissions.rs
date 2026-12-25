@@ -356,6 +356,11 @@ fn an_always_allow_an_exclusion_still_matches_approves_the_run_and_reports_not_s
         report.warnings.iter().filter(|warning| warning.code.as_deref() == Some("dm.config.not_saved")).collect();
     assert_eq!(not_saved.len(), 1, "{:?}", report.warnings);
     assert!(not_saved[0].message.contains("!exact echo secret"), "{}", not_saved[0].message);
+    let record = darkmatter::markdown::compose::report_diagnostics::warning_diagnostic(not_saved[0]);
+    let occurrence = record.event.occurrence().expect("a classified warning");
+    darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.grant_not_saved", occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!((occurrence.facts().classification.as_str(), occurrence.facts().detail()["save_failure"].as_str()), ("system/file/not-writable", Some("excluded")));
+    assert!(occurrence.finished().message().contains("entry still excludes the approved item"), "{}", occurrence.finished().message());
     assert_eq!(std::fs::read(dir.path().join(".darkmatter.yaml")).unwrap(), before, "the exclusion stays");
 }
 

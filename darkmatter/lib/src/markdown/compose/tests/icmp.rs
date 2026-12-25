@@ -55,6 +55,27 @@ fn ac6_an_ungranted_ping_warns_once_and_sends_nothing() {
     let icmp: Vec<_> = report.warnings.iter().filter(|w| w.stage == "icmp").collect();
     assert_eq!(icmp.len(), 1, "{:?}", report.warnings);
     assert!(icmp[0].message.contains("10.9.9.9"), "{}", icmp[0].message);
+    let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(icmp[0]);
+    crate::user_events::producer_contracts::check_occurrence("darkmatter.icmp_refusal", record.event.occurrence().unwrap())
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+}
+
+/// With no grant at all, the call never reaches the transport, renders its
+/// null result, and warns once.
+#[test]
+fn an_empty_grant_sends_no_ping() {
+    let log = ProbeLog::default();
+    let (composed, report) = compose(
+        "Before[{{ ping(\"10.99.1.5\") }}]After\n",
+        options(&[], &log, vec![reply(4)]),
+    );
+
+    assert_eq!(log.count(), 0, "{:?}", log.sent());
+    assert_eq!(composed.content().trim(), "Before[]After");
+    let icmp: Vec<_> = report.warnings.iter().filter(|w| w.stage == "icmp").collect();
+    assert_eq!(icmp.len(), 1, "{:?}", report.warnings);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(icmp[0].message.contains("10.99.1.5"), "{}", icmp[0].message);
 }
 
 /// AC8: a mixed series through a frontmatter value keeps `"unstable"` as a

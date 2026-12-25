@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::ClaudineError;
 use crate::invocation_context::{EnvBaseline, HomeBaseline};
-use crate::provider::{OverlayCapability, OverlayReason, OverlayResourceClass, Provider};
+use crate::provider::{OverlayCapability, OverlayReason, OverlayResourceClass, OverlaySelectorSpec, Provider};
 
 use super::lease::OverlayLease;
 use super::selector::{OVERLAY_DIR_ENV, OVERLAY_LAUNCHES_DIR, OverlaySelector, OverlayStorage, provider_visible_root};
@@ -298,6 +298,21 @@ impl OverlayPlan {
         self.storage.is_some()
     }
 
+    /// Whether the launch reads its configuration from the overlay instead of
+    /// the provider's own configuration files.
+    ///
+    /// The configured default model a passive lookup found in those files is
+    /// then out of the child's sight, so a launch that relies on it must pass
+    /// it as an argument. True only for a materialized overlay whose selector
+    /// replaces the configuration root (not additive) and moves `Config`; an
+    /// inline plan (OpenCode and Kilo MCP injection) or an empty one is false.
+    pub fn hides_native_config(&self) -> bool {
+        hides_config(
+            self.requires_materialization(),
+            crate::provider::provider_info(self.provider).overlay_selector,
+        )
+    }
+
     /// Where the provider reads its configuration with no overlay in play.
     ///
     /// This is the directory the overlay is built *from*. It is never the
@@ -567,6 +582,12 @@ fn fresh_launch_id() -> String {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// [`OverlayPlan::hides_native_config`] over its two inputs, so a selector the
+/// catalog does not hold can be judged too.
+pub(super) fn hides_config(materialized: bool, selector: Option<&OverlaySelectorSpec>) -> bool {
+    materialized && selector.is_some_and(|spec| !spec.additive && spec.relocates(OverlayResourceClass::Config))
 }
 
 /// Top-level names under a provider's configuration root that `--repo` hides.

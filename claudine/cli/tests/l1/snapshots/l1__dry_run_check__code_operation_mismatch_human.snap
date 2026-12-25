@@ -1,0 +1,24 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of seq.yaml (no commands run)
+
+task review (sequence[0])
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
+  ┃ `compose:` cannot run `./notes.md`: it is a document of the inline-compose
+  ┃ class.
+  ┃
+  ┃ Run it with `inline-compose:`, or with `prompt:` to choose the operation
+  ┃ from the document's class.
+  ┃
+  ┃ seq.yaml:4:14
+  ┃   sequence:
+  ┃     - name: review
+  ┃ ▶     compose: ./notes.md
+  ┃                ^
+  ┃       with: { agent: claude }
+
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

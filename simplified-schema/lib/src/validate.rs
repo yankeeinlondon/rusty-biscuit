@@ -36,9 +36,10 @@ use jsonschema::{
 use serde_json::{Map, Value};
 
 use super::{
-    FileReferenceDiagnostic, JsonPointer, ValidationProblem, ValidationProblemCode,
+    FileReferenceDiagnostic, JsonPointer, ValidationEvidence, ValidationProblem, ValidationProblemCode,
     ValidationProblemKind, errors::SchemaError, format, scope::SchemaScope,
 };
+use super::validation::{KeywordFault, ScalarRejection};
 
 pub use super::positions::{PositionMap, build_position_map};
 
@@ -100,6 +101,12 @@ pub const DEFAULT_CACHE_SIZE: usize = 64;
 pub static SHARED_VALIDATOR_CACHE: std::sync::LazyLock<ValidatorCache> =
     std::sync::LazyLock::new(ValidatorCache::new);
 
+/// A host's judge of error records: the problems of one value declared
+/// `$constraints: { error-record: <contract> }`, with paths relative to it.
+/// A value whose shape the schema already refuses may be passed too.
+pub type RecordCheck =
+    Arc<dyn Fn(crate::RecordContract, &Value) -> Vec<ValidationProblem> + Send + Sync>;
+
 /// Cache of compiled validators keyed by the schema's typed identity
 /// ([`SchemaIdentity`]: canonical or layered) and its file-judging anchors.
 ///
@@ -138,6 +145,8 @@ pub struct ValidatorCache {
     file_ref_fallback_dir: Option<PathBuf>,
     /// Where each caller-supplied top-level property was authored.
     caller_origins: CallerOrigins,
+    /// Judges the error records of the schemas this clone validates with.
+    record_check: Option<RecordCheck>,
 }
 
 impl Default for ValidatorCache {
@@ -168,6 +177,9 @@ struct CacheInner {
 struct CacheKey {
     identity: SchemaIdentity,
     anchors: u64,
+    /// The address of the [`RecordCheck`] the validator asserts, or 0. The
+    /// validator owns the check, so a live slot's address names one check.
+    check: usize,
 }
 
 struct CacheEntry {
@@ -176,6 +188,9 @@ struct CacheEntry {
     /// match it exactly: a validator compiled without a repository root would
     /// otherwise drop the repository tier for every later request.
     judged_in: JudgedIn,
+    /// Whether the schema declares error records, which this validator
+    /// (stored without a check) does not assert.
+    unchecked_records: bool,
     last_used: u64,
 }
 
@@ -212,20 +227,109 @@ pub enum ValueOrigin<'a> {
 ///
 /// A value a caller supplied below a document-authored property shares its
 /// keyword with the authored values beside it, and a keyword sees no instance
-/// path, so such a value is named by its projected text
-/// ([`Self::with_supplied_values`]). Projected text is absolute, so a relative
-/// sibling never takes the caller's origin; an authored value spelling the same
-/// absolute path as a supplied one does here, so a host judging both also judges
-/// that authored copy without the supplied values
-/// ([`Self::without_supplied_values`]).
+/// path, so such a value is named by its occurrence: the JSON pointer of the
+/// value in the document's instance ([`Self::with_supplied_occurrences`]).
+/// Compiled validators never hold the occurrences: they take effect only
+/// while [`Self::judging`] binds them to the nodes of the one instance being
+/// validated, so an authored value spelling the same text as a supplied one is
+/// still judged from the document. A supplied occurrence's eager `file`
+/// check resolves its text from its own context too, so a relative value
+/// names the file beside the file that wrote it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallerOrigins {
     origins: Origins,
-    supplied: SuppliedValues,
+    supplied: SuppliedOccurrences,
 }
 
-/// Projected caller values and the contexts that authored them.
-pub(crate) type SuppliedValues = Arc<std::collections::BTreeMap<String, biscuit_file::FileResolutionContext>>;
+/// Each supplied occurrence's JSON pointer and the context that authored it.
+type SuppliedOccurrences = Arc<std::collections::BTreeMap<String, biscuit_file::FileResolutionContext>>;
+
+thread_local! {
+    /// The occurrences [`CallerOrigins::judging`] scopes bound on this thread:
+    /// the address of each supplied node, its text when it is a non-empty
+    /// string, and the context that authored it.
+    static BOUND_OCCURRENCES: std::cell::RefCell<Vec<(usize, Option<BoundText>, biscuit_file::FileResolutionContext)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A bound string occurrence's text: its address, and the JSON pointer and
+/// text a reported problem names it by.
+struct BoundText {
+    address: usize,
+    pointer: String,
+    text: String,
+}
+
+thread_local! {
+    /// How many [`CallerOrigins::judging_supplied_alone`] scopes are running on
+    /// this thread.
+    static SUPPLIED_ALONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a [`CallerOrigins::judging_supplied_alone`] scope is running on
+/// this thread.
+pub(crate) fn supplied_alone() -> bool {
+    SUPPLIED_ALONE.with(|depth| depth.get() > 0)
+}
+
+/// Who authored a node a `match` keyword judges.
+pub(crate) enum Occurrence {
+    /// A [`CallerOrigins::judging`] scope bound the node as a supplied
+    /// occurrence authored in this context.
+    Supplied(Box<biscuit_file::FileResolutionContext>),
+    /// The document authored the node.
+    Authored,
+}
+
+/// Whether a [`CallerOrigins::judging`] scope bound `node` as a supplied
+/// occurrence, and in which context.
+pub(crate) fn occurrence(node: &Value) -> Occurrence {
+    let address = std::ptr::from_ref(node) as usize;
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(held, _, _)| *held == address)
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
+
+/// Whether a [`CallerOrigins::judging`] scope bound the string node whose
+/// text is `value`, and in which context. A `format` check sees only the text, never
+/// the node, so it is recognized by its address: the text a validator
+/// borrows from a node of the bound instance, never an equal copy.
+pub(crate) fn text_occurrence(value: &str) -> Occurrence {
+    if value.is_empty() {
+        return Occurrence::Authored;
+    }
+    let address = value.as_ptr() as usize;
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, text, _)| text.as_ref().is_some_and(|text| text.address == address))
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
+
+/// [`text_occurrence`] for a reported problem, whose error may hold a copy
+/// of the value: the bound occurrence at `pointer` in the judged instance
+/// that holds `value`.
+fn reported_occurrence(value: &str, pointer: &str) -> Occurrence {
+    if let Occurrence::Supplied(origin) = text_occurrence(value) {
+        return Occurrence::Supplied(origin);
+    }
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, text, _)| text.as_ref().is_some_and(|text| text.pointer == pointer && text.text == value))
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Origins {
@@ -244,7 +348,7 @@ impl CallerOrigins {
     pub fn new(
         origins: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
     ) -> Self {
-        Self { origins: Origins::ByProperty(Arc::new(origins.into_iter().collect())), supplied: SuppliedValues::default() }
+        Self { origins: Origins::ByProperty(Arc::new(origins.into_iter().collect())), supplied: SuppliedOccurrences::default() }
     }
 
     /// Origins for a validator whose whole instance is the value of one
@@ -254,41 +358,89 @@ impl CallerOrigins {
         match origin {
             ValueOrigin::Document => Self::default(),
             ValueOrigin::Caller(context) => {
-                Self { origins: Origins::WholeInstance(Arc::new(context.clone())), supplied: SuppliedValues::default() }
+                Self { origins: Origins::WholeInstance(Arc::new(context.clone())), supplied: SuppliedOccurrences::default() }
             }
         }
     }
 
     /// These origins for a validator whose whole instance is the value of
-    /// `property`: [`Self::whole_instance`], keeping the supplied values.
+    /// `property`: [`Self::whole_instance`]. Supplied occurrences are not
+    /// kept; a [`Self::judging`] scope over the enclosing instance binds them.
     #[must_use]
     pub fn scoped_to(&self, property: &str) -> Self {
-        Self { supplied: Arc::clone(&self.supplied), ..Self::whole_instance(self.origin_of(property)) }
+        Self::whole_instance(self.origin_of(property))
     }
 
-    /// Adds caller values by their projected, absolute text: a `match()` judging
-    /// exactly that text judges it in the paired context, wherever it sits.
+    /// Adds caller values below a top-level property by occurrence: `pointer`
+    /// is the JSON pointer of the value in the document's instance, judged in
+    /// the paired context by every [`Self::judging`] scope over that instance.
     #[must_use]
-    pub fn with_supplied_values(
+    pub fn with_supplied_occurrences(
         mut self,
-        values: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
+        occurrences: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
     ) -> Self {
-        let added = values.into_iter().collect::<Vec<_>>();
+        let added = occurrences.into_iter().collect::<Vec<_>>();
         if !added.is_empty() {
             Arc::make_mut(&mut self.supplied).extend(added);
         }
         self
     }
 
-    /// These origins with no value recognized by its text.
-    #[must_use]
-    pub fn without_supplied_values(mut self) -> Self {
-        self.supplied = SuppliedValues::default();
-        self
+    /// Runs `judge`, which validates `instance` (the document's instance the
+    /// occurrence pointers are rooted at), with each supplied occurrence
+    /// judged in its own context and every other value as these origins
+    /// say. Only the nodes of `instance` itself are bound, so a copy of a
+    /// supplied value elsewhere, or in another instance, is never taken
+    /// for it. Scopes nest, and each ends when `judge` returns, even when it
+    /// panics.
+    pub fn judging<T>(&self, instance: &Value, judge: impl FnOnce() -> T) -> T {
+        struct Unbind(usize);
+        impl Drop for Unbind {
+            fn drop(&mut self) {
+                BOUND_OCCURRENCES.with(|bound| bound.borrow_mut().truncate(self.0));
+            }
+        }
+        if self.supplied.is_empty() {
+            return judge();
+        }
+        let _unbind = BOUND_OCCURRENCES.with(|bound| {
+            let mut bound = bound.borrow_mut();
+            let depth = bound.len();
+            for (pointer, origin) in self.supplied.iter() {
+                if let Some(node) = instance.pointer(pointer) {
+                    let text = node.as_str().filter(|text| !text.is_empty()).map(|text| BoundText {
+                        address: text.as_ptr() as usize,
+                        pointer: pointer.clone(),
+                        text: text.to_string(),
+                    });
+                    bound.push((std::ptr::from_ref(node) as usize, text, origin.clone()));
+                }
+            }
+            Unbind(depth)
+        });
+        judge()
     }
 
-    pub(crate) fn supplied_values(&self) -> &SuppliedValues {
-        &self.supplied
+    /// [`Self::judging`], with `match()` judging only what a caller supplied:
+    /// a document-authored value is admitted by every glob. A host asks
+    /// whether a refusal is the caller's at all: a schema arm that accepts
+    /// `instance` here refuses it only for a value the document authored.
+    pub fn judging_supplied_alone<T>(&self, instance: &Value, judge: impl FnOnce() -> T) -> T {
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                SUPPLIED_ALONE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+            }
+        }
+        SUPPLIED_ALONE.with(|depth| depth.set(depth.get() + 1));
+        let _leave = Leave;
+        self.judging(instance, judge)
+    }
+
+    /// These origins as a compiled validator holds them: without the
+    /// occurrences, which only a [`Self::judging`] scope applies.
+    fn compiled(&self) -> Self {
+        Self { origins: self.origins.clone(), supplied: SuppliedOccurrences::default() }
     }
 
     /// Where `property`'s value came from.
@@ -307,16 +459,12 @@ impl CallerOrigins {
     }
 
     fn is_empty(&self) -> bool {
-        self.supplied.is_empty() && matches!(&self.origins, Origins::ByProperty(by_property) if by_property.is_empty())
+        matches!(&self.origins, Origins::ByProperty(by_property) if by_property.is_empty())
     }
 
     /// Cache-key bytes: each property and the directories that root its
     /// patterns. The full contexts are compared on lookup.
     fn key_bytes(&self, bytes: &mut Vec<u8>) {
-        for value in self.supplied.keys() {
-            bytes.push(0xfb);
-            bytes.extend_from_slice(value.as_bytes());
-        }
         match &self.origins {
             Origins::ByProperty(by_property) => {
                 for (property, origin) in by_property.iter() {
@@ -355,6 +503,7 @@ impl ValidatorCache {
             })),
             file_ref_fallback_dir: None,
             caller_origins: CallerOrigins::default(),
+            record_check: None,
         }
     }
 
@@ -375,6 +524,16 @@ impl ValidatorCache {
     #[must_use]
     pub fn with_caller_origins(mut self, origins: CallerOrigins) -> Self {
         self.caller_origins = origins;
+        self
+    }
+
+    /// Judges error records with `check` in every validator handed out by
+    /// [`Self::validator_for`] and its variants. The structural validators
+    /// conversion uses ([`Self::structural_validator_for`]) never do: to
+    /// them a record is an ordinary object.
+    #[must_use]
+    pub fn with_record_check(mut self, check: RecordCheck) -> Self {
+        self.record_check = Some(check);
         self
     }
 
@@ -491,29 +650,60 @@ impl ValidatorCache {
     ) -> Result<(Arc<Validator>, bool), SchemaError> {
         // A schema with no file value to judge validates identically in every
         // context, so one structural validator serves every document.
-        if !digest.judges_files {
-            return self.structural_lookup_or_compile(schema, digest.identity);
-        }
-        let judged_in = JudgedIn::Context(Box::new(context.clone()), self.caller_origins.clone());
-        let key = CacheKey {
-            identity: digest.identity,
-            anchors: anchor_hash(base_dir, self.file_ref_fallback_dir.as_deref(), &judged_in),
+        let (judged_in, values) = if digest.judges_files {
+            (
+                JudgedIn::Context(Box::new(context.clone()), self.caller_origins.compiled()),
+                FileValues::Resolved {
+                    base_dir: base_dir.map(PathBuf::from),
+                    fallback: self.file_ref_fallback_dir.clone(),
+                    context: Box::new(context.clone()),
+                    callers: self.caller_origins.compiled(),
+                },
+            )
+        } else {
+            (JudgedIn::Syntax, FileValues::Syntax)
         };
-        // Fast path: hit.
-        if let Some(hit) = self.lookup(&key, &judged_in) {
+        let anchors = match judged_in {
+            JudgedIn::Syntax => anchor_hash(None, None, &judged_in),
+            JudgedIn::Context(..) => anchor_hash(base_dir, self.file_ref_fallback_dir.as_deref(), &judged_in),
+        };
+        self.find_or_compile(schema, digest.identity, anchors, judged_in, &values, self.record_check.as_ref())
+    }
+
+    /// The validator asserting `check` on the schema's error records, and
+    /// whether it was compiled by this call. A schema declaring no record
+    /// compiles the same either way, so it shares the validator stored
+    /// without a check.
+    fn find_or_compile(
+        &self,
+        schema: &Value,
+        identity: SchemaIdentity,
+        anchors: u64,
+        judged_in: JudgedIn,
+        values: &FileValues,
+        check: Option<&RecordCheck>,
+    ) -> Result<(Arc<Validator>, bool), SchemaError> {
+        super::timings::looked_up_validator();
+        let plain = CacheKey { identity, anchors, check: 0 };
+        let checked = check.map(|check| CacheKey { check: Arc::as_ptr(check).cast::<()>().addr(), ..plain });
+        if let Some(key) = &checked
+            && let Some((hit, _)) = self.lookup(key, &judged_in)
+        {
             return Ok((hit, false));
         }
-        // Miss: build outside the lock to keep contention low.
-        let validator = Arc::new(build_validator_with(
-            schema,
-            &FileValues::Resolved {
-                base_dir: base_dir.map(PathBuf::from),
-                fallback: self.file_ref_fallback_dir.clone(),
-                context: Box::new(context.clone()),
-                callers: self.caller_origins.clone(),
-            },
-        )?);
-        self.insert(key, validator.clone(), judged_in);
+        if let Some((hit, unchecked_records)) = self.lookup(&plain, &judged_in)
+            && !(check.is_some() && unchecked_records)
+        {
+            return Ok((hit, false));
+        }
+        // Build outside the lock to keep contention low.
+        let records = declares_records(schema);
+        let (key, check) = match checked {
+            Some(key) if records => (key, check),
+            _ => (plain, None),
+        };
+        let validator = Arc::new(build_validator_with(schema, values, check)?);
+        self.insert(key, validator.clone(), judged_in, records && check.is_none());
         Ok((validator, true))
     }
 
@@ -559,24 +749,20 @@ impl ValidatorCache {
         schema: &Value,
         identity: SchemaIdentity,
     ) -> Result<(Arc<Validator>, bool), SchemaError> {
-        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax) };
-        if let Some(hit) = self.lookup(&key, &JudgedIn::Syntax) {
-            return Ok((hit, false));
-        }
-        let validator = Arc::new(build_structural_validator(schema)?);
-        self.insert(key, validator.clone(), JudgedIn::Syntax);
-        Ok((validator, true))
+        let anchors = anchor_hash(None, None, &JudgedIn::Syntax);
+        self.find_or_compile(schema, identity, anchors, JudgedIn::Syntax, &FileValues::Syntax, None)
     }
 
     /// The structural validator for the schema `identity` names, when this
     /// cache already holds one; builds nothing.
     pub(crate) fn cached_structural(&self, identity: SchemaIdentity) -> Option<Arc<Validator>> {
-        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax) };
-        self.lookup(&key, &JudgedIn::Syntax)
+        super::timings::looked_up_validator();
+        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax), check: 0 };
+        self.lookup(&key, &JudgedIn::Syntax).map(|(validator, _)| validator)
     }
 
-    fn lookup(&self, key: &CacheKey, judged_in: &JudgedIn) -> Option<Arc<Validator>> {
-        super::timings::looked_up_validator();
+    /// The cached validator, and whether it leaves error records unjudged.
+    fn lookup(&self, key: &CacheKey, judged_in: &JudgedIn) -> Option<(Arc<Validator>, bool)> {
         let mut guard = self.inner.lock().expect("validator cache lock poisoned");
         guard.tick = guard.tick.wrapping_add(1);
         let tick = guard.tick;
@@ -586,10 +772,10 @@ impl ValidatorCache {
             .iter_mut()
             .find(|entry| &entry.judged_in == judged_in)?;
         entry.last_used = tick;
-        Some(entry.validator.clone())
+        Some((entry.validator.clone(), entry.unchecked_records))
     }
 
-    fn insert(&self, key: CacheKey, validator: Arc<Validator>, judged_in: JudgedIn) {
+    fn insert(&self, key: CacheKey, validator: Arc<Validator>, judged_in: JudgedIn, unchecked_records: bool) {
         let mut guard = self.inner.lock().expect("validator cache lock poisoned");
         guard.tick = guard.tick.wrapping_add(1);
         let tick = guard.tick;
@@ -599,6 +785,7 @@ impl ValidatorCache {
         slot.push(CacheEntry {
             validator,
             judged_in,
+            unchecked_records,
             last_used: tick,
         });
         while guard.entries.values().map(Vec::len).sum::<usize>() > cap {
@@ -684,7 +871,7 @@ fn schema_uses_lookaround(schema: &Value) -> bool {
 /// validator judges it: it must exist, and `match()` judges its full path.
 /// Nothing reads the process's directory, home, or environment.
 pub(crate) fn build_structural_validator(schema: &Value) -> Result<Validator, SchemaError> {
-    build_validator_with(schema, &FileValues::Syntax)
+    build_validator_with(schema, &FileValues::Syntax, None)
 }
 
 /// Builds a `Validator` configured with darkmatter's custom formats and
@@ -714,7 +901,8 @@ pub fn build_validator_in_context(
 }
 
 /// [`build_validator_in_context`] for a document some of whose top-level
-/// properties a caller supplied (see [`CallerOrigins`]).
+/// properties a caller supplied (see [`CallerOrigins`]). Supplied occurrences
+/// apply only inside a [`CallerOrigins::judging`] scope.
 pub fn build_validator_with_callers(
     schema: &Value,
     base_dir: Option<&Path>,
@@ -728,8 +916,9 @@ pub fn build_validator_with_callers(
             base_dir: base_dir.map(PathBuf::from),
             fallback: file_ref_fallback_dir.map(PathBuf::from),
             context: Box::new(file_resolution_context.clone()),
-            callers,
+            callers: callers.compiled(),
         },
+        None,
     )
 }
 
@@ -750,7 +939,20 @@ pub(crate) enum FileValues {
     },
 }
 
-fn build_validator_with(schema: &Value, file_values: &FileValues) -> Result<Validator, SchemaError> {
+/// Whether any part of `schema` carries the error-record keyword.
+fn declares_records(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => map.contains_key(format::DARKMATTER_ERROR_RECORD_KEYWORD) || map.values().any(declares_records),
+        Value::Array(items) => items.iter().any(declares_records),
+        _ => false,
+    }
+}
+
+fn build_validator_with(
+    schema: &Value,
+    file_values: &FileValues,
+    record_check: Option<&RecordCheck>,
+) -> Result<Validator, SchemaError> {
     let _compile = super::timings::compiling();
     crate::note_work!(ValidatorCompile);
     // Feature C literal-precedence emits negative-lookahead `patternProperties`
@@ -787,6 +989,13 @@ fn build_validator_with(schema: &Value, file_values: &FileValues) -> Result<Vali
             super::file_match::DARKMATTER_MATCH_KEYWORD,
             super::file_match::match_keyword_factory(file_values.clone()),
         );
+    let opts = match record_check {
+        Some(check) => opts.with_keyword(
+            format::DARKMATTER_ERROR_RECORD_KEYWORD,
+            format::error_record_keyword_factory(Arc::clone(check)),
+        ),
+        None => opts,
+    };
     opts.build(schema)
         .map_err(|err| SchemaError::BuildValidator {
             message: err.to_string(),
@@ -877,6 +1086,46 @@ pub fn collect_root_union_problems_with_anchors(
         .unwrap_or_default()
 }
 
+/// A problem a [`RecordCheck`] reported.
+fn is_record_problem(problem: &ValidationProblem) -> bool {
+    problem.schema_path.as_ref().is_some_and(|path| {
+        path.segments().last().map(String::as_str) == Some(format::DARKMATTER_ERROR_RECORD_KEYWORD)
+    })
+}
+
+fn is_record_error(err: &jsonschema::ValidationError<'_>) -> bool {
+    err.schema_path().as_str().ends_with(format::DARKMATTER_ERROR_RECORD_KEYWORD)
+}
+
+/// The problems of a refused error record, moved under the record's path;
+/// `None` for any other error.
+fn record_problems(
+    err: &jsonschema::ValidationError<'_>,
+    arm_index: Option<usize>,
+) -> Option<Vec<ValidationProblem>> {
+    let ValidationErrorKind::Custom { message, .. } = err.kind() else {
+        return None;
+    };
+    if !is_record_error(err) {
+        return None;
+    }
+    let parent = err.instance_path().as_str();
+    let schema_path = JsonPointer::parse(err.schema_path().as_str());
+    let problems = format::raised_record(message)?;
+    Some(
+        problems
+            .into_iter()
+            .map(|mut problem| {
+                problem.path = format!("{parent}{}", problem.path);
+                problem.instance_path = JsonPointer::parse(&problem.path);
+                problem.schema_path = Some(schema_path.clone());
+                problem.arm_index = arm_index;
+                problem
+            })
+            .collect(),
+    )
+}
+
 fn is_match_rule_out(problem: &ValidationProblem) -> bool {
     problem.schema_path.as_ref().is_some_and(|path| {
         path.segments().last().map(String::as_str)
@@ -917,6 +1166,10 @@ fn build_problems(
             .collect();
         let mut branches = Vec::new();
         union_branch_errors(context, parent, &mut branches);
+        // A record's own refusal sits at the union's path, with problems below it.
+        let records: Vec<_> = branches.iter().copied()
+            .filter(|nested| nested.instance_path().as_str() == parent && is_record_error(nested))
+            .collect();
         let mut deeper: Vec<ValidationProblem> = unknown.clone();
         deeper.extend(
             branches
@@ -925,6 +1178,7 @@ fn build_problems(
                     let path = nested.instance_path().as_str();
                     path.len() > parent.len() && path.starts_with(parent)
                 })
+                .chain(records)
                 .flat_map(|nested| build_problems(nested, arm_index, anchors)),
         );
         if deeper.len() > unknown.len() {
@@ -984,11 +1238,12 @@ fn build_problems(
             return unknown;
         }
     }
-    let problem = build_problem(err, arm_index, anchors);
-    match anchors {
-        FileRefAnchors::Resolved { excused: Some(excused), .. } if excused(&problem) => Vec::new(),
-        _ => vec![problem],
+    let mut problems =
+        record_problems(err, arm_index).unwrap_or_else(|| vec![build_problem(err, arm_index, anchors)]);
+    if let FileRefAnchors::Resolved { excused: Some(excused), .. } = anchors {
+        problems.retain(|problem| !excused(problem));
     }
+    problems
 }
 
 /// The errors of every arm of a failed `anyOf`, with an arm that is itself a
@@ -1170,6 +1425,8 @@ fn build_problem(
         (!raw.is_empty()).then(|| JsonPointer::parse(raw))
     };
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path,
         message,
@@ -1186,8 +1443,113 @@ fn build_problem(
         offending_properties,
         file_reference,
         caller_file: None,
+        evidence: validation_evidence(err),
         default: None,
     }
+}
+
+fn validation_evidence(err: &jsonschema::ValidationError<'_>) -> Option<ValidationEvidence> {
+    match err.kind() {
+        ValidationErrorKind::MinItems { limit } => Some(ValidationEvidence::MinimumItems(*limit)),
+        ValidationErrorKind::Minimum { limit } => Some(ValidationEvidence::MinimumNumber(limit.clone())),
+        ValidationErrorKind::Pattern { pattern } => Some(ValidationEvidence::Pattern(pattern.clone())),
+        ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+            if matches!(err.kind(), ValidationErrorKind::AnyOf { .. })
+                && let Some(arms) = union_scalar_rejections(context, err.instance_path().as_str())
+            {
+                return Some(ValidationEvidence::UnionScalarRejections(arms));
+            }
+            if union_type_mismatch(context, err.instance_path().as_str()) {
+                return Some(ValidationEvidence::UnionTypeMismatch);
+            }
+            union_missing_required(context, err.instance_path().as_str())
+                .map(|property| ValidationEvidence::UnionMissingRequired(property.to_owned()))
+        }
+        ValidationErrorKind::Type { .. } if err.instance().is_null() => Some(ValidationEvidence::NullValue),
+        ValidationErrorKind::Custom { message, .. } => crate::format::raised(message).map(ValidationEvidence::Keyword),
+        // The message of these two formats is this crate's own
+        // (`datetime_format_message`), so the refusal is typed like a keyword's.
+        ValidationErrorKind::Format { format } => match format.as_str() {
+            format::DARKMATTER_DATETIME_FORMAT => Some(ValidationEvidence::Keyword(KeywordFault::IsoFormat { time_only: false })),
+            format::DARKMATTER_TIME_FORMAT => Some(ValidationEvidence::Keyword(KeywordFault::IsoFormat { time_only: true })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn union_scalar_rejections(
+    context: &[Vec<jsonschema::ValidationError<'static>>],
+    path: &str,
+) -> Option<Vec<Vec<ScalarRejection>>> {
+    if context.is_empty() {
+        return None;
+    }
+    context.iter().map(|arm| {
+        if arm.is_empty() {
+            return None;
+        }
+        arm.iter().map(|error| {
+            if error.instance_path().as_str() != path {
+                return None;
+            }
+            match error.kind() {
+                ValidationErrorKind::Type { kind: TypeKind::Single(kind) } => Some(ScalarRejection::Type(kind.as_str())),
+                ValidationErrorKind::Minimum { limit } => Some(ScalarRejection::MinimumNumber(limit.clone())),
+                ValidationErrorKind::Pattern { pattern } => Some(ScalarRejection::Pattern(pattern.clone())),
+                _ => None,
+            }
+        }).collect()
+    }).collect()
+}
+
+fn union_type_mismatch(context: &[Vec<jsonschema::ValidationError<'static>>], path: &str) -> bool {
+    !context.is_empty() && context.iter().all(|arm| arm.iter().any(|error| {
+        error.instance_path().as_str() == path && match error.kind() {
+            ValidationErrorKind::Type { .. } => true,
+            ValidationErrorKind::Constant { expected_value } => different_json_type(error.instance(), expected_value),
+            ValidationErrorKind::Enum { options } => options.as_array().is_some_and(|options| {
+                !options.is_empty() && options.iter().all(|option| different_json_type(error.instance(), option))
+            }),
+            ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+                union_type_mismatch(context, path)
+            }
+            _ => false,
+        }
+    }))
+}
+
+fn different_json_type(left: &Value, right: &Value) -> bool {
+    std::mem::discriminant(left) != std::mem::discriminant(right)
+}
+
+fn union_missing_required<'a>(
+    context: &'a [Vec<jsonschema::ValidationError<'static>>],
+    path: &str,
+) -> Option<&'a str> {
+    let at_node = |error: &jsonschema::ValidationError<'_>| error.instance_path().as_str() == path;
+    let mut missing = None;
+    for arm in context {
+        if arm.iter().any(|error| at_node(error) && matches!(error.kind(), ValidationErrorKind::Type { .. })) {
+            continue;
+        }
+        let [only] = arm.as_slice() else { return None };
+        if !at_node(only) {
+            return None;
+        }
+        let property = match only.kind() {
+            ValidationErrorKind::Required { property } => property.as_str()?,
+            ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
+                union_missing_required(context, path)?
+            }
+            _ => return None,
+        };
+        if missing.is_some_and(|held| held != property) {
+            return None;
+        }
+        missing = Some(property);
+    }
+    missing
 }
 
 /// Maps a `jsonschema::ValidationErrorKind` onto the fine-grained
@@ -1309,7 +1671,14 @@ fn darkmatter_file_reference_outcome(
         && !unverified
         && let FileRefAnchors::Resolved { base_dir, fallback, context, .. } = anchors
     {
-        return match format::resolve_file_reference_in_context(value, base_dir, fallback, context) {
+        // A supplied occurrence was judged from its own context, so its
+        // failure is reproduced there.
+        let supplied = reported_occurrence(value, err.instance_path().as_str());
+        let resolved = match &supplied {
+            Occurrence::Supplied(origin) => format::resolve_file_reference_in_context(value, None, None, origin),
+            Occurrence::Authored => format::resolve_file_reference_in_context(value, base_dir, fallback, context),
+        };
+        return match resolved {
             Ok(_) => None,
             // The rendered `message` is preserved byte-for-byte from the
             // failure's `Display`; the structured classification rides
@@ -1438,7 +1807,7 @@ pub fn resolve_problem_description(
     // Decision #10: an `additionalProperties: false` failure points its path at
     // the *parent* object, but the offending key is undeclared — reusing the
     // parent's description would misidentify what the author must fix.
-    if problem.message.starts_with("Additional properties are not allowed") {
+    if problem.code == ValidationProblemCode::UnknownKey {
         return None;
     }
 
@@ -1863,14 +2232,16 @@ pub fn narrow_discriminated_union_problems(
         }
         // The selected arm keeps its `#/$defs/…` references in the root's scope.
         let synthetic = super::scope::with_root_definitions(&synthetic, schema);
-        let Ok(validator) = build_validator_with(&synthetic, &anchors.file_values()) else {
+        let Ok(validator) = build_validator_with(&synthetic, &anchors.file_values(), None) else {
             continue;
         };
         let narrowed: Vec<ValidationProblem> = validator
             .iter_errors(instance)
             .flat_map(|err| build_problems(&err, None, anchors))
             .collect();
-        problems.retain(|problem| !path_is_under(&problem.path, &prefix));
+        // An error record judges the whole value at and below it, so its
+        // problems do not depend on which arm was reported.
+        problems.retain(|problem| !path_is_under(&problem.path, &prefix) || is_record_problem(problem));
         problems.extend(narrowed);
     }
     problems
@@ -2008,6 +2379,7 @@ const NON_ASSERTING_KEYWORDS: &[&str] = &[
     "x-darkmatter-eager",
     "x-darkmatter-example",
     "x-darkmatter-generated",
+    crate::simplified::DARKMATTER_ISOLATED_KEYWORD,
     "x-darkmatter-suggest",
     "x-darkmatter-category",
     "x-darkmatter-operands",
@@ -2355,17 +2727,27 @@ fn anchor_hash(base_dir: Option<&Path>, fallback: Option<&Path>, judged_in: &Jud
 ///   `removed(<replacement>)` declaration becomes one
 ///   [`ValidationProblemCode::RemovedKey`] problem at the owning object, with
 ///   the replacement as its hint;
-/// - an [`ValidationProblemCode::UnknownKey`] problem gains a
-///   `did you mean` hint when one declared key of the object it names is
-///   near the offending key ([`crate::validation::suggest::nearest`]), and
-///   otherwise a hint to remove the key or use one of the declared keys
-///   ([`removal_hint`]).
+/// - an [`ValidationProblemCode::UnknownKey`] problem gains advice about a
+///   nearby declared key, subject to the object's placement metadata. If
+///   there is no eligible candidate, it offers removal (and an unscoped
+///   object can also list its declared keys).
 ///
 /// The schemas consulted are the object schemas the instance location
 /// reaches through references and the union arms its value can select
 /// ([`schema_nodes_at`]); an arm that cannot hold an object contributes no
 /// candidates.
 pub fn annotate_key_problems(root: &Value, instance: &Value, problems: &mut [ValidationProblem]) {
+    annotate_key_problems_with_authored(root, instance, instance, problems);
+}
+
+/// Settles key problems while choosing rename placement from the mapping
+/// the author can edit. Validation and union selection still use `instance`.
+pub(crate) fn annotate_key_problems_with_authored(
+    root: &Value,
+    instance: &Value,
+    authored: &Value,
+    problems: &mut [ValidationProblem],
+) {
     use crate::validation::{REMOVED_KEYS_ANNOTATION, suggest};
     let scope = SchemaScope::new(root);
     for problem in problems.iter_mut() {
@@ -2376,14 +2758,52 @@ pub fn annotate_key_problems(root: &Value, instance: &Value, problems: &mut [Val
                     continue;
                 };
                 let declared = declared_keys(&objects);
+                let map = authored.pointer(&problem.path).and_then(Value::as_object);
+                let can_write = |key: &str| map.is_some_and(|map| !map.contains_key(key));
+                if let Some(placement) = key_advice_scope(&objects) {
+                    let defaults = placement.defaults_at(authored, &segments);
+                    let hints: Vec<_> = problem.offending_properties.iter().map(|key| {
+                        let hint = suggest::nearest(key, declared.iter().copied())
+                            .and_then(|near| placement_hint(&placement, map?, defaults, key, near))
+                            .unwrap_or_else(|| removal_hint(std::slice::from_ref(key), &[]));
+                        (key, hint)
+                    }).collect();
+                    if let [key] = problem.offending_properties.as_slice()
+                        && problem.evidence.is_none()
+                        && let Some(near) = suggest::nearest(key, declared.iter().copied())
+                        && map.is_some_and(|map| placement.admits_rename(map, defaults, key, near))
+                    {
+                        problem.evidence = Some(ValidationEvidence::NearMissKey { candidate: near.to_string() });
+                    }
+                    problem.hint = match hints.as_slice() {
+                        [] => None,
+                        [(_, hint)] => Some(hint.clone()),
+                        many => Some(many.iter().map(|(key, hint)| format!("`{key}`: {hint}")).collect::<Vec<_>>().join("; ")),
+                    };
+                    continue;
+                }
                 let pairs: Vec<(String, &str)> = problem
                     .offending_properties
                     .iter()
-                    .filter_map(|key| Some((key.clone(), suggest::nearest(key, declared.iter().copied())?)))
+                    .filter_map(|key| {
+                        let near = suggest::nearest(key, declared.iter().copied()).filter(|near| can_write(near))?;
+                        Some((key.clone(), near))
+                    })
                     .collect();
+                // The one key it could mean, typed, so a surface need not
+                // parse the hint.
+                if let [(_, only)] = pairs.as_slice()
+                    && problem.offending_properties.len() == 1
+                    && problem.evidence.is_none()
+                {
+                    problem.evidence = Some(ValidationEvidence::NearMissKey { candidate: (*only).to_string() });
+                }
                 problem.hint = match pairs.as_slice() {
                     [] if problem.offending_properties.is_empty() => None,
-                    [] => Some(removal_hint(&problem.offending_properties, &declared)),
+                    [] => {
+                        let available: Vec<_> = declared.into_iter().filter(|key| can_write(key)).collect();
+                        Some(removal_hint(&problem.offending_properties, &available))
+                    }
                     [(_, only)] if problem.offending_properties.len() == 1 => Some(suggest::did_you_mean(only)),
                     many => Some(
                         many.iter()
@@ -2450,6 +2870,8 @@ fn removal_hint(offending: &[String], declared: &[&str]) -> String {
 /// [`ValidationProblemCode::NearMissKey`] problem for each undeclared key of
 /// an object whose schema opts in with `$advise-unknown-keys`, when exactly
 /// one declared key is closest to it ([`crate::validation::suggest::unique_nearest`]).
+/// The hint uses the authored object's available fields and any placement
+/// rules the declaration specifies.
 ///
 /// A key is never advised on when the object's schemas declare it (removed
 /// keys included), when an intentional pattern property matches it, or when
@@ -2463,13 +2885,14 @@ pub fn key_advice(root: &Value, instance: &Value) -> Vec<ValidationProblem> {
     }
     let scope = SchemaScope::new(root);
     let mut segments = Vec::new();
-    advise_at(&scope, vec![root], instance, &mut segments, &mut out);
+    advise_at(&scope, vec![root], instance, instance, &mut segments, &mut out);
     out
 }
 
 fn advise_at<'a>(
     scope: &SchemaScope<'a>,
     nodes: Vec<&'a Value>,
+    authored: &Value,
     value: &Value,
     segments: &mut Vec<String>,
     out: &mut Vec<ValidationProblem>,
@@ -2489,6 +2912,7 @@ fn advise_at<'a>(
                 Some(object.get(ADVISE_UNKNOWN_KEYS_ANNOTATION)?.as_array()?.iter().filter_map(Value::as_str).collect())
             });
             if let Some(excluded) = excluded {
+                let placement = std::cell::OnceCell::new();
                 let declared = declared_keys(&objects);
                 let patterns: Vec<fancy_regex::Regex> = objects
                     .iter()
@@ -2506,8 +2930,21 @@ fn advise_at<'a>(
                     {
                         continue;
                     }
-                    if let Some(near) = suggest::unique_nearest(key, declared.iter().copied()) {
-                        out.push(near_miss_problem(segments, key, near));
+                    if let Some(near) = suggest::unique_nearest(key, declared.iter().copied())
+                        && !map.contains_key(near)
+                    {
+                        let hint = match placement.get_or_init(|| {
+                            key_advice_scope(&objects).map(|placement| {
+                                let defaults = placement.defaults_at(authored, segments);
+                                (placement, defaults)
+                            })
+                        }) {
+                            Some((placement, defaults)) => placement_hint(placement, map, *defaults, key, near),
+                            None => Some(suggest::did_you_mean(near)),
+                        };
+                        if let Some(hint) = hint {
+                            out.push(near_miss_problem(segments, key, near, hint));
+                        }
                     }
                 }
             }
@@ -2520,7 +2957,7 @@ fn advise_at<'a>(
                     continue;
                 }
                 segments.push(key.clone());
-                advise_at(scope, next, child, segments, out);
+                advise_at(scope, next, authored, child, segments, out);
                 segments.pop();
             }
         }
@@ -2531,7 +2968,7 @@ fn advise_at<'a>(
             }
             for (index, item) in items.iter().enumerate() {
                 segments.push(index.to_string());
-                advise_at(scope, next.clone(), item, segments, out);
+                advise_at(scope, next.clone(), authored, item, segments, out);
                 segments.pop();
             }
         }
@@ -2539,9 +2976,39 @@ fn advise_at<'a>(
     }
 }
 
-fn near_miss_problem(segments: &[String], key: &str, near: &str) -> ValidationProblem {
+fn key_advice_scope(objects: &[&Value]) -> Option<crate::validation::KeyAdviceScope> {
+    objects.iter().find_map(|object| {
+        serde_json::from_value(object.get(crate::validation::KEY_ADVICE_SCOPE_ANNOTATION)?.clone()).ok()
+    })
+}
+
+/// The nearest spelling is selected before placement is checked. A second
+/// spelling farther away is not evidence that the author meant another key.
+fn placement_hint(
+    placement: &crate::validation::KeyAdviceScope,
+    map: &Map<String, Value>,
+    defaults: Option<&Map<String, Value>>,
+    original: &str,
+    candidate: &str,
+) -> Option<String> {
+    if placement.admits_rename(map, defaults, original, candidate) {
+        return Some(crate::validation::suggest::did_you_mean(candidate));
+    }
+    if !map.contains_key(candidate)
+        && let Some(selector) = placement.referenced_list_option(map, defaults, candidate)
+    {
+        return Some(format!(
+            "`{candidate}` belongs beside an inline `{selector}:` list. Put it in the referenced document if it owns an inline list, or use an inline list here"
+        ));
+    }
+    None
+}
+
+fn near_miss_problem(segments: &[String], key: &str, candidate: &str, hint: String) -> ValidationProblem {
     let instance_path = JsonPointer::from_segments(segments.to_vec());
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         path: instance_path.as_pointer_string(),
         message: format!("key `{key}` is not a declared field, so it is kept as data"),
         kind: ValidationProblemKind::Invalid,
@@ -2557,8 +3024,9 @@ fn near_miss_problem(segments: &[String], key: &str, near: &str) -> ValidationPr
         offending_properties: vec![key.to_string()],
         file_reference: None,
         caller_file: None,
+        evidence: Some(ValidationEvidence::NearMissKey { candidate: candidate.to_string() }),
         default: None,
-        hint: Some(crate::validation::suggest::did_you_mean(near)),
+        hint: Some(hint),
     }
 }
 
@@ -2635,6 +3103,25 @@ mod tests {
                 "name": { "type": "string" }
             }
         })
+    }
+
+    /// Property metadata beside a narrowed union's `$ref` or `anyOf` asserts
+    /// nothing, so the selected arm is used as is; a real assertion beside it
+    /// still applies (the control).
+    #[test]
+    fn property_metadata_beside_a_union_adds_no_all_of() {
+        let arm = json!({ "type": "string" });
+        for beside in [
+            json!({ "$ref": "#/$defs/steps", "description": "d", "x-darkmatter-isolated": true }),
+            json!({ "anyOf": [{ "type": "null" }, arm.clone()], "x-darkmatter-isolated": true, "x-darkmatter-generated": true }),
+        ] {
+            assert_eq!(arm_with_assertions_beside(&arm, &[&beside]), arm, "{beside}");
+        }
+        let asserting = json!({ "$ref": "#/$defs/steps", "x-darkmatter-isolated": true, "minLength": 1 });
+        assert_eq!(
+            arm_with_assertions_beside(&arm, &[&asserting]),
+            json!({ "allOf": [arm, { "x-darkmatter-isolated": true, "minLength": 1 }] })
+        );
     }
 
     #[test]
@@ -3484,6 +3971,20 @@ mod tests {
         assert!(without_reader.get("anyOf").is_none(), "{without_reader}");
     }
 
+    /// A wrapper that clones the root for its sibling assertions keeps the
+    /// whole `$defs` table; only the bare-arm projection prunes it.
+    #[test]
+    fn root_union_wrapper_with_sibling_assertions_keeps_every_definition() {
+        let defs = json!({"used": {"type": "string"}, "unused": {"type": "number"}});
+        let arm = json!({"properties": {"name": {"$ref": "#/$defs/used"}}});
+        let wrapped = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "required": ["name"], "$defs": defs}));
+        assert_eq!(wrapped["$defs"], defs);
+        assert_eq!(wrapped["allOf"], json!([arm]));
+
+        let bare = wrap_arm_as_root_schema(&arm, &json!({"anyOf": [arm], "$defs": defs}));
+        assert_eq!(bare["$defs"], json!({"used": defs["used"]}), "a bare arm still prunes");
+    }
+
     #[cfg(feature = "file")]
     #[test]
     fn root_union_preserves_arm_index_for_file_format_message() {
@@ -3535,6 +4036,8 @@ mod tests {
         arm_index: Option<usize>,
     ) -> ValidationProblem {
         ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: path.to_string(),
             message: "msg".to_string(),
@@ -3551,6 +4054,7 @@ mod tests {
             offending_properties: Vec::new(),
             file_reference: None,
             caller_file: None,
+            evidence: None,
             default: None,
         }
     }
@@ -3854,8 +4358,14 @@ mod tests {
             }
         });
         let mut p = problem("/config", ValidationProblemKind::Invalid, None, None);
-        p.message = "Additional properties are not allowed ('bogus' was unexpected)".to_string();
+        p.code = ValidationProblemCode::UnknownKey;
         assert_eq!(resolve_problem_description(&root, &p, &Value::Null), None);
+
+        // The typed code decides, never the validator's sentence: the same
+        // words on another kind of failure keep the value's description.
+        let mut worded = problem("/config", ValidationProblemKind::Invalid, None, None);
+        worded.message = "Additional properties are not allowed ('bogus' was unexpected)".to_string();
+        assert_eq!(resolve_problem_description(&root, &worded, &Value::Null).as_deref(), Some("the config object"));
     }
 
     #[test]

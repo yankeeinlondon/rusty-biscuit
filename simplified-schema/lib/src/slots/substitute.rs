@@ -40,9 +40,16 @@ impl SlotKey {
 }
 
 /// The values a host produced, by [`SlotKey`]. Cloning shares the map.
+///
+/// Values a [`PendingSchema::resolve_recording`](super::PendingSchema::resolve_recording)
+/// returns also carry the reads the host admitted for its template types'
+/// returned definitions, with the exact texts read and the file each
+/// reference selected, so a [`replay`](super::PendingSchema::replay) makes
+/// those same reads of the same files from memory and no others.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SlotValues {
     values: Arc<HashMap<SlotKey, Value>>,
+    reads: Option<Arc<super::reads::RecordedReads>>,
 }
 
 impl SlotValues {
@@ -54,6 +61,18 @@ impl SlotValues {
     /// The value recorded for `slot`.
     pub fn get(&self, slot: &Slot) -> Option<&Value> {
         self.values.get(&SlotKey::of(slot))
+    }
+
+    /// These values with `reads`, the returned definitions' reads the
+    /// resolution that produced them made.
+    pub(crate) fn with_reads(mut self, reads: super::reads::RecordedReads) -> Self {
+        self.reads = Some(Arc::new(reads));
+        self
+    }
+
+    /// The returned definitions' reads recorded with these values.
+    pub(crate) fn recorded_reads(&self) -> Option<&Arc<super::reads::RecordedReads>> {
+        self.reads.as_ref()
     }
 
     #[allow(missing_docs)]
@@ -222,8 +241,9 @@ fn apply_values(
 /// - an `enum(...)` slot yields an array of strings, a `suggest(...)` slot an
 ///   array of strings, numbers, booleans, and nulls (a number as its
 ///   canonical text); each array is flattened one level, `[]` adds nothing,
-///   the first occurrence of each value is kept, and a list left with no
-///   element is [`SlotResultKind::Empty`];
+///   and the first occurrence of each value is kept in order. An `enum`
+///   list left with no element is [`SlotResultKind::Empty`]; a `suggest`
+///   list left with none is dropped, leaving an ordinary value of its type;
 /// - `literal(...)` takes a string, number, or boolean; `default(...)` any
 ///   value but `null`, judged against the property's type; `min`/`max` a
 ///   number (a non-negative integer where it counts); `pattern(...)` a string
@@ -363,13 +383,21 @@ impl Substitution<'_> {
         atom_type: SimplifiedType,
     ) -> Result<Vec<(Slot, Value)>, SchemaError> {
         let mut substituted: Vec<(usize, Slot)> = Vec::new();
+        let mut removed: Vec<usize> = Vec::new();
         for (index, constraint) in constraints.iter_mut().enumerate() {
             let replacement = match constraint {
                 Constraint::Property { declaration, .. } => {
                     self.def(declaration)?;
                     None
                 }
-                Constraint::Dynamic(dynamic) => self.dynamic_list(dynamic)?,
+                Constraint::Dynamic(dynamic) => match self.dynamic_list(dynamic)? {
+                    DynamicOutcome::Pending => None,
+                    DynamicOutcome::Concrete(concrete) => Some(concrete),
+                    DynamicOutcome::Removed => {
+                        removed.push(index);
+                        None
+                    }
+                },
                 Constraint::TemplateConstraint { kind, target, slot } => match self.values.get(slot) {
                     Some(value) => {
                         let target = if *target == SimplifiedType::Unknown { atom_type } else { *target };
@@ -385,21 +413,34 @@ impl Substitution<'_> {
                 *constraint = replacement;
             }
         }
+        // An empty suggestion list leaves the value an ordinary one: drop
+        // the constraint, and keep the substituted indices on their entries.
+        for index in removed.into_iter().rev() {
+            constraints.remove(index);
+            for (at, _) in &mut substituted {
+                if *at > index {
+                    *at -= 1;
+                }
+            }
+        }
         if substituted.is_empty() {
             return Ok(Vec::new());
         }
         reconcile(constraints, substituted)
     }
 
-    /// The concrete list `dynamic` stands for, or `None` while one of its
-    /// slots has no value.
-    fn dynamic_list(&self, dynamic: &DynamicList) -> Result<Option<Constraint>, SchemaError> {
+    /// The concrete list `dynamic` stands for, [`DynamicOutcome::Pending`]
+    /// while one of its slots has no value, or [`DynamicOutcome::Removed`]
+    /// for a `suggest` list that resolved to no candidate: suggestions only
+    /// advise, so an empty list leaves an ordinary value, unlike an `enum`
+    /// list, whose emptiness would admit nothing.
+    fn dynamic_list(&self, dynamic: &DynamicList) -> Result<DynamicOutcome, SchemaError> {
         let mut produced = Vec::with_capacity(dynamic.elements.len());
         for element in &dynamic.elements {
             match element {
                 DynamicElement::Slot(slot) => match self.values.get(slot) {
                     Some(value) => produced.push(Produced::Slot(slot, value)),
-                    None => return Ok(None),
+                    None => return Ok(DynamicOutcome::Pending),
                 },
                 DynamicElement::Member(member) => produced.push(Produced::Member(member)),
                 DynamicElement::Suggestion(candidate) => produced.push(Produced::Suggestion(candidate)),
@@ -426,13 +467,13 @@ impl Substitution<'_> {
                 if members.is_empty() {
                     return Err(slot_error(first_slot(), SlotResultKind::Empty));
                 }
-                Ok(Some(Constraint::Members(members)))
+                Ok(DynamicOutcome::Concrete(Constraint::Members(members)))
             }
             DynamicKind::Suggest => {
-                let mut candidates: Vec<SuggestionCandidate> = Vec::new();
+                let mut candidates = Candidates::default();
                 for element in produced {
                     match element {
-                        Produced::Suggestion(candidate) => push_candidate(&mut candidates, candidate.clone()),
+                        Produced::Suggestion(candidate) => candidates.push(candidate.clone()),
                         Produced::Slot(slot, value) => {
                             let expected = "an array of strings, numbers, booleans, or nulls";
                             for item in slot_array(slot, value, expected)? {
@@ -445,19 +486,16 @@ impl Substitution<'_> {
                                         return Err(wrong_shape(slot, expected, &format!("an array holding a {}", json_kind(other))));
                                     }
                                 };
-                                push_candidate(
-                                    &mut candidates,
-                                    interpret_suggestion_parts(&text, slot.span.clone(), dynamic.target),
-                                );
+                                candidates.push(interpret_suggestion_parts(&text, slot.span.clone(), dynamic.target));
                             }
                         }
                         Produced::Member(_) => unreachable!("a suggestion list holds no member"),
                     }
                 }
-                if candidates.is_empty() {
-                    return Err(slot_error(first_slot(), SlotResultKind::Empty));
+                if candidates.ordered.is_empty() {
+                    return Ok(DynamicOutcome::Removed);
                 }
-                Ok(Some(Constraint::Suggest(candidates)))
+                Ok(DynamicOutcome::Concrete(Constraint::Suggest(candidates.ordered)))
             }
         }
     }
@@ -475,9 +513,31 @@ fn push_member(members: &mut Vec<String>, member: String) {
     }
 }
 
-fn push_candidate(candidates: &mut Vec<SuggestionCandidate>, candidate: SuggestionCandidate) {
-    if !candidates.iter().any(|existing| existing.interpreted == candidate.interpreted) {
-        candidates.push(candidate);
+/// What one dynamic list resolves to.
+enum DynamicOutcome {
+    /// A slot has no value yet; the list stays as written.
+    Pending,
+    /// The concrete list.
+    Concrete(Constraint),
+    /// A `suggest` list with no candidate: the constraint is dropped.
+    Removed,
+}
+
+/// Suggestion candidates in first-seen order, deduplicated by their
+/// interpreted value. The set of seen keys keeps a list of tens of
+/// thousands of names linear.
+#[derive(Default)]
+struct Candidates {
+    ordered: Vec<SuggestionCandidate>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Candidates {
+    fn push(&mut self, candidate: SuggestionCandidate) {
+        // The JSON text keeps a string `1` apart from the number `1`.
+        if self.seen.insert(candidate.interpreted.to_string()) {
+            self.ordered.push(candidate);
+        }
     }
 }
 

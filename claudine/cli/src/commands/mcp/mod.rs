@@ -27,6 +27,13 @@ mod remove;
 mod show;
 mod sync;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{option} requires repository scope; run `claudine {command}` from its repo root")]
+pub(crate) struct RepoScopeRequired {
+    pub(crate) command: &'static str,
+    pub(crate) option: &'static str,
+}
+
 /// MCP (Model Context Protocol) server management.
 #[derive(Debug, Args)]
 pub struct McpArgs {

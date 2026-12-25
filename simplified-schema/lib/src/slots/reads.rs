@@ -22,6 +22,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::SlotKey;
 use super::host::SlotAdmissionError;
@@ -92,6 +93,96 @@ impl TemplateReads for RefuseTemplateReads {
             message: format!("a template type's definition may not read `{}`", read.path.display()),
             span: None,
         })
+    }
+
+    fn observe(&self, _: &Slot, _: &SchemaReadOutcome<'_>) {}
+}
+
+/// The reads one successful resolution's returned definitions made: each
+/// read and probe the host admitted, the exact text of each file read, and
+/// the file each reference of the resolution selected.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RecordedReads {
+    admitted: HashSet<(SlotKey, PathBuf, SchemaReadKind)>,
+    texts: Vec<(PathBuf, Arc<str>)>,
+    selections: crate::resolve::buffers::Selections,
+}
+
+impl RecordedReads {
+    /// Each file a returned definition read, with the text it read.
+    pub(crate) fn texts(&self) -> &[(PathBuf, Arc<str>)] {
+        &self.texts
+    }
+
+    /// The file each reference of the recorded resolution selected, which a
+    /// replay selects again without probing.
+    pub(crate) fn selections(&self) -> &crate::resolve::buffers::Selections {
+        &self.selections
+    }
+
+    /// These reads with the resolution's `selections`.
+    pub(crate) fn with_selections(mut self, selections: crate::resolve::buffers::Selections) -> Self {
+        self.selections = selections;
+        self
+    }
+}
+
+/// The host's [`TemplateReads`], recording what it admits and the texts the
+/// admitted reads return ([`RecordedReads`]).
+pub(crate) struct Recording {
+    host: Rc<dyn TemplateReads>,
+    record: RefCell<RecordedReads>,
+}
+
+impl Recording {
+    pub(crate) fn new(host: Rc<dyn TemplateReads>) -> Self {
+        Self { host, record: RefCell::default() }
+    }
+
+    /// What was recorded.
+    pub(crate) fn finish(&self) -> RecordedReads {
+        self.record.take()
+    }
+}
+
+impl TemplateReads for Recording {
+    fn admit(&self, slot: &Slot, read: &SchemaRead<'_>) -> Result<(), SlotAdmissionError> {
+        self.host.admit(slot, read)?;
+        self.record
+            .borrow_mut()
+            .admitted
+            .insert((SlotKey::of(slot), read.path.to_path_buf(), read.kind));
+        Ok(())
+    }
+
+    fn observe(&self, slot: &Slot, outcome: &SchemaReadOutcome<'_>) {
+        self.host.observe(slot, outcome);
+        // Bytes that are not UTF-8 failed the read's caller: nothing to
+        // serve again, so a replay that needs them is refused.
+        if let Some(text) = outcome.bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+            let mut record = self.record.borrow_mut();
+            if !record.texts.iter().any(|(path, _)| path == outcome.path) {
+                record.texts.push((outcome.path.to_path_buf(), Arc::from(text)));
+            }
+        }
+    }
+}
+
+/// The policy of a replay: exactly the reads the recorded resolution's host
+/// admitted, a file's text only when it was recorded (the replay serves it
+/// from memory, from the file the recorded resolution selected); every other
+/// read is refused, so a replay never reaches a file its host did not
+/// approve or bytes it did not see.
+pub(crate) struct Replaying(pub(crate) Arc<RecordedReads>);
+
+impl TemplateReads for Replaying {
+    fn admit(&self, slot: &Slot, read: &SchemaRead<'_>) -> Result<(), SlotAdmissionError> {
+        let recorded = self.0.admitted.contains(&(SlotKey::of(slot), read.path.to_path_buf(), read.kind))
+            && (read.kind == SchemaReadKind::Probe || self.0.texts.iter().any(|(path, _)| path == read.path));
+        if recorded {
+            return Ok(());
+        }
+        RefuseTemplateReads.admit(slot, read)
     }
 
     fn observe(&self, _: &Slot, _: &SchemaReadOutcome<'_>) {}
@@ -196,11 +287,17 @@ pub(crate) struct ReadGate {
 
 impl ReadGate {
     /// Asks the host to admit `path`; a refusal is recorded (the first one
-    /// sticks) and returned as [`SchemaError::SlotReadRefused`].
+    /// sticks) and returned as [`SchemaError::SlotReadRefused`]. A listed
+    /// member of the embedded bundle in force is admitted without asking.
     pub(crate) fn admit(&self, path: &Path, kind: SchemaReadKind) -> Result<(), SchemaError> {
         if let Some((slot, refusal)) = recorded_refusal() {
             // Nothing more is read once a read was refused.
             return Err(SchemaError::SlotReadRefused { slot: Box::new(slot), refusal });
+        }
+        // An embedded bundle's listed member is served from its verified
+        // bytes: its virtual path names no host file a host could grant.
+        if crate::resolve::bundle::is_virtual_member(path) {
+            return Ok(());
         }
         let asked = (SlotKey::of(&self.slot), path.to_path_buf(), kind);
         if ADMITTED.with_borrow(|admitted| admitted.contains(&asked)) {
@@ -216,8 +313,12 @@ impl ReadGate {
         Ok(())
     }
 
-    /// Reports one read or probe to the host.
+    /// Reports one read or probe to the host, except one of a listed member
+    /// of the embedded bundle in force.
     pub(crate) fn observe(&self, path: &Path, kind: SchemaReadKind, bytes: Option<&[u8]>, exists: bool) {
+        if crate::resolve::bundle::is_virtual_member(path) {
+            return;
+        }
         self.reads.observe(&self.slot, &SchemaReadOutcome { path, kind, bytes, exists });
     }
 

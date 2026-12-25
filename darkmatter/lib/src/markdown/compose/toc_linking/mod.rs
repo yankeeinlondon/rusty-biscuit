@@ -96,7 +96,7 @@ pub(crate) fn resolve_target_chain(
         }
         TargetSelection::Suppressed => Ok(None),
         TargetSelection::Unresolved { failure } => Err(TocLinkingError::Unresolved {
-            path: directive.targets.join(", "),
+            targets: directive.targets.clone(),
             line: directive.line,
             failure,
             glob_hint: failure.zip(directive.targets.first()).and_then(|(failure, target)| failure.glob_hint(target)),

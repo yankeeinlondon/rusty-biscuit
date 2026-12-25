@@ -137,10 +137,10 @@ impl ProviderPolicyBackend for QwenPolicyBackend {
         let mut layers = Vec::new();
         for source in sources {
             let path = source.path.as_ref().ok_or_else(|| {
-                ClaudineError::PolicySourceDiscovery(format!(
+                ClaudineError::PolicySourceDiscovery(crate::error::Refusal::of(crate::error::Check::PolicySourceWithoutPath).name(&source.id).provider(crate::provider::Provider::QwenCode).text(format!(
                     "Qwen source `{}` is missing a path",
                     source.id
-                ))
+                )))
             })?;
             let content = fs::read_to_string(path).await?;
             let value: Value = serde_json::from_str(&content).map_err(|error| {
@@ -891,23 +891,19 @@ fn choose_target(
         PolicyChangeTarget::UserConfig => Ok((
             "qwen-user".to_owned(),
             user_path.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Qwen user settings path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("user_settings").provider(crate::provider::Provider::QwenCode).text("Qwen user settings path is unavailable".to_owned(),))
             })?,
         )),
         PolicyChangeTarget::RepoConfig => Ok((
             "qwen-project".to_owned(),
             repo_path.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Qwen project settings path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("repository_settings").provider(crate::provider::Provider::QwenCode).text("Qwen project settings path is unavailable".to_owned(),))
             })?,
         )),
         PolicyChangeTarget::LocalOverride => Err(ClaudineError::PolicyUnsupportedMutation {
             provider: Provider::QwenCode,
             op: "LocalOverride target is not supported by Qwen (no local override concept)"
-                .to_owned(),
+                .to_owned(), kind: crate::error::UnsupportedPolicyChange::LocalOverrideTarget,
         }),
         PolicyChangeTarget::Auto => {
             let has_repo = current
@@ -923,9 +919,7 @@ fn choose_target(
             Ok((
                 "qwen-user".to_owned(),
                 user_path.or(repo_path).ok_or_else(|| {
-                    ClaudineError::PolicyAmbiguousContext(
-                        "Could not determine Qwen settings target".to_owned(),
-                    )
+                    ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyTargetUndetermined).value("settings").provider(crate::provider::Provider::QwenCode).text("Could not determine Qwen settings target".to_owned(),))
                 })?,
             ))
         }

@@ -514,6 +514,8 @@ enum IncludeArg {
     FormattingChanges,
     /// Name-only dependents above the five-file listing threshold.
     NameOnly,
+    /// Follow name-only references through helpers to tests.
+    NameOnlyTestPaths,
 }
 
 /// Arguments for the blast-radius command
@@ -544,8 +546,8 @@ struct BlastRadiusArgs {
     #[arg(long = "class", value_enum, value_name = "CLASS", display_order = 3)]
     classes: Vec<ClassArg>,
 
-    /// Add formatting-only edits, or list every name-only dependent
-    /// (repeatable)
+    /// Add formatting-only edits, list every name-only dependent, or follow
+    /// name-only references through helpers to tests (repeatable)
     #[arg(long = "include", value_enum, value_name = "WHAT", display_order = 4)]
     include: Vec<IncludeArg>,
 
@@ -1571,6 +1573,7 @@ fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Resul
     }
     let include_formatting = args.include.contains(&IncludeArg::FormattingChanges);
     let include_name_only = args.include.contains(&IncludeArg::NameOnly);
+    let include_name_only_test_paths = args.include.contains(&IncludeArg::NameOnlyTestPaths);
     if args.classes.contains(&ClassArg::Formatting) && !include_formatting {
         usage(
             ErrorKind::MissingRequiredArgument,
@@ -1588,6 +1591,13 @@ fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Resul
         usage(
             ErrorKind::ArgumentConflict,
             format!("`--include name-only` lists dependents, and `{other}` searches none"),
+        );
+    }
+    if include_name_only_test_paths && (args.count || args.no_dependents) {
+        let other = if args.count { "--count" } else { "--no-dependents" };
+        usage(
+            ErrorKind::ArgumentConflict,
+            format!("`--include name-only-test-paths` follows dependents to tests, and `{other}` searches none"),
         );
     }
 
@@ -1644,6 +1654,7 @@ fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Resul
             tree_hugger::DependentSearch::Search {
                 depth: args.depth.unwrap_or(std::num::NonZeroUsize::MIN),
                 include_name_only,
+                include_name_only_test_paths,
             }
         },
     });

@@ -257,6 +257,14 @@ pub fn expression_type(expr: &SpannedExpr, scope: &TypeScope<'_>) -> ScopeShape 
                 .unwrap_or(ScopeShape::Unknown { non_null: false }),
         ),
         SpannedExprKind::FunctionCall { name, args } => {
+            // A list's declaration facts type an uncontracted read of it; an
+            // explicit `as` keeps typing its call.
+            if is_load_data(name)
+                && args.get(1).is_none_or(|contract| literal_value(contract).is_some_and(|value| value.is_null()))
+                && let Some(rows) = scope.declared().list_fact(expr)
+            {
+                return rows.clone();
+            }
             // An editor's observation of this very call types it by what it
             // returned.
             if is_load_data(name)
@@ -949,7 +957,7 @@ pub struct ArgumentCheck {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallProblem {
     /// A callback pattern cannot bind its projected input or uses a protected name.
-    InvalidCallback { span: SourceSpan, message: String },
+    InvalidCallback { span: SourceSpan, message: String, rule: super::CallbackRule },
     /// No overload takes this many arguments.
     Arity {
         supplied: usize,
@@ -985,8 +993,9 @@ pub struct CallCheck {
     /// The argument spans, in order, for ranging argument diagnostics.
     pub argument_spans: Vec<SourceSpan>,
     pub problem: Option<CallProblem>,
-    /// The runtime binder's own error when every argument is a literal and
-    /// the call does not bind: the type error composition would report.
+    /// The runtime binder's typed count rejection, or its own error when
+    /// literal arguments do not bind. Count bounds remain available without
+    /// parsing the signature's display text.
     pub binding_error: Option<CallBindingError>,
     /// The argument whose authored literal text is not a well-formed file
     /// reference, bound to the parameter its function registers as
@@ -1005,7 +1014,7 @@ pub struct CallCheck {
 ///
 /// Its message is the one execution reports for the same contract or
 /// option, so a literal and a computed value fail alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DataProblem {
     /// The `dm.data.*` code, always an error.
     pub code: &'static str,
@@ -1013,7 +1022,19 @@ pub struct DataProblem {
     /// `dm.data.invalid_options`, `1` (`as`) for every other code.
     pub argument: usize,
     pub message: String,
+    /// The typed failure `message` displays, whose operands a user event
+    /// reports.
+    pub error: std::sync::Arc<super::data::DataError>,
 }
+
+impl PartialEq for DataProblem {
+    /// `error` is the typed source of `message`, so it adds no distinction.
+    fn eq(&self, other: &Self) -> bool {
+        (self.code, self.argument, &self.message) == (other.code, other.argument, &other.message)
+    }
+}
+
+impl Eq for DataProblem {}
 
 /// The diagnostic code of a call that is always `false` because an authored
 /// literal argument is not a well-formed file reference
@@ -1057,7 +1078,9 @@ impl CallCheck {
         if let Some(problem) = self.data_problem.as_ref().filter(|_| self.problem.is_none()) {
             return problem.message.clone();
         }
-        if let Some(error) = &self.binding_error {
+        if let Some(error) = &self.binding_error
+            && !matches!(self.problem, Some(CallProblem::Arity { .. }))
+        {
             return error.to_string();
         }
         self.findings()
@@ -1212,30 +1235,45 @@ pub fn check_call_with_definitions(
     definitions: &DefinitionTable,
 ) -> Option<CallCheck> {
     functions::inspect_registration(name, |registration| {
-        let mut check = CallCheck {
-            function: name.to_string(),
-            span,
-            arguments: Vec::new(),
-            argument_spans,
-            problem: None,
-            binding_error: None,
-            always_false: None,
-            data_problem: None,
-        };
-        classify_call(registration, arguments, definitions, &mut check);
-        if check.problem.is_none() && registration.name() == LOAD_DATA {
-            let options_bind = !binder_refuses(&check, 2);
-            let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
-            check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
-        }
-        if !check.is_rejected() {
-            check.always_false = registration.malformed_reference_parameter().filter(|index| {
-                matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
-                    if !super::resolve_ctx::is_well_formed_reference(text))
-            });
-        }
-        check
+        check_call_with_registration(registration, name, arguments, span, argument_spans, definitions)
     })
+}
+
+/// [`check_call_with_definitions`] against `registration` instead of the
+/// expression registry's entry for `name`: the same passive binder for a
+/// callable the registry does not hold, such as a lifecycle verb's
+/// positions. `name` is the function as written, which the findings name.
+pub fn check_call_with_registration(
+    registration: &FunctionRegistration,
+    name: &str,
+    arguments: &[ArgumentType],
+    span: SourceSpan,
+    argument_spans: Vec<SourceSpan>,
+    definitions: &DefinitionTable,
+) -> CallCheck {
+    let mut check = CallCheck {
+        function: name.to_string(),
+        span,
+        arguments: Vec::new(),
+        argument_spans,
+        problem: None,
+        binding_error: None,
+        always_false: None,
+        data_problem: None,
+    };
+    classify_call(registration, arguments, definitions, &mut check);
+    if check.problem.is_none() && registration.name() == LOAD_DATA {
+        let options_bind = !binder_refuses(&check, 2);
+        let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
+        check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
+    }
+    if !check.is_rejected() {
+        check.always_false = registration.malformed_reference_parameter().filter(|index| {
+            matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
+                if !super::resolve_ctx::is_well_formed_reference(text))
+        });
+    }
+    check
 }
 
 fn classify_call(
@@ -1252,6 +1290,7 @@ fn classify_call(
             supplied: arguments.len(),
             signatures: signatures(),
         });
+        check.binding_error = registration.check_arity(arguments.len()).err();
         return;
     }
 
@@ -1385,7 +1424,7 @@ fn load_data_problem(
     let delimiter = match options.literal("delimiter") {
         Some(Value::String(text)) => match super::data::options::delimiter_byte(text) {
             Ok(byte) => Some(byte),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1395,7 +1434,7 @@ fn load_data_problem(
         Some(Value::Bool(false)) => Some(HeaderMode::None),
         Some(Value::Array(names)) => match super::data::options::header_names(names) {
             Ok(names) => Some(HeaderMode::Names(names)),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1416,7 +1455,7 @@ fn load_data_problem(
     // 3. Applicability of literal options to the provable format.
     let chosen = super::data::options::DataOptions { format: Some(format), delimiter, header: header.clone() };
     if let Err(error) = chosen.check_applicability(format) {
-        return Some(data_problem(&error));
+        return Some(data_problem(error));
     }
     // 4. The row rules.
     if !matches!(format, biscuit_file::DataFormat::Csv | biscuit_file::DataFormat::Tsv) {
@@ -1537,7 +1576,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
     };
     match super::data::judge_written_contract(&written) {
         Err(DataError::ContractSchema { .. }) => ContractVerdict::Open,
-        Err(error) => ContractVerdict::Problem(data_problem(&error)),
+        Err(error) => ContractVerdict::Problem(data_problem(error)),
         Ok(parsed) => match super::data::contract::expand_embedded_contract(&parsed, &written) {
             None => ContractVerdict::Rows {
                 written: written.to_string(),
@@ -1550,7 +1589,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
                 definitions: expanded.definitions,
             },
             Some(Err(error)) if matches!(*error, DataError::NotAContainer { .. }) => {
-                ContractVerdict::Problem(data_problem(&error))
+                ContractVerdict::Problem(data_problem(error))
             }
             Some(Err(_)) => ContractVerdict::Open,
         },
@@ -1572,15 +1611,17 @@ fn row_problem(
         (Ok(_), None) => return None,
         (Err(conflict), _) => conflict,
     };
-    Some(data_problem(&DataError::RowShapeConflict { written: written.to_string(), conflict }))
+    Some(data_problem(DataError::RowShapeConflict { written: written.to_string(), conflict }))
 }
 
-fn data_problem(error: &super::data::DataError) -> DataProblem {
-    let argument = if matches!(error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
+fn data_problem(error: impl Into<std::sync::Arc<super::data::DataError>>) -> DataProblem {
+    let error = error.into();
+    let argument = if matches!(*error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
     DataProblem {
         code: error.code().unwrap_or(super::data::NOT_A_CONTAINER_CODE),
         argument,
         message: error.to_string(),
+        error,
     }
 }
 
@@ -1763,14 +1804,16 @@ pub fn check_expression_calls(expr: &SpannedExpr, site: &TypeScope<'_>) -> Vec<C
                     if check.problem.is_none() && !accepts_callback {
                         check.problem = Some(CallProblem::InvalidCallback {
                             span: callback.span(), message: format!("{name}: this argument position does not accept an inline callback"),
+                            rule: super::CallbackRule::PositionNotAccepted,
                         });
                         break;
                     }
                     let error = super::check_local_names(callback.pattern.erase().names(), local_site.declared().binding_view())
-                        .err().map(|error| error.to_string())
-                        .or_else(|| callback_scope(callback, args, &local_site).err().map(|error| error.to_string()));
-                    if let Some(message) = error {
-                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message });
+                        .err().map(|error| (error.to_string(), super::CallbackRule::ProtectedName(error)))
+                        .or_else(|| callback_scope(callback, args, &local_site).err()
+                            .map(|error| (error.to_string(), super::CallbackRule::Pattern(error))));
+                    if let Some((message, rule)) = error {
+                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message, rule });
                         break;
                     }
                 }
@@ -2332,5 +2375,181 @@ mod load_data_options_tests {
         let options = super::super::data::options::DataOptions::from_bound(Some(&serde_json::json!({"delimiter": ";"}))).unwrap();
         let execution = options.check_applicability(biscuit_file::DataFormat::Json).unwrap_err().to_string();
         assert_eq!(passive, execution);
+    }
+}
+
+/// A host's extension of `current` types its members for the call check;
+/// without that catalog they are `unknown`, and no guard refines them.
+#[cfg(test)]
+mod current_extension_tests {
+    use super::*;
+    use crate::markdown::compose::context::current::test_support::pid_catalog;
+    use crate::markdown::compose::expression::{parse, parse_spanned};
+    use crate::markdown::compose::expression::scope::Polarity;
+
+    fn rejected(source: &str, scope: &TypeScope<'_>) -> bool {
+        check_expression_calls(&parse_spanned(source).unwrap(), scope).iter().any(CallCheck::is_rejected)
+    }
+
+    #[test]
+    fn extension_members_are_typed_by_the_selected_catalog() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        // A `string` parameter converts a number (`upper(2026)` is
+        // `"2026"`), so the refused calls pass a number where no conversion
+        // applies.
+        for accepted in ["min(current.claudine_pid, 5)", "min(current.agent_pid || 1, 5)", "upper(current.claudine_pid)"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        for refused in ["keys(current.claudine_pid)", "first(current.agent_pid || 1)"] {
+            assert!(rejected(refused, &scope), "{refused} passes a number to a collection parameter");
+        }
+
+        let pid = scope.type_of_expr(&parse("current.claudine_pid").unwrap()).expect("a typed member");
+        assert!(matches!(pid.declared(), super::super::DeclaredType::Namespace));
+        assert!(!pid.shape().admits_null(), "a required member is a number");
+        let child = scope.type_of_expr(&parse("current.agent_pid").unwrap()).expect("a typed member");
+        assert!(child.shape().admits_null(), "{:?}", child.shape());
+        for unknown in ["current.nope", "ctx.claudine_pid", "ctx.agent_pid"] {
+            let ty = scope.type_of_expr(&parse(unknown).unwrap()).expect("a namespace path");
+            assert!(matches!(ty.shape(), ScopeShape::Unknown { .. }), "{unknown}: {:?}", ty.shape());
+        }
+    }
+
+    /// A test-only host function with a text-only parameter. A function
+    /// signature refuses `string(no-coerce)` (a parameter's type is judged
+    /// by the binder, not the schema validator), so the strict boundary is
+    /// the registration fact `reject_sources`: a number is a type error
+    /// before any conversion, where `upper`'s plain `string` converts it.
+    /// The handler counts its entries, so a test can prove the check ran
+    /// none.
+    fn text_only_host(entries: &'static std::sync::atomic::AtomicUsize) -> super::super::HostFunctions {
+        const CATALOG: &str = "kind: expression-schema\n\
+            categories:\n    - Fixture -> Test-only functions.\n\
+            types:\n    text_only: |-\n        function(\n            parameters(value: string);\n            returns(string);\n            category(Fixture);\n        ) -> Returns its text argument unchanged.\n";
+        let catalog = super::super::HostFunctionCatalog::load(CATALOG, "text-only.yaml").expect("the fixture catalog loads");
+        super::super::HostFunctions::builder(catalog)
+            .function(
+                "text_only",
+                &[],
+                |registration| registration.reject_sources("value", &[simplified_schema::coercion::ValueKind::Number]),
+                std::sync::Arc::new(move |call| {
+                    entries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(serde_json::json!(call.args().text(0).unwrap_or_default()))
+                }),
+            )
+            .build()
+            .expect("the fixture host registers")
+    }
+
+    /// The same text-only function written with `string(no-coerce)` is not
+    /// a valid signature, so the fixture above spells the boundary through
+    /// the registration instead.
+    #[test]
+    fn a_function_signature_refuses_no_coerce() {
+        let catalog = "kind: expression-schema\ncategories:\n    - Fixture -> Test-only functions.\n\
+            types:\n    text_only: |-\n        function(\n            parameters(value: string(no-coerce));\n            returns(string);\n            category(Fixture);\n        ) -> Text.\n";
+        let error = super::super::HostFunctionCatalog::load(catalog, "text-only.yaml").expect_err("no-coerce is refused");
+        assert!(error.to_string().contains("constraint `no-coerce` is not valid on `string`"), "{error}");
+    }
+
+    /// A text-only parameter takes a text literal and refuses either PID
+    /// before evaluation, while the numeric and fallback calls stay valid.
+    /// Without the extension the PID is an unknown member, never a type
+    /// mismatch.
+    #[test]
+    fn a_text_only_parameter_refuses_either_pid() {
+        static ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let host = text_only_host(&ENTRIES);
+        let _scope = host.enter();
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        for accepted in ["text_only('1234')", "min(current.claudine_pid, 5)", "min(current.agent_pid || 0, 5)", "upper(current.claudine_pid)"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        for refused in ["text_only(current.claudine_pid)", "text_only(current.agent_pid || 0)", "text_only(1234)"] {
+            assert!(rejected(refused, &scope), "{refused} passes a number to a text-only parameter");
+        }
+        assert_eq!(ENTRIES.load(std::sync::atomic::Ordering::SeqCst), 0, "the check evaluates nothing");
+        // The fallback is what makes the agent PID a plain number: bare, it
+        // may be `null`, which the number parameter does not take.
+        let category = |source: &str| check_expression_calls(&parse_spanned(source).unwrap(), &scope)[0].category();
+        assert_eq!(category("min(current.agent_pid, 5)"), ArgumentCategory::NullableMatch);
+        assert_eq!(category("min(current.agent_pid || 0, 5)"), ArgumentCategory::Compatible);
+
+        let other = crate::markdown::compose::context::current::test_support::extended_catalog(&[("acme_pid", "number")]);
+        let none = super::super::DeclaredTypes::new(None);
+        let other = super::super::DeclaredTypes::new(None).with_global_catalog(&other);
+        for (label, declared) in [("default", none), ("other host", other)] {
+            let scope = TypeScope::unguarded(&declared);
+            assert!(!rejected("text_only(current.claudine_pid)", &scope), "{label}: an undeclared member is unknown");
+            assert!(rejected("text_only(1234)", &scope), "{label}: the fixture still refuses a literal number");
+        }
+    }
+
+    #[test]
+    fn default_and_other_catalogs_gain_neither_member() {
+        let other = crate::markdown::compose::context::current::test_support::extended_catalog(&[("acme_pid", "number")]);
+        let none = super::super::DeclaredTypes::new(None);
+        let other = super::super::DeclaredTypes::new(None).with_global_catalog(&other);
+        for (label, declared) in [("default", none), ("other host", other)] {
+            let scope = TypeScope::unguarded(&declared);
+            assert!(!rejected("keys(current.claudine_pid)", &scope), "{label}: an undeclared member is unknown");
+            let ty = scope.type_of_expr(&parse("current.claudine_pid").unwrap()).unwrap();
+            assert!(matches!(ty.shape(), ScopeShape::Unknown { .. }), "{label}");
+        }
+    }
+
+    /// Only the dotted path reads a live member. A member or bracket step on
+    /// bare `current` selects from its key listing, whose every value is a
+    /// `null` placeholder, so the checker types it `null` as the evaluator
+    /// reads it, for a built-in member as for an extension member.
+    #[test]
+    fn a_step_on_bare_current_is_typed_as_its_null_placeholder() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        for live in ["current.claudine_pid", "(current.claudine_pid)"] {
+            let ty = scope.type_of_expr(&parse(live).unwrap()).unwrap();
+            assert!(!ty.shape().admits_null(), "{live}: {:?}", ty.shape());
+        }
+        for placeholder in [
+            "current['claudine_pid']",
+            "(current).claudine_pid",
+            "(current)['claudine_pid']",
+            "current['agent_pid']",
+            "current['branch']",
+            "(current).branch",
+            "current['nope']",
+            "(current).claudine_pid.deeper",
+        ] {
+            let ty = scope.type_of_expr(&parse(placeholder).unwrap()).expect("a placeholder read");
+            assert_eq!(ty.shape(), &ScopeShape::of_literal(&serde_json::Value::Null), "{placeholder}");
+        }
+        for refused in ["min(current['claudine_pid'], 5)", "min((current).claudine_pid, 5)"] {
+            assert!(rejected(refused, &scope), "{refused} passes the placeholder null to a number parameter");
+        }
+        for accepted in ["min(current.claudine_pid, 5)", "min((current.claudine_pid), 5)", "keys(current['claudine_pid'])"] {
+            assert!(!rejected(accepted, &scope), "{accepted}");
+        }
+        assert!(rejected("keys(current.claudine_pid)", &scope), "the live member stays a number");
+        let bare = scope.type_of_expr(&parse("current").unwrap()).unwrap();
+        assert!(matches!(bare.shape(), ScopeShape::Unknown { non_null: true }), "{:?}", bare.shape());
+    }
+
+    #[test]
+    fn a_guard_on_a_current_member_refines_nothing() {
+        let catalog = pid_catalog();
+        let declared = super::super::DeclaredTypes::new(None).with_global_catalog(&catalog);
+        let scope = TypeScope::unguarded(&declared);
+        let read = parse("current.agent_pid").unwrap();
+        for guard in ["current.agent_pid != null", "current.agent_pid", "is_number(current.agent_pid)"] {
+            let inside = scope.assume(&parse(guard).unwrap(), Polarity::True);
+            let ty = inside.type_of_expr(&read).unwrap();
+            assert!(!ty.is_refined() && ty.shape().admits_null(), "{guard}: {:?}", ty.shape());
+            assert!(inside.guarded_subjects().is_empty(), "{guard}");
+        }
     }
 }

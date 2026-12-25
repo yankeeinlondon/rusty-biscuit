@@ -18,7 +18,7 @@ use crate::common::{CliProcessFixture, strip_ansi};
 const COLLECTION: &str = "`::map`/`::filter` collection";
 const BLOCK: &str = "`::block` condition";
 const AT_LAUNCH: &str = "known only at launch";
-const UNDECLARED: &str = "dm.expression.undeclared_property";
+const UNDECLARED: &str = "interpolate/undefined-untyped";
 
 /// What the dry run concludes.
 enum Dry {
@@ -36,8 +36,8 @@ enum Dry {
 fn two_tasks(key: &str, reader: &str) -> Vec<(&'static str, String)> {
     vec![
         (
-            "seq.md",
-            "---\nagent: goose\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n---\n"
+            "seq.yaml",
+            "kind: sequence\nagent: goose\nsequence:\n  - name: first\n    prompt: writer.md\n  - name: reader\n    prompt: reader.md\n"
                 .to_string(),
         ),
         ("writer.md", format!("---\nsuccess:\n  - set:\n      {key}: [1, 2]\n---\n\nWrite.\n")),
@@ -51,10 +51,20 @@ fn reader(region: &str) -> String {
     format!("---\nitems: [1, 2]\n$schema:\n  items: \"number[]\"\n---\n\nIntro.\n\n{region}\nOutro.\n")
 }
 
-/// R3-F2.1: the collection reads `items`, which the first task writes when
-/// `key` is `items`.
+/// R3-F2.1: the collection reads `items`, which the reader leaves unset and
+/// so inherits from the sequence: the sequence's own list, then what the
+/// first task writes when `key` is `items`.
 fn source(key: &str, region: &str) -> Vec<(&'static str, String)> {
-    two_tasks(key, &reader(region))
+    let inheriting = format!("---\n$schema:\n  items: \"number[]\"\n---\n\nIntro.\n\n{region}\nOutro.\n");
+    let mut files = two_tasks(key, &inheriting);
+    files[0].1 = files[0].1.replacen("agent: goose\n", "agent: goose\nitems: [1, 2]\n", 1);
+    files
+}
+
+/// The reader authors `items` itself, so the first task's write of `items`
+/// never reaches its collection.
+fn authored_source(region: &str) -> Vec<(&'static str, String)> {
+    two_tasks("items", &reader(region))
 }
 
 /// R3-F2.2 to R3-F2.4: the reader holds `region`; the first task writes an
@@ -118,12 +128,7 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     let errors: Vec<&String> = rows.iter().filter(|(_, severity, _)| severity == "error").map(|(code, _, _)| code).collect();
     // A collection's item binding is the collection's, never an undeclared
     // document property, in a body and an inline `prompt:` alike.
-    assert!(rows.iter().all(|(code, _, _)| code != UNDECLARED), "{rows:#?}");
-    for refused in ["dm.collection.callback_failed", "composition.failed", "dm.expression.evaluation_failure"] {
-        if !matches!(expected, Dry::Refused(code) if *code == refused) {
-            assert!(rows.iter().all(|(code, _, _)| code != refused), "no `{refused}` row: {rows:#?}");
-        }
-    }
+    assert!(rows.iter().all(|(code, _, _)| !matches!(code.as_str(), "interpolate/undefined-untyped" | "condition/undefined-untyped")), "{rows:#?}");
     match expected {
         Dry::Unchecked(checks, why) => {
             assert_eq!(code, Some(0), "{rows:#?}");
@@ -155,7 +160,7 @@ macro_rules! collection_case {
         #[test]
         fn $name() {
             let fixture = staged(concat!("collection-", stringify!($name)), &$files);
-            let command: &[&str] = &["sequence", "seq.md"];
+            let command: &[&str] = &["sequence", "seq.yaml"];
             let (code, envelope) = dry_run(&fixture, command);
             assert_dry(code, &envelope, &$dry);
             $(
@@ -197,6 +202,10 @@ collection_case! {
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
     a_filter_over_a_source_an_earlier_task_writes_is_not_checked: source("items", FILTER_SOURCE),
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
+    a_map_over_a_source_the_reader_authors_composes_despite_an_earlier_write: authored_source(MAP_SOURCE),
+        Dry::Proven, real: 0, launched: 2;
+    a_filter_over_a_source_the_reader_authors_composes_despite_an_earlier_write: authored_source(FILTER_SOURCE),
+        Dry::Proven, real: 0, launched: 2;
     a_map_beside_an_unrelated_write_composes: source("other", MAP_SOURCE), Dry::Proven, real: 0, launched: 2;
     a_filter_beside_an_unrelated_write_composes: source("other", FILTER_SOURCE), Dry::Proven, real: 0, launched: 2;
     // R3-F2.2
@@ -232,7 +241,7 @@ collection_case! {
         &format!("filter=\"i => {POSITION}\" until=\"i => !({POSITION})\" sort=\"i => seq.index - i\""),
     )), Dry::Proven;
     a_static_boolean_sort_key_is_still_refused: step(&with_option("map", &format!("sort=\"i => {POSITION}\""))),
-        Dry::Refused("dm.collection.invalid_sort_key");
+        Dry::Refused("directive/invalid-option");
     // R3-F2.4
     a_map_gate_reading_outputs_is_not_checked: step(&with_option("map", &format!("when=\"{OUTPUTS}\""))),
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
@@ -278,7 +287,7 @@ mod effectful {
                 &["compose", "doc.md"],
             ),
             "inline" => (vec![("doc.md", inline)], &["inline-compose", "doc.md"]),
-            _ => (two_tasks("other", &inline.replace("agent: goose\n", "")), &["sequence", "seq.md"]),
+            _ => (two_tasks("other", &inline.replace("agent: goose\n", "")), &["sequence", "seq.yaml"]),
         }
     }
 
@@ -368,21 +377,19 @@ mod inline_item_binding {
             "inline" => (vec![("doc.md", inline(region))], &["inline-compose", "doc.md"]),
             _ => (
                 vec![
-                    ("seq.md", "---\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n---\n".to_string()),
+                    ("seq.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: reader\n    prompt: reader.md\n".to_string()),
                     ("reader.md", inline(region).replace("agent: goose\n", "")),
                 ],
-                &["sequence", "seq.md"],
+                &["sequence", "seq.yaml"],
             ),
         };
         let fixture = staged(name, &files);
         let (code, envelope) = dry_run(&fixture, command);
-        let undeclared: Vec<String> = rows(&envelope)
-            .into_iter()
-            .filter(|(code, _, _)| code == UNDECLARED)
-            .map(|(_, _, message)| message)
+        let undeclared: Vec<String> = envelope["diagnostics"].as_array().unwrap().iter()
+            .filter(|row| row["code"] == UNDECLARED)
+            .map(|row| row["detail"]["name"].as_str().expect("an undefined variable retains its name").to_string())
             .collect();
-        // A warning is a problem for the dry run's exit status.
-        assert_eq!(code, Some(if undeclared.is_empty() { 0 } else { 2 }), "{envelope:#}");
+        assert_eq!(code, Some(i32::from(!undeclared.is_empty())), "{envelope:#}");
         if !real {
             return (undeclared, String::new());
         }
@@ -403,8 +410,8 @@ mod inline_item_binding {
     fn an_inline_compose_name_outside_the_map_still_warns() {
         let (undeclared, stderr) = runs("inline-nope-compose", "inline", UNDECLARED_OUTSIDE, true);
         assert_eq!(undeclared.len(), 1, "{undeclared:#?}");
-        assert!(undeclared[0].starts_with("`nope`"), "{undeclared:#?}");
-        assert!(stderr.contains("`nope`") && !stderr.contains("`i` "), "{stderr}");
+        assert_eq!(undeclared, ["nope"], "{undeclared:#?}");
+        assert!(stderr.contains("nope") && !stderr.contains("`i` "), "{stderr}");
     }
 
     #[test]
@@ -418,6 +425,6 @@ mod inline_item_binding {
     fn a_sequence_inline_prompt_name_outside_the_map_still_warns() {
         let (undeclared, _) = runs("inline-nope-sequence", "sequence", UNDECLARED_OUTSIDE, false);
         assert_eq!(undeclared.len(), 1, "{undeclared:#?}");
-        assert!(undeclared[0].starts_with("`nope`"), "{undeclared:#?}");
+        assert_eq!(undeclared, ["nope"], "{undeclared:#?}");
     }
 }

@@ -772,7 +772,7 @@ exec sleep 30
     claudine::child_environment::contribute_child_environment(&mut env)
         .expect("test child environment must receive the process launch directory");
 
-    let mut spawned = false;
+    let mut spawned = crate::commands::wrap::exec::SpawnObservation::default();
     let result = run_kimi_wire_session(
         WireSessionConfig {
             binary: &fake_kimi,
@@ -797,7 +797,7 @@ exec sleep 30
     )
     .expect("wire session runs");
 
-    assert!(spawned, "fake kimi child should be spawned");
+    assert!(spawned.any_child_spawned(), "fake kimi child should be spawned");
     assert_eq!(result.termination, ProcessTermination::Aborted);
     assert_eq!(result.data.exit_code, 1);
     assert_eq!(result.data.error_kind.as_deref(), Some("exit_expression"));
@@ -876,7 +876,7 @@ exec sleep 30
         .expect("test child environment must receive the process launch directory");
 
     let started = std::time::Instant::now();
-    let mut spawned = false;
+    let mut spawned = crate::commands::wrap::exec::SpawnObservation::default();
     let result = run_kimi_wire_session(
         WireSessionConfig {
             binary: &fake_kimi,
@@ -901,7 +901,7 @@ exec sleep 30
     )
     .expect("wire session runs");
 
-    assert!(spawned, "fake kimi child should be spawned");
+    assert!(spawned.any_child_spawned(), "fake kimi child should be spawned");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(10),
         "init-1 error must fail fast, took {:?}",
@@ -953,7 +953,8 @@ fn wire_session_stderr_passthrough_is_delivered_by_the_output_worker() {
         "-c".to_string(),
         "echo wire-stderr >&2; read -r _initialize; read -r _prompt".to_string(),
     ];
-    let mut child_spawned = false;
+    let attempt = claudine::invocation_context::AttemptPid::default();
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::new(attempt.clone());
 
     let result = run_kimi_wire_session(
         WireSessionConfig {
@@ -978,9 +979,12 @@ fn wire_session_stderr_passthrough_is_delivered_by_the_output_worker() {
         &mut child_spawned,
     );
 
-    assert!(child_spawned);
+    assert!(child_spawned.any_child_spawned());
     let result = result.expect("the wire session must settle");
     assert_eq!(result.data.exit_code, 0);
+    // The wire child is the attempt's visible child, as the result reports it.
+    assert!(attempt.get().is_some());
+    assert_eq!(attempt.get(), result.agent_pid);
     assert_eq!(output.drain(Instant::now() + Duration::from_secs(10)), Drained::Complete);
     let stderr: String = gate
         .written()

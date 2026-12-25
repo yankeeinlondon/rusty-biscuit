@@ -369,7 +369,7 @@ fn missing_required(diagnostics: &[Value], candidates: &[&str]) -> Vec<String> {
         .iter()
         .filter(|name| {
             diagnostics.iter().any(|diagnostic| {
-                diagnostic["code"] == json!("dm.schema.missing_required")
+                crate::common::matches_event_code(diagnostic, "parameters/missing")
                     && diagnostic["message"].as_str().is_some_and(|message| message.contains(*name))
             })
         })
@@ -464,7 +464,7 @@ fn a_forbidden_path_prefix_is_the_same_definition_error_in_md_and_dmls() {
     // refusal is its kind check, located on the pattern, and published once.
     let messages: Vec<&str> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.kind_check"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/invalid-value"))
         .filter_map(|diagnostic| diagnostic["message"].as_str())
         .collect();
     assert_eq!(messages.len(), 1, "{diagnostics:#?}");
@@ -474,10 +474,10 @@ fn a_forbidden_path_prefix_is_the_same_definition_error_in_md_and_dmls() {
     );
     let pattern = envelope.find("@prompts/**").expect("the pattern is authored");
     let line = envelope[..pattern].matches('\n').count();
-    let kind_check = diagnostics.iter().find(|diagnostic| diagnostic["code"] == json!("dm.schema.kind_check")).unwrap();
+    let kind_check = diagnostics.iter().find(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/invalid-value")).unwrap();
     assert_eq!(kind_check["range"]["start"]["line"], json!(line), "{kind_check:#?}");
     assert!(
-        diagnostics.iter().all(|diagnostic| diagnostic["code"] != json!("dm.schema.prepare")),
+        diagnostics.iter().all(|diagnostic| !crate::common::matches_event_code(diagnostic, "dm.schema.prepare")),
         "the envelope error is not repeated: {diagnostics:#?}"
     );
     session.shutdown();

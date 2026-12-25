@@ -16,7 +16,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::common::{LspFixture, LspWorkspace};
-use crate::host_fixtures::{Bundle, Fixture, MANIFEST_NAME, WIDGET_TRIGGER};
+use crate::host_fixtures::{Bundle, Fixture, MANIFEST_NAME, WIDGET_TRIGGER, lifecycle_artifact_for};
 use crate::registered_host_views::{
     MOTIVATING, REGISTRATION, completion_at, install_relay, labels, repository, root_catalog, with_code, write,
 };
@@ -70,7 +70,13 @@ pub(crate) fn offers_seq(fixture: &mut LspFixture<'_>, document: &Document) -> b
 pub(crate) fn registration_on(fixture: &mut LspFixture<'_>, suffix: &str) -> Option<Vec<Value>> {
     fixture
         .take_latest_diagnostics_ending(suffix)
-        .map(|diagnostics| with_code(&diagnostics, REGISTRATION).into_iter().cloned().collect())
+        .map(|diagnostics| {
+            let warnings = with_code(&diagnostics, REGISTRATION);
+            for warning in &warnings {
+                assert_eq!(warning["data"]["user_event"]["code"], warning["code"], "{warning:#?}");
+            }
+            warnings.into_iter().cloned().collect()
+        })
 }
 
 /// The `(base URI, pattern)` of every relative watcher the server
@@ -249,8 +255,10 @@ fn an_open_configuration_merges_its_contract_and_registration_diagnostics() {
     settle(&mut fixture, &document);
     let diagnostics = fixture.take_latest_diagnostics_ending("home/.darkmatter.yaml").expect("published");
     let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
-    assert!(codes.contains(&"dm.schema.constraint"), "{diagnostics:#?}");
-    assert!(codes.contains(&REGISTRATION), "{diagnostics:#?}");
+    assert!(codes.contains(&"parameters/invalid-value"), "{diagnostics:#?}");
+    let warnings = with_code(&diagnostics, REGISTRATION);
+    assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
+    assert_eq!(warnings[0]["data"]["user_event"]["code"], warnings[0]["code"], "{diagnostics:#?}");
     fixture.shutdown();
 }
 
@@ -377,4 +385,52 @@ fn a_missing_user_configuration_is_one_session_notice() {
     settle(&mut fixture, &document);
     assert!(fixture.take_show_messages().is_empty(), "the user file exists");
     fixture.shutdown();
+}
+
+/// An installed namespace refused for an annotation a shipped partial wrote
+/// is published on the workspace's copy of that partial when its text
+/// matches the compiled one, at the annotation, linked to the namespace's
+/// list; without a matching copy it is published at that list, with the
+/// partial's location in the message, instead of nowhere.
+#[test]
+fn a_refusal_in_a_shipped_partial_is_published_on_a_matching_copy_or_at_the_importing_list() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let (shipped, partial, line, column) = crate::yaml_document_session::shipped_cwd_annotation();
+    let run = "kind: namespace-schema\nnamespace: run\ncategories: [Pass]\n$schema:\n    snapshot: context@darkmatter:context-variables\n";
+    for matching in [true, false] {
+        let workspace = LspWorkspace::new();
+        let root = workspace.path();
+        repository(root, &["host"]);
+        Bundle::acme()
+            .with_member("schemas/run.yaml", run)
+            .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_for("acme", &[("schemas/run.yaml", run)]))
+            .write_to(&root.join("home/host"));
+        if matching {
+            write(root, shipped, partial);
+        }
+        let mut fixture = start(&workspace);
+        let (document, _) = open_text(&mut fixture, &workspace, "notes/plain.md", "# Plain\n");
+        settle(&mut fixture, &document);
+        let (suffix, at) = if matching {
+            (shipped, json!({ "line": line, "character": column - 1 }))
+        } else {
+            ("home/host/schemas/run.yaml", json!({ "line": 2, "character": 12 }))
+        };
+        let published = fixture.take_latest_diagnostics_ending(suffix).unwrap_or_else(|| panic!("matching: {matching}: published on {suffix}"));
+        let [warning] = published.as_slice() else { panic!("matching: {matching}: one refusal: {published:#?}") };
+        assert_eq!(warning["range"]["start"], at, "matching: {matching}: {warning:#}");
+        assert_eq!(warning["data"]["user_event"]["detail"]["reason"], json!("undeclared_category"), "{warning:#}");
+        let related = warning["relatedInformation"].as_array().cloned().unwrap_or_default();
+        if matching {
+            let [list] = related.as_slice() else { panic!("the namespace's list: {warning:#}") };
+            assert!(list["location"]["uri"].as_str().is_some_and(|uri| uri.ends_with("home/host/schemas/run.yaml")), "{list:#}");
+            assert_eq!(list["location"]["range"]["start"], json!({ "line": 2, "character": 12 }), "{list:#}");
+            assert!(fixture.take_latest_diagnostics_ending("home/host/schemas/run.yaml").is_none(), "published once");
+        } else {
+            let message = warning["message"].as_str().unwrap_or_default();
+            assert!(message.contains(&format!("{shipped}:{}:{column}", line + 1)), "the partial's location: {message}");
+            assert!(related.iter().all(|link| !link["location"]["uri"].as_str().unwrap_or_default().contains("registration/partials")), "{warning:#}");
+        }
+        fixture.shutdown();
+    }
 }

@@ -35,7 +35,7 @@ pub(crate) struct WireSessionWiring {
 pub(crate) fn run_kimi_wire_session(
     config: WireSessionConfig<'_>,
     wiring: WireSessionWiring,
-    child_spawned: &mut bool,
+    observation: &mut super::super::spawn::SpawnObservation,
 ) -> Result<ProcessResult<StreamExecutionSummary>> {
     debug_assert!(config.env.contains_key(&OsString::from("PATH")));
     debug_assert!(config.env.contains_key(&OsString::from("HOME")));
@@ -75,9 +75,8 @@ pub(crate) fn run_kimi_wire_session(
     }
 
     let interrupts = super::super::termination::ChildInterrupts::install(true)?;
-    let mut child = command.spawn()?;
+    let mut child = super::super::spawn::spawn_observed(&mut command, observation)?;
     let captured_pid = child.id();
-    *child_spawned = true;
     Span::current().record("child_pid", tracing::field::display(captured_pid));
 
     let stdin = child

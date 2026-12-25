@@ -16,9 +16,13 @@
 //! watches exactly the paths schema-slot resolutions read (plus a
 //! repository's `.git/index` and `HEAD`) and each repository `HEAD` and
 //! branch ref the host registrations depend on, so a change to one
-//! refreshes the documents that read it.
+//! refreshes the documents that read it, and the source files below each
+//! folder a symbol query searched, one recursive pattern per folder. A
+//! repository whose root no workspace folder holds (the workspace is one
+//! package inside it) gets its discovery inputs watched by
+//! [`DISCOVERY_WATCH_REGISTRATION_ID`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use lsp_types::{
@@ -58,9 +62,12 @@ pub const YAML_GLOB: &str = "**/*.[yY][aA][mM][lL]";
 /// The watched-file glob of `.yml` files, in any ASCII letter case.
 pub const YML_GLOB: &str = "**/*.[yY][mM][lL]";
 
+/// The watched-file glob of `.json` files, in any ASCII letter case.
+pub const JSON_GLOB: &str = "**/*.[jJ][sS][oO][nN]";
+
 /// Builds the dynamic watcher registration for the workspace: the configured
-/// include globs, every YAML file, the discovery inputs, and the context
-/// inputs. An empty `include` drops only the Markdown globs.
+/// include globs, every YAML file, the file-list inputs, and the files a
+/// repository's context is built from. An empty `include` drops only the Markdown globs.
 ///
 /// ## Returns
 ///
@@ -76,20 +83,18 @@ pub fn watch_registration(config: &WorkspaceConfig) -> Option<Registration> {
         })
         .collect();
     // YAML is listed whatever `include` says, and schema-root files, which
-    // shape every document, are YAML; the discovery inputs (ignore files and
-    // the config file) rebuild the file list. A YAML extension routes in any
-    // letter case (`crate::overlay::is_yaml_path`), so its globs do too.
+    // shape every document, are YAML. A YAML extension routes in any letter
+    // case (`crate::overlay::is_yaml_path`), so its globs do too. Of the
+    // file-list inputs, the ignore files are discovery inputs too.
     let globs = [YAML_GLOB.to_string(), YML_GLOB.to_string()]
         .into_iter()
-        .chain(DISCOVERY_INPUT_NAMES.iter().map(|name| format!("**/{name}")));
+        .chain(FILE_LIST_INPUT_NAMES.iter().map(|name| format!("**/{name}")))
+        .chain(sniff::filesystem::repo::discovery_input_globs())
+        // Decides whether repository discovery succeeds.
+        .chain(std::iter::once("**/.git/config".to_string()))
+        .collect::<BTreeSet<_>>()
+        .into_iter();
     watchers.extend(globs.map(|pattern| FileSystemWatcher {
-        glob_pattern: GlobPattern::String(pattern),
-        kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-    }));
-    // Context inputs: a package manifest changes `^` resolution, and a
-    // repository's `.git/config` decides whether discovery succeeds. Neither
-    // is a workspace document; a change only drops cached contexts.
-    watchers.extend(context_input_globs().map(|pattern| FileSystemWatcher {
         glob_pattern: GlobPattern::String(pattern),
         kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
     }));
@@ -105,7 +110,7 @@ pub fn watch_registration(config: &WorkspaceConfig) -> Option<Registration> {
 /// files the walk honors and the DMLS config file. (`.git/info/exclude` sits
 /// inside `.git`, which is never watched as a document; a change to it takes
 /// effect on the next rescan or restart.)
-pub const DISCOVERY_INPUT_NAMES: &[&str] = &[".gitignore", ".ignore", crate::config::CONFIG_FILE_NAME];
+pub const FILE_LIST_INPUT_NAMES: &[&str] = &[".gitignore", ".ignore", crate::config::CONFIG_FILE_NAME];
 
 /// Whether `path` is an ignore file the walk honors.
 pub fn is_ignore_file(path: &Path) -> bool {
@@ -155,24 +160,22 @@ impl WatchedFolder {
 /// seen whether the client reports the folder or only the file created in
 /// it. Requires the client's `relativePatternSupport`.
 ///
+/// Each of `search_roots`, the folders recursive (`%`) references searched,
+/// is watched for schema files at any depth. One below another is covered by
+/// it, and a filesystem root (`%/abs/x.yaml` at the top) is never watched.
+///
 /// ## Returns
 ///
 /// `None` when there is no folder to watch.
 pub fn schema_watch_registration<'a>(
     folders: impl IntoIterator<Item = &'a WatchedFolder>,
+    search_roots: &BTreeSet<PathBuf>,
 ) -> Option<Registration> {
     let watchers: Vec<FileSystemWatcher> = folders
         .into_iter()
         .filter_map(folder_patterns)
-        .flat_map(|(base_uri, patterns)| {
-            patterns.into_iter().map(move |pattern| FileSystemWatcher {
-                glob_pattern: GlobPattern::Relative(RelativePattern {
-                    base_uri: OneOf::Right(base_uri.clone()),
-                    pattern,
-                }),
-                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-            })
-        })
+        .chain(outermost(search_roots).filter_map(|root| recursive_patterns(root, &[YAML_GLOB, YML_GLOB, JSON_GLOB])))
+        .flat_map(|(base_uri, patterns)| patterns.into_iter().map(move |pattern| relative_watcher(base_uri.clone(), pattern)))
         .collect();
     if watchers.is_empty() {
         return None;
@@ -195,10 +198,22 @@ pub const SLOT_WATCH_REGISTRATION_ID: &str = "dmls-schema-slot-watchers";
 /// watched from its nearest existing ancestor, so its creation is seen.
 /// Requires the client's `relativePatternSupport`.
 ///
+/// Each of `symbol_roots`, the folders symbol queries searched, is watched
+/// for source files at any depth by one pattern
+/// ([`symbol_inputs`](darkmatter::blast_radius::symbol_inputs)), in any
+/// letter case of the extension. One below another is covered by it.
+///
 /// ## Returns
 ///
-/// `None` when there is no path to watch.
-pub fn slot_watch_registration<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Option<Registration> {
+/// `None` when there is nothing to watch.
+pub fn slot_watch_registration<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    symbol_roots: &BTreeSet<PathBuf>,
+) -> Option<Registration> {
+    let source_glob = source_glob();
+    let sources = outermost(symbol_roots)
+        .filter_map(|root| recursive_patterns(root, &[&source_glob]))
+        .flat_map(|(base_uri, patterns)| patterns.into_iter().map(move |pattern| relative_watcher(base_uri.clone(), pattern)));
     let watchers: Vec<FileSystemWatcher> = paths
         .into_iter()
         .filter_map(|path| {
@@ -209,14 +224,9 @@ pub fn slot_watch_registration<'a>(paths: impl IntoIterator<Item = &'a PathBuf>)
             let relative = path.strip_prefix(base).ok()?;
             let segments: Option<Vec<String>> =
                 relative.components().map(|component| component.as_os_str().to_str().map(escape_glob)).collect();
-            Some(FileSystemWatcher {
-                glob_pattern: GlobPattern::Relative(RelativePattern {
-                    base_uri: OneOf::Right(crate::workspace::file_path_to_uri(base)?),
-                    pattern: segments?.join("/"),
-                }),
-                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-            })
+            Some(relative_watcher(crate::workspace::file_path_to_uri(base)?, segments?.join("/")))
         })
+        .chain(sources)
         .collect();
     if watchers.is_empty() {
         return None;
@@ -252,6 +262,60 @@ fn folder_patterns(watched: &WatchedFolder) -> Option<(lsp_types::Uri, Vec<Strin
     Some((base_uri, vec![format!("{}/*", escape_glob(name))]))
 }
 
+/// A watcher of every change to the files `pattern` matches below `base_uri`.
+fn relative_watcher(base_uri: lsp_types::Uri, pattern: String) -> FileSystemWatcher {
+    FileSystemWatcher {
+        glob_pattern: GlobPattern::Relative(RelativePattern { base_uri: OneOf::Right(base_uri), pattern }),
+        kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
+    }
+}
+
+/// The folders of `roots` that no other one holds. A filesystem root is left
+/// out: it is never watched recursively.
+fn outermost(roots: &BTreeSet<PathBuf>) -> impl Iterator<Item = &Path> {
+    let watchable = move || roots.iter().map(PathBuf::as_path).filter(|root| root.parent().is_some());
+    watchable().filter(move |root| !watchable().any(|other| other != *root && root.starts_with(other)))
+}
+
+/// The one glob matching every file a symbol query's scope depends on.
+fn source_glob() -> String {
+    let (extensions, names) = darkmatter::blast_radius::symbol_inputs();
+    let any_case = |extension: &str| -> String {
+        extension
+            .chars()
+            .map(|character| match character.to_ascii_uppercase() {
+                upper if upper == character => character.to_string(),
+                upper => format!("[{character}{upper}]"),
+            })
+            .collect()
+    };
+    let patterns = extensions.into_iter().map(|extension| format!("*.{}", any_case(extension)));
+    let patterns: Vec<String> = patterns.chain(names.iter().map(|name| name.to_string())).collect();
+    format!("**/{{{}}}", patterns.join(","))
+}
+
+/// The base URI and patterns watching the files `globs` match below `root`,
+/// from its nearest existing ancestor while it is absent. The patterns name
+/// it there, so they still apply once it exists.
+fn recursive_patterns(root: &Path, globs: &[&str]) -> Option<(lsp_types::Uri, Vec<String>)> {
+    let base = root.ancestors().find(|ancestor| ancestor.is_dir()).filter(|base| base.parent().is_some())?;
+    let segments: Option<Vec<String>> = root
+        .strip_prefix(base)
+        .ok()?
+        .components()
+        .map(|component| component.as_os_str().to_str().map(escape_glob))
+        .collect();
+    let segments = segments?;
+    let mut patterns: Vec<String> = globs
+        .iter()
+        .map(|glob| segments.iter().map(String::as_str).chain([*glob]).collect::<Vec<_>>().join("/"))
+        .collect();
+    if !segments.is_empty() {
+        patterns.push(segments.join("/"));
+    }
+    Some((crate::workspace::file_path_to_uri(base)?, patterns))
+}
+
 /// Escapes LSP glob metacharacters in a literal path segment.
 fn escape_glob(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
@@ -267,49 +331,65 @@ fn escape_glob(segment: &str) -> String {
     out
 }
 
-/// The watcher globs for context inputs: `**/<name>` for each package
-/// manifest name sniff detects packages by, then `**/.git/config`.
-pub fn context_input_globs() -> impl Iterator<Item = String> {
-    sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES
-        .iter()
-        .map(|name| format!("**/{name}"))
-        .chain(std::iter::once("**/.git/config".to_string()))
-}
+/// The registration id of the discovery-input watches of repositories rooted
+/// outside every workspace folder.
+pub const DISCOVERY_WATCH_REGISTRATION_ID: &str = "dmls-repository-discovery-watchers";
 
-/// Whether `path` is a context input rather than a workspace document: a
-/// package manifest or a file inside a `.git` directory.
-pub fn is_context_input(path: &Path) -> bool {
-    let is_manifest = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES.contains(&name));
-    is_manifest || path.components().any(|component| component.as_os_str() == ".git")
-}
-
-/// Content hashes of every package manifest under `roots`, for the
-/// server-rescan fallback to detect a manifest change no client reported.
+/// One watcher per repository in `roots`, for the files whose change can
+/// change its packages. Requires the client's `relativePatternSupport`.
 ///
-/// The walk honors `.gitignore` and skips hidden directories. Workspace
-/// discovery, unlike this walk, descends into hidden directories.
-pub fn scan_manifests(roots: &[PathBuf]) -> HashMap<PathBuf, u64> {
-    let mut manifests = HashMap::new();
-    for root in roots {
-        for entry in ignore::WalkBuilder::new(root).build().flatten() {
-            let path = entry.path();
-            let is_manifest = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-                sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES.contains(&name)
-            });
-            if is_manifest && let Ok(bytes) = crate::work_counters::read(path) {
-                manifests.insert(path.to_path_buf(), crate::work_counters::hash_bytes(&bytes));
-            }
-        }
+/// ## Returns
+///
+/// `None` when there is no repository to watch.
+pub fn discovery_watch_registration<'a>(roots: impl IntoIterator<Item = &'a PathBuf>) -> Option<Registration> {
+    let names = sniff::filesystem::repo::DISCOVERY_INPUT_FILE_NAMES.iter().map(|name| name.to_string());
+    let suffixes = sniff::filesystem::repo::DISCOVERY_INPUT_SUFFIXES.iter().map(|suffix| format!("*{suffix}"));
+    let pattern = format!("**/{{{}}}", names.chain(suffixes).collect::<Vec<_>>().join(","));
+    let watchers: Vec<FileSystemWatcher> = roots
+        .into_iter()
+        .filter_map(|root| {
+            Some(FileSystemWatcher {
+                glob_pattern: GlobPattern::Relative(RelativePattern {
+                    base_uri: OneOf::Right(crate::workspace::file_path_to_uri(root)?),
+                    pattern: pattern.clone(),
+                }),
+                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
+            })
+        })
+        .collect();
+    if watchers.is_empty() {
+        return None;
     }
-    manifests
+    let options = DidChangeWatchedFilesRegistrationOptions { watchers };
+    Some(Registration {
+        id: DISCOVERY_WATCH_REGISTRATION_ID.to_string(),
+        method: "workspace/didChangeWatchedFiles".to_string(),
+        register_options: Some(serde_json::to_value(options).ok()?),
+    })
 }
 
-/// The manifests that were created, changed, or deleted between two
-/// [`scan_manifests`] results.
-pub fn changed_manifests(
+/// Whether `path` is a `.git` entry or lies in one.
+pub fn is_git_metadata(path: &Path) -> bool {
+    path.components().any(|component| component.as_os_str() == ".git")
+}
+
+/// Content hashes of every file under `root` whose change can change its
+/// packages (sniff's discovery inputs), to detect a change no client
+/// reported.
+pub fn scan_discovery_inputs(root: &Path) -> HashMap<PathBuf, u64> {
+    sniff::filesystem::repo::discovery_inputs(root)
+        .into_iter()
+        .filter_map(|path| {
+            let bytes = crate::work_counters::read(&path).ok()?;
+            let hash = crate::work_counters::hash_bytes(&bytes);
+            Some((path, hash))
+        })
+        .collect()
+}
+
+/// The inputs that were created, changed, or deleted between two
+/// [`scan_discovery_inputs`] results.
+pub fn changed_discovery_inputs(
     before: &HashMap<PathBuf, u64>,
     after: &HashMap<PathBuf, u64>,
 ) -> Vec<PathBuf> {
@@ -418,6 +498,69 @@ mod tests {
         }
     }
 
+    /// A searched folder is watched for schema files at any depth, once,
+    /// from an existing folder, and never from a filesystem root.
+    #[test]
+    fn searched_folders_are_watched_at_any_depth() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(temp.path()).unwrap();
+        let filesystem_root = root.ancestors().last().unwrap().to_path_buf();
+        let library = root.join("library");
+        std::fs::create_dir(&library).unwrap();
+        let patterns = |roots: &[PathBuf]| {
+            let registration = schema_watch_registration(std::iter::empty(), &roots.iter().cloned().collect())?;
+            Some(relative_patterns(&serde_json::from_value(registration.register_options.unwrap()).unwrap()))
+        };
+        let below = |base: &Path, prefix: &str| -> Vec<(String, String)> {
+            let base = crate::workspace::file_path_to_uri(base).unwrap().as_str().to_string();
+            [YAML_GLOB, YML_GLOB, JSON_GLOB].iter().map(|glob| (base.clone(), format!("{prefix}{glob}"))).collect()
+        };
+
+        assert_eq!(patterns(&[library.join("nested"), library.clone()]), Some(below(&library, "")));
+        assert_eq!(patterns(&[filesystem_root.clone(), library.clone()]), Some(below(&library, "")), "no nested root");
+        assert_eq!(patterns(&[filesystem_root]), None);
+
+        let mut absent = below(&library, "new[[]x[]]/deep/");
+        absent.push((absent[0].0.clone(), "new[[]x[]]/deep".to_string()));
+        assert_eq!(patterns(&[library.join("new[x]/deep")]), Some(absent));
+    }
+
+    /// The JSON glob and the YAML ones match exactly the schema files a save
+    /// counts as ([`crate::overlay::is_schema_source_path`]).
+    #[test]
+    fn symbol_roots_are_watched_for_exactly_the_files_a_scope_depends_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(temp.path()).unwrap();
+        std::fs::create_dir_all(root.join("a/one")).unwrap();
+        // `a/one` is covered by `a`, and `later` does not exist yet.
+        let roots = BTreeSet::from([root.join("a"), root.join("a/one"), root.join("later")]);
+        let registration = slot_watch_registration([], &roots).unwrap();
+        let options: DidChangeWatchedFilesRegistrationOptions =
+            serde_json::from_value(registration.register_options.unwrap()).unwrap();
+        let patterns = relative_patterns(&options);
+        let uri = |path: &Path| crate::workspace::file_path_to_uri(path).unwrap().as_str().to_string();
+        let glob = source_glob();
+        assert_eq!(
+            patterns.iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([(uri(&root.join("a")), glob.clone()), (uri(&root), format!("later/{glob}")), (uri(&root), "later".into())])
+        );
+        let matcher = globset::GlobBuilder::new(&glob).literal_separator(true).build().unwrap().compile_matcher();
+        for path in ["lib.rs", "src/deep/LIB.Rs", "x/y.php5", "x/Cargo.toml", "x/.gitignore", "x/y.md", "x/rs", "x/cargo.lock"] {
+            let path = Path::new(path);
+            assert_eq!(matcher.is_match(path), darkmatter::blast_radius::is_symbol_input(path), "{}", path.display());
+        }
+        assert!(slot_watch_registration([], &BTreeSet::new()).is_none());
+    }
+
+    #[test]
+    fn the_json_watch_glob_matches_every_letter_case() {
+        let glob = globset::Glob::new(JSON_GLOB).unwrap().compile_matcher();
+        for path in ["a/b.json", "b.JSON", "b.jSoN", "b.json5", "a.json.md"] {
+            let path = std::path::Path::new(path);
+            assert_eq!(glob.is_match(path), crate::overlay::is_schema_source_path(path), "{}", path.display());
+        }
+    }
+
     #[test]
     fn test_registration_covers_include_globs() {
         let config = WorkspaceConfig::default();
@@ -425,9 +568,10 @@ mod tests {
         assert_eq!(registration.method, "workspace/didChangeWatchedFiles");
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
-        // Markdown (2), YAML (2), discovery inputs (3), four package
-        // manifests, `.git/config`.
-        assert_eq!(options.watchers.len(), 12);
+        // Markdown (2), YAML (2), the config file, `.git/config`, and sniff's
+        // discovery inputs, which include the ignore files.
+        let discovery = sniff::filesystem::repo::discovery_input_globs();
+        assert_eq!(options.watchers.len(), 6 + discovery.len());
         let globs: Vec<String> = options
             .watchers
             .iter()
@@ -436,8 +580,8 @@ mod tests {
                 GlobPattern::Relative(_) => String::new(),
             })
             .collect();
-        for name in sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES {
-            assert!(globs.contains(&format!("**/{name}")), "{name} watched: {globs:?}");
+        for glob in discovery {
+            assert!(globs.contains(&glob), "{glob} watched: {globs:?}");
         }
         assert!(globs.contains(&"**/.git/config".to_string()), "{globs:?}");
         for glob in [YAML_GLOB, YML_GLOB, "**/.gitignore", "**/.ignore", "**/.dmls.toml"] {
@@ -454,7 +598,7 @@ mod tests {
         let registration = watch_registration(&config).unwrap();
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
-        assert_eq!(options.watchers.len(), 10);
+        assert_eq!(options.watchers.len(), 4 + sniff::filesystem::repo::discovery_input_globs().len());
         assert!(options.watchers.iter().any(|watcher| {
             matches!(&watcher.glob_pattern, GlobPattern::String(glob) if glob == YAML_GLOB)
         }));
@@ -466,7 +610,7 @@ mod tests {
         let schemas = temp.path().join("schemas");
         let payloads = temp.path().join("odd[name]");
         let folders = [WatchedFolder::present(schemas), WatchedFolder::present(payloads)];
-        let registration = schema_watch_registration(&folders).unwrap();
+        let registration = schema_watch_registration(&folders, &BTreeSet::new()).unwrap();
         assert_eq!(registration.id, SCHEMA_WATCH_REGISTRATION_ID);
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
@@ -475,7 +619,7 @@ mod tests {
             relative_patterns(&options),
             vec![(base.clone(), "schemas/*".to_string()), (base, "odd[[]name[]]/*".to_string())]
         );
-        assert!(schema_watch_registration(std::iter::empty()).is_none());
+        assert!(schema_watch_registration(std::iter::empty(), &BTreeSet::new()).is_none());
     }
 
     #[test]
@@ -490,7 +634,7 @@ mod tests {
             folder: schemas.join("shared").join("de*p"),
             absent_base: Some(schemas.clone()),
         }];
-        let registration = schema_watch_registration(&folders).unwrap();
+        let registration = schema_watch_registration(&folders, &BTreeSet::new()).unwrap();
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
         let base = crate::workspace::file_path_to_uri(&schemas).unwrap().as_str().to_string();
@@ -502,7 +646,7 @@ mod tests {
         // Once present, the folder is watched from its parent like any other.
         let present = [WatchedFolder::present(schemas.join("shared"))];
         let options: DidChangeWatchedFilesRegistrationOptions = serde_json::from_value(
-            schema_watch_registration(&present).unwrap().register_options.unwrap(),
+            schema_watch_registration(&present, &BTreeSet::new()).unwrap().register_options.unwrap(),
         )
         .unwrap();
         assert_eq!(relative_patterns(&options), vec![(base, "shared/*".to_string())]);
@@ -528,7 +672,7 @@ mod tests {
 
         let folders = registrations.watch_folders();
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(schema_watch_registration(&folders).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(schema_watch_registration(&folders, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let base = crate::workspace::file_path_to_uri(&root).unwrap().as_str().to_string();
         let patterns = relative_patterns(&options);
         for folder in ["home/*", "repo/*"] {
@@ -537,7 +681,7 @@ mod tests {
 
         let heads = registrations.head_paths();
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(slot_watch_registration(&heads).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(slot_watch_registration(&heads, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let uri = |path: &Path| crate::workspace::file_path_to_uri(path).unwrap().as_str().to_string();
         assert_eq!(
             relative_patterns(&options),
@@ -552,7 +696,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folders = [WatchedFolder::present(temp.path().join("schemas"))];
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(schema_watch_registration(&folders).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(schema_watch_registration(&folders, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let (_, pattern) = relative_patterns(&options).remove(0);
         let glob = globset::Glob::new(&pattern).unwrap().compile_matcher();
         for name in ["schemas/globals.lifecycle.json", "schemas/functions.facts.json", "schemas/globals.yaml"] {
@@ -575,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn test_discovery_inputs_are_ignore_and_config_files() {
+    fn test_file_list_inputs_are_ignore_and_config_files() {
         assert!(is_ignore_file(Path::new("/w/.gitignore")));
         assert!(is_ignore_file(Path::new("/w/docs/.ignore")));
         assert!(!is_ignore_file(Path::new("/w/.gitignore.md")));
@@ -584,34 +728,51 @@ mod tests {
     }
 
     #[test]
-    fn test_context_inputs_are_manifests_and_git_files() {
-        assert!(is_context_input(Path::new("/w/pkg/Cargo.toml")));
-        assert!(is_context_input(Path::new("/w/web/package.json")));
-        assert!(is_context_input(Path::new("/w/.git/config")));
-        assert!(!is_context_input(Path::new("/w/docs/a.md")));
-        assert!(!is_context_input(Path::new("/w/schemas/s.yaml")));
+    fn git_metadata_is_a_git_entry_or_anything_in_one() {
+        assert!(is_git_metadata(Path::new("/w/.git/config")));
+        assert!(is_git_metadata(Path::new("/w/.git")));
+        assert!(!is_git_metadata(Path::new("/w/.gitignore")));
     }
 
     #[test]
-    fn test_manifest_scan_reports_created_changed_and_deleted() {
+    fn a_repository_outside_the_workspace_is_watched_by_one_pattern_for_every_discovery_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let registration = discovery_watch_registration(std::iter::once(&root)).unwrap();
+        assert_eq!(registration.id, DISCOVERY_WATCH_REGISTRATION_ID);
+        let options: DidChangeWatchedFilesRegistrationOptions =
+            serde_json::from_value(registration.register_options.unwrap()).unwrap();
+        let patterns = relative_patterns(&options);
+        let [(base, pattern)] = patterns.as_slice() else { panic!("{patterns:?}") };
+        assert_eq!(base, crate::workspace::file_path_to_uri(&root).unwrap().as_str());
+        let glob = globset::Glob::new(pattern).unwrap().compile_matcher();
+        for name in sniff::filesystem::repo::DISCOVERY_INPUT_FILE_NAMES.iter().chain(&["App.sln", "App.slnx"]) {
+            assert!(glob.is_match(name) && glob.is_match(Path::new("a").join(name)), "{name} against {pattern}");
+        }
+        assert!(!glob.is_match("a/notes.md"));
+        assert!(discovery_watch_registration(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn test_discovery_scan_reports_created_changed_and_deleted() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/Cargo.toml"), "[package]\n").unwrap();
         std::fs::write(root.join("a/notes.md"), "# notes\n").unwrap();
-        let before = scan_manifests(std::slice::from_ref(&root));
+        let before = scan_discovery_inputs(&root);
         assert_eq!(before.len(), 1);
 
         std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
         std::fs::create_dir_all(root.join("b")).unwrap();
         std::fs::write(root.join("b/package.json"), "{}").unwrap();
-        let after = scan_manifests(std::slice::from_ref(&root));
+        let after = scan_discovery_inputs(&root);
         assert_eq!(
-            changed_manifests(&before, &after),
+            changed_discovery_inputs(&before, &after),
             vec![root.join("a/Cargo.toml"), root.join("b/package.json")]
         );
-        assert_eq!(changed_manifests(&after, &before), changed_manifests(&before, &after));
-        assert!(changed_manifests(&after, &after).is_empty());
+        assert_eq!(changed_discovery_inputs(&after, &before), changed_discovery_inputs(&before, &after));
+        assert!(changed_discovery_inputs(&after, &after).is_empty());
     }
 
     #[test]

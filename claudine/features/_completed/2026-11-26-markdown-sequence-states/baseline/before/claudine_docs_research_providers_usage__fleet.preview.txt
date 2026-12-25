@@ -1,0 +1,1625 @@
+# Usage Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Claude Code Usage Inspection` Section
+    - Which plan/quota model does Claude Code use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+    - Because Claude Code is developed by a model provider, it very likely ships a
+      `/status` or `/usage` slash command — verify what it shows and whether it can be
+      passed as a preliminary command at launch
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/claude.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.claude` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/claude.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/claude.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/claude.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Codex CLI Usage Inspection` Section
+    - Which plan/quota model does Codex CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+    - Because Codex CLI is developed by a model provider, it very likely ships a
+      `/status` or `/usage` slash command — verify what it shows and whether it can be
+      passed as a preliminary command at launch
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/codex.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.codex` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/codex.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/codex.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/codex.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Gemini CLI Usage Inspection` Section
+    - Which plan/quota model does Gemini CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+    - Because Gemini CLI is developed by a model provider, it very likely ships a
+      `/status` or `/usage` slash command — verify what it shows and whether it can be
+      passed as a preliminary command at launch
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/gemini.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.gemini` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/gemini.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/gemini.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/gemini.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Goose CLI Usage Inspection` Section
+    - Which plan/quota model does Goose CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/goose.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `the provider user config directory` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/goose.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/goose.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/goose.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Kimi Code CLI Usage Inspection` Section
+    - Which plan/quota model does Kimi Code CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/kimi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `the provider user config directory` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/kimi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/kimi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/kimi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to OpenCode CLI Usage Inspection` Section
+    - Which plan/quota model does OpenCode CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/opencode.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.config/opencode` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/opencode.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/opencode.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/opencode.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Qwen CLI Usage Inspection` Section
+    - Which plan/quota model does Qwen CLI use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+    - Because Qwen CLI is developed by a model provider, it very likely ships a
+      `/status` or `/usage` slash command — verify what it shows and whether it can be
+      passed as a preliminary command at launch
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/qwen.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `the provider user config directory` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/qwen.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/qwen.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/qwen.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Pi Usage Inspection` Section
+    - Which plan/quota model does Pi use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/pi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.pi` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/pi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/pi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/pi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Kilo Code Usage Inspection` Section
+    - Which plan/quota model does Kilo Code use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/kilo.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.kilo` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/kilo.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/kilo.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/kilo.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Usage Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers how **usage, quota, and plan-limit state can be inspected** for
+**Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)** — the mechanisms a user or an external tool can use to query current
+consumption on demand: how much of the short window (typically 5 hours) and the long
+window (typically the week) has been spent, how much headroom remains, and when the
+windows reset. The mechanisms of interest are API endpoints, CLI commands/switches,
+interactive slash commands, and local config/log artifacts. The research feeds Claudine's
+plan-awareness features: surfacing remaining runway to the user and choosing when a run
+is worth starting.
+
+The sibling `non-interactive-sessions` topic owns detection of rate-limit and quota
+events **during a run** — stream events such as `rate_limit_event`, cap-approaching
+warnings, and capped/no-funds failures emitted while an agent is executing. This topic
+owns on-demand **inspection**: how usage and limits can be queried outside (or before)
+a run. Reciprocally, `non-interactive-sessions` cedes query-style usage lookup to this
+topic.
+
+Sibling provider research files that accumulate in this directory are research
+**outputs**, not sources — do not open, paraphrase, or cite another provider's
+document; your research must be independent.
+
+## Document Structure
+
+- `## Introduction to Antigravity Usage Inspection` Section
+    - Which plan/quota model does Antigravity use — subscription windows, credits,
+      pay-as-you-go, or a mix — and which usage windows exist (session, 5-hour, daily,
+      weekly, billing cycle)?
+    - Where does the provider officially surface usage today (web dashboard, CLI,
+      API)? One short orientation paragraph, not a mechanism dump
+- `## API Call Opportunities` Section
+    - Which HTTP endpoints report the current user's usage, quota, or limits? Give the
+      exact endpoint, an example request, and the response fields, with a URL citation
+      for each claim
+    - Which auth does each endpoint accept — API key, OAuth/session token, session
+      cookie — and which users can call it: every subscriber, or only
+      admin/enterprise accounts?
+    - Which reset-window information does the response carry (reset timestamps, window
+      lengths)?
+    - Negative probes are evidence: "the endpoint returns 404/403 for subscription
+      auth" is a finding — record it with the probe you ran or the doc that says so
+- `## CLI Switch Opportunities` Section
+    - Which CLI flags or subcommands report usage or limits? Give the exact
+      invocation and what it prints
+    - Which of those mechanisms yield structured output (JSON or similar) rather than
+      styled human text — for example a `--json`/`--output-format` switch on a usage
+      subcommand? Structured output is far more valuable to Claudine than prose
+    - Which mechanisms work non-interactively (no TTY), and which require an
+      interactive session?
+- `## Interactive Commands and PTY Scraping` Section
+    - Which interactive slash commands surface usage (e.g. `/status`, `/usage`), and
+      what exactly do they display? Note that such commands are typically unavailable
+      in non-interactive sessions, which is what forces the scraping fallback
+    - Produce a mini-design for scraping that display with the Rust crate `expectrl`,
+      as a two-pass approach: the first pass matches the current known reporting shape
+      (exact markers); the second pass runs only when the first fails — likely because
+      the reporting shape changed — and takes a fuzzy-search approach to locate the
+      metrics on screen
+    - Make the caveat explicit: scraped TUI text carries **no schema and no stability
+      contract** — unlike an API response or CLI JSON, nothing versions or validates
+      it, so it is strictly a last resort and the design must tolerate drift
+    - Because Antigravity is developed by a model provider, it very likely ships a
+      `/status` or `/usage` slash command — verify what it shows and whether it can be
+      passed as a preliminary command at launch
+- `## Config and Log Artifacts` Section
+    - Which files under the provider's user directory record usage, quota, or limit
+      state (logs, caches, session files, statsig-style telemetry)? Give paths and the
+      relevant fields
+    - How fresh is each artifact — written live, per-session, or only after certain
+      events? Stale local data is worth documenting as stale
+- `## Metrics and Windows` Section
+    - For each mechanism above, which metrics does it actually yield — tokens,
+      credits, currency, percent-of-window, requests — and which window does each
+      metric apply to?
+    - How are reset times expressed (timestamp, countdown, unit, timezone)?
+- `## Limit States` Section
+    - How can an inspecting tool distinguish the provider's limit states —
+      cap-approaching, capped, out of funds, auth required — from each other? Name the
+      markers (fields, strings, exit codes) each state produces per mechanism
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/usage/antigravity.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+    - take your time and make sure to be complete in your research
+    - **Evidence requirement:** you have read access to
+      `~/.gemini/antigravity-cli` on this host.
+      Inspect the actual config files, logs, and caches there and prefer what you
+      observe over what documentation claims — local artifacts regularly contain
+      usage/limit fields the documentation omits. State when no local artifact exists
+      to inspect
+    - every mechanism claim needs a citation: a URL or an observed-on-host reference
+    - unanswered ≠ omitted: when a question cannot be settled, record `unknown` with a
+      note rather than silently dropping it
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/usage/antigravity.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now capture the facts you documented above into the document's Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `api` - `true` when `## API Call Opportunities` established a clear API path to
+      usage data; otherwise `false`
+    - `cli_switch` - `true` when `## CLI Switch Opportunities` established a clear CLI
+      path; otherwise `false`
+    - `structured_output` - whether any mechanism yields machine-parseable output, per
+      the body sections above
+    - `pty_scrape` - whether the interactive-scrape path from `## Interactive Commands
+      and PTY Scraping` is viable for this provider
+    - `api_methods` - one record per API opportunity documented in
+      `## API Call Opportunities`
+    - `cli_methods` - one record per CLI or slash-command opportunity documented in
+      `## CLI Switch Opportunities` and `## Interactive Commands and PTY Scraping`
+    - `pty_design` - the distilled two-pass design from `## Interactive Commands and
+      PTY Scraping` (command, first-pass markers, fuzzy markers, fields, risks)
+    - `metrics` - one record per metric documented in `## Metrics and Windows`
+    - `limit_states` - one record per state documented in `## Limit States`
+    - `docs` - the primary official documentation URL for usage/limits inspection
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/usage/antigravity.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/usage/antigravity.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it

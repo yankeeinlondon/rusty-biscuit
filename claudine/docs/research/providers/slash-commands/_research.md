@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Slash Commands** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Slash Commands research on **{{seq.name}}** failed to complete!"
-    warn: "The Slash Commands research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Slash Commands research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Slash Commands Research on {{seq.name}}
 

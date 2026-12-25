@@ -13,16 +13,20 @@
 
 use std::path::Path;
 
+pub mod admission;
 pub mod agent_message;
 pub use darkmatter::lifecycle::authored_order;
+pub mod child_inputs;
 pub mod closure;
 pub mod completion;
 pub mod coordinator;
+pub mod document_class;
 mod error;
 pub mod file_detail;
 pub mod frontmatter_excerpt;
 mod guardrails;
 pub mod hints;
+pub mod initializer_writes;
 pub mod inline_prompt;
 pub mod inventory;
 #[cfg(test)]
@@ -40,6 +44,7 @@ pub mod preflight;
 mod prepare;
 pub mod provider_tail;
 pub mod registration;
+pub mod report_diagnostics;
 pub mod ownership;
 pub(crate) mod passive_scope;
 pub mod source_open_log;
@@ -58,10 +63,12 @@ pub use ownership::{
 };
 pub use provider_tail::{ProviderTail, ProviderTailNotices, SwitchAssignment};
 
+pub use document_class::{DocumentClass, classify_document};
+pub use child_inputs::{CallInputs, CallSender, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
 pub use agent_message::{agent_message_prose, agent_state_breakdown, invalid_agent_message};
 pub use authored_order::AuthoredOrder;
 pub use closure::{
-    AgentFrontmatterRejection, BodyRejection, CLOSURE_OWNED_PROPERTIES, EncodeError, InlineArtifact,
+    AgentFrontmatterFault, AgentFrontmatterRejection, BodyRejection, CLOSURE_OWNED_PROPERTIES, EncodeError, InlineArtifact,
     InlineReconciliation,
     reconcile_inline_artifact, reconcile_inline_artifact_with_evidence, restore_inline_baseline,
 };
@@ -71,20 +78,23 @@ pub use completion::{
 };
 pub use coordinator::{
     ActionLocation, ActiveDocumentState, AttemptOutcome, CommandOutputPolicy, ControlBudget,
-    ControlBudgetKind, DocumentIteration, DocumentOverlay, DocumentTransition,
+    ControlBudgetKind, DocumentIteration, DocumentTransition,
     EvaluatedProxyRequest, HopApproval, HopRejection, InvocationInputs, InvocationInputsDraft,
     LaunchDiscovery, LedgerMut, PreparedDocument, ProviderAttempt, ProxyCommitError, ProxyHandoff,
-    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityKey, SharedRunLedger,
-    SurfacedHandoff, TransitionAbort, TransitionRecord, commit_proxy,
+    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityChange,
+    SessionCompatibilityKey, SessionCompatibilityProperty, SharedRunLedger, SurfacedHandoff,
+    TransitionAbort, TransitionRecord, commit_proxy,
 };
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
+pub(crate) use error::unknown_current_member_in;
 pub use error::{
-    ActionExprError, CompositionError, DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
-    DroppedOptionalStage, FileReferenceContext, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE,
+    ActionExprError, CompositionError, Fault, FaultFacts, LoopActionRule, LoopRule, ProxyBootstrapStage, RemovedRule, RemovedSpelling, Rule, SequenceRule, ShapeFault, ShapeRule,
+    DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
+    DroppedOptionalStage, FileReferenceContext, InlinePromptInput, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,
-    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SourceParseStage,
-    ShellApprovalFailure, TextFormat,
+    SequenceLoadCause, SequenceMissingPropertiesEntry, SequenceMissingSubject, SequenceShellCause, SequenceSite, SequenceStateFinding, SettingOrigin, SourceParseStage,
+    ShellApprovalFailure, TextFormat, prompt_body,
 };
 pub use file_detail::{FileDetail, extract_markdown_detail, extract_yaml_sequence_detail};
 pub use frontmatter_excerpt::FrontmatterExcerpt;
@@ -112,7 +122,7 @@ pub use lifecycle_actions::{
 pub use lifecycle_context::{LifecycleErrorInfo, LifecycleErrorInfoExt, LifecycleTiming};
 pub use lifecycle_control::{
     ControlDispatch, MAX_PROXY_HOPS, compute_backoff_delay, control_budget_for, decide_control,
-    parse_delay, proxy_handoff_allowed, proxy_path_identity, resolve_proxy_target,
+    proxy_handoff_allowed, proxy_path_identity, resolve_call_target, resolve_proxy_target,
 };
 pub use lifecycle_executor::{
     DocumentShellRunner, LifecycleEventOutcome, LifecycleExprError, ShellRunError, ShellRunner,
@@ -123,7 +133,7 @@ pub use looping::{
     LoopIterationOutput, LoopSeed, build_loop_seed, build_loop_seed_from_bootstrap,
     build_loop_seed_with_lifecycle, execute_loop_with_lifecycle,
 };
-pub use looping::{LoopAmbient, LoopExpressionLookup, evaluate_condition};
+pub use looping::{LoopAmbient, LoopExpressionLookup, evaluate_condition, loop_current_state};
 pub use looping::{
     LoopBlock, check_loop_config_keys, extract_control_variables, parse_loop_block,
     resolve_loop_config, resolve_max_iterations_from_env, resolve_pause_reset_margin_from_env,
@@ -131,15 +141,15 @@ pub use looping::{
 };
 pub use mismatch::{capture_frontmatter_yaml, is_inline_sequence_mismatch};
 pub use preflight::{
-    PreFlightResult, discover_prompt_document, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals,
+    PerSourcePolicy, PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
     resolve_shell_approvals,
 };
 pub use prepare::{
     BootstrapPreparation, BootstrapRequest, DocumentEntryReason, DocumentPreparation,
     LoopOwnership, PreparationStages, PrepareOptions, PromptSource, SchemaStage, SourceBasis,
-    approve_document_shell, discover_document_shell, unresolved_inclusions, validate_document_shell_late_values, bind_agent_workspace, preflight_bootstrap_shell, preflight_document_shell,
+    approve_document_shell, discover_document_shell, document_shell_blacklist, unresolved_inclusions, validate_document_shell_late_values, bind_agent_workspace, preflight_bootstrap_shell, preflight_document_shell,
     prepare_bootstrap, prepare_direct, prepare_document, prepare_document_selecting, prepare_inline, prepare_loop_seed, prepare_sequence_probe,
-    read_selection_hints, replace_env_overrides, ResolvedIdentitySelector,
+    read_selection_hints, replace_env_overrides, ResolvedIdentity, ResolvedIdentitySelector,
 };
 #[cfg(test)]
 pub(crate) use resolve::resolve_fixture_source;
@@ -147,19 +157,20 @@ pub use resolve::{
     build_prompt_reference, build_prompt_resolution_context, capture_file_resolution_context,
     derive_request_context_for_source,
     enrich_composition_source_load_error_in_context,
-    is_yaml_source, load_yaml_document, prompt_magic_fallback_roots, prompt_magic_roots,
+    is_yaml_source, load_markdown_source, load_sequence_data_from_text, load_yaml_document, load_yaml_document_from_text, prompt_magic_fallback_roots, prompt_magic_roots,
     reload_authored_source, reload_composition_source,
-    resolve_composition_source, resolve_composition_source_in_context, validate_file_permissions,
+    resolve_composition_source, resolve_composition_source_in_context, resolve_source_path, validate_file_permissions,
     with_prompt_magic_roots, without_formal_sequence_keys,
 };
 pub use runtime_state::{
-    LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
-    layered_set_overrides, trim_transport_newline,
+    IsolatedMutations, LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
+    layered_set_overrides, runtime_set_supplier, setter_supplier, task_with_supplier, trim_transport_newline,
 };
 pub use schema::{
-    InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
+    InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,
+    authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
     SchemaStatusReport, build_schema_status_report, build_schema_status_report_for_mode,
-    description_suffix, drop_invalid_optionals, escape_schema_prose, launch_phase_for_mode,
+    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, SchemaUse,
     pre_validate_layered_for_mode, pre_validate_schema, pre_validate_schema_for_mode,
     prepare_direct_with_schema, prepare_direct_with_schema_selecting,
     prepare_direct_with_schema_and_prompt, prepare_inline_with_schema,
@@ -169,7 +180,7 @@ pub use schema::{
 pub use select::{
     build_candidate_set, build_installed_snapshot, build_picker_plan, prepared_environment,
     build_picker_plan_with_hints, classify_agent_resolution, detect_installed_providers,
-    resolve_model, resolve_model_with_catalog, resolve_model_with_hints,
+    resolve_configured_model, resolve_model, resolve_model_with_catalog, resolve_model_with_hints,
     resolve_model_with_hints_from, resolve_target_non_tty, resolve_target_non_tty_with_catalog,
     resolve_target_non_tty_with_hints, select_provider,
 };
@@ -182,7 +193,7 @@ pub use sequence::preflight::{
     FailedOwner, InputOwner, InputOwnerRole, InputPrompt, OwnerFailure, PendingReference, SequenceInputInventory,
     reject_non_sequence_kind, resolve_task_late_values, sequence_deferred_roots, validate_lifecycle_literals,
     providers::collect_written_keys,
-    CheckFailure, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
+    CheckFailure, CheckedCompletion, CheckedTask, CompletionCheck, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, RouteReach, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree, initialize_route,
 };
 pub use sequence::task::{
     DEFAULT_COMMAND_TIMEOUT, PromptRunOutcome, PromptTaskRequest, PromptTaskRunner, RunawayTrip,
@@ -196,10 +207,10 @@ pub use sequence::{
     build_step_overlay, resolve_sequence_plan, resolve_sequence_plan_with,
 };
 pub use types::{
-    AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan,
+    AgentHint, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan, InheritedInputs, RetryOverlay,
     CompositionExecutionRequest, CompositionMode, EffectiveSelectionHints, InlineClosurePlan, LaunchLog,
     InstalledProviderSnapshot, LaunchSchema, LoopAction, LoopCondition, LoopConfig, LoopLocation,
-    LoopOwner, ModelHint,
+    LoopOwner, ModelHint, ModelInput,
     ModelResolutionReason, OnRateLimit, PickerInfluence, PreparedComposition,
     ProviderPickerOption, ProviderPickerPlan, ProviderResolutionReason, ResolutionMode,
     ResolvedCompositionSource, ResolvedExecutionTarget, ResolvedSessionInteractivity,
@@ -222,11 +233,39 @@ pub use darkmatter::lifecycle::executor::compose_request;
 /// (deny unless every layer allows), which also governs read-side URL
 /// functions. Left off, those targets fail even under `network: allow`. A
 /// caller may still turn it, or any operation, off for one preparation.
+///
+/// Claudine's compiled registration supplies the list kinds (`load_data` of
+/// a `kind: sequence` file returns its rendered rows, whatever is
+/// installed), without taking part in host selection. It is prepared only
+/// when a read meets a host list kind: preparing it costs a short command
+/// about 0.25 s.
 #[must_use]
 pub fn compose_options_with_context(
     context: darkmatter::markdown::compose::ComposeContext,
 ) -> darkmatter::markdown::compose::ComposeOptions {
-    darkmatter::markdown::compose::ComposeOptions::new_with_context(context).with_allow_remote_transclusion(true)
+    darkmatter::markdown::compose::ComposeOptions::new_with_context(context)
+        .with_allow_remote_transclusion(true)
+        .with_list_hosts(darkmatter::markdown::lists::ListHosts::deferred("claudine:compiled-registration", || {
+            std::sync::Arc::clone(schema::bundle::claudine_hosts())
+        }))
+}
+
+/// `options` answering `current` as Claudine does: Claudine's declared
+/// members (`claudine_pid`, `agent_pid`) admitted, and read through
+/// [`claudine_current_provider`](crate::invocation_context::claudine_current_provider)
+/// for `invocation` and `attempt` (no attempt reads `agent_pid` as `null`).
+///
+/// Every Claudine composition that can read `current` takes this; without it
+/// Darkmatter's default membership refuses a declared member as unknown.
+#[must_use]
+pub fn with_claudine_current(
+    options: darkmatter::markdown::compose::ComposeOptions,
+    invocation: Option<&crate::invocation_context::InvocationContext>,
+    attempt: Option<&crate::invocation_context::AttemptPid>,
+) -> darkmatter::markdown::compose::ComposeOptions {
+    options
+        .with_current_provider(crate::invocation_context::claudine_current_provider(invocation, attempt))
+        .with_global_catalog(schema::globals::claudine_globals().into())
 }
 
 /// `options` with `invocation`'s Darkmatter configuration for `context`,
@@ -277,6 +316,21 @@ pub fn launch_slot_session(
     handler: Option<std::sync::Arc<dyn darkmatter::markdown::compose::shell_expansion::ShellApprovalHandler>>,
 ) -> Result<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>, CompositionError> {
     slot_session_observing(invocation, context, handler, None)
+}
+
+/// The [`launch_slot_session`] a dry run judges a launch with: no approval
+/// handler, so an `ask` read is refused rather than asked, and every read
+/// through the run's shared `observations`.
+///
+/// ## Errors
+///
+/// As [`launch_slot_session`].
+pub fn passive_slot_session(
+    invocation: Option<&crate::invocation_context::InvocationContext>,
+    context: &biscuit_file::FileResolutionContext,
+    observations: &darkmatter::markdown::compose::passive::PassiveObservations,
+) -> Result<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>, CompositionError> {
+    slot_session_observing(invocation, context, None, Some(observations))
 }
 
 /// [`launch_slot_session`] reading through a dry run's shared

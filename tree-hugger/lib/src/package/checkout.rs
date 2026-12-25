@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 
 pub use sniff::SniffError;
 pub use sniff::filesystem::git::{
-    ChangedBase, CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeSnapshot, GitPath, GitRepo,
+    ChangedBase, ChangedPathMove, CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeSnapshot, GitPath, GitRepo,
     ResolvedChangedBase,
 };
 
+use crate::analysis::counters::count_changed_base_pin;
 use crate::error::TreeHuggerError;
 use crate::file_identity;
 
@@ -38,6 +39,10 @@ pub enum StatusPolicy {
     /// repository-defined command runs, and the pinned base is kept for
     /// reading the committed side.
     Symbols,
+    /// A repository report: [`Self::Symbols`] with Git's rename edges kept
+    /// and joined into [`ChangedCheckout::moves`]. The path set is the
+    /// same.
+    Repository,
 }
 
 /// The base a caller can give instead, when a keyword base could not select
@@ -188,6 +193,7 @@ pub struct ChangedCheckout {
     root: PathBuf,
     base: Option<ResolvedChangedBase>,
     paths: Vec<GitPath>,
+    moves: Vec<ChangedPathMove>,
 }
 
 impl ChangedCheckout {
@@ -216,7 +222,7 @@ impl ChangedCheckout {
         };
         let lexical_root = repo.repo_root().to_path_buf();
         let classify = |error| ChangeRequestError::observation(error, &lexical_root);
-        let (base, paths) = match policy {
+        let (base, paths, moves) = match policy {
             StatusPolicy::FileOnly => {
                 let native = repo.changed_paths(base).map_err(classify)?;
                 let paths = native
@@ -224,11 +230,17 @@ impl ChangedCheckout {
                     .map(|path| native_git_path(path))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(classify)?;
-                (None, paths)
+                (None, paths, Vec::new())
             }
             StatusPolicy::Symbols => {
+                count_changed_base_pin();
                 let observed = repo.observe_changed_paths(base).map_err(classify)?;
-                (Some(observed.base), observed.paths)
+                (Some(observed.base), observed.paths, Vec::new())
+            }
+            StatusPolicy::Repository => {
+                count_changed_base_pin();
+                let observed = repo.observe_changed_paths_with_renames(base).map_err(classify)?;
+                (Some(observed.changed.base), observed.changed.paths, observed.moves)
             }
         };
         let root = file_identity(&lexical_root);
@@ -238,6 +250,7 @@ impl ChangedCheckout {
             root,
             base,
             paths,
+            moves,
         })
     }
 
@@ -260,6 +273,12 @@ impl ChangedCheckout {
     /// paths are included.
     pub fn changed_paths(&self) -> &[GitPath] {
         &self.paths
+    }
+
+    /// The moves Git's rename detection joined, by base path; empty unless
+    /// observed under [`StatusPolicy::Repository`].
+    pub fn moves(&self) -> &[ChangedPathMove] {
+        &self.moves
     }
 
     /// The repository handle the observation was made with.

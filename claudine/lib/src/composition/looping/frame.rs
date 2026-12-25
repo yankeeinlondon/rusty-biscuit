@@ -184,6 +184,7 @@ impl LoopFrame {
                 message: format!(
                     "`{property}.max` template `{template}` was not resolved before the loop started"
                 ),
+                fault: crate::composition::error::Fault::of(crate::composition::error::LoopRule::MaxUnresolved).expression(template.clone()),
             });
         }
         Ok(Self {

@@ -188,6 +188,20 @@ pub(super) fn run_composition_body(
                 &request.prepared.resolved_path,
             )
             .map_err(|e| {
+                // The preparation does not carry the document's text, so it
+                // is read again here; the locator keeps a site only where
+                // that text still writes the refused value.
+                let e = if matches!(e, claudine::harness::HarnessError::InvalidTimeout { .. }) {
+                    let text = std::fs::read_to_string(&request.prepared.resolved_path).unwrap_or_default();
+                    claudine::harness::locate_timeout_refusal(
+                        e,
+                        &request.prepared.effective_frontmatter,
+                        &text,
+                        &request.prepared.input_layers.supplied_keys(),
+                    )
+                } else {
+                    e
+                };
                 // Route through the stack-aware runner so `blocked.stack` and
                 // `finalize.stack` fire (spec.md:436/650/652), not just the
                 // legacy top-level surface.
@@ -209,12 +223,14 @@ pub(super) fn run_composition_body(
                         .invocation_context
                         .as_ref()
                         .map(claudine::invocation_context::InvocationContext::current_authority),
-                    &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
+                    &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+                    .with_bindings(request.prepared.file_values.clone()),
                     document_start,
                     claudine::composition::LifecycleErrorInfo::from_error_or_action(
                         "harness_plan",
                         &e,
                     ),
+                    Some(&claudine::composition::CallSender::from_prepared(&request.prepared)),
                 );
                 match preflight_outcome {
                     PreflightBlockedOutcome::EvaluationError(ce) => ce.into(),
@@ -260,6 +276,7 @@ pub(super) fn run_composition_body(
             audit,
         )
         .map_err(|e| {
+            let e = crate::commands::wrap::mark_provider_bypass(request.provider_yolo(), shell_options, e);
             // Shell-audit denial (or any other shell-approval failure)
             // is a composition-preflight blocked path: route through
             // the stack-aware runner so `blocked.stack` and
@@ -282,12 +299,14 @@ pub(super) fn run_composition_body(
                     .invocation_context
                     .as_ref()
                     .map(claudine::invocation_context::InvocationContext::current_authority),
-                &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
+                &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+                    .with_bindings(request.prepared.file_values.clone()),
                 document_start,
                 claudine::composition::LifecycleErrorInfo::from_error_or_action(
                     "shell_approval",
                     &e,
                 ),
+                Some(&claudine::composition::CallSender::from_prepared(&request.prepared)),
             );
             match preflight_outcome {
                 PreflightBlockedOutcome::EvaluationError(ce) => ce.into(),
@@ -438,14 +457,9 @@ pub(super) fn run_composition_body(
         source_path: request.prepared.resolved_path.clone(),
         original_ref: request.file_ref.clone(),
         base_prompt: None,
-        // The immediate proxy overlay for a proxied target (empty for a directly
-        // invoked document). Re-applied on every re-materialization by
-        // `materialize_harness_prompt`, so a retry/resume of a proxied target
-        // keeps the pre-schema handoff input rather than losing it once the first
-        // prepared composition is spent (AC26). The first attempt uses the seed
-        // built from `request.prepared` (overlay already baked in during canonical
-        // preparation), so the overlay is applied exactly once per attempt.
-        overlay: request.proxy_overlay.clone(),
+        // The document this request prepared, as the sender of its own
+        // lifecycle calls until its first harness read replaces it.
+        sender: Some(claudine::composition::CallSender::from_prepared(&request.prepared)),
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         runtime_state: std::sync::Arc::clone(&runtime_state),
@@ -463,6 +477,13 @@ pub(super) fn run_composition_body(
         document_epoch: request.prepared.document_epoch.clone(),
         stabilized_source: None,
         pass_preparation: None,
+        // The first attempt is the one this request prepared for, whose
+        // `initialize` already read this cell; a hand-off or adoption runs
+        // another document, which starts empty.
+        attempt_pid: match hands_off || adopting {
+            true => claudine::invocation_context::AttemptPid::default(),
+            false => request.prepared.attempt_pid.clone().unwrap_or_default(),
+        },
     };
 
     let mut harness_base_args = args_before_prompt.clone();
@@ -483,13 +504,14 @@ pub(super) fn run_composition_body(
         request.timeout.clone(),
         request.step_timeout.clone(),
         request.stall_timeout.clone(),
-        request.model.clone(),
+        None,
         // R8 — the immutable half of every per-attempt launch rebuild. The
-        // caller's own decisions (explicit provider, `--yolo`, whether MCP is in
+        // caller's own decisions (`--yolo`, whether MCP is in
         // play) stay authoritative at every retry and resume; the document half
         // is what a canonical refresh is allowed to move.
         crate::commands::wrap::harness_orch::LaunchRebuildIntent {
-            explicit_provider: request.explicit_provider,
+            fixed_provider: None,
+            invocation: request.invocation_context.clone(),
             fallback_provider: provider,
             fallback_binary: binary_path.as_path().to_path_buf(),
             installed_snapshot: request.installed_snapshot.clone(),

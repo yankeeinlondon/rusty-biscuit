@@ -75,8 +75,8 @@ fn check(document: &str, expected: Expect) {
     let observed = match (output.status.success(), launches.len()) {
         (true, _) if count("Helper") > 0 => Expect::Calls { helper: count("Helper"), caller: count("Hello") },
         (true, count) => Expect::Completes(count),
-        (false, count) if prose.contains("fired outside any loop") => Expect::BreakOutsideLoop(count),
-        (false, count) if prose.contains("loop limit exceeded") => Expect::Exhausts(count),
+        (false, count) if prose.contains("`break` stops a `loop`, but this document is not running inside one") => Expect::BreakOutsideLoop(count),
+        (false, count) if prose.contains("(loop/never-ends)") => Expect::Exhausts(count),
         (false, 0) => Expect::Rejects,
         (false, count) => panic!("failed after {count} launches; stderr:\n{stderr}"),
     };

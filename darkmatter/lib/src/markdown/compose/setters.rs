@@ -43,6 +43,17 @@ pub struct RawSetter {
     pub raw: String,
 }
 
+/// The operation that refused a setter, retained independently of its wording.
+#[derive(Debug)]
+pub enum SetterFailure {
+    #[allow(missing_docs)]
+    Value(simplified_schema::SetterValueError),
+    /// An earlier scalar setter prevents a descendant from being applied.
+    Ancestor,
+    #[allow(missing_docs)]
+    Path(PathEditError),
+}
+
 /// Classifies a positional word of `md compose`.
 ///
 /// This is the one definition of the setter grammar, shared by execution and
@@ -161,8 +172,8 @@ impl SetterPlan {
 
     /// Gives a schema problem on a setter's value to that setter: the message
     /// names it, and the position goes, because the value was never at the on-disk
-    /// scalar the position would point to.
-    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) {
+    /// scalar the position would point to. Returns whether a setter supplied it.
+    pub(crate) fn attribute_problem(&self, problem: &mut simplified_schema::ValidationProblem) -> bool {
         // A required or unknown-key problem points at the parent, and names its
         // children separately. One naming none is about the value at its path.
         let parent = problem.instance_path.segments();
@@ -173,10 +184,14 @@ impl SetterPlan {
             children.iter().find_map(|child| self.covering(&[parent, std::slice::from_ref(*child)].concat()))
         };
         if let Some(setter) = covering {
-            problem.message = format!("{} (from the setter `{}` at `{}`)", problem.message, setter.argument, setter.path);
+            problem.attribute_to(
+                &format!(" (from the setter `{}` at `{}`)", setter.argument, setter.path),
+                crate::markdown::compose::Supplier::setter(&setter.argument).facts().problem_supplier(),
+            );
             problem.line = None;
             problem.column = None;
         }
+        covering.is_some()
     }
 
     fn covering(&self, location: &[String]) -> Option<&PlannedSetter> {
@@ -218,12 +233,14 @@ fn settle_overlaps(setters: impl IntoIterator<Item = RawSetter>) -> Vec<RawSette
 
 /// Reads one surviving value, given the shorter setters already planned.
 fn plan_setter(setter: RawSetter, planned: &[PlannedSetter]) -> MarkdownResult<PlannedSetter> {
-    let value = SetterValue::parse(&setter.raw).map_err(|error| setter_error(&setter.argument, &setter.path, error.to_string()))?;
+    let value = SetterValue::parse(&setter.raw).map_err(|error| {
+        setter_error(&setter.argument, &setter.path, error.to_string(), SetterFailure::Value(error), None)
+    })?;
     if let Some(ancestor) = planned.iter().find(|ancestor| {
         is_proper_prefix(ancestor.path.segments(), setter.path.segments()) && !matches!(ancestor.value, SetterValue::Container(_))
     }) {
         let reason = format!("`{}` replaces `{}` with a value that cannot hold it", ancestor.argument, ancestor.path);
-        return Err(setter_error(&setter.argument, &setter.path, reason));
+        return Err(setter_error(&setter.argument, &setter.path, reason, SetterFailure::Ancestor, None));
     }
     Ok(PlannedSetter {
         argument: setter.argument,
@@ -241,11 +258,13 @@ fn is_proper_prefix(ancestor: &[String], descendant: &[String]) -> bool {
     ancestor.len() < descendant.len() && descendant.starts_with(ancestor)
 }
 
-fn setter_error(argument: &str, path: &PropertyPath, reason: String) -> MarkdownError {
+fn setter_error(argument: &str, path: &PropertyPath, reason: String, failure: SetterFailure, document: Option<String>) -> MarkdownError {
     MarkdownError::Setter {
         argument: argument.to_string(),
         path: path.to_string(),
         reason,
+        failure: Box::new(failure),
+        document,
     }
 }
 
@@ -302,11 +321,12 @@ pub(crate) fn apply_setter_plan(
         return Ok(SetterBindings::default());
     }
     let located_failure = |setter: &PlannedSetter, error: PathEditError| {
-        let reason = match document_name(markdown) {
+        let document = document_name(markdown);
+        let reason = match &document {
             Some(document) => format!("{error} in `{document}`"),
             None => error.to_string(),
         };
-        setter_error(&setter.argument, &setter.path, reason)
+        setter_error(&setter.argument, &setter.path, reason, SetterFailure::Path(error), document)
     };
 
     let mut overlay = markdown.clone();
@@ -334,17 +354,34 @@ pub(crate) fn apply_setter_plan(
 
     let frontmatter = markdown.frontmatter().as_map();
     let as_json = Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect());
+    let mut supplied = Vec::new();
+    let mut written = Vec::new();
     for setter in &active {
         let path = typed_path(setter, frontmatter);
+        written.push((path.clone(), setter.argument.clone()));
         match path.as_slice() {
             [ValuePathSegment::Key(key)] => {
                 provenance.data_mut().clear_key(key);
                 provenance.set_authored_source(key, frontmatter.get(key));
+                supplied.push((key.clone(), setter.argument.clone()));
             }
             nested => provenance.data_mut().clear_path(nested, &as_json),
         }
     }
-    Ok(bindings_of(&active, frontmatter, options))
+    let bindings = bindings_of(&active, frontmatter, options);
+    // A setter that replaced the whole key won it.
+    for (key, argument) in supplied {
+        provenance.mark_supplied(&key);
+        markdown.record_value_supplier(&key, crate::markdown::compose::value_origin::Supplier::setter(&argument));
+    }
+    let launch = crate::markdown::compose::context::options::caller_origin(
+        options.resolution_context(), options.file_ref_fallback_dir.as_deref(),
+    );
+    for (path, argument) in written {
+        use crate::markdown::compose::value_origin::{SourceTier, Supplier, ValueSource};
+        markdown.record_value_source(path, ValueSource::new(SourceTier::Invocation, Supplier::setter(&argument), launch.clone()));
+    }
+    Ok(bindings)
 }
 
 /// Applies the plan on a pre-flight walk's copy of a document, preparing the
@@ -568,7 +605,7 @@ mod tests {
         for (ancestor, descendant) in [("a=1", "a.b=2"), ("a=null", "a.b=2"), ("a=\"t\"", "a.b=2"), ("x.y=text", "x.y.z.w=1")] {
             for tokens in [[ancestor, descendant], [descendant, ancestor]] {
                 let error = plan(&tokens).unwrap_err();
-                let MarkdownError::Setter { argument, path, reason } = &error else {
+                let MarkdownError::Setter { argument, path, reason, .. } = &error else {
                     panic!("{error}");
                 };
                 assert_eq!(argument, descendant);

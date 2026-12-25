@@ -400,7 +400,7 @@ fn shipped_schema_corpus_is_passively_classified_without_resolution() {
         .collect::<Vec<_>>();
     paths.sort();
     // The runtime baseline left this directory for the global catalog's
-    // `fm` partial (`darkmatter/schemas/partials/fm.yaml`).
+    // `fm` partial (`darkmatter/registration/partials/fm.yaml`).
     assert_eq!(paths.len(), 2, "every shipped YAML artifact must remain in the corpus");
 
     let mut schemas = Vec::new();

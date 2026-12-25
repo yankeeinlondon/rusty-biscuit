@@ -8,7 +8,7 @@ fn compose_state(source_path: &Path, input_layers: CallerInputLayers) -> Harness
         source_path: source_path.to_path_buf(),
         original_ref: source_path.display().to_string(),
         base_prompt: None,
-        overlay: Default::default(),
+        sender: None,
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         input_layers,
@@ -22,6 +22,7 @@ fn compose_state(source_path: &Path, input_layers: CallerInputLayers) -> Harness
         document_epoch: None,
         stabilized_source: None,
         pass_preparation: None,
+        attempt_pid: Default::default(),
         source_context: None,
     }
 }
@@ -236,12 +237,22 @@ fn harness_reentry_epochs_keep_launch_values_and_source_ownership() {
         assert_eq!(materialized.frontmatter["prepared_agent"], serde_json::json!("codex"));
         assert_eq!(materialized.frontmatter["prepared_model"], serde_json::json!("gpt-5"));
         assert_eq!(materialized.frontmatter["source_marker"], serde_json::json!("source-owned"));
-        // The caller passes the portable spelling; the schema's `file(eager)`
-        // arm stores the absolute native path in effective frontmatter.
+        // Effective frontmatter spells the caller's file from the launch
+        // repository's root; the live state keeps the entry it selected.
         assert_eq!(
             materialized.frontmatter["spec"],
-            serde_json::json!(launch_dir.components().collect::<std::path::PathBuf>().join("spec.md").to_string_lossy()),
+            serde_json::json!("alpha/lib/spec.md"),
             "entry {entry:?} must preserve the caller-materialized launch file"
+        );
+        let live = materialized.live_frontmatter.lock().unwrap();
+        let bound = live
+            .bindings()
+            .get(&[darkmatter::markdown::compose::ValuePathSegment::Key("spec".into())])
+            .unwrap_or_else(|| panic!("entry {entry:?} lost the selected launch file"));
+        assert_eq!(
+            biscuit_file::canonicalize_simplified(bound.path()).unwrap(),
+            biscuit_file::canonicalize_simplified(&launch_dir.join("spec.md")).unwrap(),
+            "entry {entry:?} must keep the launch file's identity"
         );
     };
 

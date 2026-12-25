@@ -11,12 +11,13 @@
 //! transaction; each bundle is merged against the latest stored coverage
 //! inside that transaction and acknowledged with its own outcome.
 //!
-//! Maintenance is inventory-backed: [`Store::reconcile_scope`] replaces a
-//! scope's path mappings only when no other run reconciled it since
-//! [`Store::begin_scope`], and [`Store::collect_if_due`] removes missing or
-//! idle roots and unreferenced idle analyses at most once a day.
+//! Maintenance is inventory-backed: [`Store::publish_scope`] replaces a
+//! scope's path mappings only when no other run published it since
+//! [`Store::scope_generation`] was read, and [`Store::collect_if_due`]
+//! removes missing or idle roots and unreferenced idle analyses at most once
+//! a day.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
@@ -26,6 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::file::query::Capability;
 use crate::shared::{ProgrammingLanguage, SymbolKindV2};
 
+use super::inventory::{ScopePublication, scope_root};
 use super::storage::Frame;
 
 mod reader;
@@ -66,10 +68,12 @@ pub enum SectionKind {
     Docs = 7,
     /// Each record's metrics facet.
     Metrics = 8,
+    /// The repository files the source reads by a path it spells.
+    InputReads = 9,
 }
 
 impl SectionKind {
-    pub(crate) const ALL: [SectionKind; 8] = [
+    pub(crate) const ALL: [SectionKind; 9] = [
         SectionKind::Items,
         SectionKind::Locals,
         SectionKind::Imports,
@@ -78,6 +82,7 @@ impl SectionKind {
         SectionKind::Comparison,
         SectionKind::Docs,
         SectionKind::Metrics,
+        SectionKind::InputReads,
     ];
 
     pub(crate) fn code(self) -> i64 {
@@ -86,9 +91,13 @@ impl SectionKind {
 }
 
 /// A content-addressed analysis key: the BLAKE3 digest of the source bytes
-/// and every input that decides the stored analysis.
+/// and every input that decides the stored analysis. Opaque outside the
+/// cache: it is what a [`SymbolCache::publish_scope`] mapping names an
+/// analysis by.
+///
+/// [`SymbolCache::publish_scope`]: super::SymbolCache::publish_scope
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct AnalysisKey(pub(crate) [u8; 32]);
+pub struct AnalysisKey(pub(crate) [u8; 32]);
 
 impl AnalysisKey {
     pub(crate) fn to_hex(self) -> String {
@@ -367,13 +376,11 @@ pub(crate) const COLLECTION_LEASE_SECONDS: i64 = 3_600;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PathKey(pub(crate) Vec<u8>);
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 #[cfg(unix)]
 const NATIVE_PATH_TAG: u8 = 0;
 #[cfg(windows)]
 const NATIVE_PATH_TAG: u8 = 1;
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 impl PathKey {
     #[cfg(unix)]
     pub(crate) fn from_path(path: &Path) -> PathKey {
@@ -416,32 +423,27 @@ impl PathKey {
     }
 }
 
-/// A package's reconciliation generation as [`Store::begin_scope`] saw it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ScopeGeneration(pub(crate) i64);
+/// A scope's inventory as one read transaction saw it.
+pub(crate) struct ReadScope {
+    pub(crate) generation: i64,
+    /// When the mapping was last published or confirmed unchanged.
+    pub(crate) last_used: i64,
+    /// In path-key order.
+    pub(crate) files: Vec<ReadScopeFile>,
+}
 
-/// What [`Store::reconcile_scope`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
-pub(crate) enum ReconcileOutcome {
-    /// Another run reconciled (or collection removed) the scope since it was
-    /// begun; no mapping changed.
-    Skipped,
-    /// The scope's mappings are now exactly the recorded files.
-    Reconciled {
-        generation: ScopeGeneration,
-        /// Files recorded.
-        files: usize,
-        /// Files not recorded because their analysis is not stored.
-        skipped: usize,
-        /// The collection the reconciliation triggered, if one was due.
-        collection: Result<Option<CollectionReport>, StoreError>,
-    },
+/// One mapped path and the sections read of its analysis.
+pub(crate) struct ReadScopeFile {
+    pub(crate) path: PathKey,
+    pub(crate) key: AnalysisKey,
+    /// The stored language name; empty when the column holds no text.
+    pub(crate) language: String,
+    /// `None` only when rows were deleted behind the store's back.
+    pub(crate) analysis: Option<ReadAnalysis>,
 }
 
 /// Whether a scope root exists, as collection observed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(crate) enum RootState {
     Present,
     Missing,
@@ -451,7 +453,6 @@ pub(crate) enum RootState {
 }
 
 /// The default existence check for [`Store::collect_if_due`].
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(crate) fn root_state(path: &Path) -> RootState {
     match std::fs::metadata(path) {
         Ok(_) => RootState::Present,
@@ -506,7 +507,6 @@ fn finisher<T: Send + 'static>(reply: Reply<T>, result: Result<T, StoreError>) -
 /// A handle on one opened database. Cloning shares the reader and writer.
 #[derive(Debug, Clone)]
 pub(crate) struct Store {
-    path: PathBuf,
     inner: Arc<Inner>,
 }
 
@@ -514,7 +514,6 @@ pub(crate) struct Store {
 /// queues; each thread serves what is still queued, then exits, and the
 /// drop joins them.
 struct Inner {
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
     clock: Clock,
     reader: Option<mpsc::Sender<reader::ReadJob>>,
     writer: Option<mpsc::Sender<writer::WriteJob>>,
@@ -601,27 +600,18 @@ impl Store {
         let mut stores = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         stores.retain(|_, inner| inner.strong_count() > 0);
         if let Some(inner) = stores.get(&key).and_then(Weak::upgrade) {
-            return Ok(Store {
-                path: path.to_path_buf(),
-                inner,
-            });
+            return Ok(Store { inner });
         }
         let inner = Arc::new(Inner::start(path, Arc::new(system_clock))?);
         stores.insert(key, Arc::downgrade(&inner));
-        Ok(Store {
-            path: path.to_path_buf(),
-            inner,
-        })
+        Ok(Store { inner })
     }
 
     /// Opens a store that shares nothing with other handles on `path`, as a
     /// second process would, reading time from `clock`. Never registered.
     #[cfg(test)]
     pub(crate) fn open_with_clock(path: &Path, clock: Clock) -> Result<Self, StoreError> {
-        Ok(Store {
-            path: path.to_path_buf(),
-            inner: Arc::new(Inner::start(path, clock)?),
-        })
+        Ok(Store { inner: Arc::new(Inner::start(path, clock)?) })
     }
 
     /// [`Store::open_with_clock`] with the system clock.
@@ -630,18 +620,13 @@ impl Store {
         Self::open_with_clock(path, Arc::new(system_clock))
     }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-
     #[cfg(test)]
     pub(crate) fn shares_with(&self, other: &Store) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
-    fn now(&self) -> i64 {
+    /// The store's clock, which every stored time was read from.
+    pub(crate) fn now(&self) -> i64 {
         (self.inner.clock)()
     }
 
@@ -683,48 +668,38 @@ impl Store {
         self.ask_writer(|reply| writer::WriteJob::Touch(keys, reply))
     }
 
-    /// Records `root` as used now and returns its generation, which a later
-    /// [`Store::reconcile_scope`] of the same inventory must present.
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
-    pub(crate) fn begin_scope(&self, root: &Path) -> Result<ScopeGeneration, StoreError> {
-        let root = PathKey::from_path(root);
-        self.ask_writer(|reply| writer::WriteJob::BeginScope(root, reply))
+    /// The generation `scope` is published at: `0` when it never was. A
+    /// later [`Store::publish_scope`] of an inventory taken after this call
+    /// must present it.
+    pub(crate) fn scope_generation(&self, scope: PathKey) -> Result<i64, StoreError> {
+        self.ask_reader(|reply| reader::ReadJob::ScopeGeneration(scope, reply))
     }
 
-    /// Replaces `root`'s path mappings with `files`, a complete inventory
-    /// taken after [`Store::begin_scope`] returned `seen`, then runs a due
-    /// collection with [`root_state`].
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
-    pub(crate) fn reconcile_scope(
+    /// Replaces `scope`'s path mappings with `files`, a complete inventory
+    /// taken after [`Store::scope_generation`] returned `seen`, then runs a
+    /// due collection with [`root_state`]. The mapping changes as a whole or
+    /// not at all.
+    pub(crate) fn publish_scope(
         &self,
-        root: &Path,
-        seen: ScopeGeneration,
+        scope: PathKey,
+        seen: i64,
         files: Vec<(PathBuf, AnalysisKey)>,
-    ) -> Result<ReconcileOutcome, StoreError> {
-        let root = PathKey::from_path(root);
-        let files = files
-            .into_iter()
-            .map(|(path, key)| (PathKey::from_path(&path), key))
-            .collect();
-        let reconciled = self.ask_writer(|reply| writer::WriteJob::Reconcile {
-            root,
-            seen,
-            files,
-            reply,
-        })?;
-        Ok(match reconciled {
-            None => ReconcileOutcome::Skipped,
-            Some(writer::Reconciled {
-                generation,
-                files,
-                skipped,
-            }) => ReconcileOutcome::Reconciled {
-                generation,
-                files,
-                skipped,
-                collection: self.collect_if_due(&root_state),
-            },
-        })
+    ) -> Result<ScopePublication, StoreError> {
+        let files = files.into_iter().map(|(path, key)| (PathKey::from_path(&path), key)).collect();
+        let published = self.ask_writer(|reply| writer::WriteJob::PublishScope { scope, seen, files, reply })?;
+        if matches!(published, ScopePublication::Published { .. } | ScopePublication::Unchanged { .. }) {
+            // The publication stands whatever the collection does; one that
+            // failed is due again after its lease.
+            let _ = self.collect_if_due(&root_state);
+        }
+        Ok(published)
+    }
+
+    /// `scope`'s published mapping with `sections` of every mapped analysis,
+    /// read in one transaction; `None` when it was never published.
+    pub(crate) fn read_scope(&self, scope: PathKey, sections: &[SectionKind]) -> Result<Option<ReadScope>, StoreError> {
+        let sections = sections.to_vec();
+        self.ask_reader(|reply| reader::ReadJob::Scope { scope, sections, reply })
     }
 
     /// Collects when no collection succeeded in the last day and none is
@@ -732,7 +707,6 @@ impl Store {
     /// [`IDLE_SECONDS`], unless they changed since they were listed, then
     /// every analysis no path maps to and idle for as long. `Ok(None)` when
     /// no collection was due. Roots are checked outside any transaction.
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
     pub(crate) fn collect_if_due(
         &self,
         root_state: &dyn Fn(&Path) -> RootState,
@@ -745,69 +719,98 @@ impl Store {
             .into_iter()
             .filter(|root| {
                 root.last_used <= idle_before
-                    || root.root.to_path().is_some_and(|path| root_state(&path) == RootState::Missing)
+                    || scope_root(&root.root).is_some_and(|path| root_state(&path) == RootState::Missing)
             })
             .collect();
         self.ask_writer(|reply| writer::WriteJob::Collect { doomed, reply }).map(Some)
     }
 
+    /// Which of `names` each of `keys` uses or imports, from the use-name
+    /// and import-name indexes (imported names, not aliases) read in one
+    /// snapshot, in the order of `keys`: the union of both indexes' matches,
+    /// or [`NameMatch::Unknown`] unless both indexes are trusted.
+    pub(crate) fn lookup_reference_names(
+        &self,
+        keys: &[AnalysisKey],
+        names: &[String],
+    ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
+        self.lookup(reader::LookupProjections::References, keys, names)
+    }
+
     /// Which of `names` the use-name index of each of `keys` holds, in the
     /// order of `keys`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
     pub(crate) fn lookup_used_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Used, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Used), keys, names)
     }
 
     /// Which of `names` the import index (imported names, not aliases) of
     /// each of `keys` holds, in the order of `keys`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
     pub(crate) fn lookup_imported_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Import, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Import), keys, names)
     }
 
     /// Which of `names` the declaration index of each of `keys` holds, in
     /// the order of `keys`.
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
     pub(crate) fn lookup_declared_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Declared, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Declared), keys, names)
     }
 
+    /// Sends one reader job for the distinct `keys` and answers in the order
+    /// of `keys`, repeating the answer of a key listed more than once.
     fn lookup(
         &self,
-        projection: schema::Projection,
+        projections: reader::LookupProjections,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let keys = keys.to_vec();
+        let mut seen = HashSet::with_capacity(keys.len());
+        let distinct: Vec<AnalysisKey> = keys.iter().copied().filter(|key| seen.insert(*key)).collect();
         let mut names = names.to_vec();
         names.sort_unstable();
         names.dedup();
-        self.ask_reader(|reply| reader::ReadJob::Lookup {
-            projection,
-            keys,
-            names,
-            reply,
-        })
+        let answers: HashMap<AnalysisKey, NameMatch> = self
+            .ask_reader(|reply| reader::ReadJob::Lookup {
+                projections,
+                keys: distinct,
+                names,
+                reply,
+            })?
+            .into_iter()
+            .collect();
+        Ok(keys
+            .iter()
+            .map(|key| (*key, answers.get(key).cloned().unwrap_or(NameMatch::Unknown)))
+            .collect())
     }
 
     /// Every stored analysis key, sorted.
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> Result<Vec<AnalysisKey>, StoreError> {
         self.ask_reader(reader::ReadJob::Keys)
     }
+}
+
+/// Whether a non-empty file is at `path`, so opening it creates nothing.
+pub(crate) fn holds_database(path: &Path) -> Result<bool, StoreError> {
+    schema::holds_database(path)
 }
 
 /// Reads `sections` of `key` from the database at `path` without creating,

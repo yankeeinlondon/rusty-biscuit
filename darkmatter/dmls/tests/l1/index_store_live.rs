@@ -75,14 +75,15 @@ fn workspace() -> LspWorkspace {
     workspace
 }
 
-/// Waits until the server has handled every message sent so far, with a
-/// request that does not need the store (the fixture's own round trip is
-/// `workspace/symbol`, which does). Every session
-/// keeps `target.md` open.
+/// Waits until the server has handled every message sent so far, published
+/// the diagnostics they left pending, and can answer a request that does not
+/// need the store (the fixture's own round trip is `workspace/symbol`, which
+/// does). Every session keeps `target.md` open.
 fn settle(fixture: &mut LspFixture<'_>, workspace: &LspWorkspace) {
     let target = uri(&workspace.path().join("target.md"));
     let response = fixture.request("textDocument/documentSymbol", json!({ "textDocument": { "uri": target } }));
     assert!(response.error.is_none(), "{:?}", response.error);
+    fixture.barrier();
 }
 
 fn open(fixture: &mut LspFixture<'_>, workspace: &LspWorkspace, path: &Path, text: &str) {
@@ -310,6 +311,7 @@ fn a_change_during_a_build_round_is_reread_before_ready() {
     let changed = "# Other\n\n[t](target.md#target)\n";
     std::fs::write(&other, changed).unwrap();
     fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [ { "uri": uri(&other), "type": 2 } ] }));
+    fixture.barrier();
     fixture.open_index_round_gate();
     fixture.release_index_round();
     let response = fixture.expect_response(id);

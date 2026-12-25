@@ -12,7 +12,7 @@ description: |-
 
     Omit `requirements` in a terminal and Claudine collects it interactively before launch.
 $schema:
-    requirements: string(required; not-empty) -> the caller's description of the expression function(s) to add; rough prose is fine, the session clarifies it
+    requirements: string(required; not-empty; eager) -> the caller's description of the expression function(s) to add; rough prose is fine, the session clarifies it
     name: string -> short kebab-case name for the feature directory; derived from the requirements when omitted
 kind: "expression function"
 kinds: "expression functions"
@@ -20,9 +20,9 @@ catalog-command: "claudine context --expressions"
 spec-dir: "{{ ctx.repo_root + '/darkmatter/features/' + ctx.today + '-' + (name || 'add-expressions') }}"
 interactive: true
 initialize:
-    - when: "!file_exists(ctx.repo_root + '/darkmatter/schemas/partials/functions.yaml')"
+    - when: "!file_exists(ctx.repo_root + '/darkmatter/registration/partials/functions.yaml')"
       then:
-          - error: "The **add-expressions** prompt must run inside the rusty-biscuit checkout: it edits `darkmatter/schemas/partials/functions.yaml`, which was not found under `{{ctx.repo_root}}`."
+          - error: "The **add-expressions** prompt must run inside the rusty-biscuit checkout: it edits `darkmatter/registration/partials/functions.yaml`, which was not found under `{{ctx.repo_root}}`."
 start:
     stderr: "Starting an interactive session to add expression functions; the agent will clarify the requirements, write a spec to `{{spec-dir}}`, then implement it."
     say: "Starting the add expressions session."
@@ -32,7 +32,7 @@ success:
     message: "✅  expression functions added in **{{ctx.repo}}** (spec: `{{spec-dir}}`, {{ctx.agent}}/{{ctx.model}})"
 failure:
     say: "Adding the expression functions failed."
-    message: "❌  the add-expressions session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  the add-expressions session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
 ---
 
 # Add Expression Functions to Darkmatter
@@ -122,7 +122,7 @@ Work in this order. The parity tests are red between steps; the notes say which 
 expected.
 
 1. **Author the catalog entry.** Add a `types:` entry to
-   `darkmatter/schemas/partials/functions.yaml` whose value is a `function(...)` type (a
+   `darkmatter/registration/partials/functions.yaml` whose value is a `function(...)` type (a
    list of them for overloads) with `parameters(...)`, `returns(...)`, `category(...)` naming
    a category from the file's `categories:` list, `fallible` when it can fail, and
    `example(...)`, followed by `-> description`. Entries in the file are grouped by category;

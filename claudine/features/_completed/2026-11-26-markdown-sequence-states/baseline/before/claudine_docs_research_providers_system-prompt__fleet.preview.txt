@@ -1,0 +1,2800 @@
+# System Prompt Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)**. Your job is to research in detail
+how Claude Code handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/claude.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Claude Code system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.claude` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Claude Code CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Claude Code.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/claude.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.claude` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/claude.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/claude.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/claude.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)**. Your job is to research in detail
+how Codex CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/codex.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Codex CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.codex` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Codex CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Codex CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/codex.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.codex` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/codex.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/codex.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/codex.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)**. Your job is to research in detail
+how Gemini CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/gemini.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Gemini CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.gemini` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Gemini CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Gemini CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/gemini.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.gemini` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/gemini.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/gemini.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/gemini.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)**. Your job is to research in detail
+how Goose CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/goose.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Goose CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Goose CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Goose CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/goose.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/goose.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/goose.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/goose.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)**. Your job is to research in detail
+how Kimi Code CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/kimi.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Kimi Code CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Kimi Code CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Kimi Code CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/kimi.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/kimi.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/kimi.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/kimi.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)**. Your job is to research in detail
+how OpenCode CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/opencode.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for OpenCode CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.config/opencode` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for OpenCode CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+OpenCode CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/opencode.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.config/opencode` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/opencode.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/opencode.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/opencode.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)**. Your job is to research in detail
+how Qwen CLI handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/qwen.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Qwen CLI system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Qwen CLI CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Qwen CLI.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/qwen.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/qwen.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/qwen.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/qwen.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)**. Your job is to research in detail
+how Pi handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/pi.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Pi system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.pi` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Pi CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Pi.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/pi.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.pi` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/pi.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/pi.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/pi.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)**. Your job is to research in detail
+how Kilo Code handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/kilo.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Kilo Code system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.kilo` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Kilo Code CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Kilo Code.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/kilo.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.kilo` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/kilo.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/kilo.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/kilo.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.
+# System Prompt Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+Claudine wants to provide a consistent and universal way to either **append to** or
+**replace** the system prompt for **Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)**. Your job is to research in detail
+how Antigravity handles system prompts, project instructions, agent/subagent prompts,
+prompt replacement, prompt append, prompt inspection, and prompt export.
+
+This topic feeds Claudine's `SystemPromptSpec` and wrapper-level
+`--append-system-prompt` / `--replace-system-prompt` delivery. The output must be useful
+to someone implementing a wrapper, not merely a summary of docs. Boundary: the agent-cli
+topic's switch inventory records the *existence* of system-prompt-related flags; this
+topic owns their semantics and delivery behavior.
+
+Write the result to `<repo>/claudine/docs/research/providers/system-prompt/antigravity.md`. Include `$schema: ./_schema.yaml` in frontmatter so the
+document can be validated, but treat the instructions below as the source of what
+high-quality research must contain.
+
+## Research Deliverables
+
+All research and observations should be written to the body of the Markdown document
+while preserving frontmatter data. The Markdown must be standards-based and isomorphic:
+use Markdown tables for tables, Markdown links for links, and Mermaid code blocks for
+important data visuals when a diagram clarifies precedence or prompt layering.
+
+The body should answer at least these questions:
+
+- What CLI switches are involved in affecting the system prompt? What does each switch
+  do?
+- What other ways, other than CLI switches, can manipulate the effective system prompt?
+- Can agents or subagents have their own system prompt distinct from an orchestrator?
+- What quirks and workarounds do developers discuss for Antigravity system prompts?
+- Have there been recent changes to how system prompts can be manipulated? If so, when?
+- What format works best when appending to the system prompt: pure Markdown, XML-wrapped
+  Markdown, YAML, JSON, plain text, or something else?
+- What format works best when replacing the system prompt?
+- Does the provider offer a supported way to inspect or export the effective built-in
+  prompt?
+- Which strategy should Claudine use for append and replace without permanently mutating
+  user config?
+
+Prefer current official documentation, provider source code, release notes, and observed
+CLI behavior. Use local config inspection under `~/.gemini/antigravity-cli` when available.
+Developer discussions, issues, and workarounds are useful for the `Quirks and
+Workarounds` section, but do not let them override official behavior unless you explain
+the discrepancy.
+
+Do not invent support from adjacent providers. Use `unknown`, `none`, empty arrays, or a
+clear `gaps` entry when current sources do not prove the answer.
+
+## Frontmatter Contract
+
+Read `./_schema.yaml` before writing. It is the machine-validated contract. Populate
+frontmatter as follows:
+
+- `$schema` - set to the string `./_schema.yaml`.
+- `created` - first-run date, `2026-12-01`. Preserve the existing value on update.
+- `last_updated` - set to `2026-12-01`.
+- `agent` - set to `opencode`.
+- `model` - set to `kimi-for-coding/k2p7`.
+- `docs` - best general official documentation URL for Antigravity CLI/config
+  behavior.
+- `system_prompt_docs` - best official URL specifically covering system prompts,
+  custom instructions, project instructions, agent specifications, prompt files, or the
+  closest prompt-control surface. Omit only when no such page exists and record that in
+  `gaps`.
+- `append_support` - classify how Claudine can add instructions without replacing the
+  provider's base prompt:
+    - `native`: a first-class append flag/API exists.
+    - `config`: a config key can append or layer instructions.
+    - `env`: an environment variable can append or layer instructions.
+    - `file`: a discovered instruction file can append or layer instructions.
+    - `indirect`: append is possible only through a workaround, such as wrapping a custom
+      agent spec around the provider default.
+    - `none`: current evidence shows append is not supported.
+    - `unknown`: current evidence is insufficient.
+- `replace_support` - classify how Claudine can replace the provider's base prompt:
+    - `native`: a first-class replace flag/API exists.
+    - `config`: a config key can replace the prompt.
+    - `env`: an environment variable can replace the prompt.
+    - `file`: a file path or discovered file can replace the prompt.
+    - `agent_spec`: a provider-native agent/subagent specification can define a distinct
+      system prompt.
+    - `indirect`: replacement is possible only through a workaround.
+    - `none`: current evidence shows replacement is not supported.
+    - `unknown`: current evidence is insufficient.
+- `cli_params` - every CLI flag, command, or config override switch that affects system
+  prompts. Include flags for append, replace, modify/layer, inspect/export, disable, and
+  adjacent prompt surfaces such as agent selection. Each record should include:
+    - `flag`: exact flag or command, such as `--agent-file <FILE>`.
+    - `mode`: `append`, `replace`, `modify`, `inspect`, `disable`, `other`, or `unknown`.
+    - `value_shape`: expected value, such as inline text, file path, agent name, JSON, or
+      boolean switch.
+    - `description`: what the switch does.
+    - `example`: a working-looking invocation.
+    - `notes`: precedence, mode-specific behavior, limitations, or undocumented behavior.
+- `config_sources` - non-CLI files or config surfaces that affect the effective prompt.
+  Use one record per OS/scope/path/mode combination. File paths must be recorded
+  separately for macOS, Linux, and Windows — never use a single record claiming to
+  cover all OSes (Windows paths always differ):
+    - `os`: `macos`, `linux`, or `windows`.
+    - `scope`: `user`, `repo`, `system`, `agent`, `subagent`, `extension`, `other`.
+    - `path`: template path, such as `AGENTS.md`, `.provider/config.json`, or
+      `~/.provider/agents/*.yaml`.
+    - `mode`: whether the source appends, replaces, modifies/layers, inspects, disables,
+      or has unknown behavior.
+    - `format`: `markdown`, `yaml`, `json`, `jsonc`, `toml`, `text`, `other`, or
+      `unknown`.
+    - `notes`: discovery, precedence, trust gates, merge behavior, or examples.
+- `env_vars` - environment variables that affect prompt discovery, replacement, export,
+  formatting, config roots, agent selection, or disabling. Include `name`, `effect`, and
+  `mode` when known.
+- `prompt_layers` - ordered effective-prompt layers when the provider documents or
+  reveals them. Include:
+    - `source`: provider-native source name, such as built-in base prompt, user
+      instructions, repo instructions, agent spec, subagent spec, skills, memory, or
+      extension.
+    - `mode`: append, replace, modify, inspect, disable, other, or unknown.
+    - `scope`: affected scopes, such as `builtin`, `user`, `repo`, `agent`, `subagent`,
+      `extension`, or provider-native terms.
+    - `order_notes`: relative order and conflict behavior.
+    - `notes`: whether the layer is visible, mutable, trusted, cached, or model-dependent.
+- `agent_prompting` - whether provider-native agents/subagents can carry their own
+  system prompt:
+    - `supported`: true only when user-defined agents/subagents can define distinct prompt
+      text.
+    - `definition_surface`: file, config key, CLI flag, extension manifest, or other
+      surface.
+    - `inheritance`: whether child agents inherit, append to, or replace orchestrator
+      prompts.
+    - `isolation`: whether child prompts are isolated from parent context and whether
+      results return to the parent.
+    - `limitations`: missing features, unsupported scopes, undocumented behavior, or
+      automation risks.
+- `claudine_delivery` - best known wrapper strategy:
+    - `append_strategy`: `inline_flag`, `file_flag`, `env_var_file`,
+      `config_key_inline`, `config_key_file`, `shadow_home_file`, `agent_spec`,
+      `unsupported`, or `unknown`.
+    - `replace_strategy`: same enum, for replacement.
+    - `temp_file_required`: true when Claudine must write a temporary prompt/config file
+      rather than pass inline text.
+    - `argv_limit`: note shell/argv length concerns or "not applicable".
+    - `notes`: how to avoid mutating user config, whether a shadow HOME/config root is
+      needed, and what is risky.
+- `format_recommendations` - recommended prompt formats:
+    - `append_format`: `markdown`, `xml_wrapped_markdown`, `yaml`, `json`, `text`,
+      `other`, or `unknown`.
+    - `replace_format`: same enum.
+    - `rationale`: explain why that format works best for this provider and whether the
+      recommendation differs for append vs replace.
+- `recent_changes` - one record per recent provider change affecting prompt
+  manipulation. Include `date`, `version` when known, `change`, and `impact`. Use `[]`
+  only after checking release notes/changelog sources.
+- `quirks` - provider quirks, workarounds, caveats, community-reported traps, and known
+  failure modes. Keep each item concrete.
+- `gaps` - claims that could not be verified, missing docs, unavailable local config,
+  untested flags, or areas requiring follow-up.
+- `changes` - on first run, `[]`; on update, concise strings describing changes since
+  the previous research. Do not use old research as proof for current facts.
+- `requires_claudine_update` - `true` only when the research implies a Claudine wrapper,
+  schema, generated-metadata, or documentation change.
+- `reason` - required when `requires_claudine_update` is true; otherwise a short
+  explanation is still useful.
+
+## Useful Examples
+
+These examples show the expected specificity. Do not copy them unless verified for
+Antigravity.
+
+```yaml
+append_support: file
+replace_support: agent_spec
+cli_params:
+  - flag: "--agent-file <FILE>"
+    mode: replace
+    value_shape: "YAML file path"
+    description: "Loads an agent specification whose system_prompt_path supplies the agent prompt."
+    example: "provider --agent-file /tmp/claudine-agent.yaml"
+    notes: "Best replacement path; requires a temporary YAML file and prompt file."
+config_sources:
+  - os: macos
+    scope: repo
+    path: "AGENTS.md"
+    mode: append
+    format: markdown
+    notes: "Discovered from the working directory and appended as project instructions; repo-relative prompt source on macOS — add Linux and Windows records explicitly."
+```
+
+```yaml
+prompt_layers:
+  - source: "built-in base prompt"
+    mode: replace
+    scope: ["builtin"]
+    order_notes: "Lowest layer unless an agent spec replaces it."
+    notes: "Not directly exportable."
+  - source: "repo instructions"
+    mode: append
+    scope: ["repo"]
+    order_notes: "Injected after built-in base prompt."
+    notes: "Markdown works best; XML wrapping is unnecessary."
+agent_prompting:
+  supported: true
+  definition_surface: "Agent YAML with system_prompt_path"
+  inheritance: "Subagents may inherit a base agent and override system_prompt_path."
+  isolation: "Child prompt is distinct; final result returns to orchestrator."
+  limitations: "Prompt layering for nested agents is not fully documented."
+```
+
+```yaml
+claudine_delivery:
+  append_strategy: config_key_file
+  replace_strategy: agent_spec
+  temp_file_required: true
+  argv_limit: "Avoid inline prompt text; use temporary files for long prompts."
+  notes: "Use a shadow config root or temporary agent spec so user config is not mutated."
+format_recommendations:
+  append_format: markdown
+  replace_format: markdown
+  rationale: "Provider prompt files are Markdown-centric; XML wrappers add tokens without documented benefit."
+```
+
+## Body Structure
+
+- `## Overview`
+- `## CLI Parameters`
+- `## Configuration and Discovery`
+- `## Prompt Layers and Precedence`
+- `## Agents and Subagents`
+- `## Format Recommendations`
+- `## Recent Changes`
+- `## Quirks and Workarounds`
+- `## Claudine Delivery Notes`
+- `## Changelog` when `update` is true
+- `## Sources`
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/system-prompt/antigravity.md`.
+
+    > Prior research may be stale. Use it to preserve useful topics and write the
+    > changelog, not as proof of current behavior.
+
+- Research the current behavior using official documentation first, then provider source
+  code, release notes, `--help`, local inspection, and developer discussions where
+  useful.
+- Inspect `~/.gemini/antigravity-cli` when it exists and the provider stores prompt/config
+  examples there. State what you observed, including when no local config exists.
+- Update `<repo>/claudine/docs/research/providers/system-prompt/antigravity.md` with current research and add a `## Changelog` entry.
+- Set all frontmatter required by `./_schema.yaml`.
+- Cite sources as Markdown links in `## Sources`.
+- Provide a summary to stdout: one short paragraph plus bullets is ideal. The saved
+  Markdown body must contain only the research, not preparatory thinking or run notes.
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done when `<repo>/claudine/docs/research/providers/system-prompt/antigravity.md` has been saved with complete prose research, all
+frontmatter fields populated appropriately, `$schema: ./_schema.yaml`, and
+`md schema validate '<repo>/claudine/docs/research/providers/system-prompt/antigravity.md'` returns `true`.
+
+- You do not need to run tests or lints.
+- This task has no code modifications.

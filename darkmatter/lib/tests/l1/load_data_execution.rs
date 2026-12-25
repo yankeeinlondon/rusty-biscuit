@@ -118,7 +118,7 @@ fn load_failure(dir: &Path, file: &str, contract: &str) -> Arc<DataError> {
 
 fn malformed(dir: &Path, file: &str, contract: &str) -> DataSourceLocation {
     match &*load_failure(dir, file, contract) {
-        DataError::Malformed { location, .. } => location.clone(),
+        DataError::Malformed { location, .. } => (**location).clone(),
         other => panic!("{file}: expected malformed, got {other}"),
     }
 }

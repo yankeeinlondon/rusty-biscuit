@@ -34,7 +34,7 @@ pub use path_edit::{
     edited_document_text, edited_document_text_with_indentation,
 };
 pub use save::SaveDecision;
-pub use stored::{StoredHash, StoredHashValue};
+pub use stored::{StoredHash, StoredHashFault, StoredHashRule, StoredHashValue};
 pub use write::{
     FrontmatterDelta, FrontmatterDeltaEntry, FrontmatterPathSegment, LeafLocateError, LeafSpan,
     RestoredDocument, UnlocatedLeaf, UnlocatedLeafReason, apply_hash_save_text,

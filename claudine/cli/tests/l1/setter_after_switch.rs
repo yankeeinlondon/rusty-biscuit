@@ -75,14 +75,16 @@ fn a_switch_or_separator_before_the_file_keeps_its_ordering_guidance() {
     let file = doc(&fixture, "plan.md", REPRODUCTION);
 
     let (code, _, stderr) = run(&fixture, &["compose", "-c", "x=y", &file, "phase=2"]);
+    let stderr = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert_ne!(code, 0, "{stderr}");
-    assert!(stderr.contains("provider switch '-c' appears before the composition file"), "{stderr}");
-    assert!(stderr.contains("Supported order: claudine compose <file>"), "{stderr}");
+    assert!(stderr.contains("The provider switch `-c` comes before the composition file"), "{stderr}");
+    assert!(stderr.contains("Name the file first: `claudine compose <file>"), "{stderr}");
 
     let (code, _, stderr) = run(&fixture, &["compose", "--", &file, "phase=2"]);
+    let stderr = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert_ne!(code, 0, "{stderr}");
-    assert!(stderr.contains("'--' appears before the composition file"), "{stderr}");
-    assert!(stderr.contains("Supported order: claudine compose <file>"), "{stderr}");
+    assert!(stderr.contains("The -- separator comes before the composition file"), "{stderr}");
+    assert!(stderr.contains("Name the file first: `claudine compose <file>"), "{stderr}");
 }
 
 #[cfg(unix)]
@@ -194,8 +196,8 @@ mod launched {
         doc(&fixture, "b.md", "---\nphase: 1\n---\nStep B phase {{ phase }}\n");
         let seq = doc(
             &fixture,
-            "seq.md",
-            "---\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+            "seq.yaml",
+            "kind: sequence\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
         );
 
         let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--codex", "-c", "x=y", "phase=2"]);
@@ -312,7 +314,7 @@ mod launched {
         let log = install(&fixture, "codex", "exit 0");
         let declared = doc(&fixture, "declared.md", &format!("---\n$schema:\n  phase: string\n{PROBE}---\nBody\n"));
         let templated = doc(&fixture, "templated.md", &format!("---\n$schema: \"{{{{ env.OWN_SCHEMA }}}}\"\n{PROBE}---\nBody\n"));
-        let missing_value: &[&str] = &["`-c` takes a value for Codex", "the `phase` setter after it", "separate provider value", "`--`"];
+        let missing_value: &[&str] = &["For codex (its `exec` command), `-c` takes a value", "The `phase` setter after it", "separate provider value", "`--`"];
 
         assert_refused(
             &fixture,
@@ -323,7 +325,7 @@ mod launched {
                 (
                     "unestablished schema",
                     vec!["compose", &templated, "--codex", "-c", "phase=2"],
-                    &["cannot tell whether `phase=…` after `-c`", "--set", "`--`"],
+                    &["It is unclear whether `phase=…` after `-c`", "--set", "`--`"],
                 ),
             ],
         );
@@ -349,7 +351,7 @@ mod launched {
             &[(
                 "resolved to Claude",
                 vec!["compose", &union, "-c", "x=y", "phase=2"],
-                &["`-c` takes no further value for Claude", "`x=y`", "`--`"],
+                &["does not fit claude: the switch takes no value", "`-c x=y`", "`--`"],
             )],
         );
     }

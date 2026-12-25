@@ -196,7 +196,8 @@ fn claudine_profile() -> std::sync::Arc<HostLifecycleProfile> {
     let digests: std::collections::BTreeMap<String, String> =
         members.iter().map(|(path, text)| (path.clone(), member_digest(text.as_bytes()))).collect();
     let mut artifact: Value = serde_json::from_str(CLAUDINE_LIFECYCLE_ARTIFACT).expect("the frozen artifact");
-    artifact["format_version"] = json!(2);
+    artifact["format_version"] = json!(darkmatter::lifecycle::host_profile::LIFECYCLE_ARTIFACT_FORMAT_VERSION);
+    artifact.as_object_mut().expect("an object").entry("errors").or_insert_with(|| json!([]));
     artifact["catalog_hash"] = json!(namespace_catalog_hash(&digests));
     let files: Vec<String> = members.iter().map(|(path, _)| path.clone()).collect();
     members.push(("schemas/globals.lifecycle.json".to_string(), serde_json::to_string_pretty(&artifact).expect("JSON") + "\n"));

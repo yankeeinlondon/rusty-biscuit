@@ -93,6 +93,23 @@ pub enum NotSavedReason {
     Write,
 }
 
+impl NotSavedReason {
+    /// The snake_case token a user event carries as `detail.save_failure`.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::InvalidPolicy => "invalid_policy",
+            Self::Excluded => "excluded",
+            Self::NoHome => "no_home",
+            Self::NotPortable => "not_portable",
+            Self::NotAFile => "not_a_file",
+            Self::BlockMoved => "block_moved",
+            Self::InvalidEdit => "invalid_edit",
+            Self::Write => "write",
+        }
+    }
+}
+
 /// An approval that applies to the current run only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotSaved {
@@ -113,6 +130,14 @@ impl NotSaved {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         CONFIG_NOT_SAVED_CODE
+    }
+
+    /// The `system/file/not-writable` detail of this refusal: why nothing
+    /// was saved as `save_failure`, and the file when one is known.
+    pub(crate) fn event_detail(&self) -> serde_json::Value {
+        let mut detail = serde_json::json!({"reason": "approval_not_saved", "operation": "write", "save_failure": self.reason.token()});
+        if let Some(file) = &self.file { detail["path"] = biscuit_file::to_forward_slash_string(file).into(); }
+        detail
     }
 }
 

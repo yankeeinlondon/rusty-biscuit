@@ -11,12 +11,13 @@
 //! emulator, not just that the string was assembled.
 //!
 //! - `tmux` (portable, headless): the visible text and SGR contract.
-//! - `WezTerm`: the authored-frontmatter YAML CodeBlock re-renders with syntax
-//!   styling through a real emulator. (The OSC 8 `file://` document link lives
-//!   in the diagnostic, which the tall YAML block scrolls past WezTerm's short
-//!   visible pane — and the capture has no scrollback — so OSC 8 + cyan-SGR
-//!   fidelity for this error is asserted by the L1 PTY test, which reads the
-//!   full raw transcript.)
+//! - `WezTerm`: the entry re-renders with styling through a real emulator.
+//!   (OSC 8 + cyan-SGR fidelity for this error is asserted by the L1 PTY test,
+//!   which reads the full raw transcript.)
+//!
+//! The authored `sequence` key is what makes the document a sequence, so the
+//! entry marks it, with its value, between the frontmatter lines beside it;
+//! the former full YAML appendix is gone, as the L1 PTY test also asserts.
 //!
 //! Skip-clean via `Harness::available()`; `BISCUIT_TEST_LEVEL_REQUIRED=2`
 //! turns a missing backend into a hard failure. Run via `just test-l2`.
@@ -39,11 +40,8 @@ use common::{TestWorkspace, assert_row_is_styled, clear_no_color};
 /// non-null, so this is an inline-compose / sequence mismatch.
 const MISMATCH_FIXTURE: &str = "---\n# leading comment\nsequence: &seq\n  - name: Hello\n  - name: Goodbye\nprompt: |-\n  multi\n  line\nalias: *seq\n---\nbody\n";
 
-/// A compact mismatch fixture whose authored frontmatter renders to a short
-/// YAML block. Used by the WezTerm test so the full diagnostic — including the
-/// OSC 8 document link at the top — stays within the visible pane (the capture
-/// has no scrollback, and the tall fidelity fixture would scroll the diagnostic
-/// off the WezTerm window).
+/// A compact mismatch fixture. Used by the WezTerm test so the full entry
+/// stays within the visible pane (the capture has no scrollback).
 const MINIMAL_FIXTURE: &str = "---\nprompt: Do something\nsequence: []\n---\nbody\n";
 
 /// A staged workspace with a minimal config (so the first-run wizard never
@@ -85,8 +83,8 @@ fn wait_for_pane_marker(harness: &mut TmuxHarness, marker: &str, deadline: Durat
 }
 
 /// The mismatch diagnostic, rendered through a real terminal emulator, shows
-/// the styled diagnostic, the linked document, and the authored YAML rendered
-/// as a CodeBlock.
+/// the styled classified entry, the linked document, and the authored
+/// `sequence` key marked between its neighbors, and no YAML appendix.
 #[test]
 #[serial(level2_terminal)]
 fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
@@ -120,13 +118,28 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         )
         .expect("send inline-compose");
 
-    // The YAML CodeBlock is appended last, so its final line proves the full
-    // diagnostic rendered.
-    let frame = wait_for_pane_marker(&mut harness, "alias: *seq", Duration::from_secs(15));
+    // The remedy is the entry's last sentence of prose, so it proves the entry
+    // rendered. The pane draws inline code as styling, without its backticks.
+    let frame = wait_for_pane_marker(
+        &mut harness,
+        "Run it with claudine sequence instead.",
+        Duration::from_secs(15),
+    );
 
-    // Visible-text contract (assert on `plain`): the diagnostic directs the
-    // user to `claudine sequence`, identifies the document, and shows the
-    // authored YAML as a CodeBlock.
+    // Visible-text contract (assert on `plain`): the classified entry explains
+    // the conflict, directs the user to `claudine sequence`, and identifies the
+    // document.
+    assert!(
+        frame.plain.contains("(command/invalid-value)"),
+        "the entry header must carry its classification.\nplain:\n{}",
+        frame.plain,
+    );
+    let flat = frame.plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("its sequence key makes it an inline sequence"),
+        "the entry must name the authored `sequence` key.\nplain:\n{}",
+        frame.plain,
+    );
     assert!(
         frame.plain.contains("claudine sequence"),
         "diagnostic must direct the user to `claudine sequence`.\nplain:\n{}",
@@ -137,10 +150,22 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         "the linked document name must be visible.\nplain:\n{}",
         frame.plain,
     );
-    for fragment in ["# leading comment", "sequence: &seq", "prompt: |-", "alias: *seq"] {
+    // The authored `sequence` key and its value are marked, with the two
+    // frontmatter lines on each side and the line link; nothing proves a
+    // column, so there is no caret, and the rest of the block stays out.
+    let rows: Vec<&str> = frame.plain.lines().filter_map(|line| line.trim_start().strip_prefix('┃'))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
+    let link = rows.iter().position(|row| row.ends_with("doc.md:3")).unwrap_or_else(|| panic!("no location link.\nplain:\n{}", frame.plain));
+    assert_eq!(
+        rows[link + 1..],
+        ["  ---", "  # leading comment", "▶ sequence: &seq", "▶   - name: Hello", "▶   - name: Goodbye", "  prompt: |-", "    multi"],
+        "the authored `sequence` excerpt.\nplain:\n{}",
+        frame.plain,
+    );
+    for fragment in ["line", "alias: *seq"] {
         assert!(
-            frame.plain.contains(fragment),
-            "YAML block fragment `{fragment}` missing.\nplain:\n{}",
+            !rows[link + 1..].iter().any(|row| row.trim() == fragment),
+            "frontmatter outside the context (`{fragment}`) is not shown.\nplain:\n{}",
             frame.plain,
         );
     }
@@ -156,10 +181,8 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
     );
 }
 
-/// WezTerm re-renders the authored-frontmatter YAML CodeBlock with syntax
-/// styling. The OSC 8 document link in the diagnostic scrolls past WezTerm's
-/// short visible pane (no scrollback capture), so its fidelity is asserted by
-/// the L1 PTY test instead.
+/// WezTerm re-renders the styled mismatch entry. OSC 8 link fidelity is
+/// asserted by the L1 PTY test instead.
 #[test]
 #[serial(level2_terminal)]
 fn level2_wezterm_mismatch_renders_yaml_codeblock() {
@@ -199,26 +222,37 @@ fn level2_wezterm_mismatch_renders_yaml_codeblock() {
 
     let frame = harness.capture().expect("capture failed");
 
-    // Visible-text contract: the authored frontmatter renders as a YAML
-    // CodeBlock — its keys are visible in the re-rendered pane.
+    // Visible-text contract: the classified entry, its guidance, and the
+    // marked `sequence` key reach the re-rendered pane, and no YAML appendix
+    // follows it.
     assert!(
-        frame.plain.contains("prompt: Do something"),
-        "YAML CodeBlock must show the authored `prompt`.\nplain:\n{}",
+        frame.plain.contains("(command/invalid-value)"),
+        "the entry header must carry its classification.\nplain:\n{}",
         frame.plain,
     );
     assert!(
-        frame.plain.contains("sequence:"),
-        "YAML CodeBlock must show the authored `sequence`.\nplain:\n{}",
+        frame.plain.contains("claudine sequence"),
+        "the entry must direct the user to `claudine sequence`.\nplain:\n{}",
+        frame.plain,
+    );
+    assert!(
+        frame.plain.contains("▶ sequence: []"),
+        "the authored `sequence` key is marked.\nplain:\n{}",
+        frame.plain,
+    );
+    assert_eq!(
+        frame.plain.matches("prompt: Do something").count(),
+        1,
+        "the neighboring line is context, shown once with no appendix.\nplain:\n{}",
         frame.plain,
     );
 
-    // Styling contract: WezTerm re-rendered a *styled* surface — the CodeBlock's
-    // syntax highlighting carries SGR escapes, proving a genuine real-terminal
-    // capture rather than a plain string.
+    // Styling contract: WezTerm re-rendered a *styled* surface, proving a
+    // genuine real-terminal capture rather than a plain string.
     assert!(
         frame.raw.contains('\u{1b}'),
-        "expected the YAML CodeBlock to carry styling (escape sequences) \
-         through WezTerm.\nraw:\n{}",
+        "expected the entry to carry styling (escape sequences) through \
+         WezTerm.\nraw:\n{}",
         frame.raw,
     );
 }

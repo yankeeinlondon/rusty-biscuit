@@ -11,7 +11,7 @@ use super::helpers::{assert_contains_all, assert_rows_on_own_lines, render, test
 
 #[test]
 fn parse_directive_has_syntax_hint() {
-    let err = TransclusionError::ParseDirective {
+    let err = TransclusionError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         ctx: Box::new(test_ctx_lines(8, "doc.md")),
         line: 3,
         message: "unexpected token".into(),
@@ -159,6 +159,7 @@ fn condition_eval_shows_expr_and_state_hint() {
         cause: Box::new(ExpressionError::Other {
             function: "length".into(),
             message: "items not found".into(),
+            fault: None,
         }),
     };
     let out = render(&err);
@@ -177,7 +178,7 @@ fn condition_eval_shows_expr_and_state_hint() {
 
 #[test]
 fn condition_parse_lists_operators_and_helpers() {
-    let err = TransclusionError::ConditionParse {
+    let err = TransclusionError::ConditionParse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken),
         ctx: Box::new(test_ctx_lines(8, "doc.md")),
         expr: "a &&& b".into(),
         line: 4,
@@ -236,7 +237,7 @@ fn invalid_frontmatter_assignment_shows_cta() {
         ctx: Box::new(test_ctx_lines(8, "doc.md")),
         line: 5,
         raw: "bogus".into(),
-        reason: "expected JSON5 object".into(),
+        reason: darkmatter::markdown::compose::transclusion::AssignmentProblem::NotAnObject,
     };
     let out = render(&err);
     assert_contains_all(

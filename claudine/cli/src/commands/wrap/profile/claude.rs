@@ -6,6 +6,7 @@ use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile, prompt_delivery_stdin_or_append};
+use crate::commands::wrap::resume::{PromptRecord, Replay, ResumeOption, ResumeSettings};
 
 pub(crate) struct ClaudeWrapper;
 
@@ -97,5 +98,32 @@ impl WrapperProfile for ClaudeWrapper {
             session_id.to_string(),
             "--print".to_string(),
         ])
+    }
+
+    /// `-r <id> --print` accepts every native launch option, so each
+    /// per-process setting is repeated. The system prompt is recorded with the
+    /// conversation by default (Claude Code 2.1.337 `--system-prompt-snapshot`
+    /// help), and repeating it then has no effect.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--print", Replay::AfterTail),
+            ResumeOption::switch("--verbose", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--permission-mode", Replay::AfterTail),
+            ResumeOption::value("--add-dir", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--append-system-prompt", Replay::UnlessRecorded),
+            ResumeOption::value("--append-system-prompt-file", Replay::UnlessRecorded),
+            ResumeOption::value("--system-prompt", Replay::UnlessRecorded),
+            ResumeOption::value("--system-prompt-file", Replay::UnlessRecorded),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: Some(PromptRecord {
+                flag: "--system-prompt-snapshot",
+                default_off_with: "--bare",
+            }),
+        }
     }
 }

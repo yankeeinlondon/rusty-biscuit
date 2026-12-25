@@ -257,7 +257,7 @@ unmapped_native_events: []
 # from lib/src/stream/providers/qwen.rs::ERROR_KEYWORDS). Sequence order IS the
 # cascade order; the repeated api_remote bucket is the "late ApiRemote" second
 # pass after Interrupted.
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/subagents/qwen.md`.
 # `QWEN_HOME` overrides the global Qwen config directory (`$QWEN_HOME/agents/`).
 # `QWEN_RUNTIME_DIR` relocates runtime output only, never definitions, so it is
 # an external-state selector and is deliberately not recorded here.

@@ -332,8 +332,11 @@ first child. Just-in-time composition rereads each source at its turn, using its
 captured environment and the closed approval membership; a reread cannot grant
 new shell authority.
 
-**One executable per task.** Choose at most one of `prompt` (a file reference),
-`shell`, `side_effect`, `group`, `task`, or `sequence`. A step with none composes
+**One executable per task.** Choose at most one of `compose`, `inline-compose`,
+`prompt` (each a file reference), `shell`, `side_effect`, `group`, `task`, or
+`sequence`; each accepts only its own options (`ExecutableField`, `reserved.rs`
+`allowed_task_options_for`, the `$key-advice-scope` table in
+`registration/sequence.yaml`). A step with none composes
 the source body without repeating its root lifecycle. Nested sequences have their
 own `seq.outputs`; successful children publish one string, nested array, or named
 group dictionary after finalization. `{{ last(seq.outputs) }}` reads the previous
@@ -363,7 +366,7 @@ Full user contract: [Sequences](topics/flow-control/sequences.md).
 A passive check, available on all three commands and suitable for CI: it
 reads the document (or the whole sequence tree, recovering past each bad
 task), composes each prompt with every effect withheld, and reports every
-problem. Nothing runs or is written, even with `--yolo`: no `$( … )`,
+problem. Nothing runs or is written, whatever the YOLO setting: no `$( … )`,
 `::shell`, `shell:`/`side_effect:` task, lifecycle event, proxy, `prep`,
 provider, picker, missing-input prompt, configuration creation or
 migration, cache, or `inline-compose` edit.
@@ -373,7 +376,8 @@ migration, cache, or `inline-compose` edit.
   constructs marked `[not evaluated in a dry run]`.
 - `--json` (requires `--dry-run`) = one envelope (`file`, `outcome`,
   `diagnostics`, `summary`) on stdout and nothing on stderr.
-- Exit `2` when any finding is an error or warning, else `0`; never `1`.
+- Exit `0` for a clean or informational report, `1` for warnings only, and
+  `2` for errors or invalid CLI usage.
 - The provider is chosen by the real selectors and must be on `PATH`; with
   no terminal, a choice the run would ask for is an error, on a terminal a
   warning. The finding lists each source consulted.
@@ -498,7 +502,7 @@ Claudine can wrap provider CLIs with preflight checks, argument translation, env
 
 | Flag | Description |
 |------|-------------|
-| `-y, --yolo` | Translate to provider-specific auto-approval mode (OpenCode: non-interactive only — pushes `--dangerously-skip-permissions` **and** merges a session-wide `permission` block into `OPENCODE_CONFIG_CONTENT` so subagents are also auto-approved; warn-only/ignored in OpenCode interactive sessions) |
+| `-y, --yolo` | Request the provider's native permission bypass; never approves a Claudine shell command (OpenCode: non-interactive only — pushes `--dangerously-skip-permissions` **and** merges a session-wide `permission` block into `OPENCODE_CONFIG_CONTENT` so subagents are also auto-approved; warn-only/ignored in OpenCode interactive sessions) |
 | `-i, --interactive` | Force interactive mode even when a prompt string is provided |
 | `--edit` | Draft the initial prompt in an external editor (`$EDITOR`, then `$VISUAL`, then an installed editor), optionally seeded by a positional prompt; combine with `-i` for an interactive session. Needs a terminal for the editor whatever the session mode (otherwise `--edit requires an interactive terminal`); an empty buffer exits 0 without launching the provider. `-i` with `--timeout`/`--step-timeout` is rejected before the editor opens |
 | `-m, --model <MODEL>` | Override the model used by the provider |
@@ -614,7 +618,7 @@ The flags `--values`, `--expressions`, and `--side-effects` are mutually exclusi
 
 ### Default report
 
-Lists every context variable exposed by Darkmatter, grouped by category and subsection:
+Lists every context variable exposed by Darkmatter, one heading and one table per nonempty category, in the order of the `categories:` list in `darkmatter/registration/ctx.yaml`; variables keep their declaration order within a category. The report reads catalog metadata only and captures nothing:
 
 | Column | Content |
 |--------|---------|
@@ -622,7 +626,7 @@ Lists every context variable exposed by Darkmatter, grouped by category and subs
 | `Type` | The variable's schema type in keyword form (`string`, `datetime`, `boolean`, `number(integer)`, `string[]`, etc.) |
 | `Description` | Short description of the variable |
 
-Context variable categories include date/time, repository metadata, file changes, languages, documents, operating system, and hardware. The `Property` and `Type` column widths are computed once across the entire catalog and reused for every section.
+The categories are Invocation, Document, Date and Time, Repository, File Changes, Languages, Documents, Operating System, Hardware, Network, and Agent; a declared category with no members is omitted. Each variable's category is the one `category(...)` on its member in `darkmatter/registration/partials/context-variables.yaml`. Categories are display headings, not capture groups. `current.claudine_pid` and `current.agent_pid` are not `ctx` members and do not appear. The `Property` and `Type` column widths are computed once across the entire catalog and reused for every section.
 
 ### `--values` report
 
@@ -641,7 +645,7 @@ Displays the expression-language overview followed by the complete typed functio
 
 The overview covers operator precedence, truthiness rules, unary/comparison/arithmetic operators, variable access syntax (`ctx.today`, `env.HOME`, dot and bracket forms), the two parser modes (interpolation vs. condition), and null propagation behavior.
 
-The function catalog comes from Darkmatter's library API (`expression_function_catalog()`, loaded from the embedded `darkmatter/schemas/partials/functions.yaml`). Categories appear in the catalog's `categories:` list order and functions alphabetically within each; each canonical appears once (one row per overload), never under an alias. Columns:
+The function catalog comes from Darkmatter's library API (`expression_function_catalog()`, loaded from the embedded `darkmatter/registration/partials/functions.yaml`). Categories appear in the catalog's `categories:` list order and functions alphabetically within each; each canonical appears once (one row per overload), never under an alias. Columns:
 
 | Column | Content |
 |--------|---------|
@@ -791,7 +795,7 @@ Rich formatting uses biscuit-terminal components (Table, Prose with `{{bold}}` /
 | `HOME` | Used for path resolution |
 | `PATH` | Must include `claudine` binary |
 | `AGENT` | Injected by wrapper: provider name |
-| `YOLO` | Injected by wrapper: auto-approval mode |
+| `YOLO` | Injected by wrapper: whether the launch requested the provider's permission bypass (flag, `CLAUDINE_YOLO`, or effective `yolo:`) |
 | `INTERACTIVE` | Injected by wrapper: interactivity flag |
 | `AGENT_PARAMS` | Injected by wrapper: provider-specific args |
 | `CLAUDINE_SESSION_ID` | Injected by wrapper: session identifier |

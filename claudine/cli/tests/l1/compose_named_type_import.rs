@@ -86,7 +86,8 @@ fn a_malformed_imported_file_is_a_located_error_and_launches_nothing() {
 
     assert!(!run.success, "stderr: {}", run.stderr);
     assert!(run.stderr.contains("types.yaml"), "the error names the imported file: {}", run.stderr);
-    assert!(run.stderr.contains("not valid YAML"), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("does not parse"), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("did not find expected node content"), "the parser's own words: {}", run.stderr);
     assert_eq!(run.launches, 0, "stderr: {}", run.stderr);
 }
 
@@ -100,6 +101,7 @@ fn a_duplicate_key_in_the_imported_file_is_a_located_error_and_launches_nothing(
 
     assert!(!run.success, "stderr: {}", run.stderr);
     assert!(run.stderr.contains("types.yaml"), "the error names the imported file: {}", run.stderr);
-    assert!(run.stderr.contains("not valid YAML"), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("does not parse"), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("duplicate entry with key \"name\""), "the parser names the key: {}", run.stderr);
     assert_eq!(run.launches, 0, "stderr: {}", run.stderr);
 }

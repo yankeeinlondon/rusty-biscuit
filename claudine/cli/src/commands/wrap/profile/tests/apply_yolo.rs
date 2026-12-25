@@ -175,7 +175,7 @@ fn no_env(_: &str) -> Option<String> {
 fn configured(model: &str) -> ConfiguredModel {
     ConfiguredModel {
         model: model.to_string(),
-        path: std::path::PathBuf::from("/cfg/opencode.jsonc"),
+        source: claudine::provider::DefaultModelSource::File(std::path::PathBuf::from("/cfg/opencode.jsonc")),
     }
 }
 
@@ -221,26 +221,6 @@ fn model_source_does_not_read_the_configured_default_when_an_env_var_decides() {
         panic!("configured default must not be read when an env var decided")
     });
     assert_eq!(source.unwrap().model(), "env-model");
-}
-
-#[test]
-fn model_source_location_strings_name_the_deciding_source() {
-    assert_eq!(
-        ModelSource::CliSwitch(String::new()).location_string(),
-        "the --model CLI switch"
-    );
-    assert_eq!(
-        ModelSource::ProviderEnv {
-            var: "OPENCODE_MODEL",
-            model: String::new()
-        }
-        .location_string(),
-        "the OPENCODE_MODEL environment variable"
-    );
-    assert_eq!(
-        ModelSource::ConfigDefault(configured("x")).location_string(),
-        "the config file /cfg/opencode.jsonc"
-    );
 }
 
 #[test]

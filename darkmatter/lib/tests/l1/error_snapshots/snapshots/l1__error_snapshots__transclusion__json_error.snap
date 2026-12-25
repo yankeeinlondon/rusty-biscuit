@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/transclusion.rs
+source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 307
 expression: out
 ---
 ⤫ TransclusionError: JSON5 parse failure in options
@@ -7,4 +8,5 @@ expression: out
 ┃ key must be a string at line 1 column 3
 ┃ Position: line 1, column 3
 ┃ 
-┃ Directive options use JSON5; check braces, quoting, and commas.
+┃ Write the directive's options as JSON5: check braces, quoting, and
+┃ commas.

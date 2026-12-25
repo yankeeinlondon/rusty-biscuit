@@ -2841,3 +2841,65 @@ fn entry_from_extractor_revision_seventy_one_is_not_served_after_rust_reexport_p
         },
     });
 }
+
+/// Revision 71 (schema 5.3) had no `visibility.is_runnable_test`; revision
+/// 72 (schema 5.4) sets it on a module-level `#[test]` function. A revision
+/// 71 entry, whose test function reads `false`, must miss and be refilled.
+#[test]
+fn entry_from_extractor_revision_seventy_one_is_not_served_after_runnable_tests_are_recognized() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "71", key: OldKey::ComputedSchema { schema: SchemaVersion { major: 5, minor: 3 } },
+        file: "runnable.rs", language: "rust",
+        source: "#[test]\nfn runnable_probe() {}\n\npub fn sentinel_helper() {}\n".to_string(),
+        sentinel: "sentinel_helper",
+        probe: |out| {
+            out["indexes"][0]["symbols"].as_array().expect("symbols").iter()
+                .find(|record| record["identity"]["name"] == "runnable_probe").expect("the test")["visibility"]["is_runnable_test"].clone()
+        },
+        repaired: Value::Bool(true), stale: Value::Bool(false),
+        revert: |snapshot| record_named(snapshot, "runnable_probe")["visibility"]["is_runnable_test"] = Value::Bool(false),
+    });
+}
+
+/// Two branches each used revision 72 for one of the repairs above, so a
+/// revision 72 entry may lack either one; revision 73 carries both. This entry
+/// has schema 5.4 but not the re-export repair.
+#[test]
+fn entry_from_extractor_revision_seventy_two_without_the_rust_reexport_path_repair_is_not_served() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "72",
+        key: OldKey::Computed,
+        file: "forward.rs",
+        language: "rust",
+        source: "pub use ::rooted;\npub use dep /* note */ ::Item;\nfn sentinel() {}\n".to_string(),
+        sentinel: "sentinel",
+        probe: |out| {
+            let entries = out["indexes"][0]["reexports"]["entries"].as_array().expect("entries");
+            Value::from(entries.iter().map(|entry| entry["source"].clone()).collect::<Vec<_>>())
+        },
+        repaired: serde_json::json!(["::", "dep"]),
+        stale: serde_json::json!([null, "dep/*note*/"]),
+        revert: |snapshot| {
+            snapshot["reexports"]["entries"][0]["source"] = Value::Null;
+            snapshot["reexports"]["entries"][1]["source"] = Value::from("dep/*note*/");
+        },
+    });
+}
+
+/// The other revision 72 (see the test above): the re-export repair under
+/// schema 5.3, without `visibility.is_runnable_test`.
+#[test]
+fn entry_from_extractor_revision_seventy_two_without_runnable_tests_is_not_served() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "72", key: OldKey::ComputedSchema { schema: SchemaVersion { major: 5, minor: 3 } },
+        file: "runnable.rs", language: "rust",
+        source: "#[test]\nfn runnable_probe() {}\n\npub fn sentinel_helper() {}\n".to_string(),
+        sentinel: "sentinel_helper",
+        probe: |out| {
+            out["indexes"][0]["symbols"].as_array().expect("symbols").iter()
+                .find(|record| record["identity"]["name"] == "runnable_probe").expect("the test")["visibility"]["is_runnable_test"].clone()
+        },
+        repaired: Value::Bool(true), stale: Value::Bool(false),
+        revert: |snapshot| record_named(snapshot, "runnable_probe")["visibility"]["is_runnable_test"] = Value::Bool(false),
+    });
+}

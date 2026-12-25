@@ -29,8 +29,8 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
 use claudine::composition::{
-    CompositionError, CompositionMode, DroppedOptional, FileDetail, InteractiveSchemaOptions,
-    InteractiveShape, MissingProperty, PreValidatedSchema, ResolvedCompositionSource, TextFormat,
+    CompositionError, DroppedOptional, FileDetail, InteractiveSchemaOptions,
+    InteractiveShape, MissingProperty, PreValidatedSchema, ResolvedCompositionSource, SchemaUse, TextFormat,
     build_schema_status_report_for_mode, extract_markdown_detail, pre_validate_schema_for_mode,
 };
 use biscuit_tui::prelude::*;
@@ -38,7 +38,6 @@ use biscuit_tui::prelude::*;
 use crate::completion::autocomplete_ui::{choose_many_files, choose_one_file, confirm_one_file};
 use crate::completion::schema_completion::file_candidate_paths;
 use crate::completion::scopes::{self, ScopeContext};
-use crate::log;
 
 mod status;
 mod supplied;
@@ -78,8 +77,8 @@ pub fn resolve_interactive_options(silent: bool) -> InteractiveSchemaOptions {
 /// 1. Properties with no [`InteractiveShape`] short-circuit to
 ///    [`CompositionError::UnsupportedInteractiveSchema`] — matching the
 ///    direct `compose` path.
-/// 2. The schema status report is rendered to `term`, judged at `mode`'s
-///    launch phase (an inline run defers required-but-not-eager gaps).
+/// 2. The schema status report is rendered to `term`, judged for
+///    `schema_use` (a prompt defers required-but-not-eager gaps).
 /// 3. [`collect_missing_values`] drives a `biscuit-tui` prompt per
 ///    missing property.
 /// 4. Collected values are merged into `set_overrides` and validation
@@ -106,7 +105,7 @@ pub fn pre_validate_with_interactive_collection(
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
     defer_schema_verdict: bool,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &claudine::composition::TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -115,7 +114,7 @@ pub fn pre_validate_with_interactive_collection(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     );
@@ -148,6 +147,7 @@ pub fn pre_validate_with_interactive_collection(
             err,
             file_ref_fallback_dir,
             file_resolution_context,
+            schema_use,
             trigger_findings,
             slot_session,
         );
@@ -182,7 +182,7 @@ pub fn pre_validate_with_interactive_collection(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     ) {
@@ -203,7 +203,7 @@ pub fn pre_validate_with_interactive_collection(
         Some(&serde_json::Value::Object(merged)),
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -232,6 +232,7 @@ fn resolve_unresolved_file_reference(
     err: CompositionError,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
+    schema_use: SchemaUse,
     trigger_findings: &claudine::composition::TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -268,7 +269,7 @@ fn resolve_unresolved_file_reference(
         Some(&serde_json::Value::Object(merged)),
         file_ref_fallback_dir,
         file_resolution_context,
-        CompositionMode::ChainedDocument,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -281,14 +282,15 @@ fn resolve_unresolved_file_reference(
 /// interactive glob+substring resolution. When that resolution is unavailable
 /// (non-interactive) or unsuccessful (zero matches / declined), the user must
 /// see exactly the schema-validation surface they saw before this feature — the
-/// reconstruction mirrors the lib's `build_schema_validation_error` for a single
-/// problem (`"/{property}: {reason}"`).
+/// conversion retains the validator's original problem as well as the native
+/// summary and pointer (`"/{property}: {reason}"`).
 fn downgrade_to_schema_validation(err: CompositionError) -> CompositionError {
     match err {
         CompositionError::UnresolvedFileReference {
             source_path,
             property,
             reason,
+            problem,
             ..
         } => {
             let pointer = format!("/{property}");
@@ -296,6 +298,7 @@ fn downgrade_to_schema_validation(err: CompositionError) -> CompositionError {
                 source_path,
                 message: format!("{pointer}: {reason}"),
                 problems: vec![pointer],
+                violations: vec![*problem],
                 // Only a reference no file matched becomes an unresolved
                 // partial.
                 failures: vec![biscuit_file::ResolutionFailure::NoMatch],
@@ -402,18 +405,41 @@ fn merge_overrides(
     out
 }
 
-/// Emit a user-visible stderr warning per dropped optional property.
+/// Emit a user-visible stderr warning entry per dropped optional property
+/// of `document`.
 ///
 /// Schema validation silently elides optional application properties whose
 /// value fails validation so the run can continue (an invalid Claudine
 /// control fails the launch instead); without a CLI-level warning
 /// users never learn that their supplied value was removed. This
-/// surfaces each drop via [`log::warn`] (yellow, always-on) so the
-/// behavior is auditable on every run.
-pub fn emit_dropped_optional_warnings(drops: &[DroppedOptional]) {
-    for drop in drops {
-        log::warn(&drop.message());
+/// surfaces each drop as the `composition.optional_dropped` entry a dry run
+/// reports for it (always on, even under `--silent`), located at the
+/// property the document wrote, every line of it marked, read from the text
+/// the run already loaded.
+///
+/// `authored` is the document as the run loaded it, when its text is still
+/// the text the value was judged in; without it, a drop names the file
+/// alone.
+pub fn emit_dropped_optional_warnings(
+    drops: &[DroppedOptional],
+    document: &std::path::Path,
+    authored: Option<&claudine::composition::ResolvedCompositionSource>,
+) {
+    use claudine::composition::report_diagnostics::{authored_value_sites, dropped_optional_diagnostic};
+    if drops.is_empty() {
+        return;
     }
+    let sites = authored.map(|source| authored_value_sites(source, drops.iter()
+        .filter(|drop| drop.source == claudine::composition::DroppedOptionalSource::Frontmatter)
+        .map(|drop| drop.property.as_str()))).unwrap_or_default();
+    let records: Vec<_> = drops
+        .iter()
+        .map(|drop| {
+            let site = sites.get(&drop.property).cloned();
+            dropped_optional_diagnostic(document, drop, site)
+        })
+        .collect();
+    crate::output::error_walker::emit_document_entries(&records);
 }
 
 /// Drive `biscuit-tui` prompts for each missing required property and

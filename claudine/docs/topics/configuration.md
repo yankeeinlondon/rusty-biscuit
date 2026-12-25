@@ -249,8 +249,8 @@ and the composition reuses that result:
 | `network` | Real run | Dry run |
 | --- | --- | --- |
 | `allow` | fetches, then launches | fetches |
-| `ask` | asks on a terminal; with none, fails with `dm.schema.slot_approval_required` | sends nothing; a `not checked` row |
-| `deny` | fails with `dm.schema.slot_network_denied`, sending nothing | the same refusal as an error row |
+| `ask` | asks on a terminal; with none, fails with `schema/not-approved/non-interactive` | sends nothing; a `not checked` row |
+| `deny` | fails with `schema/not-approved/rejected`, sending nothing | the same refusal as an error entry |
 
 An invalid `network` value (`aswk`, `""`, a list) is not one of these three:
 a real run still runs a prompt that reads nothing remote, refuses every remote
@@ -265,16 +265,19 @@ $schema:
     os: "enum({{ load_data('https://example.com/os.yaml', 'string[]') }})"
 ```
 
-A refused slot stops the run with `composition.schema_slot_failed`, whose
-`slot_code` detail is the slot's own code, so a `failure` handler can tell
-the cases apart (`when: "err.detail.slot_code == 'dm.schema.slot_network_denied'"`).
+A refused slot stops the run with `schema/not-approved/non-interactive` or
+`schema/not-approved/rejected`, and `err.detail.reason` is a slot token
+(`slot_approval_required`, `slot_denied`, or `slot_network_denied`), so a
+`failure` handler can tell the cases apart
+(`when: "err.detail.reason == 'slot_network_denied'"`).
 Claudine has no per-run host allowance, so its refusals name the
-`permissions.network` setting as the remedy.
+`permissions.network` setting as the remedy, and a `slot_network_denied`
+refusal carries `err.detail.remedy: setting`.
 
 A `--dry-run` reports a refused slot by the slot's own code, at the slot in
 the schema file, once for each task that reads the schema (for example
-`dm.schema.slot_forbidden_binding at schema.yaml:3:20` for a slot that reads a
-bare document key), never also as `composition.schema_slot_failed`.
+`expression/not-allowed at schema.yaml:3:20` for a slot that reads a
+bare document key), never also as the typed cause classification.
 
 It does not limit the agent's own network access once it runs.
 
@@ -309,8 +312,9 @@ Setup runs on the first `claudine` command that finds no configuration,
 and whenever you run [`claudine setup`](../cli/setup.md). The command is how
 an existing install moves from an earlier registration format (the retired
 format 1 layout or an older format 2 manifest at the fixed path) to the
-current format 3 manifest in place: it writes members first and the manifest
-last, never asks a question, keeps every setting, unrelated `register`
+format 3 manifest in place, and it keeps a format 4 manifest that
+`claudine registrations publish` installed: it writes members first and the
+manifest last, never asks a question, keeps every setting, unrelated `register`
 entry, and comment you wrote, and changes nothing when run again.
 
 ```sh

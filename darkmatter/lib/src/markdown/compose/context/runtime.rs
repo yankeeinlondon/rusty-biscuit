@@ -47,6 +47,7 @@ struct ComposeContextInner {
     month_name: String,
     month_name_abbr: String,
     env: HashMap<String, String>,
+    model_identity: Option<String>,
     values: serde_json::Map<String, serde_json::Value>,
     /// Lazily-memoized `values` with the compose-time `AGENT`/`MODEL` env
     /// overrides applied. Computed once on first `get_effective`/`as_object`
@@ -386,6 +387,7 @@ impl ComposeContext {
                 month_name: get_str("month_name"),
                 month_name_abbr: get_str("month_name_abbr"),
                 env,
+                model_identity: None,
                 values,
                 overrides: std::sync::OnceLock::new(),
                 capture_diagnostics,
@@ -638,6 +640,18 @@ impl ComposeContext {
         &mut inner.env
     }
 
+    /// The resolved model supplied by a host for `ctx.model`.
+    pub fn model_identity(&self) -> Option<&str> {
+        self.inner.model_identity.as_deref()
+    }
+
+    /// Set the model identity independently of the captured environment.
+    pub fn set_model_identity(&mut self, model: Option<String>) {
+        let inner = std::sync::Arc::make_mut(&mut self.inner);
+        inner.model_identity = model;
+        inner.overrides = std::sync::OnceLock::new();
+    }
+
     fn values_with_env_agent_overrides(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut values = self.inner.values.clone();
         if let Some(agent) = normalized_env_value(&self.inner.env, "AGENT", "unknown") {
@@ -646,7 +660,7 @@ impl ComposeContext {
                 serde_json::Value::String(agent),
             );
         }
-        if let Some(model) = normalized_env_value(&self.inner.env, "MODEL", "default") {
+        if let Some(model) = self.inner.model_identity.clone().or_else(|| normalized_env_value(&self.inner.env, "MODEL", "default")) {
             values.insert(
                 "model".to_string(),
                 serde_json::Value::String(model),
@@ -708,6 +722,7 @@ impl ComposeContext {
                 month_name: get_str("month_name"),
                 month_name_abbr: get_str("month_name_abbr"),
                 env: HashMap::new(),
+                model_identity: None,
                 values,
                 overrides: std::sync::OnceLock::new(),
                 capture_diagnostics: Vec::new(),
@@ -925,5 +940,24 @@ mod evidence_tests {
             Some(&serde_json::Value::String("override-agent".to_string())),
             "the snapshot env (with overrides) drives derived identity"
         );
+    }
+}
+
+#[cfg(test)]
+mod model_identity_tests {
+    use super::ComposeContext;
+
+    #[test]
+    fn explicit_model_identity_survives_environment_updates() {
+        let mut ctx = ComposeContext::fixed_for_testing();
+        ctx.env_mut().insert("MODEL".into(), "captured".into());
+        ctx.set_model_identity(Some("resolved".into()));
+        assert_eq!(ctx.as_object()["model"], "resolved");
+        assert_eq!(ctx.env().get("MODEL").unwrap(), "captured");
+        let mut reread = ctx.clone();
+        reread.env_mut().insert("MODEL".into(), "refresh".into());
+        assert_eq!(reread.as_object()["model"], "resolved");
+        reread.set_model_identity(None);
+        assert_eq!(reread.as_object()["model"], "refresh");
     }
 }

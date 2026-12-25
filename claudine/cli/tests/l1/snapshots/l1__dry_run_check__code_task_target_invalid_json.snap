@@ -1,0 +1,106 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
+        "line": 4,
+        "column": 13
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "review",
+          "property": "sequence[0].prompt"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "task_target_invalid",
+        "executable": "prompt",
+        "reference": "./ask.md -> rows",
+        "property": "sequence[0].prompt",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 4,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 4,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

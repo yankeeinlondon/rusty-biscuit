@@ -204,3 +204,10 @@ See [Steering Routing](topics/steering-routing.md).
   `renderable::markdown::code_span`, which fences a user-typed value placed in
   a report's code span (a code span's contents are literal, so the value is not
   Prose-escaped there).
+
+## Error Block Snapshots
+
+- `claudine` (library) adds `insta` (already a `claudine-cli`
+  dev-dependency) as a dev-dependency, so the launch refusals' rendered
+  error blocks are snapshotted in process
+  (`lib/src/composition/error/tests.rs::launch_refusals`).

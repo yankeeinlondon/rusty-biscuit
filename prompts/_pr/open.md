@@ -3,9 +3,9 @@ name: Open Pull Request
 description: |-
     Opens (or finds) the pull request for a branch that has already passed local testing and been pushed. Reached from `_pr/push.md` by proxy; opening the pull request is what starts CI/CD.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    branch: string(required) -> the branch being proposed, as the push stage recorded it
-    report: file(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    branch: string(required; eager) -> the branch being proposed, as the push stage recorded it
+    report: file(required; eager) -> the report file shared by every stage of the PR flow
     title: string -> an optional pull request title; derived from the commits when omitted
     about: string -> optional context from the caller about what this branch's work is
 body-file: "{{ replace_last(report, '.md', '.pr-body.md') }}"
@@ -24,11 +24,11 @@ success:
     - say: "The branch passed local testing, but the pull request could not be opened."
     - error: "no pull request URL was recorded in {{report}}"
 failure:
-    - when: "err.is_transient || err.is_throttled"
+    - when: "err.disposition == 'transient' || err.disposition == 'throttled'"
       then:
           - warn: "opening the pull request failed with a recoverable error ({{err.code}}); retrying once"
           - retry: 1
-    - message: "❌  opening the pull request for `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}}); the branch is pushed, so `gh pr create` can still be run by hand"
+    - message: "❌  opening the pull request for `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}}); the branch is pushed, so `gh pr create` can still be run by hand"
     - say: "Opening the pull request failed."
 ---
 

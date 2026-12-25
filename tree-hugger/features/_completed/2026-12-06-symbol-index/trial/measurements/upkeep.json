@@ -1,0 +1,85 @@
+{
+  "budget_s": 180,
+  "control_phases_ms": {
+    "analysis": 1326.2,
+    "declaration_publication": 2925.3,
+    "edge_resolution_with_model": 223937.1,
+    "link_publication": 1702.4,
+    "model": 1207.3,
+    "public_routes": 1330.8
+  },
+  "control_phases_ms_seeds": {
+    "all": 176262,
+    "local": 129071
+  },
+  "control_refresh_ms": 232453.6,
+  "deadline_after_ms": 412996,
+  "deadline_reached": true,
+  "edit": {
+    "callable": "bench_compose_schema_transclusion",
+    "from": "1",
+    "line": 99,
+    "relative": "benches/compose_schema_transclusion.rs",
+    "to": "2"
+  },
+  "file_only": {
+    "coverage": {
+      "config_limits": 0,
+      "inaccessible": [],
+      "limited_files": [],
+      "name_only_sites": 496
+    },
+    "inconclusive": false,
+    "links": 435208,
+    "outgoing_links": 36,
+    "outgoing_sites_by_kind": {
+      "call": [
+        4,
+        4
+      ],
+      "extends": [
+        0,
+        0
+      ],
+      "implements": [
+        0,
+        0
+      ],
+      "usage": [
+        32,
+        5
+      ]
+    },
+    "phases_ms": {
+      "analysis": 1182.2,
+      "capture": 773.1,
+      "edge_resolution_with_model": 12290.3,
+      "guard": 0.1,
+      "model": 1177.0,
+      "publication": 1879.8
+    },
+    "rows_written": {
+      "capture_files": 0,
+      "facts": 0,
+      "file_versions": 0,
+      "instances": 0,
+      "public_names": 0,
+      "route_steps": 136667,
+      "sites": 435208,
+      "suggestions": 0,
+      "transactions": 107
+    },
+    "total_ms": 17302.5,
+    "work": {
+      "base_source_reads": 1178,
+      "definition_captures": 3534,
+      "inventory_source_reads": 0,
+      "occurrence_resolutions": 1179,
+      "package_occurrence_loads": 1,
+      "package_search_seeds": 47203,
+      "parser_constructions": 3534
+    }
+  },
+  "guard": null,
+  "paired_clock_ms": 232988.2
+}

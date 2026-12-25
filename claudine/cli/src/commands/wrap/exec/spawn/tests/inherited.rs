@@ -13,7 +13,7 @@ fn run_child_captures_agent_pid_after_successful_spawn() {
     let env = minimal_env();
     let cwd = test_cwd();
     let (binary, args) = test_shell_command("exit 0", "exit 0");
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let result = run_child(
         &binary,
@@ -31,7 +31,7 @@ fn run_child_captures_agent_pid_after_successful_spawn() {
     )
     .expect("spawning the platform shell fixture must succeed");
 
-    assert!(child_spawned, "child_spawned flag must flip on success");
+    assert!(child_spawned.any_child_spawned(), "child_spawned flag must flip on success");
     let pid = result
         .agent_pid
         .expect("agent_pid must be Some after a successful spawn");
@@ -48,7 +48,7 @@ fn run_child_wall_clock_timeout_reaps_child() {
 
     let env = minimal_env();
     let cwd = Path::new("/tmp");
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
 
     let start = Instant::now();
     let result = run_child(
@@ -68,7 +68,7 @@ fn run_child_wall_clock_timeout_reaps_child() {
     .expect("spawning sleep must succeed on the test host");
     let elapsed = start.elapsed();
 
-    assert!(child_spawned);
+    assert!(child_spawned.any_child_spawned());
     assert_eq!(
         result.termination,
         claudine::harness::ProcessTermination::TimedOut,
@@ -240,7 +240,7 @@ fn written(gate: &Gate, stream: Stream) -> String {
 /// `run_child_on` with both streams filtered, so both forwarders run.
 fn run_filtered(script: (PathBuf, Vec<String>), output: &Arc<StreamOutput>) -> super::super::super::ProcessResult<i32> {
     let (binary, args) = script;
-    let mut child_spawned = false;
+    let mut child_spawned = crate::commands::wrap::exec::SpawnObservation::default();
     run_child_on(
         &binary,
         &args,

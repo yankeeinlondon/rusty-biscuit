@@ -88,11 +88,11 @@ fn err_in_start_stack_when_clause_is_rejected() {
 
 #[test]
 fn err_member_access_in_single_text_arg_is_literal() {
-    // A positional scalar value is literal text by default — `err.msg` is
+    // A positional scalar value is literal text by default — `err.message` is
     // the text, not the `err` global. There is nothing to reject. To
     // reference the error in an error-carrying event, interpolate instead:
-    // `{ say: "{{err.msg}}" }`.
-    let fm = json!({ "start": [{ "say": "err.msg" }] });
+    // `{ say: "{{err.message}}" }`.
+    let fm = json!({ "start": [{ "say": "err.message" }] });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
     assert!(validate_no_err_in_no_error_events(&fm, &config, dummy_path()).is_ok());
 }
@@ -125,7 +125,7 @@ fn err_in_single_text_arg_is_literal_across_no_error_events() {
 fn err_in_blocked_failure_finalize_is_allowed() {
     // `err` is permitted in error-carrying events.
     for event in ["blocked", "failure", "finalize"] {
-        let fm = json!({ event: [{"say": "err.msg"}] });
+        let fm = json!({ event: [{"say": "err.message"}] });
         let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
         let result = validate_no_err_in_no_error_events(&fm, &config, dummy_path());
         assert!(
@@ -164,9 +164,9 @@ fn fm_err_escape_hatch_is_allowed_everywhere() {
 #[test]
 fn err_in_control_reason_single_text_arg_is_literal() {
     // `error` with a positional scalar value takes its reason literally, so
-    // `err.msg` is text, not a reference to the `err` global and is not
+    // `err.message` is text, not a reference to the `err` global and is not
     // rejected.
-    let fm = json!({ "start": [{ "error": "err.msg" }] });
+    let fm = json!({ "start": [{ "error": "err.message" }] });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
     assert!(validate_no_err_in_no_error_events(&fm, &config, dummy_path()).is_ok());
 }
@@ -174,11 +174,11 @@ fn err_in_control_reason_single_text_arg_is_literal() {
 #[test]
 fn err_in_shell_command_single_text_arg_is_literal() {
     // `shell` with a positional scalar value takes its command literally, so
-    // `err.msg` is text, not an `err`-global reference.
+    // `err.message` is text, not an `err`-global reference.
     let fm = json!({
         "loop": {
             "while": "true",
-            "gate": [{"shell": "err.msg"}]
+            "gate": [{"shell": "err.message"}]
         }
     });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
@@ -191,7 +191,7 @@ fn err_in_shell_command_single_text_arg_is_literal() {
 fn err_interpolation_span_in_root_dictionary_rejected_in_no_error_event() {
     // Late binding (C4): a root-dictionary verb reaches `err` only through a
     // `{{ … }}` span, and `err` is still forbidden in a no-error event.
-    let fm = json!({ "start": { "message": "❌️  {{err.msg}}" } });
+    let fm = json!({ "start": { "message": "❌️  {{err.message}}" } });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
     let err = validate_no_err_in_no_error_events(&fm, &config, dummy_path()).unwrap_err();
     match err {
@@ -207,7 +207,7 @@ fn err_interpolation_span_in_root_dictionary_rejected_in_no_error_event() {
 fn err_interpolation_span_in_stack_message_rejected_in_no_error_event() {
     // A positional scalar message body is literal text, but its `{{ … }}`
     // span still reaches the `err` global and must be rejected in `start`.
-    let fm = json!({ "start": [{ "message": "❌️  {{err.msg}}" }] });
+    let fm = json!({ "start": [{ "message": "❌️  {{err.message}}" }] });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
     let err = validate_no_err_in_no_error_events(&fm, &config, dummy_path()).unwrap_err();
     match err {
@@ -231,8 +231,8 @@ fn timing_and_current_interpolation_allowed_in_no_error_events() {
 
 #[test]
 fn err_interpolation_span_allowed_in_error_carrying_event() {
-    // The same `{{err.msg}}` span is fine in `failure` (an error event).
-    let fm = json!({ "failure": { "message": "❌️  {{err.msg}}" } });
+    // The same `{{err.message}}` span is fine in `failure` (an error event).
+    let fm = json!({ "failure": { "message": "❌️  {{err.message}}" } });
     let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
     assert!(validate_no_err_in_no_error_events(&fm, &config, dummy_path()).is_ok());
 }

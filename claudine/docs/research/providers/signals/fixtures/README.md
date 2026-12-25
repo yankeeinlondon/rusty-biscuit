@@ -1,8 +1,7 @@
 # Signal-Detection Fixture Corpus
 
-Evidence corpus for the provider-metadata signal catalog (spec.md "Evidence corpus and
-mechanical verification"; design ruling in
-`features/2026-07-02-provider-metadata/design/signal-detection.md`).
+These payloads reproduce the provider events and log records used to verify
+the signal catalog.
 
 - Detection records in the per-provider signals research docs cite these files via
   `records[].evidence` (`file(required)` — SimplifiedSchema rejects `eager` inside

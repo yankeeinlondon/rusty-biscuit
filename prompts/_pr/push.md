@@ -5,8 +5,8 @@ description: |-
 
     The agent is given the repository facts it would otherwise spend tool calls discovering. Its own work is the part that cannot be scripted: `git push` is on the shell blacklist for lifecycle and template commands, so only an agent can run it. It records a raw outcome and stops; explaining a blocked push belongs to `_pr/diagnose.md`.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: string(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: string(required; eager) -> the report file shared by every stage of the PR flow
     branch: string -> the name for the proposed branch when one has to be created (the checkout is on the base branch); derived from the commits when omitted
     title: string -> an optional pull request title; derived from the commits when omitted
     about: string -> optional context from the caller about what this work is
@@ -81,18 +81,18 @@ success:
     - say: "The push agent finished without recording an outcome."
     - error: "the push agent did not set `status` in {{report}}"
 blocked:
-    message: "💥  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before the agent started: {{err.msg}}"
+    message: "💥  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} was **blocked** before the agent started: {{err.message}}"
     say: "The push stage was blocked before the agent started."
 failure:
-    - when: "err.category == 'timeout'"
+    - when: "err.type == 'session' && err.subtype == 'timed-out'"
       then:
           - warn: "the push agent was stopped by a timeout ({{err.code}}); resuming its session"
           - resume: "You were stopped by a timeout. If the push is still running in the background, keep polling {{ log }}; otherwise continue from where you left off, record the outcome in {{ report }}, and stop."
-    - when: "err.is_transient || err.is_throttled"
+    - when: "err.disposition == 'transient' || err.disposition == 'throttled'"
       then:
           - warn: "the push agent failed with a recoverable error ({{err.code}}); retrying once. The hook reuses the evidence it already published, so the retry is cheap"
           - retry: 1
-    - message: "❌  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    - message: "❌  the push stage for `{{ctx.branch}}` in {{ ctx.area_description || ctx.repo }} failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
     - say: "The push stage of the pull request flow failed in {{ ctx.area_description || ctx.repo }}."
 ---
 

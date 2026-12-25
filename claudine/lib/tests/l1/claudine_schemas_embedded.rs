@@ -7,7 +7,8 @@
 //!   and every payload resolves inside the compiled registration with no disk
 //!   schema anywhere.
 //! - The input robustness matrix of `claudine_schemas_matrix.rs`, walked with
-//!   each edited bundle loaded from its bytes.
+//!   each edited bundle loaded from its bytes, and every column's control
+//!   against the whole shipped bundle.
 //! - Schema locations, through Claudine's public launch verdict
 //!   (`pre_validate_schema`) and the effective schema it judges by: every
 //!   schema-root trigger, a same-name copy of a registration file included,
@@ -46,7 +47,7 @@ use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::{ComposeSource, RequestSnapshot, build_resolution_context};
 use simplified_schema::simplified::{DefKey, DefNamespace};
 use simplified_schema::triggers::parse_trigger_envelope_from_str;
-use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema};
+use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema, YamlOutcome};
 use simplified_schema::roots::{SchemaRootKind, SchemaRoots};
 use simplified_schema::triggers::TriggerSource;
 use simplified_schema::{SchemaOriginKind, StandaloneSchemaEnvelope, parse_standalone_schema_document};
@@ -54,6 +55,7 @@ use simplified_schema::{SchemaOriginKind, StandaloneSchemaEnvelope, parse_standa
 use crate::claudine_schemas::{AC5_GROUPS, BundleFile, SchemaRepo, problems, shipped_bundle};
 use crate::claudine_schemas_matrix::{
     Origin, Shape, Syntax, assert_cells_are_the_shapes, assert_non_string_trigger_key_errors, column_names,
+    walk_full_bundle_controls,
 };
 
 // ── Shared helpers ─────────────────────────────────────────────────────────
@@ -166,18 +168,23 @@ fn judge_memory(schemas: &DarkmatterSchemas, frontmatter: &str) -> (EffectiveSch
 
 #[test]
 fn embedded_files_are_the_repository_files_byte_for_byte() {
-    let repository: [(&str, &str); 11] = [
+    let repository: [(&str, &str); 16] = [
         ("action.yaml", include_str!("../../../registration/action.yaml")),
+        ("blast-radius.yaml", include_str!("../../../registration/blast-radius.yaml")),
         ("claudine-config.yaml", include_str!("../../../registration/claudine-config.yaml")),
         ("composition.yaml", include_str!("../../../registration/composition.yaml")),
         ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml")),
         ("document.yaml", include_str!("../../../registration/document.yaml")),
+        ("group-catalog-document.yaml", include_str!("../../../registration/group-catalog-document.yaml")),
+        ("group-document.yaml", include_str!("../../../registration/group-document.yaml")),
         ("inline-composition.yaml", include_str!("../../../registration/inline-composition.yaml")),
         ("lifecycle-events.yaml", include_str!("../../../registration/lifecycle-events.yaml")),
         ("linking.yaml", include_str!("../../../registration/linking.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../registration/markdown-sequence-state.yaml")),
         ("sequence-document.yaml", include_str!("../../../registration/sequence-document.yaml")),
         ("sequence.yaml", include_str!("../../../registration/sequence.yaml")),
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
+        ("task-document.yaml", include_str!("../../../registration/task-document.yaml")),
     ];
     let embedded: Vec<(&str, &str)> = RegistrationInventory::claudine()
         .members()
@@ -201,11 +208,45 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
             .unwrap_or_else(|| panic!("{name} is a schema library"));
         assert_eq!(library.envelope, StandaloneSchemaEnvelope::Tagged, "{name} is a `kind: schema` library");
     }
-    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "exactly the three trigger files are trigger envelopes");
-    assert_eq!((embedded.len(), triggers.len()), (11, 3), "eleven trigger and library files, three of them triggers");
+    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
     let registered: Vec<&str> = claudine_profile().triggers().iter().map(|trigger| trigger.bundle_path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");
+}
+
+/// The in-process profile puts off its YAML kinds and its declared-type
+/// check (`load_embedded_deferred`). This is the proof that lets it: for the
+/// compiled format 4 inventory nothing put off refuses, and the kinds it
+/// prepares at their first lookup are the eager load's, as is everything
+/// prepared at once.
+#[test]
+fn the_compiled_profile_defers_nothing_that_refuses() {
+    let deferred = claudine_profile();
+    assert!(deferred.deferred_refusals().is_empty(), "{:#?}", deferred.deferred_refusals());
+    let eager = bundle::profile_of_with(RegistrationInventory::claudine_lists(), &claudine::composition::schema::shipped::registered_payload)
+        .unwrap_or_else(|refusals| panic!("the compiled inventory loads eagerly: {refusals:#?}"));
+
+    let kinds = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Vec<String>, serde_json::Value, String)> {
+        profile
+            .yaml_kinds()
+            .iter()
+            .map(|kind| {
+                let definition = kind.definition();
+                (kind.source().path.clone(), definition.kinds().to_vec(), definition.resolved().json_schema.clone(), kind.sameness().to_string())
+            })
+            .collect()
+    };
+    assert!(!kinds(&eager).is_empty());
+    assert_eq!(kinds(deferred), kinds(&eager));
+    assert_eq!(deferred.list_kinds(), eager.list_kinds());
+
+    let triggers = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {
+        profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), Arc::clone(&trigger.payload.json_schema))).collect()
+    };
+    assert_eq!(triggers(deferred), triggers(&eager));
+    assert_eq!(deferred.catalog_hash(), eager.catalog_hash());
+    assert_eq!(deferred.libraries(), eager.libraries());
+    assert_eq!(deferred.revision(), eager.revision());
 }
 
 /// One export's probes: its library, its name, and a value it accepts and one
@@ -237,6 +278,10 @@ const LIFECYCLE_PROBES: &[ExportProbe] = &[
     ("cancelled-stack", "[stop, { info: hi }]", "[retry]"),
     ("cancelled-item", "{ shell: ls }", "{ retry: 2 }"),
     ("cancelled-conditional", "{ when: \"ctx.x\", then: [stop] }", "{ when: \"ctx.x\", else: [stop] }"),
+    ("call-action", "info('hi')", "[1]"),
+    ("branch-stack", "[stop, { info: hi }]", "info('hi')"),
+    ("initialize-branch-stack", "[{ info: hi }]", "info('hi')"),
+    ("cancelled-branch-stack", "[stop]", "info('hi')"),
 ];
 
 /// Every export of the recursive container family. Each container type is a
@@ -388,15 +433,17 @@ sequence_export_tests! {
 /// a reason to raise it.
 const PAYLOAD_LIMIT_BYTES: usize = 1_000_000;
 
-/// The recursive event families, each stored once as a definition.
+/// The recursive event families, each stored once as a definition. A
+/// family's cycle runs through its branch type; its root type, which only
+/// adds a call to it, is not in the cycle.
 const EVENT_FAMILIES: &[(&str, &str)] = &[
-    ("lifecycle-events.yaml", "stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
     ("lifecycle-events.yaml", "item"),
     ("lifecycle-events.yaml", "conditional"),
-    ("lifecycle-events.yaml", "initialize-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
     ("lifecycle-events.yaml", "initialize-item"),
     ("lifecycle-events.yaml", "initialize-conditional"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
     ("lifecycle-events.yaml", "cancelled-item"),
     ("lifecycle-events.yaml", "cancelled-conditional"),
 ];
@@ -407,9 +454,9 @@ const CONTAINER_FAMILIES: &[(&str, &str)] = &[
     ("sequence.yaml", "step"),
     ("sequence.yaml", "task"),
     ("sequence.yaml", "group"),
-    ("lifecycle-events.yaml", "stack"),
-    ("lifecycle-events.yaml", "initialize-stack"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
 ];
 
 /// Names of the retired unrolled and loose types, by their authored file.
@@ -445,14 +492,21 @@ fn embedded_definition(effective: &EffectiveSchema, file: &str, name: &str) -> b
 fn embedded_trigger_payloads_resolve_within_one_megabyte() {
     let bare = Bare::new();
     let schemas = bare.schemas(Arc::clone(claudine_hosts()));
+    let path = bare.context.base_dir().join("containers.yaml");
+    let YamlOutcome::Validated(formal) = schemas.validate_yaml_document("kind: sequence\nsequence: []\n", &path).unwrap() else {
+        panic!("the registered sequence kind must apply");
+    };
     let mut report = Vec::new();
     for (label, frontmatter, families) in [
-        ("composition.yaml", "start: []", EVENT_FAMILIES),
-        ("sequence-document.yaml", "sequence: []", CONTAINER_FAMILIES),
-        ("both", "start: []\nsequence: []", CONTAINER_FAMILIES),
+        ("composition.yaml", Some("start: []"), EVENT_FAMILIES),
+        ("sequence-document.yaml", Some("sequence: []"), EVENT_FAMILIES),
+        ("both", Some("start: []\nsequence: []"), EVENT_FAMILIES),
+        ("formal-sequence-file.yaml", None, CONTAINER_FAMILIES),
     ] {
-        let markdown = memory_document(frontmatter);
-        let effective = schemas.effective_for(&markdown).expect("resolves").expect("a trigger applies");
+        let effective = match frontmatter {
+            Some(frontmatter) => schemas.effective_for(&memory_document(frontmatter)).expect("resolves").expect("a trigger applies"),
+            None => formal.effective().as_ref().clone(),
+        };
         let bytes = serde_json::to_string(&*effective.json_schema).expect("the schema serializes").len();
         report.push(format!("{label}: {bytes} B"));
         assert!(bytes <= PAYLOAD_LIMIT_BYTES, "{label} resolves to {bytes} bytes, over {PAYLOAD_LIMIT_BYTES}");
@@ -480,14 +534,10 @@ fn embedded_payloads_apply_without_disk_schemas() {
     };
     let sources: Vec<String> =
         claudine_profile().triggers().iter().map(|trigger| trigger.trigger.source.to_string()).collect();
-    assert_eq!(
-        sources,
-        [
-            "embedded:claudine/schemas/composition.yaml",
-            "embedded:claudine/schemas/inline-composition.yaml",
-            "embedded:claudine/schemas/sequence-document.yaml"
-        ]
-    );
+    let expected: Vec<_> = CLAUDINE_TRIGGER_FILES.iter()
+        .map(|name| format!("embedded:{CLAUDINE_SCHEMA_BUNDLE_NAME}/schemas/{name}"))
+        .collect();
+    assert_eq!(sources, expected);
     assert!(
         schemas.trigger_registry().expect("registry").triggers.is_empty(),
         "no schema-root trigger exists; the registered layer is the only trigger source"
@@ -526,11 +576,10 @@ fn embedded_payloads_apply_without_disk_schemas() {
     assert!(!valid);
     assert_eq!(top_level(found.into_iter().map(|(pointer, _)| pointer)), BTreeSet::from(["hash".to_string()]));
 
-    // sequence-document.yaml's payload, with its sequence and lifecycle-events imports:
-    // a sequence document with no other control is a Claudine control.
+    // Markdown's sequence trigger supplies the state-row schema without disk schemas.
     let (effective, found, valid) = judge_memory(
         &schemas,
-        "sequence: [{ name: a, sequence: [{ name: b, group: { tasks: [{ name: c, shell: x }], loop: { until: done } } }] }]",
+        "sequence: [{ name: a, color: blue }]",
     );
     assert!(valid, "{found:?}");
     for property in ["sequence", "template", "fail_fast"] {
@@ -538,13 +587,20 @@ fn embedded_payloads_apply_without_disk_schemas() {
         assert!(is_claudine_owned(&effective, property), "{property} is a Claudine control");
     }
     assert!(effective.dependencies().is_empty());
-    for (frontmatter, property) in [
-        ("sequence: [{ name: a, sequence: [{ name: b, sequence: [{ name: c, with: [1] }] }] }]", "sequence"),
-        ("sequence: [{ group: { tasks: [{ name: l }], execution: parallel } }]", "sequence"),
+    for (body, valid) in [
+        ("sequence: [{ name: a, sequence: [{ name: b, group: { tasks: [{ name: c, shell: x }], loop: { until: done } } }] }]", true),
+        ("sequence: [{ name: a, sequence: [{ name: b, sequence: [{ name: c, with: [1] }] }] }]", false),
+        ("sequence: [{ group: { tasks: [{ name: l }], execution: parallel } }]", false),
     ] {
-        let (_, found, valid) = judge_memory(&schemas, frontmatter);
-        assert!(!valid, "`{frontmatter}` is rejected");
-        assert_eq!(top_level(found.into_iter().map(|(pointer, _)| pointer)), BTreeSet::from([property.to_string()]));
+        let yaml = format!("kind: sequence\n{body}\n");
+        let path = bare.context.base_dir().join("containers.yaml");
+        let YamlOutcome::Validated(validation) = schemas.validate_yaml_document(&yaml, &path).unwrap() else {
+            panic!("the compiled sequence kind must apply");
+        };
+        assert_eq!(validation.report.valid, valid, "`{body}`: {:?}", problems(&validation.report));
+        if !valid {
+            assert_eq!(top_level(validation.report.problems.into_iter().map(|problem| problem.path)), BTreeSet::from(["sequence".into()]));
+        }
     }
     // A removed root key is reported at the root, which owns it, by name.
     let (_, found, valid) = judge_memory(&schemas, "sequence: [a]\nfail_fast: true");
@@ -622,6 +678,17 @@ fn embedded_matrix_tests_cover_the_table() {
         assert_eq!(generated, column_names(), "one embedded {syntax:?} module per column");
     }
     assert_cells_are_the_shapes(EMBEDDED_GENERATED_CELLS);
+}
+
+/// Every column's control against the whole shipped bundle, embedded.
+#[test]
+fn embedded_full_bundle_controls_yaml() {
+    walk_full_bundle_controls(Syntax::Yaml, &shipped_bundle!(), Origin::Embedded);
+}
+
+#[test]
+fn embedded_full_bundle_controls_json() {
+    walk_full_bundle_controls(Syntax::Json, &shipped_bundle!(), Origin::Embedded);
 }
 
 /// The R3 cell, embedded: block YAML only, since every JSON key is a string.
@@ -1689,23 +1756,26 @@ fn a_shared_lifecycle_helper_reports_each_failing_use_where_it_is_written() {
     bare.assert_untouched();
 }
 
-/// A proxy overlay's lifecycle stack is judged by the flags its author
+/// A proxy `with:` lifecycle stack is judged by the flags its author
 /// wrote, in the schema verdict as in the parser: a stack the overlay
 /// replaces lends it no flag (a `set` the overlay supplies is not refused for
 /// the `no_error` the document wrote at the same place), and the overlay's
 /// own flag beside `then` is refused.
 #[test]
-fn a_proxy_overlays_lifecycle_stack_is_judged_by_its_own_authored_flags() {
+fn a_proxy_with_lifecycle_stack_is_judged_by_its_own_authored_flags() {
     let locations = Locations::new();
     let context = locations.context();
     let prepare = |name: &str, frontmatter: &str, overlay: serde_json::Value| {
         let path = locations.document(name, frontmatter);
         let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context).expect("resolves");
-        let values: indexmap::IndexMap<String, serde_json::Value> = [("start".to_string(), overlay)].into_iter().collect();
-        let options = claudine::composition::PrepareOptions {
-            proxy_overlay: claudine::composition::AnchoredOverlay::new(values, &context.for_source(&path)),
-            ..locations.prepare_options(&context)
-        };
+        let with = serde_json::Map::from_iter([("start".to_string(), overlay)]);
+        let router = context.for_source(&path);
+        let options = claudine::composition::build_child_inputs(
+            &claudine::composition::DocumentInputSnapshot::new(serde_json::Map::new(), router.clone()),
+            claudine::composition::CallInputs::lifecycle("proxy", Some(&with), &router),
+            &claudine::composition::InvocationInputLayers::new(context.clone()),
+        )
+        .apply_to(locations.prepare_options(&context));
         claudine::composition::prepare_direct_with_schema(&source, options).map_err(|error| error.to_string())
     };
 

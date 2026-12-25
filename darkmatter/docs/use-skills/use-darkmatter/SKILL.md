@@ -1,6 +1,6 @@
 ---
 name: use-darkmatter
-description: How to USE Darkmatter as a caller — running the `md` CLI (render, compose, clean, get/set/rm frontmatter, toc, delta, hash, graph, validate refs, schema validate/detect/about) or calling the `darkmatter` Rust library (Markdown, ComposeRequest, ComposeOptions, RequestSnapshot, compose_with, as_terminal/as_html, fm_get/fm_insert). Also covers authoring Darkmatter documents — `{{{ }}}` expressions, `::file`/`::code` transclusion, `::block when=`, `::map`/`::filter`, `::shell`, `$schema` frontmatter. Use when scripting `md` in a shell or CI, parsing `md --output json`, composing or rendering Markdown from Rust, or writing a document that Darkmatter composes. For changing Darkmatter's own source, load the repo's `darkmatter` skill instead.
+description: How to USE Darkmatter as a caller — running the `md` CLI (render, compose, clean, get/set/rm frontmatter, toc, delta, hash, graph, validate refs, schema validate/detect/about) or calling the `darkmatter` Rust library (Markdown, ComposeRequest, ComposeOptions, RequestSnapshot, compose_with, as_terminal/as_html, fm_get/fm_insert). Also covers authoring Darkmatter documents — `{{{ }}}` expressions, `::file`/`::code` transclusion, `::block when=`, `::map`/`::filter`, `::shell`, `$schema` frontmatter, `load_data` and list documents with classified list errors such as `list/invalid-type`. Use when scripting `md` in a shell or CI, parsing `md --output json`, composing or rendering Markdown from Rust, or writing a document that Darkmatter composes. For changing Darkmatter's own source, load the repo's `darkmatter` skill instead.
 ---
 
 # Using Darkmatter
@@ -125,12 +125,12 @@ The CLI describes itself. Prefer these over memory:
 - **On Windows PowerShell, `md` is an alias for `mkdir`.** The completion
   setup line in [cli.md](cli.md#shell-completions) removes the alias.
 - **Undeclared names are warnings, not errors.** `{{{ colour }}}` with no such
-  key renders `""` and adds `dm.expression.undeclared_property`. Write
+  key renders `""` and adds `interpolate/undefined-untyped` or `condition/undefined-untyped`. Write
   `{{{ colour || "none" }}}` when the absence is intended, or pass `--deny all`
   to make the warning fail the run.
 - **`::map`/`::filter` sources need a declared type** in `$schema`
   (`people: "{ name: string }[]"`). Without one, composition fails with
-  `dm.collection.untyped_*_source`.
+  `collection/untyped-source`.
 - **Effects are not rolled back.** A failed compose prints no document, but
   shell commands and lifecycle actions that already ran stay done. That
   includes `initialize`, which runs before schema validation.
@@ -155,4 +155,6 @@ same tree.
   library API
 - `topics/darkmatter-expressions.md`: the expression grammar and every
   function
+- `topics/loading-data.md`, `topics/list-documents.md`: `load_data`, and the
+  `kind: list` files whose rows it renders
 - `inline/*.md`: each directive; `topics/schemas/`: schemas

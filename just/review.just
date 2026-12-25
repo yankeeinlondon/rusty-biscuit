@@ -21,7 +21,9 @@ cyan := '\033[36m'
 # rulings session, then the cycle continues; a review that marks every finding
 # blocked without asking for a ruling ends it, because another cycle would
 # change nothing.
-# Choose the review and implementation agents and models interactively, or pass `--use-defaults`.
+# Choose the review and implementation agents and models interactively, pass
+# `--use-defaults` to skip the prompts, or `--just-codex` to skip them and use
+# Codex for both roles.
 [positional-arguments]
 fix +args:
     #!/usr/bin/env bash
@@ -29,12 +31,14 @@ fix +args:
 
     max_cycles=5
     use_defaults=false
+    just_codex=false
     spec=""
     for arg in "$@"; do
         case "${arg}" in
             --use-defaults) use_defaults=true ;;
+            --just-codex) use_defaults=true; just_codex=true ;;
             -*)
-                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}' (supported: --use-defaults)" >&2
+                echo -e "{{ red }}ERROR:{{ reset }} unknown option '${arg}' (supported: --use-defaults, --just-codex)" >&2
                 exit 1
                 ;;
             *)
@@ -47,7 +51,7 @@ fix +args:
         esac
     done
     if [[ -z "${spec}" ]]; then
-        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec> [--use-defaults]" >&2
+        echo -e "{{ red }}ERROR:{{ reset }} no spec given; usage: just fix <spec> [--use-defaults | --just-codex]" >&2
         exit 1
     fi
 
@@ -55,7 +59,7 @@ fix +args:
         if [[ -t 0 ]]; then
             exec 3<&0
         elif ! { exec 3</dev/tty; } 2>/dev/null; then
-            printf '%b Run just fix in a terminal to make selections, or pass --use-defaults.\n' '{{ red }}ERROR:{{ reset }}' >&2
+            printf '%b Run just fix in a terminal to make selections, or pass --use-defaults or --just-codex.\n' '{{ red }}ERROR:{{ reset }}' >&2
             exit 1
         fi
     }
@@ -181,9 +185,9 @@ fix +args:
     }
 
     choose_model() {
-        local label="$1" agent="$2" default="" choice answer
+        local label="$1" agent="$2" codex_default="$3" default="" choice answer
         case "${agent}" in
-            codex) default="${codex_model}" ;;
+            codex) default="${codex_default}" ;;
             claude) default="${claude_model}" ;;
         esac
         choice="$(
@@ -235,18 +239,23 @@ fix +args:
         fi
     }
 
-    codex_model="gpt-6.2-sol"
+    codex_review_model="gpt-6.1-sol"
+    codex_implement_model="gpt-6.2-sol"
     claude_model="opus"
     review_agent="codex"
-    review_model="${codex_model}"
+    review_model="${codex_review_model}"
     implement_agent="claude"
     implement_model="${claude_model}"
+    if [[ "${just_codex}" == "true" ]]; then
+        implement_agent="codex"
+        implement_model="${codex_implement_model}"
+    fi
     if [[ "${use_defaults}" == "false" ]]; then
         open_prompt_input
         review_agent="$(choose_agent "Review" "${review_agent}")"
-        review_model="$(choose_model "Review" "${review_agent}")"
+        review_model="$(choose_model "Review" "${review_agent}" "${codex_review_model}")"
         implement_agent="$(choose_agent "Implementation" "${implement_agent}")"
-        implement_model="$(choose_model "Implementation" "${implement_agent}")"
+        implement_model="$(choose_model "Implementation" "${implement_agent}" "${codex_implement_model}")"
         exec 3<&-
     fi
 

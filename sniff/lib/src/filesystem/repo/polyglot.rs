@@ -29,14 +29,14 @@ use super::topology::DetectorOutcome;
 
 /// Bazel project-root markers. Any one of these promotes a directory to a
 /// (parent or nested) workspace root.
-const BAZEL_ROOT_MARKERS: [&str; 3] = ["WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"];
+pub(super) const BAZEL_ROOT_MARKERS: [&str; 3] = ["WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"];
 /// Bazel per-directory build files that mark a package boundary.
-const BAZEL_LEAF_FILES: [&str; 2] = ["BUILD", "BUILD.bazel"];
+pub(super) const BAZEL_LEAF_FILES: [&str; 2] = ["BUILD", "BUILD.bazel"];
 /// Pants per-directory build files (`BUILD.pants` is canonical; plain `BUILD`
 /// is also accepted since Pants projects commonly use it).
-const PANTS_LEAF_FILES: [&str; 2] = ["BUILD.pants", "BUILD"];
+pub(super) const PANTS_LEAF_FILES: [&str; 2] = ["BUILD.pants", "BUILD"];
 /// Buck2 per-directory build files that mark a package boundary.
-const BUCK2_LEAF_FILES: [&str; 2] = ["BUCK", "TARGETS"];
+pub(super) const BUCK2_LEAF_FILES: [&str; 2] = ["BUCK", "TARGETS"];
 
 /// One leaf-marker workspace: a root and the package directories it owns.
 struct LeafWorkspace {
@@ -159,12 +159,21 @@ fn walk_leaf_workspaces(
         .collect()
 }
 
-/// Collect every non-skipped directory under `root` (including `root` itself),
-/// honoring `.gitignore` and skipping `node_modules` / `target` / `dist` /
-/// `build` exactly as the manifest-index walk does.
+/// Collect every non-skipped directory under `root` (including `root` itself).
 fn walk_dirs(root: &Path) -> Vec<PathBuf> {
+    package_walk(root)
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_dir()))
+        .map(|entry| entry.path().to_path_buf())
+        .collect()
+}
+
+/// Walk the part of `root` that can hold packages, honoring `.gitignore` and
+/// skipping `node_modules` / `target` / `dist` / `build` exactly as the
+/// manifest-index walk does.
+pub(super) fn package_walk(root: &Path) -> ignore::Walk {
     performance::increment_counter(counters::FS_READ_DIRS, 1);
-    let walker = WalkBuilder::new(root)
+    WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(true)
         .git_global(true)
@@ -178,13 +187,7 @@ fn walk_dirs(root: &Path) -> Vec<PathBuf> {
                 .to_str()
                 .is_some_and(should_skip_directory_name)
         })
-        .build();
-
-    walker
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_dir()))
-        .map(|entry| entry.path().to_path_buf())
-        .collect()
+        .build()
 }
 
 #[cfg(test)]

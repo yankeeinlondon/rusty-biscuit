@@ -7,56 +7,58 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.multiple_executables",
+      "code": "sequence/conflict",
+      "type": "sequence",
+      "subtype": "conflict",
       "severity": "error",
-      "message": "this task names more than one executable: `shell`, `prompt`",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 2,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "keep exactly one executable per task, and move the others into their own tasks",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "both",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "exclusive_executable",
+        "executables": [
+          "shell",
+          "prompt"
+        ],
+        "certain": false
+      },
+      "title": "Conflicting Sequence Executables",
+      "message": "This task declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own."
     },
     {
       "code": "dm.check.not_checked",
       "severity": "info",
-      "message": "not checked: provider (more than one executable)",
+      "message": "not checked: task (more than one executable)",
       "source": null,
       "expected_type": null,
       "actual_type": null,
       "span": null,
       "iteration_path": [],
-      "trail": [
+      "related": [
         {
-          "kind": "host",
-          "host": "task",
-          "label": "both",
-          "property": "sequence[0]"
+          "message": "This task declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 2,
+            "column": 5,
+            "inserted": false
+          }
         }
-      ]
-    },
-    {
-      "code": "dm.check.not_checked",
-      "severity": "info",
-      "message": "not checked: inputs (more than one executable)",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      ],
       "trail": [
         {
           "kind": "host",
@@ -70,6 +72,7 @@ expression: envelope
   "summary": {
     "errors": 1,
     "warnings": 0,
-    "info": 2
-  }
+    "info": 1
+  },
+  "models": []
 }

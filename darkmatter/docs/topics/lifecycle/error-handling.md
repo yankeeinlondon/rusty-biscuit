@@ -47,8 +47,10 @@ flowchart TD
 `md` opens the root document and parses every stack before any action runs.
 An unreadable root, malformed frontmatter, or a malformed stack (`then`
 without `when`, `info: { bogus: x }`, `shell` in `initialize`, `skip` in
-`composed`) is reported and nothing runs: no event fires and no cleanup stack
-executes, because a stack that failed to parse cannot be trusted to clean up.
+`composed`, or an action written as a call that does not parse or does not
+fit its verb, such as `info('a') + 1`) is reported and nothing runs: no event
+fires and no cleanup stack executes, because a stack that failed to parse
+cannot be trusted to clean up.
 
 ### `initialize` and preflight: `failed`, then `finalize`
 
@@ -74,7 +76,7 @@ initialize:
 composed:
     - info: "never runs"
 failed:
-    - warn: "{{ err.msg }}"  # prints: Schema validation failed for "…": frontmatter did not satisfy the schema
+    - warn: "{{ err.message }}"  # prints the parameters/invalid-type explanation for count
 ```
 
 ```yaml
@@ -83,7 +85,7 @@ initialize:
       then:
           - error: "CHANGELOG.md is missing"
 failed:
-    - warn: "not composed: {{ err.msg }}"
+    - warn: "not composed: {{ err.message }}"
 finalize:
     - info: "done"
 ```
@@ -94,6 +96,19 @@ run's error.
 
 Unresolved references exit with status 1, as they do without a lifecycle.
 Status 2 means only that the command line itself was wrong, and nothing ran.
+
+When reference validation stops a run, `err` is the reference finding that
+stopped it. For example, a missing `::file ./notes.md` gives `failed` the
+`transclude/missing-file` entry with `err.detail.reference` set to
+`./notes.md`. A combined report can list other findings in document order.
+If a function call stopped the original check, `err` describes that call
+even when a supplemental reference finding appears first in the report.
+
+```yaml
+failed:
+        - when: "err.code == 'transclude/missing-file'"
+          warn: "Supply {{ err.detail.reference }} before composing."
+```
 
 ### `composed` and the document write: `finalize` without `failed`
 
@@ -108,7 +123,7 @@ composed:
 failed:
     - info: "never runs here"
 finalize:
-    - warn: "{{ err.msg }}"          # prints: refusing to publish
+    - warn: "{{ err.message }}"          # prints: refusing to publish
 ```
 
 An error in `composed` happens before the write, so no document is written.
@@ -129,7 +144,7 @@ the run's selected error, and cleanup never starts over:
 failed:
     - error: "cleanup broke"
 finalize:
-    - info: "{{ err.msg }}"     # prints: cleanup broke
+    - info: "{{ err.message }}"     # prints: cleanup broke
 ```
 
 ### When an `edit` fails
@@ -178,20 +193,133 @@ ineligible host, a refused reference) leaves no new file or directory. A
 failure after that point keeps whatever exists: the created file, and any
 bytes the editor saved.
 
-The message names the action's property, then the reason. The target is
-added in parentheses only when the reason does not already name it:
+The entry's title names the action's property, and the message names the
+target and the reason:
 
 ```text
-`initialize[0].else[0].edit` could not edit the file: /work/specs/new-widget/spec.md already exists, and `create_new` requires a new file
-`initialize[1].edit` could not edit the file: `nvim` is a terminal editor and needs an interactive terminal, but stdout is not a terminal (/work/plan.md)
+Error: Lifecycle Action Failed: initialize[0].else[0].edit (lifecycle/failed)
+The `edit` action could not edit `/work/specs/new-widget/spec.md`: the name is already taken, and `create_new` requires a new file. Choose another name, or remove `create_new` to open the existing file.
 ```
 
-Like every lifecycle failure message, it is folded onto one line; it is never
-shortened, so a long error stays whole. A channel that cannot show it all fits
-it itself. The command's own failure report (the terminal status line, or the
-diagnostic's `message` under `--output json`) and `err.msg`, which `failed`
-and `finalize` read, carry the same complete line, however long the paths in
-it are; see [Fields](#fields).
+The event is `lifecycle/failed` with `err.detail.reason` `edit_failed`, and
+`err.detail.target` carries the complete target path. When the editor or a
+refused write failed, that classified failure is the immediate `err.cause`.
+When `edit` refused before anything ran, `err.detail.edit_failure` says why,
+and `err.detail.editor` names the editor when the refusal concerns one:
+
+| `edit_failure` | Meaning |
+| --- | --- |
+| `occupied` | `create_new` is set and the name is already taken |
+| `not_regular_file` | the target is a directory or another non-file entry |
+| `url_refused`, `no_local_target` | the reference is a URL, or has no local path |
+| `structured_output` | a terminal editor cannot run under a data output such as `--output json` |
+| `parallel_group_member` | a terminal editor cannot run inside a parallel group member |
+| `stdin_reserved`, `stdin_not_terminal`, `stdout_not_terminal`, `stderr_not_terminal`, `not_foreground` | a terminal editor needs this stream to be an interactive terminal |
+| `no_display_session` | a GUI editor has no display to open on |
+| `surface_busy` | another editor already holds the terminal |
+
+```yaml
+failure:
+    - when: "err.code == 'lifecycle/failed' && err.detail.edit_failure == 'occupied'"
+      info: "{{ err.detail.target }} already exists; leaving it alone"
+```
+
+The terminal log entry and the JSON diagnostic prepare their message from the
+same occurrence that `failed` and `finalize` read. Pass `md compose
+--timestamps doc.md` to show that occurrence's local time in the terminal
+header. The JSON diagnostic and `err.at` keep its UTC time.
+
+### Errors in actions written as calls
+
+An action written as a call, such as `- set_frontmatter(spec, 'status',
+'ready')`, can fail at three different moments. When it fails decides who
+sees the error:
+
+| When | Codes | Who sees it |
+|---|---|---|
+| The stacks are parsed and checked, before any action runs | `expression/malformed`, `lifecycle/invalid-value/call-shape`, `lifecycle/invalid-value/set-destination`, `lifecycle/unknown`, and the `expression/arguments/*` codes when the argument is proven wrong | The report alone. The document is refused; none of its handlers run |
+| Commands are approved, after `initialize` | `lifecycle/not-allowed/shell-call` | `failed` and `finalize`, like any refused command |
+| The action runs | The same codes the mapping spelling of that action would raise, such as `system/file/not-allowed` | The usual route for an error in that event |
+
+**Before any action runs.** A malformed call is a defect of the document, so
+it is reported by whatever reads the document first: `md compose`, `md schema
+validate`, or the editor (DMLS). Each names the code, the property (such as
+`composed[0]`), and quotes the call with the line marked. For example,
+`- set(key, true)` reports `lifecycle/invalid-value/set-destination` at that
+item, and `- info('a') + 1` reports `lifecycle/invalid-value/call-shape`.
+A handler in the same document never runs for these, so match them only in
+a handler that can receive another document's failure, such as a Claudine
+`prep` caller (see
+[Claudine's Composition Lifecycle](claudine/docs/topics/flow-control/lifecycle.md#errors-in-a-call)):
+
+```yaml
+failure:   # Claudine's name for the failure outcome
+    - when: "err.code == 'lifecycle/invalid-value/call-shape'"
+      warn: "{{ err.detail.property }} is not one action call."
+    - when: "err.code == 'lifecycle/invalid-value/set-destination'"
+      warn: "{{ err.detail.property }} must name its property as a quoted string."
+```
+
+**While commands are approved.** A `shell` call whose command reads a value
+that does not exist yet is refused while `md` approves commands, which
+happens after `initialize`. That is a preflight failure, so `failed` and
+`finalize` run and read it. `err.detail.name` is the value the command read:
+
+```yaml
+composed:
+    - when: "message"
+      then:
+          - shell('git commit -m ' + message)   # message is missing when commands are approved
+failed:
+    - when: "err.code == 'lifecycle/not-allowed/shell-call'"
+      warn: "{{ err.detail.property }} reads {{ err.detail.name }}; write it as a shell: mapping."
+```
+
+The fix is the mapping `shell: "git commit -m {{ message }}"`, which is
+approved by its shape and reads `message` when it runs (see
+[`shell` calls](./index.md#shell-calls)).
+
+**When the action runs.** Once a call passes those checks, it runs as the
+equivalent mapping does, and its failures are classified the same way. Only
+the property differs: the call's error names its item (`composed[0]`), where
+the mapping's names the verb under it (`composed[0].append_line`). A value
+that turns out wrong only at run time, such as an argument computed from a
+property that is not an object where one is needed, is an evaluation error in
+that event. A refused write is the usual file error:
+
+```yaml
+log: /tmp/report.log
+composed:
+    - append_line(log, 'composed ' + title)   # /tmp is outside the working tree
+finalize:
+    - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+      warn: "{{ err.detail.path }} is outside {{ err.detail.root }}; nothing was appended."
+```
+
+The error is raised in `composed`, so under `md` only `finalize` runs after
+it (see [`composed` and the document write](#composed-and-the-document-write-finalize-without-failed)).
+
+A file value written into structured data is stored as a reference that
+selects the same file when read from the destination. With `spec` bound to
+`/work/repo/sub/mod.md` and `index` naming `docs/index.md`, the call below
+stores `spec: sub/mod.md`, or `spec: &/sub/mod.md` when `docs/sub/mod.md`
+exists and a plain `sub/mod.md` would select that file instead (the full rule
+is in [Resolved `file` values in actions](../side-effects.md#resolved-file-values-in-actions)).
+When no such reference exists, for example because a folder on the file's
+path is literally named like an environment variable
+(`{{UNDECLARED_FILE_ROOT}}`), the action fails with
+`system/file/unrepresentable-reference` before anything is written. Its
+`detail` names the file the action would have written (`destination`), a JSON
+Pointer to the value inside the written data (`property`, such as `/spec`),
+and the file reference as the author wrote it (`reference`):
+
+```yaml
+composed:
+    - set_frontmatter(index, 'spec', spec)
+finalize:
+    - when: "err.code == 'system/file/unrepresentable-reference'"
+      warn: "{{ err.detail.reference }} cannot be stored at {{ err.detail.property }} in {{ err.detail.destination }}."
+```
 
 ## Cancellation
 
@@ -234,7 +362,7 @@ flowchart LR
 
 ```yaml
 cancelled:
-    - warn: "interrupted: {{ err.msg }}"
+    - warn: "interrupted: {{ err.message }}"
 finalize:
     - info: "closed"
 ```
@@ -262,52 +390,184 @@ write `fm.err`.
 finalize:
     - when: "err"
       then:
-          - warn: "failed: {{ err.msg }}"
+          - warn: "failed: {{ err.message }}"
       else:
           - success: "composed"
 ```
 
 ### Fields
 
-| Field | Meaning |
-|---|---|
-| `msg` | The complete, single-line, escape-free message. Always present, never shortened, so it can be long; do not branch on it. |
-| `code` | A stable dotted code such as `composition.invalid_file_reference`. |
-| `category` | The coarse domain: the dotted prefix of `code`. |
-| `disposition` | How to handle it: `transient`, `throttled`, `correctable`, `needs_input`, or `unrecoverable`. |
-| `origin` | Who must fix it: `provider`, `author`, `caller`, `environment`, or `internal`. |
-| `severity` | `info`, `warning`, or `error`. |
-| `detail` | The code's payload object; every field the code declares is present, `null` when unknown. |
-| `is_transient`, `is_throttled`, `is_correctable` | Booleans derived from `disposition`. |
-| `reset_at`, `retry_after_ms` | Shortcuts into `detail`, or `null`. |
-| `cause` | The next diagnostic in the chain, or `null`. |
+`err` is the finished classified event that the report and human entry also
+consume. Its fields have the same meaning under `md` and a host such as Claudine.
+Darkmatter names the event `failed`; Claudine uses `failure`.
 
-Every field but `msg` is present only when the host can classify the failure.
-`md` does not classify failures yet, so under `md compose` those fields are
-`null` and `msg` is the field to use. Under a host that classifies, branch on
-the stable fields:
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `code` | one of the host's active codes | exact slash-separated classification, such as `shell/failed` |
+| `type`, `subtype`, `kind` | the code's segments | `kind` is omitted for two-segment codes |
+| `title`, `message` | text | prepared title and Markdown explanation, written by the code's template; `message` is prose only and never contains a source excerpt |
+| `severity` | `error`, `warn`, `info`, `debug` | how serious it is, independent of whether policy stops the run |
+| `app` | `md`, `claudine`, `dmls` | the tool reporting the event |
+| `origin` | `author`, `caller`, `provider`, `environment`, `internal` | who can act on it |
+| `disposition` | `transient`, `throttled`, `correctable`, `needs_input`, `unrecoverable` | how it can resolve; present whenever `origin` is |
+| `at`, `retry_at` | date and time | UTC observation time and optional advised retry bound |
+| `location` | `file`, optional `line`, `column`, `section` | where it happened; lines and columns start at 1 |
+| `trail`, `related` | lists | always present, even when empty |
+| `detail` | depends on `code` | typed facts; `detail.reason`, where present, is a token to compare, never a sentence |
+| `cause` | another error, or absent | the immediate underlying error, with the same fields but no cause of its own |
+
+Comparing a field with a value it can never have, such as
+`err.severity == 'fatal'`, matches nothing; DMLS marks it as you type.
+
+Unknown optional fields are omitted in data and read as `null` in expressions.
+There are no old category, message or boolean convenience aliases. A cause
+has its own code and detail; prove it independently of the outer event.
 
 ```yaml
-# under a classifying host
 failed:
-    - when: "err.code == 'composition.invalid_file_reference'"
+    - when: "err.code == 'interpolate/undefined-untyped'"
+      warn: "Check {{ err.detail.name }}: {{ err.message }}"
+    - when: "err.type == 'schema'"
+      warn: "Review the schema declaration at {{ err.location.file }}"
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+      warn: "Command failed: {{ err.cause.message }}"
+```
+
+#### Guard `detail` before you read it
+
+Each code has its own `detail` fields, so Darkmatter knows their types only
+after a condition says which code it is. That condition is a **guard**:
+
+```yaml
+failed:
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
       then:
-          - warn: "a link is broken: {{ err.msg }}"
+          - warn: "The command exited with {{ err.cause.detail.exit_code }}."
 ```
 
-Because `msg` is never shortened, it can be long. Where a long message would
-be unwelcome, such as a notification banner, write fixed text and leave the
-full message to the terminal report:
+When a lifecycle `shell` action fails, the run's error is `lifecycle/failed`
+and the command's own error is its cause. So this handler guards twice: the
+first comparison identifies the error, the second its cause. The last one
+skips a command that never reported an exit status, because `exit_code` is
+optional.
+
+```mermaid
+flowchart LR
+    R["read err.detail.x"] --> Q{"guarded by"}
+    Q -->|"err.code == 'a/b'"| E["that code's fields,<br/>typed and checked"]
+    Q -->|"err.type or err.subtype"| F["only fields every<br/>matching code shares"]
+    Q -->|nothing| O["any field,<br/>not checked"]
+```
+
+- **Guard each error you read.** `err.code == …` says nothing about
+  `err.cause.detail`, and `err.cause.code == …` nothing about `err.detail`.
+- **A family guard proves less.** Under `err.type == 'agent'`, a field that
+  only some agent errors have, such as `provider_message`, is flagged by
+  DMLS. Guard on the exact code to read it.
+- **Only `==` proves a code**, for what follows it in an `&&` chain, in a
+  ternary's true branch, and in the item's `then:`. `!=`, `||`, and `else:`
+  prove nothing. In the `then:`, every condition of the chain holds, so their
+  order makes no difference there.
+- **A misused field stops the run before it starts.** Under the guard above,
+  `{{ keys(err.cause.detail.exit_code) }}` asks for the keys of a whole
+  number. `md` and Claudine refuse the document before its first action, and
+  DMLS shows the same error. Claudine checks the handlers of every sequence
+  and group in the run too, including those in referenced files.
+- **Commands cannot read `err`.** A `shell:` command or a `set` value's
+  `$( … )` that contains `{{ err.message }}` is refused before the run, and
+  DMLS flags it. Commands are approved before any error exists. Use `err` in
+  a message action instead.
+
+Two kinds of error are looser or different:
+
+- **A Claudine group leg that was stopped** because another leg failed
+  has `err.code == 'composition.cancelled'`. It has no `type`, `title`, or
+  `at`, its severity is `warning`, and the error that began it is
+  `err.detail.cause`:
+
+  ```yaml
+  cancelled:
+      - when: "err.code == 'composition.cancelled'"
+        then:
+            - warn: "{{ err.detail.group }} stopped by {{ err.detail.leg }}: {{ err.detail.cause.message }}"
+  ```
+
+- **Another program that embeds Darkmatter** may publish its error codes with
+  only the names of their fields, or not at all. Its field names complete, but
+  their types are unknown, so reads of them are not checked.
+
+[Error codes in a handler](./host-artifact.md#error-codes-in-a-handler) has the
+editor's full rules.
+
+#### Match refused actions
+
+A refused lifecycle action is `lifecycle/not-allowed`, with a `detail.reason`
+token such as `before_preflight` for a `shell` reached before shells unlock.
+Exact equality does not match its children (`lifecycle/not-allowed/shell`,
+`lifecycle/not-allowed/shell-call`, and Claudine's `lifecycle/not-allowed/resume` and
+`lifecycle/not-allowed/resume-setting`); test the type and subtype to handle
+the family:
 
 ```yaml
-failed:
-    - warn: "{{ err.msg }}"          # the terminal gets the whole explanation
-    - notify: "the document did not compose"
+finalize:
+    - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
+      warn: "Refused here: {{ err.detail.reason }}"
+    - when: "err.code == 'lifecycle/not-allowed' && err.detail.reason == 'before_preflight'"
+      warn: "A shell ran before composed; move it to composed or later."
 ```
 
-`notify` is a host verb (Claudine supplies it; `md` does not). Submitting the
-full message is not a promise that it is shown in full: a notification center
-or remote service may display only part of a long one.
+Each child has an exact code. A host that runs `failure` handlers for them,
+such as Claudine, matches one refusal without matching the other:
+
+```yaml
+failure:
+    # A resume the refreshed document no longer allows.
+    - when: "err.code == 'lifecycle/not-allowed/resume'"
+      warn: "Changed since launch: {{ as_csv(map(err.detail.changed, c => c.property)) }}"
+    # A shell action in initialize, written there or installed by a proxy overlay.
+    - when: "err.code == 'lifecycle/not-allowed/shell'"
+      warn: "Move {{ err.detail.property }} from initialize to start."
+```
+
+The three ways to match, from narrowest to widest:
+
+| Condition | Matches |
+| --- | --- |
+| `err.code == 'lifecycle/not-allowed' && err.detail.reason == 'before_preflight'` | one typed reason of one code |
+| `err.code == 'lifecycle/not-allowed/shell'` | one code; never its parent or sibling |
+| `err.type == 'lifecycle' && err.subtype == 'not-allowed'` | the parent and every child |
+
+A refused resume ends the document's run, so a `retry` beside the `warn`
+would not run; in Claudine the sequence or group that runs the document
+recovers it with its own `retry`.
+
+Under `md` the resume children are never raised, and a `shell` in `initialize`
+is refused while the document is parsed, before any handler can run (see
+[Before the run starts](#before-the-run-starts)).
+
+See [user events — Refused lifecycle actions](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)
+for every token and each child's facts.
+
+The other lifecycle codes carry a `detail.reason` token too. An `error`
+action's own text is `err.detail.authored_message`, never the reason:
+
+```yaml
+finalize:
+    - when: "err.code == 'lifecycle/failed' && err.detail.reason == 'authored_error'"
+      warn: "Stopped on purpose: {{ err.detail.authored_message }}"
+```
+
+See [user events — Lifecycle grammar and action failures](darkmatter/docs/errors/user-events.md#lifecycle-grammar-and-action-failures)
+for every token.
+
+`err.message` is the full prepared explanation: the same prose as the JSON
+record's `message`. The source excerpt a person sees in the terminal entry
+is not part of it, so printing `err.message` never repeats lines of the
+document. For a short speech or
+notification, supply fixed text or use `err.title`. A delivery channel decides
+how much text it displays. See [user events](darkmatter/docs/errors/user-events.md)
+for detail schemas, the codes a message template's own checks raise, and
+retry timing.
 
 ## Host-level rules
 
@@ -435,6 +695,20 @@ events.
 
 - `retry` and `resume` re-read and re-audit the document without a second
   `initialize`.
+- In a document, a `retry` or `resume` with a `delay` waits before that
+  re-read, never before its own eligibility check: a spent budget, a `resume` with no
+  session, or a provider that cannot resume takes its outcome at once. After the
+  wait the document is re-read, so an edit made during the wait is used, and
+  the next attempt starts at `composed` (`start`). A cancellation during the
+  wait starts no attempt and no `composed`; `cancelled` runs once, and
+  `finalize` runs unless it already ran. `backoff: exponential` doubles the
+  wait for each further `retry` of the document, or each further `resume` of
+  one session.
+- A `delay` that is not a positive duration (`"2 mins"`, `"0s"`) is
+  `lifecycle/invalid-value/duration`: a literal is refused while the document
+  is prepared, a computed value when its handler evaluates, and neither starts
+  an attempt or spends budget. See
+  [user events — Lifecycle grammar and action failures](darkmatter/docs/errors/user-events.md#lifecycle-grammar-and-action-failures).
 - A new loop iteration re-enters at `composed` (`start`) using the plan
   already audited.
 - An adopted `proxy` starts a fresh lifecycle for the target: a new
@@ -442,4 +716,8 @@ events.
 
 Claudine's sequence and group containers add their own routing for refused
 recoveries; see
-[Claudine's Composition Lifecycle](../../../../claudine/docs/topics/flow-control/lifecycle.md).
+[Claudine's Composition Lifecycle](claudine/docs/topics/flow-control/lifecycle.md).
+The wait rules above are a document's. A Claudine sequence or group
+`retry` has its own wait, which a cancellation does not end early; both are
+described in Claudine's
+[Flow Control Reference](claudine/docs/topics/flow-control/flow-control-reference.md#waiting-before-the-next-attempt).

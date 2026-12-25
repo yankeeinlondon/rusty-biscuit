@@ -44,7 +44,7 @@ use crate::scan::{Analyzer, CacheStats, in_file_order};
 
 /// The resolution boundary, stated by every report, empty or not.
 pub(crate) const BOUNDARY: &str = "References are resolved within the declaration's package: its own file \
-by file-local lookup and written types, and the package's other files by its language's import, include and path rules. \
+by file-local lookup, written types and its own imports, and the package's other files by its language's import, include and path rules. \
 A same-named use another file does not prove is never listed.";
 
 /// Version of the `refs` envelope, independent of the declaration reports'.
@@ -110,11 +110,28 @@ pub(crate) enum AbsentId {
     Unresolved,
 }
 
+/// The declaration that owns a listed reference, with its record's computed
+/// test flags, as blast-radius owners carry them. Targets and candidates stay
+/// plain [`SymbolRef`]s.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct OwnerMeta {
+    #[serde(flatten)]
+    pub(crate) declaration: SymbolRef,
+    /// The record's `visibility.is_test`: test-only code.
+    pub(crate) is_test: bool,
+    /// The record's `visibility.is_runnable_test`: a test entry point.
+    pub(crate) is_runnable_test: bool,
+}
+
 /// One listed occurrence. Owner and candidate qualified names carry the
 /// report's file prefix, as declaration reports' records do; the target
 /// keeps the name as written.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Row {
+    /// Serialized in the occurrence's `owner` place: `occurrence.owner` is
+    /// always `None` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<OwnerMeta>,
     #[serde(flatten)]
     pub(crate) occurrence: Occurrence,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,7 +177,7 @@ pub(crate) struct ResolvedRow {
     pub(crate) span: TextSpan,
     /// The innermost item or member making it; `null` for code without a
     /// declaration owner.
-    pub(crate) owner: Option<SymbolRef>,
+    pub(crate) owner: Option<OwnerMeta>,
     pub(crate) owner_span: TextSpan,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) route: Vec<RouteMeta>,
@@ -190,11 +207,23 @@ pub(crate) struct FileEvidence {
     pub(crate) resolved: Vec<ResolvedRow>,
     /// The coverage of every region owning a listed row, and for callees the
     /// declaration's own region, outer first.
-    pub(crate) coverage: Vec<ReferenceCoverage>,
+    pub(crate) coverage: Vec<CoverageRow>,
     /// Incoming only: how many regions of the file have limited coverage,
     /// where a reference to the declaration may be uncertain and so unlisted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) limited_regions: Option<usize>,
+}
+
+/// One region's reference coverage, its owner carrying the test flags as
+/// [`Row::owner`] does.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CoverageRow {
+    /// Serialized in the region's `owner` place: `region.owner` is always
+    /// `None` here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<OwnerMeta>,
+    #[serde(flatten)]
+    pub(crate) region: ReferenceCoverage,
 }
 
 /// What `hug refs` reports.
@@ -396,8 +425,11 @@ pub(crate) fn run(scan: RefsScan, analyzer: &Analyzer) -> Result<i32, TreeHugger
         RefsFormat::Json => true,
         RefsFormat::Terminal(render) => render.show_comments,
     };
+    // Flags give owners and the declaration their computed test flags.
     let evidence = SymbolQuery::new()
-        .capabilities([Capability::Occurrences].into_iter().chain(documented.then_some(Capability::Documentation)))
+        .capabilities(
+            [Capability::Occurrences, Capability::Flags].into_iter().chain(documented.then_some(Capability::Documentation)),
+        )
         .scan_root(&scan.scan_root);
 
     let mut files: Vec<(String, PathBuf)> = scan
@@ -638,11 +670,15 @@ fn search_package(
                 dependent.tier == Tier::Resolved || (dependent.tier == Tier::Established && dependent.path == path)
             };
             for dependent in seed.dependents.iter().filter(listed) {
-                let owner = dependent.owner.as_ref().map(|owner| SymbolRef {
-                    id: Some(owner.id.clone()),
-                    name: owner.name.clone(),
-                    qualified_name: Some(format!("{}#{}", display(&dependent.path), owner.qualified_name)),
-                    source_span: None,
+                let owner = dependent.owner.as_ref().map(|owner| OwnerMeta {
+                    declaration: SymbolRef {
+                        id: Some(owner.id.clone()),
+                        name: owner.name.clone(),
+                        qualified_name: Some(format!("{}#{}", display(&dependent.path), owner.qualified_name)),
+                        source_span: None,
+                    },
+                    is_test: owner.is_test,
+                    is_runnable_test: owner.is_runnable_test,
                 });
                 for site in &dependent.evidence {
                     let kind = match site.kind {
@@ -767,11 +803,11 @@ fn attach_targets(report: &mut RefsReport, targets: &[(TextSpan, ResolvedTarget)
 /// keeps its owner and target.
 fn attach_own_resolved(report: &mut RefsReport, own: Vec<ResolvedRow>) {
     let Some(evidence) = &mut report.evidence else { return };
-    let owner_id = |owner: &Option<SymbolRef>| owner.as_ref().and_then(|owner| owner.id.clone());
+    let owner_id = |owner: &Option<OwnerMeta>| owner.as_ref().and_then(|owner| owner.declaration.id.clone());
     for row in own {
         if let Some(listed) = evidence.occurrences.iter_mut().find(|listed| listed.occurrence.span == row.span) {
-            if owner_id(&listed.occurrence.owner) != owner_id(&row.owner) {
-                listed.occurrence.owner = row.owner;
+            if owner_id(&listed.owner) != owner_id(&row.owner) {
+                listed.owner = row.owner;
                 listed.occurrence.owner_span = row.owner_span;
             }
             if row.relation {
@@ -799,11 +835,8 @@ fn build_report(found: Match, direction: Direction) -> RefsReport {
         completed_capabilities,
         ..
     } = found;
-    let displayed: HashMap<&SymbolId, &str> = index
-        .symbols
-        .iter()
-        .map(|symbol| (&symbol.id, symbol.identity.qualified_name.as_str()))
-        .collect();
+    let displayed: HashMap<&SymbolId, &SymbolRecord> =
+        index.symbols.iter().map(|symbol| (&symbol.id, symbol)).collect();
     let id = &record.id;
     let owned_by_declaration =
         |occurrence: &Occurrence| occurrence.owner.as_ref().and_then(|owner| owner.id.as_ref()) == Some(id);
@@ -842,7 +875,7 @@ fn build_report(found: Match, direction: Direction) -> RefsReport {
         }
     }
 
-    let coverage: Vec<ReferenceCoverage> = index
+    let coverage: Vec<CoverageRow> = index
         .reference_coverage
         .iter()
         .filter(|region| {
@@ -853,10 +886,8 @@ fn build_report(found: Match, direction: Direction) -> RefsReport {
         })
         .map(|region| {
             let mut region = region.clone();
-            if let Some(owner) = &mut region.owner {
-                prefix_ref(owner, &displayed);
-            }
-            region
+            let owner = region.owner.take().map(|owner| owner_meta(owner, &displayed));
+            CoverageRow { owner, region }
         })
         .collect();
     let limited_regions = (direction != Direction::Callees).then(|| {
@@ -883,15 +914,14 @@ fn build_report(found: Match, direction: Direction) -> RefsReport {
     }
 }
 
-fn row(occurrence: &Occurrence, absent_id: Option<AbsentId>, displayed: &HashMap<&SymbolId, &str>) -> Row {
+fn row(occurrence: &Occurrence, absent_id: Option<AbsentId>, displayed: &HashMap<&SymbolId, &SymbolRecord>) -> Row {
     let mut occurrence = occurrence.clone();
-    if let Some(owner) = &mut occurrence.owner {
-        prefix_ref(owner, displayed);
-    }
+    let owner = occurrence.owner.take().map(|owner| owner_meta(owner, displayed));
     for candidate in &mut occurrence.candidates {
         prefix_ref(candidate, displayed);
     }
     Row {
+        owner,
         occurrence,
         absent_id,
         resolved_target: None,
@@ -900,9 +930,21 @@ fn row(occurrence: &Occurrence, absent_id: Option<AbsentId>, displayed: &HashMap
 
 /// Gives a declaration reference its record's displayed qualified name;
 /// stored evidence keeps the in-file one.
-fn prefix_ref(reference: &mut SymbolRef, displayed: &HashMap<&SymbolId, &str>) {
-    if let Some(name) = reference.id.as_ref().and_then(|id| displayed.get(id)) {
-        reference.qualified_name = Some((*name).to_string());
+fn prefix_ref(reference: &mut SymbolRef, displayed: &HashMap<&SymbolId, &SymbolRecord>) {
+    if let Some(record) = reference.id.as_ref().and_then(|id| displayed.get(id)) {
+        reference.qualified_name = Some(record.identity.qualified_name.clone());
+    }
+}
+
+/// `owner` with its record's displayed name and test flags; an owner with
+/// no record in the file is not a test.
+fn owner_meta(mut owner: SymbolRef, displayed: &HashMap<&SymbolId, &SymbolRecord>) -> OwnerMeta {
+    prefix_ref(&mut owner, displayed);
+    let visibility = owner.id.as_ref().and_then(|id| displayed.get(id)).map(|record| &record.visibility);
+    OwnerMeta {
+        is_test: visibility.is_some_and(|visibility| visibility.is_test),
+        is_runnable_test: visibility.is_some_and(|visibility| visibility.is_runnable_test),
+        declaration: owner,
     }
 }
 
@@ -1052,9 +1094,9 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, scan: &RefsScan, rep
             if let Some(region) = evidence
                 .coverage
                 .iter()
-                .find(|region| region.owner.as_ref().and_then(|owner| owner.id.as_ref()) == Some(&record.id))
+                .find(|region| region.owner.as_ref().and_then(|owner| owner.declaration.id.as_ref()) == Some(&record.id))
             {
-                renderer.line(out, 0, &format!("<dim>coverage: {}</dim>", coverage_text(region)))?;
+                renderer.line(out, 0, &format!("<dim>coverage: {}</dim>", coverage_text(&region.region)))?;
             }
             if evidence.occurrences.is_empty() {
                 renderer.line(out, 0, "<dim>(no calls)</dim>")?;
@@ -1095,7 +1137,9 @@ fn write_resolved(out: &mut dyn Write, renderer: &Renderer, scan_root: &Path, ev
     }
     for (span, rows) in groups {
         let heading = match &rows[0].owner {
-            Some(owner) => format!("<b>{}</b>", literal(owner.qualified_name.as_deref().unwrap_or(&owner.name))),
+            Some(OwnerMeta { declaration: owner, .. }) => {
+                format!("<b>{}</b>", literal(owner.qualified_name.as_deref().unwrap_or(&owner.name)))
+            }
             None => format!("<b>{}</b> <i>code without a declaration owner</i>", literal(&evidence.file)),
         };
         let place = format!("{}:{}", span.start.line, span.start.column);
@@ -1136,7 +1180,7 @@ fn write_groups(
         }
     }
     for (span, group) in &groups {
-        let (owner, place) = owner_heading(&group[0].occurrence, span, evidence);
+        let (owner, place) = owner_heading(group[0].owner.as_ref(), span, evidence);
         renderer.line(
             out,
             2,
@@ -1150,15 +1194,15 @@ fn write_groups(
 /// The heading of an owning region and the location it links: the owner's
 /// displayed qualified name at its start, else file-level or anonymous code
 /// with its whole span.
-fn owner_heading(occurrence: &Occurrence, span: &TextSpan, evidence: &FileEvidence) -> (String, String) {
-    if let Some(owner) = &occurrence.owner {
+fn owner_heading(owner: Option<&OwnerMeta>, span: &TextSpan, evidence: &FileEvidence) -> (String, String) {
+    if let Some(OwnerMeta { declaration: owner, .. }) = owner {
         let name = format!("<b>{}</b>", literal(owner.qualified_name.as_deref().unwrap_or(&owner.name)));
         return (name, format!("{}:{}", span.start.line, span.start.column));
     }
     let whole_file = evidence
         .coverage
         .first()
-        .is_some_and(|region| region.owner.is_none() && region.span == *span && span.start_byte == 0);
+        .is_some_and(|region| region.owner.is_none() && region.region.span == *span && span.start_byte == 0);
     let label = if whole_file { "file-level code" } else { "code without a declaration owner" };
     let range = format!(
         "[{}:{}–{}:{}]",

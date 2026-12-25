@@ -4,7 +4,7 @@
 //! `finalize`. Both once panicked in the document pipeline's `initialize`
 //! routing.
 
-use crate::common::{CliProcessFixture, launch_recorder, strip_ansi, write};
+use crate::common::{CliProcessFixture, launch_recorder, report_words, strip_ansi, write};
 
 /// Run a document whose `initialize` ends in `directive`; return the exit
 /// code, stderr, and the events its stacks recorded.
@@ -39,7 +39,8 @@ fn a_zero_attempt_retry_in_initialize_reports_the_setup_refusal_without_finalize
     let (code, stderr, trace) = run_initialize("initialize-retry-zero", "retry: {max_attempts: 0}");
 
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("lifecycle `retry` at `initialize` is accepted"), "{stderr}");
+    let words = report_words(&stderr);
+    assert!(words.contains("(lifecycle/not-allowed)") && words.contains("The `retry` action cannot recover the `initialize` event"), "{stderr}");
     assert_eq!(trace, "event initialize\n", "{stderr}");
 }
 
@@ -49,6 +50,7 @@ fn a_zero_attempt_resume_in_initialize_reports_no_session_without_finalize() {
         run_initialize("initialize-resume-zero", "resume: {message: \"continue\", max_attempts: 0}");
 
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("lifecycle `resume` requires a live provider session"), "{stderr}");
+    let words = report_words(&stderr);
+    assert!(words.contains("(lifecycle/not-allowed)") && words.contains("`resume` needs a live provider session"), "{stderr}");
     assert_eq!(trace, "event initialize\n", "{stderr}");
 }

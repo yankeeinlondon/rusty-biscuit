@@ -28,8 +28,9 @@ fn launch_schema(document: &str) -> LaunchSchema {
         .expect("the fixture declares a SimplifiedSchema");
     LaunchSchema {
         effective,
-        phase: Some(SchemaPhase::Launch),
+        schema_use: crate::composition::SchemaUse::Prompt,
         report: None,
+        placeholders: Default::default(),
     }
 }
 
@@ -72,7 +73,7 @@ fn evaluate_completion(
     body: BodyEvidence,
     source_path: &Path,
 ) -> CompletionVerdict {
-    super::evaluate_completion(schema, instance, body, source_path)
+    super::evaluate_completion(schema, instance, &FileValueBindings::new(), body, source_path)
         .expect("phase schema builds")
 }
 
@@ -500,6 +501,7 @@ fn direct_compose_judges_the_live_instance_and_never_touches_the_file() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: None,
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -553,6 +555,7 @@ fn inline_layers_the_agent_delta_over_the_live_effective_instance() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -602,6 +605,7 @@ fn an_agent_deletion_is_observable_at_completion() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -634,6 +638,7 @@ fn inline_and_direct_reach_identical_status_for_the_same_instance() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -652,6 +657,7 @@ fn inline_and_direct_reach_identical_status_for_the_same_instance() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &inline_instance,
+        file_values: &FileValueBindings::new(),
         inline_guard: None,
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -685,6 +691,7 @@ fn an_untouched_document_yields_a_body_rejection_and_no_artifact() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -708,6 +715,7 @@ fn inline_completion_without_a_guard_is_a_typed_wiring_error() {
         active_path: &doc_path(),
         launch_schema: None,
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: None,
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -750,6 +758,7 @@ fn a_transient_caller_prompt_survives_the_owned_property_overlay() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -790,6 +799,7 @@ fn carried_body_change_evidence_reaches_the_inline_closure() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: false,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -805,6 +815,7 @@ fn carried_body_change_evidence_reaches_the_inline_closure() {
         active_path: &file,
         launch_schema: Some(&schema),
         live_frontmatter: &live,
+        file_values: &FileValueBindings::new(),
         inline_guard: Some(&guard),
         prior_body_change: true,
         now: "2026-09-06T12:00:00Z".parse().unwrap(),
@@ -818,4 +829,79 @@ fn carried_body_change_evidence_reaches_the_inline_closure() {
         recovered.verdict.problems
     );
     assert!(recovered.artifact.is_some(), "the recovery is written once");
+}
+
+/// The validator reports a key problem at the object that owns the key. The
+/// completion problem names the key itself, with the declared key it most
+/// likely meant or the schema author's replacement.
+#[test]
+fn a_nested_key_problem_names_the_key_and_keeps_its_advice() {
+    let facts = |schema: &str, instance: serde_json::Value| -> Vec<(String, ValidationProblemCode, Option<ValidationEvidence>, Option<String>)> {
+        let schema = launch_schema(&format!("---\n$schema:\n  settings:\n{schema}---\nBody\n"));
+        evaluate_completion(Some(&schema), &instance, BodyEvidence::Changed, &doc_path())
+            .problems.into_iter().map(|problem| (problem.property, problem.code, problem.evidence, problem.replacement)).collect()
+    };
+    let closed = "    $constraints: {closed: true}\n    keep: string\n";
+    assert_eq!(facts(closed, serde_json::json!({"settings": {"keeep": "x"}})), [(
+        "settings.keeep".to_string(), ValidationProblemCode::UnknownKey,
+        Some(ValidationEvidence::NearMissKey { candidate: "keep".into() }), None,
+    )]);
+    assert_eq!(
+        facts(closed, serde_json::json!({"settings": {"first": 1, "second": 2}})).into_iter().map(|fact| fact.0).collect::<Vec<_>>(),
+        ["settings.first", "settings.second"],
+    );
+    assert_eq!(facts("    legacy: 'removed(use keep instead)'\n", serde_json::json!({"settings": {"legacy": "x"}})), [(
+        "settings.legacy".to_string(), ValidationProblemCode::RemovedKey, None, Some("use keep instead".to_string()),
+    )]);
+    assert!(facts(closed, serde_json::json!({"settings": {"keep": "x"}})).is_empty());
+}
+
+// -- bound files -----------------------------------------------------------
+
+/// R3-F1.39: an imported default an enforcing root union accepted at launch
+/// is bound to the schema file that declared it; the completion verdict
+/// judges its `match(./*.md)` from that file's folder, not from the
+/// document's, which would refuse the file arm and leave the number arm's
+/// wrong-type problem.
+#[test]
+fn a_bound_imported_default_is_matched_from_its_declaring_file() {
+    use darkmatter::markdown::compose::{FileValue, FileValueMode};
+    let dir = TempDir::new().unwrap();
+    let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("types")).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("types/types.yaml"), "kind: schema\ntypes:\n  Note: file(eager; match(./*.md); default(./note.md))\n").unwrap();
+    std::fs::write(root.join("types/note.md"), "the declaration's note\n").unwrap();
+    let path = root.join("docs/prompt.md");
+    std::fs::write(&path, "---\n$schema:\n  - spec: Note@../types/types.yaml\n  - spec: number(required)\n---\nBody\n").unwrap();
+    let markdown = Markdown::try_from(path.as_path()).unwrap();
+    let effective = DarkmatterSchemas::new(crate::test_support::context_for(&path))
+        .effective_for(&markdown)
+        .expect("the fixture schema should resolve")
+        .expect("the fixture declares a SimplifiedSchema");
+    let schema = LaunchSchema {
+        effective,
+        schema_use: crate::composition::SchemaUse::Prompt,
+        report: None,
+        placeholders: Default::default(),
+    };
+    let declaring = crate::test_support::context_for(root.join("types/types.yaml"));
+    let target = biscuit_file::FileReference::new("./note.md")
+        .unwrap()
+        .resolve_detailed(&declaring)
+        .selected_local_target()
+        .expect("the declaring folder's note");
+    let at = vec![ValuePathSegment::Key("spec".into())];
+    let mut files = FileValueBindings::new();
+    files.insert(at.clone(), FileValue::new(target, declaring, at, None, FileValueMode::Eager));
+    // Spelled so the document's folder finds the same file without a
+    // checkout: only where its glob is read from differs.
+    let instance = serde_json::json!({ "spec": "../types/note.md" });
+
+    let bound = super::evaluate_completion(Some(&schema), &instance, &files, BodyEvidence::NotApplicable, &path).unwrap();
+    let unbound =
+        super::evaluate_completion(Some(&schema), &instance, &FileValueBindings::new(), BodyEvidence::NotApplicable, &path).unwrap();
+
+    assert!(bound.is_satisfied(), "{:?}", bound.problems);
+    assert!(!unbound.is_satisfied(), "the text alone is matched from the document's folder");
 }

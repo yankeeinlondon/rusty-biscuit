@@ -27,10 +27,10 @@ struct Run {
     trace: Vec<String>,
 }
 
-/// Run `claudine sequence --goose --yolo seq.md` over `seq`.
+/// Run `claudine sequence --goose --yolo seq.yaml` over `seq`.
 fn run(seq: &str) -> Run {
     let fixture = CliProcessFixture::named("group-branch-lifetime");
-    let seq_path = fixture.cwd().join("seq.md");
+    let seq_path = fixture.cwd().join("seq.yaml");
     fs::write(&seq_path, seq).unwrap();
     let ledger = fixture.cwd().join("branches.jsonl");
     let output = fixture
@@ -81,7 +81,7 @@ fn capped_group_branches_are_bounded_by_the_cap_and_built_once_per_leg() {
         .map(|index| format!("        - name: leg-{index}\n          side_effect: {{ append_line: [trace.log, \"leg-{index}\"] }}\n"))
         .collect();
     let seq = format!(
-        "---\nsequence:\n  - name: capped\n    group:\n      name: capped\n      max_parallel: 2\n      tasks:\n{legs}  - name: open\n    group:\n      name: open\n      tasks:\n{legs}---\n\nBody.\n"
+        "kind: sequence\nsequence:\n  - name: capped\n    group:\n      name: capped\n      max_parallel: 2\n      tasks:\n{legs}  - name: open\n    group:\n      name: open\n      tasks:\n{legs}"
     );
     let run = run(&seq);
     assert_eq!(
@@ -129,7 +129,7 @@ fn capped_group_branches_are_bounded_by_the_cap_and_built_once_per_leg() {
 /// A nested group's legs build their own branches inside the outer leg's.
 #[test]
 fn a_delayed_leg_reads_the_group_start_state_and_nested_legs_build_their_own() {
-    let run = run(r#"---
+    let run = run(r#"kind: sequence
 marker: initial
 sequence:
   - name: legs
@@ -154,9 +154,6 @@ sequence:
                 side_effect: { append_line: [trace.log, "inner={{ marker }}"] }
   - name: after
     side_effect: { append_line: [trace.log, "after={{ marker }}"] }
----
-
-Body.
 "#);
     assert_eq!(
         run.trace,

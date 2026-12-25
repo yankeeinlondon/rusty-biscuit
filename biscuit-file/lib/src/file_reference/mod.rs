@@ -43,6 +43,7 @@ pub use portable::{
     Attempt, AttemptOutcome, ConfigurationProblem, EnvAnchorProblem, FilterProblem, Finding, FsShadowProbe,
     InvalidTarget, NotApplicable, PORTABLE_ENV_VARIABLES, PortablePath, PortablePathError,
     PortableReference, ProbeError, ResolutionProblem, ShadowCache, ShadowProbe, SpellingProblem,
+    StoredReferenceError, reference_for_stored_file,
 };
 
 #[cfg(feature = "fetch")]
@@ -375,6 +376,8 @@ pub struct DetailedResolution {
     source_path: Option<PathBuf>,
     repository_root: Option<PathBuf>,
     candidates: Vec<ProbedCandidate>,
+    search_roots: Vec<PathBuf>,
+    boundary: Option<resolve::SelectionBoundary>,
     outcome: DetailedOutcome,
     error: Option<FileReferenceError>,
 }
@@ -441,6 +444,18 @@ impl DetailedResolution {
             .map(|probed| resolve::normalize_absolute(probed.candidate.path(), &self.cwd))
     }
 
+    /// The folders a recursive reference searched, in search order, spelled
+    /// as [`probed_paths`](Self::probed_paths) spells files. A file created
+    /// below one may become the match. Empty for any other reference.
+    ///
+    /// Leading `../` hops and an absolute reference's own folder are applied,
+    /// so for `%../x.md` this is the parent of the [`candidates`](Self::candidates)
+    /// root. A search that failed still reports those it is allowed to search,
+    /// so that a caller can notice what would let it succeed.
+    pub fn search_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.search_roots.iter().cloned()
+    }
+
     /// The terminal outcome.
     pub fn outcome(&self) -> &DetailedOutcome {
         &self.outcome
@@ -458,6 +473,35 @@ impl DetailedResolution {
             DetailedOutcome::Matched(p) => Some(p),
             DetailedOutcome::Failed(_) => None,
         }
+    }
+
+    /// The matched entry as a [`SelectedLocalTarget`], which keeps the
+    /// containment rule this resolution applied so a later use can check the
+    /// same rule again; `None` when nothing matched.
+    ///
+    /// For a recursive (`%`) reference the provenance is that of the search
+    /// root holding the match.
+    pub fn selected_local_target(&self) -> Option<SelectedLocalTarget> {
+        let path = self.matched_path()?;
+        let identity = PathIdentity::new(path);
+        let provenance = self
+            .candidates
+            .iter()
+            .rev()
+            .find(|probed| match probed.disposition {
+                ProbeDisposition::Matched => true,
+                ProbeDisposition::SearchRoot => identity.starts_with(&PathIdentity::new(
+                    &resolve::normalize_absolute(probed.candidate.path(), &self.cwd),
+                )),
+                _ => false,
+            })
+            .map_or(RootProvenance::Absolute, |probed| probed.candidate.provenance);
+        Some(SelectedLocalTarget {
+            path: path.to_path_buf(),
+            provenance,
+            reference: self.raw.clone(),
+            boundary: self.boundary.clone(),
+        })
     }
 
     /// [`ResolutionFailure::glob_hint`] for this outcome and reference:
@@ -486,6 +530,83 @@ impl DetailedResolution {
                 Err(self.error.unwrap_or(FileReferenceError::InvalidSyntax(self.raw)))
             }
         }
+    }
+}
+
+/// The local entry a reference selected, held apart from any text that
+/// describes it.
+///
+/// The [`path`](Self::path) is absolute and lexically normalized, never
+/// canonicalized: a symbolic link keeps its own name. The selection keeps the
+/// reference as written and the containment rule the selecting context
+/// applied, so [`check_containment`](Self::check_containment) and
+/// [`probe_file`](Self::probe_file) judge a later use by the rule of the site
+/// that selected it rather than the site that uses it. Holding a selection
+/// grants no access by itself.
+///
+/// Produced by [`DetailedResolution::selected_local_target`] for an entry
+/// found on disk and by [`FileReference::plan_local_target`] for one that may
+/// not exist yet.
+#[cfg(feature = "file-reference")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedLocalTarget {
+    path: PathBuf,
+    provenance: RootProvenance,
+    reference: String,
+    boundary: Option<resolve::SelectionBoundary>,
+}
+
+#[cfg(feature = "file-reference")]
+impl SelectedLocalTarget {
+    /// The selected entry: absolute, lexically normalized, not canonicalized.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The provenance of the root the entry was selected under.
+    pub fn provenance(&self) -> RootProvenance {
+        self.provenance
+    }
+
+    /// The reference as written, for diagnostics.
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    /// Check the entry against the selecting context's containment rule as
+    /// the filesystem is now: lexically, and where its deepest existing
+    /// ancestor really leads, so a link retargeted since selection is caught.
+    /// A selection made with no rule (an absolute reference) always passes.
+    ///
+    /// ## Errors
+    ///
+    /// The escape error the resolver reports for that rule
+    /// ([`FileReferenceError::RelativeTreeEscape`] or
+    /// [`FileReferenceError::RepositoryEscape`]), or
+    /// [`FileReferenceError::Io`] when an ancestor cannot be inspected.
+    pub fn check_containment(&self) -> Result<(), FileReferenceError> {
+        match &self.boundary {
+            Some(boundary) => resolve::validate_containment(boundary.as_boundary(), &self.reference, &self.path),
+            None => Ok(()),
+        }
+    }
+
+    /// Check containment, then probe the entry for a regular file, following
+    /// links as resolution does.
+    ///
+    /// Returns [`ProbeDisposition::Matched`] for a regular file,
+    /// [`ProbeDisposition::Missing`] for nothing there, and
+    /// [`ProbeDisposition::NonFile`] for another kind of entry; no other
+    /// disposition is produced.
+    ///
+    /// ## Errors
+    ///
+    /// The errors of [`check_containment`](Self::check_containment), and
+    /// [`FileReferenceError::Io`] for a probe that fails for another reason
+    /// than absence.
+    pub fn probe_file(&self) -> Result<ProbeDisposition, FileReferenceError> {
+        self.check_containment()?;
+        resolve::probe_selected_file(&self.path)
     }
 }
 
@@ -931,6 +1052,48 @@ impl FileReference {
         })
     }
 
+    /// Select the local file this reference names without probing for it:
+    /// the first candidate of its plan with the authoring `cwd`'s candidates
+    /// first ([`CandidatePlanOrder::AuthoringBaseFirst`]).
+    ///
+    /// Only the lexical containment check runs, so a selection through a link
+    /// that leads out is caught when the target is used
+    /// ([`SelectedLocalTarget::check_containment`]). Unlike
+    /// [`plan_target`](Self::plan_target), nothing on disk changes the choice.
+    ///
+    /// ## Errors
+    ///
+    /// [`FileReferenceError::InvalidSyntax`] for a recursive (`%`) reference,
+    /// which needs a search to select anything;
+    /// [`FileReferenceError::RemoteNotLocal`] for a URL; otherwise the typed
+    /// errors of [`candidate_plan`](Self::candidate_plan), including a
+    /// candidate that escapes its boundary as written.
+    pub fn plan_local_target(&self, ctx: &FileResolutionContext) -> Result<SelectedLocalTarget, FileReferenceError> {
+        if self.class().recursive {
+            return Err(FileReferenceError::InvalidSyntax(format!(
+                "recursive reference `{}` needs a search to select a file", self.raw
+            )));
+        }
+        if self.class().kind == FileReferenceKind::Url {
+            return Err(FileReferenceError::RemoteNotLocal(self.raw.clone()));
+        }
+        ctx.validate()?;
+        let internal = context::ResolutionContext::from_context(ctx);
+        let (candidates, boundary) =
+            resolve::candidate_plan_with_boundary(&self.parsed, ctx.magic_paths(), ctx.vault_roots(), &internal)?;
+        let selected = candidates
+            .iter()
+            .find(|candidate| candidate.provenance() == RootProvenance::Source)
+            .or_else(|| candidates.first())
+            .ok_or_else(|| FileReferenceError::InvalidSyntax(format!("reference `{}` has no local target", self.raw)))?;
+        Ok(SelectedLocalTarget {
+            path: resolve::normalize_absolute(selected.path(), ctx.cwd()),
+            provenance: selected.provenance(),
+            reference: self.raw.clone(),
+            boundary,
+        })
+    }
+
     /// [`resolve_detailed`](Self::resolve_detailed), asking `admit` about each
     /// location immediately before it is touched, so a caller that must
     /// approve every filesystem access is asked only about the locations the
@@ -1021,6 +1184,8 @@ impl FileReference {
                 source_path,
                 repository_root: ctx.repository_root().map(Path::to_path_buf),
                 candidates: Vec::new(),
+                search_roots: Vec::new(),
+                boundary: None,
                 outcome: DetailedOutcome::Failed(ResolutionFailure::MissingContext),
                 error: Some(error),
             };
@@ -1047,6 +1212,8 @@ impl FileReference {
             source_path,
             repository_root: core.repository_root,
             candidates: core.candidates,
+            search_roots: core.search_roots,
+            boundary: core.boundary,
             outcome,
             error,
         }

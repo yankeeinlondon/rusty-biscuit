@@ -1,0 +1,18 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Shell Command Is Never Allowed (shell/not-approved/rejected)
+    [TIME]
+  ┃ The shell command `dd if=doc.md of=ran.txt` is on the built-in list of
+  ┃ dangerous commands, so it never runs. No setting or approval overrides that
+  ┃ list; remove the command, or do the work another way.
+  ┃
+  ┃ doc.md
+
+doc.md uses Claude model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.

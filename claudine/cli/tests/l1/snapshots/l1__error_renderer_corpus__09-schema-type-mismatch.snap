@@ -1,0 +1,106 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
+  [TIME]
+┃ `count` has the wrong type for its declaration. Change the value to the
+┃ declared type.
+┃
+┃ The validator reported: `"abc" is not of type "number"`
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:5:8
+┃   $schema:
+┃     count: number
+┃ ▶ count: abc
+┃          ^
+┃   ---
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
+    [TIME]
+  ┃ `count` has the wrong type for its declaration. Change the value to the
+  ┃ declared type.
+  ┃
+  ┃ The validator reported: `"abc" is not of type "number"`
+  ┃
+  ┃ The run discarded this optional value and goes on without it.
+  ┃
+  ┃ It was discarded when the launch checked the document against its schema.
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:5:8
+  ┃   $schema:
+  ┃     count: number
+  ┃ ▶ count: abc
+  ┃          ^
+  ┃   ---
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 0 errors and 1 warning; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Write  paragraphs.
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "parameters/invalid-type",
+      "type": "parameters",
+      "subtype": "invalid-type",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5,
+        "column": 8
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "type_mismatch",
+        "property": "count",
+        "consequence": "dropped",
+        "stage": "pre_validation",
+        "via": "frontmatter",
+        "validator_message": "\"abc\" is not of type \"number\"",
+        "certain": true
+      },
+      "title": "Wrong Type for Parameter: count",
+      "message": "`count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

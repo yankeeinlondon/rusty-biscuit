@@ -1,0 +1,17 @@
+kind: namespace-schema
+namespace: ctx
+description: context captured once at the start of the document's lifecycle
+categories:
+    - Invocation
+    - Document
+    - Date and Time
+    - Repository
+    - File Changes
+    - Languages
+    - Documents
+    - Operating System
+    - Hardware
+    - Network
+    - Agent
+$schema:
+    $extends: context@./partials/context-variables.yaml

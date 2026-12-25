@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use tracing::info;
 
-use super::super::coordinator::{EvaluatedProxyRequest, ProxyProvenance, SurfacedHandoff};
+use super::super::coordinator::SurfacedHandoff;
 use super::super::error::CompositionError;
 use super::super::lifecycle::{LifecycleConfig, LifecycleEmitter, LifecycleRunGuard, LifecycleRunGuardExt, LifecycleRuntimeContext, LifecycleSignal};
 use super::super::lifecycle::policy::{RecoveryVerdict, SubjectKind, recovery_verdict};
@@ -63,6 +63,7 @@ pub fn execute_loop_with_lifecycle<E>(
     initial_frontmatter: Map<String, Value>,
     initialize_frontmatter: &Map<String, Value>,
     runtime_state: Option<&crate::composition::RuntimeState>,
+    sender: Option<&crate::composition::CallSender>,
     options: LoopExecutionOptions,
     lifecycle_config: &LifecycleConfig,
     lifecycle_ctx: &LifecycleRuntimeContext<'_>,
@@ -105,8 +106,11 @@ where
 
     // One invocation-owned refresh capability for the whole loop: `current.*`
     // in any iteration observes the fact through the retained launch evidence.
-    // Without an epoch there is no evidence, and every read fails closed.
-    let current_authority = document_epoch.map(crate::invocation_context::DocumentEpoch::current_authority);
+    // Without an epoch there is no evidence, and every built-in read fails
+    // closed. `initialize` runs before any attempt, so `current.agent_pid` is
+    // `null` there; each gate reads its pass's attempt instead.
+    let invocation = document_epoch.map(crate::invocation_context::DocumentEpoch::invocation);
+    let current_authority = Some(crate::invocation_context::claudine_current_authority(invocation, None));
 
     // Run-level wall-clock anchor for lifecycle `timing.*` across all
     // iterations and the loop gate.
@@ -117,7 +121,7 @@ where
     // Emit initialize once before any iteration runs. It is inside the loop:
     // it reads pass 1's values.
     let init_timing = capture_loop_lifecycle_timing(loop_start);
-    let initialize_view = darkmatter::markdown::compose::SharedFrontmatter::from(initialize_frontmatter.clone());
+    let initialize_view = bound_view(initialize_frontmatter.clone(), sender);
     let initialize_live = std::sync::Mutex::new(initialize_view.clone());
     let entry_ambient = frame.ambient();
     let mut init_ctx = build_loop_stack_context(
@@ -135,6 +139,7 @@ where
     );
     init_ctx.live_frontmatter = Some(&initialize_live);
     init_ctx.runtime_state = runtime_state;
+    init_ctx.sender = sender;
     let init_outcome = guard.execute_event(LifecycleSignal::Initialize, &init_ctx);
     if guard.cancel_if_requested(&init_ctx) {
         return Ok(LoopExecutionResult::success(initial_frontmatter, 0, String::new(), 130));
@@ -171,7 +176,7 @@ where
             CompositionError::LifecycleInitializeFailed {
                 source_path: prompt_path.to_path_buf(),
                 reason: setup_error.msg.clone(),
-            },
+            }.capture_user_event_from(setup_error.event.clone()),
         ));
     }
 
@@ -208,7 +213,9 @@ where
             }
             StackControl::Proxy {
                 target,
+                target_file,
                 overlay,
+                overlay_files,
                 location,
             } => {
                 // Neither resolution nor the cycle/hop decision happens here.
@@ -221,15 +228,8 @@ where
                 // No Failure/Finalize/loop-gate events fire on a clean
                 // hand-off: the document is being replaced, not failed. The
                 // target's own `initialize` decides what happens next.
-                let request = EvaluatedProxyRequest::new(
-                    target,
-                    overlay,
-                    ProxyProvenance::new(
-                        prompt_path.to_path_buf(),
-                        location,
-                        vec![prompt_path.to_path_buf()],
-                    ),
-                );
+                let target = crate::composition::lifecycle::executor::ProxyTarget { text: target, file: target_file };
+                let request = init_ctx.proxy_request(target, &overlay, &overlay_files, location, vec![prompt_path.to_path_buf()]);
                 return Ok(LoopExecutionResult::success(
                     initial_frontmatter,
                     0,
@@ -267,6 +267,7 @@ where
                     ));
                 }
                 if let Some(StackControl::Error { reason }) = finalize.control {
+                    let authored = <LifecycleErrorInfo as crate::composition::LifecycleErrorInfoExt>::from_explicit_error(Some("finalize"), reason.as_deref(), "lifecycle finalize error");
                     return Ok(LoopExecutionResult::failure(
                         initial_frontmatter,
                         0,
@@ -274,8 +275,8 @@ where
                         1,
                         CompositionError::LifecycleInitializeFailed {
                             source_path: prompt_path.to_path_buf(),
-                            reason: reason.unwrap_or_else(|| "lifecycle finalize error".to_string()),
-                        },
+                            reason: authored.msg,
+                        }.capture_user_event_from(authored.event),
                     ));
                 }
                 return Ok(LoopExecutionResult::success(initial_frontmatter, 0, String::new(), 0)
@@ -285,6 +286,7 @@ where
     }
 
     let mut frontmatter = initial_frontmatter;
+    let produced: std::collections::BTreeSet<String> = super::config::extract_control_variables(config).into_iter().collect();
     let mut last_output = String::new();
     // The prepared snapshot of the most recent iteration's run; the loop's
     // starting snapshot until an iteration reports its own.
@@ -296,6 +298,7 @@ where
             iteration,
             frontmatter: frontmatter.clone(),
             ambient: frame.ambient(),
+            produced: produced.clone(),
         };
 
         // The executor is responsible for emitting start, the terminal event,
@@ -317,8 +320,14 @@ where
             }
         };
 
+        // What follows the pass belongs to it: its cancellation cleanup, gate,
+        // and condition read the child its last attempt ran.
+        let pass_authority =
+            crate::invocation_context::claudine_current_authority(invocation, output.attempt_pid.as_ref());
+        let mut pass_cancel_ctx = init_ctx.with_signal(LifecycleSignal::Initialize);
+        pass_cancel_ctx.current = Some(pass_authority.memoized());
         if output.terminal_signal == Some(LifecycleSignal::Cancelled)
-            || guard.cancel_if_requested(&init_ctx)
+            || guard.cancel_if_requested(&pass_cancel_ctx)
         {
             return Ok(LoopExecutionResult::success(frontmatter, iteration, output.output, 130));
         }
@@ -374,6 +383,7 @@ where
                 last_exit_code,
                 output.error.unwrap_or_else(|| {
                     CompositionError::LoopIterationFailed {
+                        event: Default::default(),
                         iteration,
                         prompt_path: prompt_path.to_path_buf(),
                         exit_code: last_exit_code,
@@ -399,7 +409,12 @@ where
         // state alone.
         let mut state = output.frontmatter.take().unwrap_or_default();
         state.extend(frontmatter.clone());
-        let state = darkmatter::markdown::compose::SharedFrontmatter::from(state);
+        // The gate sends as the pass's preparation recorded it: the control
+        // state was one of that preparation's layers and no action has
+        // staged since, so only runtime and stack writes, which the call
+        // capture layers itself, are newer.
+        let gate_sender = output.sender.as_ref().or(sender);
+        let state = bound_view(state, gate_sender);
         let ambient = frame.ambient();
         let timing = capture_loop_lifecycle_timing(loop_start);
         let mut gate_ctx = build_loop_stack_context(
@@ -412,10 +427,11 @@ where
             base_dir,
             file_resolution_context,
             Some(&timing),
-            current_authority.clone(),
+            Some(pass_authority.clone()),
             Some(&ambient),
         );
         gate_ctx.runtime_state = runtime_state;
+        gate_ctx.sender = gate_sender;
         if let LoopGateOutcome::Fail(error) = run_loop_gate(&mut guard, &gate_ctx, prompt_path, iteration) {
             return Ok(LoopExecutionResult::failure(
                 frontmatter,
@@ -432,10 +448,12 @@ where
                 .with_break(broken));
         }
 
+        let current_state = super::loop_current_state(pass_authority.memoized(), lifecycle_ctx.context);
         let lookup = LoopExpressionLookup::new(&state, &ambient, file_resolution_context, prompt_path)
             .with_file_ref_fallback_dir(lifecycle_ctx.launch_area)
             .with_prepared_context(lifecycle_ctx.context)
-            .with_runtime_state(runtime_state);
+            .with_runtime_state(runtime_state)
+            .with_current(Some(&current_state));
         let decided = frame.decide(&lookup);
         let decision = match decided {
             Ok(decision) => decision,
@@ -617,7 +635,7 @@ pub(crate) fn run_loop_gate(
         return LoopGateOutcome::Fail(CompositionError::LifecycleLoopGateFailed {
             source_path: source_path.to_path_buf(),
             iteration,
-            reason: reason.clone().unwrap_or_else(|| "lifecycle loop gate error".to_string()),
+            reason: reason.clone(),
         });
     }
     match recovery_verdict(SubjectKind::Document, LifecycleSignal::Loop, control) {
@@ -627,6 +645,23 @@ pub(crate) fn run_loop_gate(
         },
         _ => LoopGateOutcome::Proceed,
     }
+}
+
+/// `values` bound to the files `sender`'s preparation selected, for each key
+/// whose value is still the one that preparation held: an event reads the
+/// selected entry, never a lookup of its spelling from this document.
+fn bound_view(
+    values: Map<String, Value>,
+    sender: Option<&crate::composition::CallSender>,
+) -> darkmatter::markdown::compose::SharedFrontmatter {
+    let view = darkmatter::markdown::compose::SharedFrontmatter::from(values);
+    let Some(snapshot) = sender.map(crate::composition::CallSender::snapshot) else { return view };
+    let mut files = snapshot.file_values().clone();
+    files.retain(|path, _| match path.first() {
+        Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) => view.get(key) == snapshot.values().get(key),
+        _ => false,
+    });
+    view.with_bindings(files)
 }
 
 /// Build a stack execution context for loop lifecycle events.
@@ -655,6 +690,7 @@ fn build_loop_stack_context<'a>(
         signal,
         scope: None,
         frontmatter,
+        sender: None,
         // The loop engine fires a single `loop` gate concern per iteration and
         // threads frontmatter across iterations via `apply_actions` /
         // `next_frontmatter`. There is no second lifecycle event within one gate

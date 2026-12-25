@@ -39,7 +39,48 @@ A value is **inline Markdown text**, inserted as written, when it is empty, span
 
 Inline text is never checked as a file. The links inside it are checked as ordinary links, so `md validate refs` passes `prologue: "[Setup](./setup.md)"` when `setup.md` exists and reports a missing hyperlink when it does not. A file reference is checked as the whole filename composition opens, so `prologue: "./intro.md#start"` is reported missing even when `intro.md` has a `# Start` heading. A file reference must name a Markdown file (`.md` or `.markdown`), as it must for `::file`: composition and `md validate refs` both refuse `prologue: ./notes.txt` with an unsupported-file-type error at the `prologue:` key, even when `notes.txt` exists.
 
-> **Propagation Exception:** Unlike other frontmatter properties (which propagate from parent to child during transclusion for use in replacement and interpolation), `prologue` and `epilogue` are scoped to the document that defines them. They are not inherited by child documents brought in via `::file` directives or frontmatter transclusion.
->
-> **Note:** the "options" which we provide in [block transclusion](./block-transclusion.md#) -- including _conditional_ transclusion -- are not available for Frontmatter transclusion.
+## Which values an included document inherits
 
+Each included document starts with its own frontmatter and receives the
+parent's inheritable values as defaults. The parent can keep a property
+local by declaring it `isolated` in its schema. For example:
+
+```markdown
+<!-- parent.md -->
+---
+$schema:
+  audience: string(isolated)
+audience: maintainers
+topic: release
+---
+::file ./child.md
+
+<!-- child.md -->
+---
+$schema: {audience: string}
+---
+[{{ audience }}] [{{ topic }}]
+```
+
+The child renders `[] [release]`. Add `set.audience="readers"` to
+the directive to pass that property's value explicitly.
+
+The shipped `fm.yaml` baseline keeps `$schema`, `last_updated`,
+`content_policy`, `hash`, `style`, `change`, `ctx`, `prologue`,
+`epilogue`, `ignore_invalid`, `interpolate_code_blocks`, `initialize`,
+`composed`, `failed`, `cancelled`, and `finalize` local. It leaves
+`title`, `description`, `tags`, `draft`, `metadata`, and `replace`
+inheritable, so partials can use the parent's title and replacements.
+
+The same isolation applies to four paths through Darkmatter: composing
+transclusions, composing content with `as_markdown()`, collecting
+preflight inclusions, and walking the reference graph for reference
+validation. The latter two inspect the same values composition would
+supply. Baseline controls stay isolated even when a library request
+omits baseline validation or the authored schema cannot be loaded.
+See [schema triggers](darkmatter/docs/topics/schemas/schema-triggers.md#isolated-properties-across-layers)
+for how document schemas can add keys.
+
+Frontmatter transclusion accepts text and file references. Use
+[`::file`](./block-transclusion.md) for options such as conditional
+inclusion and explicit child inputs.

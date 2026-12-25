@@ -12,6 +12,7 @@
 //! rules and their hosts share: value [`families`] and the container contract
 //! ([`container_admission`]).
 
+use super::fault::{GrammarConstruct as C, GrammarFault, GrammarRule as R};
 use serde_json::Value;
 
 use super::query::flattened_alternatives;
@@ -75,8 +76,9 @@ pub fn families(atom: &PropertyAtom) -> &'static [Family] {
             _ => ALL_FAMILIES,
         },
         TypeExpr::Tuple(_) => &[Family::Array],
-        // A recursive reference stays a named arm, so narrowing never expands
-        // it; without its definition table a guard keeps it on both sides.
+        // A stored reference needs its definition table to be classified;
+        // without one a guard keeps it on both sides. A caller holding the
+        // table opens it first.
         // A pending template type may be any family: it proves no fact.
         TypeExpr::Imported { .. } | TypeExpr::Union(_) | TypeExpr::Function(_) | TypeExpr::Ref(_) | TypeExpr::Slot(_) => {
             ALL_FAMILIES
@@ -163,7 +165,8 @@ pub(crate) fn is_exact_fact_type(atom: &PropertyAtom) -> bool {
 }
 
 /// Constraints that restrict values beyond the type identity. Markers and
-/// annotations (`required`, defaults, suggestions, examples) do not.
+/// annotations (`required`, defaults, suggestions, examples, categories) do
+/// not.
 pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
     atom.constraints.iter().chain(&atom.array_constraints).any(|constraint| {
         !matches!(
@@ -171,9 +174,11 @@ pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
+                | Constraint::Category(_)
                 | Constraint::Members(_)
                 | Constraint::LiteralValue(_)
                 | Constraint::Dynamic(_)
@@ -196,9 +201,11 @@ pub fn type_identity(mut atom: PropertyAtom) -> PropertyAtom {
             Constraint::Required
                 | Constraint::Default(_)
                 | Constraint::Generated
+                | Constraint::Isolated
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
+                | Constraint::Category(_)
                 | Constraint::Dynamic(DynamicList {
                     kind: DynamicKind::Suggest,
                     ..
@@ -245,6 +252,8 @@ pub enum ProblemScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NarrowsProblem {
     pub scope: ProblemScope,
+    /// The verdict as a rule token and operands; `message` words it.
+    pub fault: Box<GrammarFault>,
     pub message: String,
     /// The overload (index as in [`ProblemScope`]) whose text `span` is in.
     pub located: usize,
@@ -279,10 +288,11 @@ impl NarrowsProblem {
 /// What is wrong with `function`'s own `narrows` clause, if anything: the
 /// return type, the named parameter, and the target. `None` without a
 /// clause.
-pub(crate) fn clause_problem(function: &FunctionType) -> Option<(String, SourceSpan)> {
+pub(crate) fn clause_problem(function: &FunctionType) -> Option<(Box<GrammarFault>, String, SourceSpan)> {
     let clause = function.narrows.as_ref()?;
     if !returns_exact_boolean(&function.returns) {
         return Some((
+            R::NarrowsReturns.at(C::Narrows),
             "`narrows` requires `returns(boolean)`; `boolean | null`, `unknown`, `boolish`, \
              unions, and arrays do not qualify"
                 .into(),
@@ -292,12 +302,14 @@ pub(crate) fn clause_problem(function: &FunctionType) -> Option<(String, SourceS
     match function.parameters.as_slice().iter().find(|parameter| parameter.name == clause.parameter) {
         None => {
             return Some((
+                R::NarrowsUnknownParameter.at(C::Narrows).name(clause.parameter.as_str()),
                 format!("`narrows` names parameter `{}`, which this function does not declare", clause.parameter),
                 clause.parameter_span.clone(),
             ));
         }
         Some(parameter) if parameter.rest => {
             return Some((
+                R::NarrowsRestParameter.at(C::Narrows).name(clause.parameter.as_str()),
                 format!("`narrows` names parameter `{}`, which is a rest parameter", clause.parameter),
                 clause.parameter_span.clone(),
             ));
@@ -305,16 +317,21 @@ pub(crate) fn clause_problem(function: &FunctionType) -> Option<(String, SourceS
         Some(_) => {}
     }
     let target = clause.target.as_ref()?;
-    if let Some(problem) = narrows_target_problem(target) {
-        return Some((problem, clause.target_span.clone()));
+    if let Some((fault, problem)) = narrows_target_problem(target) {
+        return Some((fault, problem, clause.target_span.clone()));
     }
     // A grouped array such as `(string | number)[]` is one array type, not a
     // union: only a top-level union is rejected.
     if matches!(target.ty, TypeExpr::Union(_)) && !target.is_array {
-        return Some(("a narrowing target must be a single type, not a union".into(), clause.target_span.clone()));
+        return Some((
+            R::UnionNotAllowed.at(C::Narrows),
+            "a narrowing target must be a single type, not a union".into(),
+            clause.target_span.clone(),
+        ));
     }
     if clause.kind == NarrowsKind::TrueIff && !is_exact_fact_type(target) {
         return Some((
+            R::NarrowsFamily.at(C::Narrows).found(canonical_target(target)),
             format!(
                 "a `true-iff` fact needs `null` or the bare type of one value family (`string`, `number`, \
                  `boolean`, `object`, `unknown[]`), not `{}`; use `true-implies` for a refinement",
@@ -352,9 +369,10 @@ pub(crate) fn overload_arms_problem(arms: &[PropertyAtom]) -> Option<NarrowsProb
 
 fn declaration_problem_indexed(overloads: &[(usize, &FunctionType)]) -> Option<NarrowsProblem> {
     for &(index, function) in overloads {
-        if let Some((message, span)) = clause_problem(function) {
+        if let Some((fault, message, span)) = clause_problem(function) {
             return Some(NarrowsProblem {
                 scope: ProblemScope::Overload(index),
+                fault,
                 message,
                 located: index,
                 span,
@@ -372,8 +390,9 @@ fn declaration_problem_indexed(overloads: &[(usize, &FunctionType)]) -> Option<N
         }
         // A missing fact is located at the declaring clause, the only clause
         // there is; disagreeing facts at the later overload's clause.
-        let (message, located, span, related) = match (&function.narrows, effective_fact(function)) {
+        let (rule, message, located, span, related) = match (&function.narrows, effective_fact(function)) {
             (None, _) => (
+                R::NarrowsMissingOverload,
                 format!(
                     "overload {} declares `narrows` but overload {} does not; every overload must declare the same fact",
                     first + 1,
@@ -388,6 +407,7 @@ fn declaration_problem_indexed(overloads: &[(usize, &FunctionType)]) -> Option<N
                 },
             ),
             (Some(clause), fact) if fact != expected => (
+                R::NarrowsDifferingOverloads,
                 format!(
                     "overloads {} and {} declare different `narrows` facts; every overload must declare the same one",
                     first + 1,
@@ -404,7 +424,7 @@ fn declaration_problem_indexed(overloads: &[(usize, &FunctionType)]) -> Option<N
             _ => continue,
         };
         let scope = ProblemScope::Overloads { first: first.min(other), later: first.max(other) };
-        return Some(NarrowsProblem { scope, message, located, span, related: Some(related) });
+        return Some(NarrowsProblem { scope, fault: rule.at(C::Overload), message, located, span, related: Some(related) });
     }
     None
 }

@@ -24,7 +24,7 @@ Each host function has three parts, kept in two places:
 | Handler | Rust registration | the code that computes the result |
 
 The function catalog uses the same format as Darkmatter's own
-`darkmatter/schemas/partials/functions.yaml`: a `kind: expression-schema`
+`darkmatter/registration/partials/functions.yaml`: a `kind: expression-schema`
 document with a `categories:` list and `function(...)` entries under
 `types:`. Other `types:` entries are helper types local to the catalog. A
 catalog is not a schema: a document cannot name it as its `$schema`, and a
@@ -62,7 +62,7 @@ A host catalog cannot use file-form examples (`example(./x.yaml)`); inline
 allowed actions remain in the host's [lifecycle artifact](./lifecycle/host-artifact.md).
 
 Darkmatter itself also uses `kind: mutation-schema` for its built-in
-signature-backed lifecycle actions (`darkmatter/schemas/partials/mutations.yaml`),
+signature-backed lifecycle actions (`darkmatter/registration/partials/mutations.yaml`),
 which share the same envelope and catalog checks (except `narrows(...)` is
 refused on mutations):
 
@@ -111,7 +111,7 @@ location and, for a conflict, the other declaration's location, when:
 - a callable does not compile for eager evaluation.
 
 `md schema validate` and DMLS run the same check, so an editor shows the same
-error, code `dm.schema.callable_catalog`, before the host loads the file.
+error, code `schema/invalid-type`, before the host loads the file.
 A type-reference error identifies the reference itself where a span is
 available, or its enclosing type expression. For example, an undeclared
 type in an overload's return is reported on that overload's signature.
@@ -171,6 +171,49 @@ With the predicate above installed, and `source: unknown` in the document's
 Analysis never calls a handler. At runtime the handler runs only for a call
 that is evaluated, after its arguments bind to the signature, and its result
 is checked against the declared return type.
+
+### A text-only parameter
+
+A plain `string` parameter converts its argument: `project_label(42)` binds
+the text `"42"`, as a built-in such as `upper` does. A schema property can
+refuse that conversion with `string(no-coerce)`, but a function signature
+cannot: the catalog fails to load with
+``constraint `no-coerce` is not valid on `string` ``, because a parameter is
+bound by the call binder, not judged by the schema validator.
+
+To make a parameter take text only, keep it `string` in the catalog and add
+the registration fact `reject_sources`, naming the original value kinds the
+parameter refuses before any conversion:
+
+```yaml
+# schemas/project.yaml
+types:
+    project_label: |-
+        function(
+            parameters(name: string);
+            returns(string);
+            category(Project);
+        ) -> Returns the project's label for a name.
+```
+
+```rust
+use simplified_schema::coercion::ValueKind;
+
+let functions = HostFunctions::builder(catalog)
+    .function(
+        "project_label",
+        &[],
+        |registration| registration.reject_sources("name", &[ValueKind::Number]),
+        Arc::new(|call| Ok(serde_json::json!(format!("project: {}", call.args().text(0).unwrap_or_default())))),
+    )
+    .build()?;
+```
+
+Now `{{ project_label('docs') }}` is accepted, and `{{ project_label(42) }}`,
+or any argument the checker knows is a number, is refused before anything
+runs, as an incompatible call (`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`), in the
+editor and in composition alike. The editor learns the rule from the facts
+artifact's `source_exclusions` (below), so regenerate it after adding one.
 
 ## The facts artifact
 
@@ -261,7 +304,7 @@ flowchart LR
 
 The artifact is read strictly, as inert data. A registration loads only when
 every function of every catalog is complete: any problem below refuses the
-whole registration with a `dm.host.registration` warning, and none of the
+whole registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning, and none of the
 host's functions, globals, or triggers is used.
 
 A tool that builds a set itself with `HostFunctions::analysis_only` (below)

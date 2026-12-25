@@ -19,11 +19,11 @@ use crate::common::{LspFixture, LspWorkspace};
 use crate::host_fixtures::{Bundle, RELAY_TRIGGER, relay_files, relay_lifecycle_artifact};
 use crate::union_item_editor::{Document, initialize_params, offset_of, open_text, request};
 
-const AMBIGUOUS: &str = "dm.host.ambiguous";
+const AMBIGUOUS: &str = "integration/ambiguous";
 pub(crate) const REGISTRATION: &str = "dm.host.registration";
-pub(crate) const UNKNOWN_HOST: &str = "dm.lifecycle.unknown_host";
-pub(crate) const UNAVAILABLE: &str = "dm.expression.unavailable_global";
-pub(crate) const UNKNOWN_FUNCTION: &str = "dm.expression.unknown_function";
+pub(crate) const UNKNOWN_HOST: &str = "lifecycle/unknown";
+pub(crate) const UNAVAILABLE: &str = "expression/not-allowed";
+pub(crate) const UNKNOWN_FUNCTION: &str = "expression/unknown";
 
 pub(crate) fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
@@ -75,7 +75,7 @@ fn start(workspace: &LspWorkspace) -> LspFixture<'_> {
 }
 
 pub(crate) fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 pub(crate) fn line_containing(text: &str, needle: &str) -> u64 {
@@ -264,6 +264,11 @@ fn a_known_host_only_event_in_an_unidentified_document_names_its_host() {
     assert_eq!(unknown.len(), 1, "{diagnostics:#?}");
     assert_eq!(unknown[0]["range"]["start"]["line"].as_u64().unwrap(), line_containing(text, "success"));
     assert_eq!(unknown[0]["severity"], json!(2));
+    assert_eq!(unknown[0]["data"]["user_event"]["code"], unknown[0]["code"], "{unknown:#?}");
+    crate::common::assert_claimed("dmls.lifecycle_host_events", unknown[0]);
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["reason"], json!("host_not_identified"), "{unknown:#?}");
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["host"], json!("relay"), "{unknown:#?}");
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["event"], json!("success"), "{unknown:#?}");
     let message = unknown[0]["message"].as_str().unwrap();
     assert!(message.contains("`success`") && message.contains("`relay`"), "{message}");
     fixture.shutdown();
@@ -412,7 +417,7 @@ fn a_closed_document_schema_refuses_an_undeclared_key_over_a_registered_root_uni
     let text = "---\n$schema:\n  $constraints: { closed: true }\n  team: string\n  prompt: string\nteam: core\nprompt: hi\nextra: hi\n---\nBody\n";
     let (_, diagnostics) = open_text(&mut fixture, &workspace, "notes/inline.md", text);
 
-    let unknown = with_code(&diagnostics, "dm.schema.unknown_key");
+    let unknown = with_code(&diagnostics, "parameters/unknown");
     let [diagnostic] = unknown.as_slice() else { panic!("one unknown key: {diagnostics:#?}") };
     assert_eq!(diagnostic["range"]["start"]["line"], json!(line_containing(text, "extra: hi")), "{diagnostic:#?}");
     assert!(with_code(&diagnostics, REGISTRATION).is_empty(), "{diagnostics:#?}");
@@ -485,5 +490,100 @@ fn a_registration_warning_is_published_in_each_clients_position_encoding() {
             assert_eq!(opened[0]["range"]["start"], expected, "{case}: opened: {opened:#?}");
             fixture.shutdown();
         }
+    }
+}
+
+/// A bundled namespace importing a library whose annotation names a category
+/// the namespace's `categories:` list does not declare refuses the host in
+/// the library, at the annotation, linked to the namespace's list, with the
+/// typed `schema/unknown` event the library's registration produced.
+#[test]
+fn an_inherited_undeclared_category_is_refused_at_the_annotation_and_linked_to_the_list() {
+    use crate::host_fixtures::{LIBRARY, catalog_hash_of, lifecycle_artifact_declaring};
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    repository(root, &[".acme"]);
+    let library = LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    widget: widget@./library.yaml\n";
+    let hash = catalog_hash_of(&[("schemas/library.yaml", &library), ("schemas/run.yaml", run)]);
+    Bundle::acme()
+        .with_member("schemas/library.yaml", &library)
+        .with_member("schemas/run.yaml", run)
+        .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_declaring("acme", &["run"], &hash))
+        .write_to(&root.join("home/.acme"));
+    let mut fixture = start(&workspace);
+    let (document, _) = open_text(&mut fixture, &workspace, "notes/notes.md", "---\ntitle: Notes\n---\n# Notes\n");
+    fixture.flush_server_with("textDocument/documentSymbol", json!({ "textDocument": { "uri": document.uri } }));
+    let published = fixture.take_latest_diagnostics_ending("home/.acme/schemas/library.yaml").expect("published on the library");
+    let refused = with_code(&published, REGISTRATION);
+    let [found] = refused.as_slice() else { panic!("one refusal: {published:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["severity"], json!(2), "a host warning: {found:#}");
+    let annotation = library[..library.find("category(pass)").unwrap()].rsplit('\n').next().unwrap().len();
+    assert_eq!(
+        found["range"]["start"],
+        json!({ "line": line_containing(&library, "category(pass)"), "character": annotation }),
+        "at the annotation: {found:#}"
+    );
+    let list = json!({ "line": 3, "character": 4 });
+    // Registration names the installed bundle by its canonical path (macOS
+    // `/var` is `/private/var`).
+    let installed = biscuit_file::canonicalize_simplified(&root.join("home/.acme/schemas/run.yaml")).unwrap();
+    let namespace = url::Url::from_file_path(installed).unwrap().to_string();
+    assert_eq!(
+        found["relatedInformation"],
+        json!([{ "location": { "uri": namespace, "range": { "start": list, "end": list } }, "message": "the namespace's `categories:` list" }]),
+        "{found:#}"
+    );
+    let event = &found["data"]["user_event"];
+    assert_eq!((event["code"].as_str(), event["detail"]["reason"].as_str()), (Some("schema/unknown"), Some("undeclared_category")), "{event:#}");
+    assert_eq!(
+        (event["detail"]["category"].as_str(), event["detail"]["property"].as_str()),
+        (Some("pass"), Some("types.widget.size")),
+        "{event:#}"
+    );
+    assert!(event["detail"]["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert!(event["location"]["file"].as_str().is_some_and(|file| file.ends_with("schemas/library.yaml")), "{event:#}");
+    let [related] = event["related"].as_array().map(Vec::as_slice).unwrap_or_default() else { panic!("the list: {event:#}") };
+    assert!(related["file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert_eq!((related["line"].as_u64(), related["column"].as_u64()), (Some(4), Some(5)), "{event:#}");
+    fixture.shutdown();
+}
+
+/// A registered host's lifecycle actions written as calls follow its own
+/// policy and stacks: the relay rejects an outer verb it does not know, on
+/// the verb's name, checks each operand against the event it is in, and
+/// completes its verbs at an outer name.
+mod lifecycle_call_form {
+    use super::*;
+
+    const CALLS: &str = "---\nsequence:\n  - name: one\n    prompt: hi\nstart:\n  - bogus('x')\n  - info(err.message)\nblocked:\n  - info(err.message)\n  - in\n---\nbody\n";
+
+    #[test]
+    fn lifecycle_call_form_a_registered_host_judges_and_completes_calls() {
+        let workspace = LspWorkspace::new();
+        let root = workspace.path();
+        repository(root, &[".relay"]);
+        install_relay(root, ".relay");
+        let mut fixture = start(&workspace);
+        let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/calls.md", CALLS);
+        let verbs = completion_at(&mut fixture, &document, "  - in");
+        fixture.shutdown();
+
+        let unknown = with_code(&diagnostics, UNKNOWN_HOST);
+        assert_eq!(unknown.len(), 1, "{diagnostics:#?}");
+        let name = offset_of(CALLS, "bogus", false);
+        assert_eq!(unknown[0]["range"]["start"]["line"], line_containing(CALLS, "bogus"), "{unknown:#?}");
+        assert_eq!(unknown[0]["range"]["start"]["character"], name - CALLS[..name].rfind('\n').unwrap() - 1, "{unknown:#?}");
+        assert_eq!(unknown[0]["range"]["end"]["character"], name - CALLS[..name].rfind('\n').unwrap() - 1 + "bogus".len(), "{unknown:#?}");
+        let unavailable = with_code(&diagnostics, UNAVAILABLE);
+        assert_eq!(
+            unavailable.iter().map(|row| row["range"]["start"]["line"].as_u64().unwrap()).collect::<Vec<_>>(),
+            [line_containing(CALLS, "info(err.message)")],
+            "`err` is unavailable in `start` alone: {diagnostics:#?}"
+        );
+        assert!(with_code(&diagnostics, UNKNOWN_FUNCTION).is_empty(), "the outer verb is no function: {diagnostics:#?}");
+        assert!(verbs.contains(&"info".to_string()), "{verbs:?}");
     }
 }

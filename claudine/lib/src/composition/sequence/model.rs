@@ -70,6 +70,12 @@ impl StepState {
 /// (it runs the source document body) or one; a task declares exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutableField {
+    /// `compose: <file-ref>` — compose a compose-class Markdown document and
+    /// send the result to an agent.
+    Compose,
+    /// `inline-compose: <file-ref>` — run an inline-compose-class Markdown
+    /// document inline.
+    InlineCompose,
     /// `prompt: <file-ref>` — compose and execute the referenced document.
     Prompt,
     /// `shell: <string | string[]>` — run one or more approved shell commands.
@@ -88,6 +94,8 @@ impl ExecutableField {
     /// The frontmatter key this variant is spelled as.
     pub fn key(self) -> &'static str {
         match self {
+            ExecutableField::Compose => "compose",
+            ExecutableField::InlineCompose => "inline-compose",
             ExecutableField::Prompt => "prompt",
             ExecutableField::Shell => "shell",
             ExecutableField::SideEffect => "side_effect",
@@ -101,6 +109,8 @@ impl ExecutableField {
     /// `prompt file`; [`key`](Self::key) is the authored property name.
     pub fn noun(self) -> &'static str {
         match self {
+            ExecutableField::Compose => "compose file",
+            ExecutableField::InlineCompose => "inline-compose file",
             ExecutableField::Prompt => "prompt file",
             ExecutableField::Shell => "shell command",
             ExecutableField::SideEffect => "side effect",
@@ -110,9 +120,29 @@ impl ExecutableField {
         }
     }
 
+    /// The field as the construct a reference finding names: its key as
+    /// written (`prompt:`) and what a person calls the file it references
+    /// (`prompt file`, the [`noun`](Self::noun) of a document target). The
+    /// finding's remedy names the key as the place to edit.
+    pub fn construct(self) -> darkmatter::findings::HostConstruct {
+        let (property, noun) = match self {
+            ExecutableField::Compose => ("compose:", "compose file"),
+            ExecutableField::InlineCompose => ("inline-compose:", "inline-compose file"),
+            ExecutableField::Prompt => ("prompt:", "prompt file"),
+            ExecutableField::Shell => ("shell:", "file"),
+            ExecutableField::SideEffect => ("side_effect:", "file"),
+            ExecutableField::Group => ("group:", "group file"),
+            ExecutableField::Task => ("task:", "task file"),
+            ExecutableField::Sequence => ("sequence:", "sequence file"),
+        };
+        darkmatter::findings::HostConstruct { property, noun }
+    }
+
     /// Resolve a frontmatter key to its executable variant, if it is one.
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
+            "compose" => Some(ExecutableField::Compose),
+            "inline-compose" => Some(ExecutableField::InlineCompose),
             "prompt" => Some(ExecutableField::Prompt),
             "shell" => Some(ExecutableField::Shell),
             "side_effect" => Some(ExecutableField::SideEffect),
@@ -121,6 +151,18 @@ impl ExecutableField {
             "sequence" => Some(ExecutableField::Sequence),
             _ => None,
         }
+    }
+
+    /// Every executable, in [`super::reserved::EXECUTABLE_KEYS`] order.
+    pub const ALL: [Self; 8] = [
+        Self::Compose, Self::InlineCompose, Self::Prompt, Self::Shell,
+        Self::SideEffect, Self::Group, Self::Task, Self::Sequence,
+    ];
+
+    /// Whether the executable runs a Markdown document as a prompt
+    /// (`compose:`, `inline-compose:`, or `prompt:`).
+    pub fn runs_prompt(self) -> bool {
+        matches!(self, Self::Compose | Self::InlineCompose | Self::Prompt)
     }
 }
 
@@ -196,6 +238,8 @@ pub enum SequenceSource {
         /// The authored property of the selected list in the file (`rows`
         /// for `-> rows`); empty for the file's root list.
         list: String,
+        /// The operator that reshaped the selected rows, if any.
+        operator: Option<super::grammar::SourceOperator>,
     },
     /// A whole-value `{{ … }}` expression in the invoking frontmatter.
     Expression,
@@ -230,7 +274,7 @@ impl SequenceSource {
     /// reshape items one for one, so the index is the authored one.
     pub fn data_row(&self, index: usize) -> Option<(PathBuf, String)> {
         match self {
-            Self::DataFile { path, list } => Some((path.clone(), format!("{list}[{index}]"))),
+            Self::DataFile { path, list, .. } => Some((path.clone(), format!("{list}[{index}]"))),
             _ => None,
         }
     }
@@ -390,4 +434,6 @@ pub struct RuntimeMutation {
     pub value: Value,
     /// The value present before the write (`null` when the key was absent).
     pub prior: Value,
+    /// The file that authored the value, if the mutation came from a stack.
+    pub source: Option<std::path::PathBuf>,
 }

@@ -1,0 +1,1580 @@
+# Model Config Research on Claude Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Claude Code (_site: https://code.claude.com/docs/en/overview, repo: n/a_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Claude Code Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Claude Code makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Claude Code at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Claude Code's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Claude Code "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Claude Code support Ollama" — it is
+      "which API standards can Claude Code's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Claude Code, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Claude Code's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/claude.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/claude.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Claude Code has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Claude Code be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.claude` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/claude.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/claude.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Codex CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Codex CLI (_site: https://developers.openai.com/codex/cli, repo: https://github.com/openai/codex_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Codex CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Codex CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Codex CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Codex CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Codex CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Codex CLI support Ollama" — it is
+      "which API standards can Codex CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Codex CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Codex CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/codex.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/codex.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Codex CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Codex CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.codex` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/codex.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/codex.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Gemini CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Gemini CLI (_site: https://geminicli.com/, repo: https://github.com/google-gemini/gemini-cli_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Gemini CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Gemini CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Gemini CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Gemini CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Gemini CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Gemini CLI support Ollama" — it is
+      "which API standards can Gemini CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Gemini CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Gemini CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/gemini.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/gemini.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Gemini CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Gemini CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.gemini` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/gemini.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/gemini.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Goose CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Goose CLI (_site: https://block.github.io/goose/, repo: https://github.com/block/goose_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Goose CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Goose CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Goose CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Goose CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Goose CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Goose CLI support Ollama" — it is
+      "which API standards can Goose CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Goose CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Goose CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/goose.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/goose.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Goose CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Goose CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/goose.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/goose.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Kimi Code CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Kimi Code CLI (_site: https://moonshotai.github.io/kimi-cli/, repo: https://github.com/MoonshotAI/kimi-cli_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Kimi Code CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Kimi Code CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Kimi Code CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Kimi Code CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Kimi Code CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Kimi Code CLI support Ollama" — it is
+      "which API standards can Kimi Code CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Kimi Code CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Kimi Code CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/kimi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/kimi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Kimi Code CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Kimi Code CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/kimi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/kimi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on OpenCode CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **OpenCode CLI (_site: https://opencode.ai, repo: https://github.com/anomalyco/opencode_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to OpenCode CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether OpenCode CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route OpenCode CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) OpenCode CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of OpenCode CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does OpenCode CLI support Ollama" — it is
+      "which API standards can OpenCode CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by OpenCode CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > OpenCode CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/opencode.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/opencode.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when OpenCode CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can OpenCode CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.config/opencode` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/opencode.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/opencode.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Qwen CLI
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Qwen CLI (_site: https://qwenlm.github.io/qwen-code-docs/en/users/overview, repo: https://github.com/QwenLM/qwen-code_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Qwen CLI Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Qwen CLI makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Qwen CLI at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Qwen CLI's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Qwen CLI "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Qwen CLI support Ollama" — it is
+      "which API standards can Qwen CLI's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Qwen CLI, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Qwen CLI's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/qwen.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/qwen.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Qwen CLI has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Qwen CLI be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/qwen.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/qwen.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Pi
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Pi (_site: https://pi.dev/, repo: https://github.com/earendil-works/pi_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Pi Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Pi makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Pi at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Pi's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Pi "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Pi support Ollama" — it is
+      "which API standards can Pi's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Pi, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Pi's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/pi.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/pi.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Pi has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Pi be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.pi` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/pi.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/pi.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Kilo Code
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Kilo Code (_site: https://kilo.ai/, repo: https://github.com/Kilo-Org/kilocode_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Kilo Code Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Kilo Code makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Kilo Code at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Kilo Code's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Kilo Code "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Kilo Code support Ollama" — it is
+      "which API standards can Kilo Code's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Kilo Code, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Kilo Code's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/kilo.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/kilo.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Kilo Code has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Kilo Code be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.kilo` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/kilo.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/kilo.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it
+# Model Config Research on Antigravity
+
+## Skills
+
+Use the 'claudine' skill.
+
+## Scope
+
+This topic covers **user-side model configuration** for **Antigravity (_site: https://antigravity.google/product/antigravity-cli, repo: https://github.com/google-antigravity/antigravity-cli_)** — how a user
+extends the model set beyond what ships out of the box. The out-of-box model set and
+selection mechanisms are covered by the separate `agent-models` topic; do not duplicate
+that research here. Focus on:
+
+1. adding **cloud models** the CLI does not (yet) know about
+2. adding **local models** served by runners such as Ollama, oMLX, LM Studio,
+   llama.cpp, and vLLM
+
+## Document Structure
+
+- `## Introduction to Antigravity Model Configuration` Section
+    - Which config file(s) accept model configuration, at which scopes (user / repo /
+      environment), and in what format
+    - Whether a formal schema exists for the config file (e.g. a published JSON Schema)
+- `## Adding Cloud Models` Section
+    - Walk through a complete, concrete example of adding a model that is not in the
+      out-of-box set (config block, where it goes, what each key means)
+    - Which API standard(s) the CLI supports for user-added models — OpenAI-compatible,
+      Anthropic-compatible, or something bespoke — and how the base URL and auth are
+      specified
+    - Whether an adapter mechanism is involved (e.g. OpenCode's `npm` ai-sdk package key)
+    - What per-model metadata the user can declare (display name, cost, context/output
+      limits, modalities, reasoning support, …)
+    - How user-added models interact with the built-in catalog: merge, shadow, or
+      replace? If the same model id later appears in the CLI's own catalog, whose
+      metadata wins?
+      > Guidance worth documenting: user config blocks are static while CLI catalogs
+      > self-update — best practice is removing a manual block once the catalog covers
+      > that model. Note whether Antigravity makes this easy or painful.
+    - **Cross-cloud bridging:** can the user route Antigravity at a *different cloud
+      vendor's* API via those same override mechanisms (e.g. a non-OpenAI model on
+      Codex, a non-Anthropic model on Claude Code)? Name the mechanism concretely
+      (which config key or env var) and give a working-looking example. The example
+      must be consistent with the API standard(s) Antigravity's client actually
+      speaks — if the target vendor's native API does not serve that standard, show
+      the required translation proxy (e.g. LiteLLM) instead of a direct base URL
+      that cannot work
+- `## Adding Local Models` Section
+    - **Framing — read this before researching:** local-runner support is a property
+      of **API-standard bridging**, not of Antigravity "knowing about" a runner.
+      Most runners expose an OpenAI-compatible endpoint, and some also expose an
+      Anthropic-compatible one, so any provider that allows a base-URL override can
+      use them. The question is never "does Antigravity support Ollama" — it is
+      "which API standards can Antigravity's model client speak, and how is its
+      base URL redirected to a local endpoint?"
+    - **Runner-side ground truth:** the runner-side facts (default ports, endpoint
+      paths, which API standards each runner speaks) are already researched. READ the
+      frontmatter of `<repo>/claudine/docs/research/local-ai/local_runners/*.md`
+      (especially each runner's `api_standards` records) as ground truth instead of
+      re-researching runners; your examples must be consistent with it
+    - For each runner (Ollama, oMLX, LM Studio, llama.cpp, vLLM): classify the
+      integration path — first-class integration shipped by Antigravity, a
+      base-URL override onto a standard the runner speaks, a translation proxy
+      required, or genuinely unsupported. Give a concrete config example for at least
+      the two most practical runners
+      > **Anti-pattern — do not do this:** never describe the absence of first-class
+      > runner integration as "no support" when a base-URL override path exists. If
+      > Antigravity's client speaks a standard the runner serves (e.g. Ollama and
+      > oMLX both serve the Anthropic Messages API; nearly all runners serve the
+      > OpenAI API), that is a supported path — classify it as a base-URL override
+      > and show it working.
+    - How local model ids are written (e.g. `ollama/gemma3:27b` — note size/quantization
+      tags)
+- `## Environment Overrides` Section
+    - ENV variables that redirect model endpoints or selection (base-URL overrides,
+      key overrides), and how they interact with config-file settings
+- `## Sources`
+    - add all useful resources that you used in your research as Markdown links
+
+## Task
+
+Follow these steps exactly:
+
+- Read existing research in `<repo>/claudine/docs/research/providers/model-config/antigravity.md`
+
+    > **Note:** the speed at which Agentic CLI's change is rapid and therefore you should assume that the prior research is out of date. You are reading this primarily to be able to effectively report the changes into the `## Changelog` section of the document. Critically, you should never substitute information
+    in the old research for doing your own (up-to-date) research.
+
+- Perform research on topic
+- Update the document with your research
+- Add an entry to the `## Changelog` section
+- Set the `$schema` property of `<repo>/claudine/docs/research/providers/model-config/antigravity.md` to the string `./_schema.yaml`
+
+    > This is a file reference to this topic's schema sidecar. Read `_schema.yaml`
+    > (it sits next to this sequence file) before filling frontmatter — it is the
+    > authoritative contract, expressed as a `SimpleSchema`, and `md schema validate`
+    > will enforce it against everything you write.
+
+- Now we will capture other key metadata to the research documents Frontmatter:
+    - `last_updated` - set to "2026-12-01"
+    - `agent` - set to "opencode"
+    - `model` - set to "kimi-for-coding/k2p7"
+    - `has_official_schema` - "formal" if the provider publishes a machine-readable
+      schema for its config file, "informal" if only documented prose/examples exist,
+      otherwise "none"
+    - `schema_url` - the URL of the (formal preferred) config schema; omit when none
+    - `model_config_paths` - one record per config file that accepts model configuration:
+      `scope` (`user`/`repo`/`env`), `path` (template form, e.g.
+      `~/.config/opencode/opencode.jsonc`), `format`, `notes` (a list of strings)
+    - `api_standards` - one record per supported standard for user-added models:
+      `standard` (`openai_compatible`/`anthropic_compatible`/`bespoke`),
+      `base_url_site` (the config key or env var carrying the base URL), `auth_site`,
+      `adapter` (e.g. OpenCode's `npm` key; omit when none), `notes` (a list of strings)
+    - `metadata_overrides` - the per-model keys a user may declare when adding a model
+    - `merge_semantics` - `merge`, `shadow`, `replace`, or `unknown`
+    - `local_runners` - one record per runner (`ollama`, `omlx`, `lmstudio`,
+      `llamacpp`, `vllm`, `other`): `integration` (`first_class`/`base_url_override`/
+      `proxy_required`/`unsupported`), `standard` (the API standard the path rides
+      on: `openai_compatible`/`anthropic_compatible`/`bespoke`; omit for
+      `unsupported`), a concrete `example` for any supported path, `notes` (a list of strings). Records
+      must be consistent with the local_runners ground-truth frontmatter and with
+      `api_standards` above — `unsupported` is only valid when Antigravity has no
+      base-URL override on any standard that runner speaks
+    - `cloud_bridge` - `supported` (boolean: can Antigravity be routed at a
+      different cloud vendor's API?), `mechanism` (the config key / env var / adapter
+      involved), `example` (a concrete working-looking invocation or config block)
+    - `default_model_site` - where the user pins their default model
+    - `env_vars` - one record per environment variable that redirects model endpoints
+      or selection: `name` + `effect`
+    - **Evidence requirement:** you have read access to `~/.gemini/antigravity-cli` on this
+      host. Inspect the *actual* config files there and prefer what you observe over
+      what documentation claims. Real configs regularly contain keys and shapes the
+      documentation omits.
+    - `changes` - add a list of string descriptions which summarize the changes discovered since the last research was done
+    - `requires_claudine_update` - set to true/false based on whether you believe there will be required code changes to **Claudine** based on the changes discovered in your research. 
+        - If you respond with `true` then you must also set the `reason` frontmatter property to describe why you think that
+
+## Output
+
+All research and observations should be: 
+
+- Standards based (CommonMark + GFM) and isomorphic
+- Tables should be Markdown tables
+- Links should be Markdown links
+- DO NOT ADD THINKING OR PREPARATORY STATEMENTS TO THE BODY of THE DOCUMENT. This should be sent to STDOUT but not this document's body.
+- The document should have an H1 heading with a representative **title** for the document's content
+- Headings after this should start with H2 and lower
+- If any data visuals are thought to be important you should feel free to use Mermaid.js charts by adding in a mermaidjs code block.
+
+## Exit Criteria
+
+You are done with this task when the Markdown "<repo>/claudine/docs/research/providers/model-config/antigravity.md" has been saved with:
+
+1. all research in the body of the document 
+2. and all Frontmatter properties have been set
+3. running `md schema validate '<repo>/claudine/docs/research/providers/model-config/antigravity.md'` returns `true` (indicating that all Frontmatter was set correctly)
+
+- you do not need to run any tests or lints
+- this task had no code modifications in it

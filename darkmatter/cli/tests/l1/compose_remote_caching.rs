@@ -79,7 +79,7 @@ fn test_compose_remote_deny_all_fails_without_request() {
         .write_stdin(format!("# Local\n\n::file {url}\n"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("remote read denied"))
+        .stderr(predicate::str::contains("The fetch policy does not allow that host"))
         .stderr(predicate::str::contains("127.0.0.1"));
 
     assert_eq!(server.request_count(), 0);
@@ -132,7 +132,8 @@ fn test_compose_remote_expression_function_denied_host_fails() {
         .assert()
         .failure()
         .stdout(predicate::str::contains("Exists: false").not())
-        .stderr(predicate::str::contains("remote read denied"));
+        .stderr(predicate::str::contains("(transclude/not-approved/rejected)"))
+        .stderr(predicate::str::contains(url.as_str()));
 
     assert_eq!(server.request_count(), 0);
     assert!(server.requests().is_empty());
@@ -182,7 +183,7 @@ fn test_compose_remote_epilogue_deny_all_fails_without_request() {
         .write_stdin(format!("---\nepilogue: {url}\n---\n# Local\n\nBody.\n"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("remote read denied"))
+        .stderr(predicate::str::contains("The fetch policy does not allow that host"))
         .stderr(predicate::str::contains("127.0.0.1"));
 
     assert_eq!(server.request_count(), 0);
@@ -492,7 +493,7 @@ fn test_compose_unusable_cache_root_warns_and_still_composes() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Remote body"))
-        .stderr(predicate::str::contains("failed to write remote cache entry"));
+        .stderr(predicate::str::contains("could not be stored in the remote cache"));
 
     assert_eq!(server.request_count(), 1);
     assert_eq!(std::fs::read_to_string(&cache_root).unwrap(), "plain\n");
@@ -727,7 +728,7 @@ fn test_compose_denied_host_never_reads_a_seeded_cache_entry() {
             .assert()
             .failure()
             .stdout(predicate::str::contains("remote body").not())
-            .stderr(predicate::str::contains("remote read denied"))
+            .stderr(predicate::str::contains("The fetch policy does not allow that host"))
             .stderr(predicate::str::contains("127.0.0.1"));
 
         fixture
@@ -739,7 +740,8 @@ fn test_compose_denied_host_never_reads_a_seeded_cache_entry() {
             .assert()
             .failure()
             .stdout(predicate::str::contains("Exists:").not())
-            .stderr(predicate::str::contains("remote read denied"));
+            .stderr(predicate::str::contains("(transclude/not-approved/rejected)"))
+            .stderr(predicate::str::contains(url.as_str()));
 
         assert_eq!(server.request_count(), 1, "{flags:?}: a denied host reached the network");
         assert_eq!(snapshot_tree(cache_dir.path()), seeded, "{flags:?}: the seeded cache changed");
@@ -774,7 +776,7 @@ fn test_compose_cache_root_alone_never_authorizes_a_host() {
             .assert()
             .failure()
             .stdout(predicate::str::contains("should not be fetched").not())
-            .stderr(predicate::str::contains("remote read denied"))
+            .stderr(predicate::str::contains("The fetch policy does not allow that host"))
             .stderr(predicate::str::contains("127.0.0.1"));
     }
 

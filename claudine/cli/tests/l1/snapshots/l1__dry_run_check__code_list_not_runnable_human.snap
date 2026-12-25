@@ -1,0 +1,21 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: human.stderr
+---
+Dry run of rows.yaml (no commands run)
+
+rows.yaml
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ A whole `kind: list` document cannot run as an executable: a list supplies
+  ┃ data. Read its rows as states with `sequence:` in a Markdown document that
+  ┃ has a prompt source.
+  ┃
+  ┃ rows.yaml:1:1
+  ┃ ▶ kind: list
+  ┃   ^
+  ┃   list: [draft]
+
+  ℹ not checked: tasks (the file has no `sequence`)
+
+Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

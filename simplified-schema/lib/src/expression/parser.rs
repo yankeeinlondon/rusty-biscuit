@@ -63,7 +63,7 @@ use super::{
         BinaryOp, Callback, Expr, SpannedBindingPattern, SpannedCallArgument, SpannedCallback, SpannedExpr, SpannedExprKind,
         SpannedObjectEntry,
     },
-    lexer::{LexerError, Token, lex_spanned},
+    lexer::{LexerError, SyntaxFailure, SyntaxRule, Token, lex_spanned},
 };
 use crate::span::Spanned;
 use std::collections::HashSet;
@@ -82,8 +82,10 @@ pub struct ParseError {
     /// offending token, or the input length at end-of-input).
     pub position: usize,
 
-    /// Whether the error concerns inline callback syntax or placement.
-    pub invalid_callback: bool,
+    /// The rule the input broke, its operands, and whether it concerns
+    /// inline callback syntax or placement. Kept behind the failure's box so
+    /// this error stays 40 bytes for the host enums that embed it.
+    pub failure: SyntaxFailure,
 }
 
 impl fmt::Display for ParseError {
@@ -99,28 +101,33 @@ impl ParseError {
     /// caused this failure. Ordinary syntax errors keep the consumer's
     /// existing expression diagnostic.
     pub fn diagnostic_code(&self) -> Option<&'static str> {
-        self.invalid_callback.then_some(INVALID_CALLBACK_CODE)
+        self.failure.invalid_callback.then_some(INVALID_CALLBACK_CODE)
     }
 
     fn in_callback(mut self) -> Self {
-        self.invalid_callback = true;
+        self.failure.invalid_callback = true;
         self
     }
 
     /// Creates a new parse error.
-    fn new(message: impl Into<String>, position: usize) -> Self {
+    fn new(message: impl Into<String>, position: usize, failure: SyntaxFailure) -> Self {
         Self {
             message: message.into(),
             position,
-            invalid_callback: false,
+            failure,
         }
     }
 
     /// Creates a parse error for an unexpected token.
     fn unexpected(expected: &str, found: &Token, position: usize) -> Self {
+        let failure = match found {
+            Token::Eof => SyntaxFailure::of(SyntaxRule::UnexpectedEnd),
+            other => SyntaxFailure::of(SyntaxRule::UnexpectedToken).found(other.to_string()),
+        };
         Self::new(
             format!("Expected {}, found '{}'", expected, found),
             position,
+            failure.expected(expected),
         )
     }
 }
@@ -130,7 +137,7 @@ impl From<LexerError> for ParseError {
         ParseError {
             message: err.message,
             position: err.position,
-            invalid_callback: false,
+            failure: err.failure,
         }
     }
 }
@@ -247,6 +254,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::new(
                         format!("callback parameter {name:?} must be a single identifier"),
                         first.span.start,
+                        SyntaxFailure::of(SyntaxRule::CallbackParameter).found(name.clone()),
                     ));
                 }
                 Ok(SpannedBindingPattern::Identifier(Spanned::new(name, first.span)))
@@ -256,26 +264,31 @@ impl<'a> Parser<'a> {
                 loop {
                     let field = self.advance();
                     let Token::Variable(name) = field.value else {
-                        let message = if matches!(field.value, Token::RBrace) && fields.is_empty() {
-                            "a field pattern needs at least one field".to_string()
+                        let (message, failure) = if matches!(field.value, Token::RBrace) && fields.is_empty() {
+                            ("a field pattern needs at least one field".to_string(), SyntaxFailure::of(SyntaxRule::EmptyFieldPattern))
                         } else {
-                            format!(
-                                "Expected pattern field name, found '{}'; aliases, rest, defaults, and trailing commas are not supported",
-                                field.value
+                            (
+                                format!(
+                                    "Expected pattern field name, found '{}'; aliases, rest, defaults, and trailing commas are not supported",
+                                    field.value
+                                ),
+                                SyntaxFailure::of(SyntaxRule::UnsupportedPattern).found(field.value.to_string()),
                             )
                         };
-                        return Err(ParseError::new(message, field.span.start));
+                        return Err(ParseError::new(message, field.span.start, failure));
                     };
                     if name.contains('.') {
                         return Err(ParseError::new(
                             format!("pattern field {name:?} must be a single identifier"),
                             field.span.start,
+                            SyntaxFailure::of(SyntaxRule::UnsupportedPattern).found(name.clone()),
                         ));
                     }
                     if fields.iter().any(|existing| existing.value == name) {
                         return Err(ParseError::new(
                             format!("duplicate pattern field {name:?}"),
                             field.span.start,
+                            SyntaxFailure::of(SyntaxRule::DuplicatePatternField).found(name.clone()),
                         ));
                     }
                     fields.push(Spanned::new(name, field.span));
@@ -293,6 +306,7 @@ impl<'a> Parser<'a> {
                                     "Expected ',' or '}}', found '{other}'; aliases, rest, and defaults are not supported"
                                 ),
                                 self.position(),
+                                SyntaxFailure::of(SyntaxRule::UnsupportedPattern).found(other.to_string()),
                             ));
                         }
                     }
@@ -566,6 +580,7 @@ impl<'a> Parser<'a> {
                             return Err(ParseError::new(
                                 "Numeric dot access is not supported (use bracket indexing for arrays)",
                                 self.position(),
+                                SyntaxFailure::of(SyntaxRule::NumericDotAccess),
                             ));
                         }
                         other => {
@@ -638,6 +653,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::new(
                         "array spread is not supported; `...` is accepted only in an object literal",
                         self.position(),
+                        SyntaxFailure::of(SyntaxRule::ArraySpread),
                     ));
                 }
                 items.push(self.parse_expression()?);
@@ -649,6 +665,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::new(
                         "trailing commas are not supported",
                         self.position(),
+                        SyntaxFailure::of(SyntaxRule::TrailingComma),
                     ));
                 }
             }
@@ -678,6 +695,7 @@ impl<'a> Parser<'a> {
                         return Err(ParseError::new(
                             "trailing commas are not supported",
                             self.position(),
+                            SyntaxFailure::of(SyntaxRule::TrailingComma),
                         ));
                     }
                     continue;
@@ -707,6 +725,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::new(
                         format!("duplicate object key {key:?}"),
                         key_span.start,
+                        SyntaxFailure::of(SyntaxRule::DuplicateObjectKey).found(key.clone()),
                     ));
                 }
                 // `{a, b}` lowers to `{a: a, b: b}`; quoted keys have no shorthand.
@@ -730,6 +749,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::new(
                         "trailing commas are not supported",
                         self.position(),
+                        SyntaxFailure::of(SyntaxRule::TrailingComma),
                     ));
                 }
             }
@@ -1897,7 +1917,7 @@ mod tests {
 
         #[test]
         fn error_display() {
-            let err = ParseError::new("Test error", 5);
+            let err = ParseError::new("Test error", 5, SyntaxFailure::of(SyntaxRule::UnexpectedToken));
             assert_eq!(err.to_string(), "Test error at position 5");
         }
 

@@ -338,7 +338,7 @@ pub const SWEEP: MaintenanceSuite = MaintenanceSuite {
     name: "sweep",
     owner: "repo-deps",
     record_path: "ci-planner/lib/src/maintenance/sweep.rs",
-    scripts: &["scripts/sweep.sh", "scripts/sweep-tests.sh"],
+    scripts: &["scripts/sweep.sh", "scripts/sweep-tests.sh", "scripts/sweep-report.py", /* … */],
     supporting: &["scripts/ci/companion_suites.py", "scripts/ci/completion.py", /* … */],
     gates: &[
         MaintenanceGate { gate: "lint", recipe: "bash -n scripts/sweep.sh",
@@ -407,9 +407,9 @@ suite to the wrong cells, running it twice, or silently never running it.
 
 ### What a change selects
 
-Triggers are exact paths. Editing `scripts/sweep.sh`, `scripts/sweep-tests.sh`,
-or `ci-planner/lib/src/maintenance/sweep.rs` selects the sweep checks; editing
-any other file in `scripts/` does not. The old path of a rename counts, so
+Triggers are exact paths. Editing one of the registration's `scripts` (such as
+`scripts/sweep.sh`) or `ci-planner/lib/src/maintenance/sweep.rs` selects the
+sweep checks; editing any other file in `scripts/` does not. The old path of a rename counts, so
 moving `scripts/sweep.sh` away selects the checks as well.
 
 | Changed | `repo-deps` work planned |

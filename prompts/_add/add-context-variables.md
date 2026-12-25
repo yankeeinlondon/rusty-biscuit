@@ -11,7 +11,7 @@ description: |-
 
     Omit `requirements` in a terminal and Claudine collects it interactively before launch.
 $schema:
-    requirements: string(required; not-empty) -> the caller's description of the context variable(s) to add; rough prose is fine, the session clarifies it
+    requirements: string(required; not-empty; eager) -> the caller's description of the context variable(s) to add; rough prose is fine, the session clarifies it
     name: string -> short kebab-case name for the feature directory; derived from the requirements when omitted
 kind: "context variable"
 kinds: "context variables"
@@ -19,9 +19,9 @@ catalog-command: "claudine context"
 spec-dir: "{{ ctx.repo_root + '/darkmatter/features/' + ctx.today + '-' + (name || 'add-context-variables') }}"
 interactive: true
 initialize:
-    - when: "!file_exists(ctx.repo_root + '/darkmatter/docs/schemas/darkmatter.yaml')"
+    - when: "!file_exists(ctx.repo_root + '/darkmatter/registration/partials/context-variables.yaml')"
       then:
-          - error: "The **add-context-variables** prompt must run inside the rusty-biscuit checkout: it edits `darkmatter/docs/schemas/darkmatter.yaml`, which was not found under `{{ctx.repo_root}}`."
+          - error: "The **add-context-variables** prompt must run inside the rusty-biscuit checkout: it edits `darkmatter/registration/partials/context-variables.yaml`, which was not found under `{{ctx.repo_root}}`."
 start:
     stderr: "Starting an interactive session to add context variables; the agent will clarify the requirements, write a spec to `{{spec-dir}}`, then implement it."
     say: "Starting the add context variables session."
@@ -31,7 +31,7 @@ success:
     message: "✅  context variables added in **{{ctx.repo}}** (spec: `{{spec-dir}}`, {{ctx.agent}}/{{ctx.model}})"
 failure:
     say: "Adding the context variables failed."
-    message: "❌  the add-context-variables session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  the add-context-variables session failed in **{{ctx.repo}}** ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
 ---
 
 # Add Context Variables to Darkmatter
@@ -103,8 +103,8 @@ also the clarification agenda in Phase 2 below.
 Work in this order. The parity tests are red between steps; the notes say which red is
 expected.
 
-1. **Declare it in the schema.** Add the entry to the `ctx:` block of
-   `darkmatter/docs/schemas/darkmatter.yaml`, in the form
+1. **Declare it in the schema.** Add the entry to the `context:` type in
+   `darkmatter/registration/partials/context-variables.yaml`, in the form
    `name: "type(generated; required?) -> description"`. This YAML is the single source of
    truth: the descriptor catalog, `md schema about`, `claudine context`, DMLS hover and
    completion, and the generated doc block are all projected from it. Write the description

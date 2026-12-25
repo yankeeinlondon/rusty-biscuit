@@ -64,6 +64,131 @@ command fails as not pre-approved, and nothing about it runs:
 Pre-flight sees `… r.v 1`; the second command runs as `… r.v 2`. Approve it
 with `exact git config --file result.toml r.v 2` or with its template shape.
 
+### Guarded inclusions
+
+An inclusion (`::file`, `::code`, `::url`) can sit behind guards: its own
+`when=`, the `when=` of an enclosing `::block`, `::map`, or `::filter`, and a
+collection's item selection (a `::filter` predicate, `filter=`, `while=`, or
+`until=`). The approval walk and composition treat those guards differently.
+
+```mermaid
+flowchart TD
+    A["approval walk (discovery):<br/>every branch and every<br/>candidate collection item"] --> B{"target of the<br/>inclusion"}
+    B -->|"guarded, and the complete target<br/>is null or empty, or no<br/>local file matches"| C["skipped, no error"]
+    B -->|"an existing local child,<br/>or an allowed remote Markdown child"| D["child read;<br/>its commands collected"]
+    B -->|"unguarded and missing"| E["ordinary missing-target failure"]
+    D --> F["command approval boundary:<br/>one prompt, before anything runs"]
+    C --> F
+    F --> G["composition reaches the inclusion:<br/>enclosing guards, selection,<br/>then its own when="]
+    G -->|"a guard does not hold"| H["inclusion removed:<br/>target never evaluated"]
+    G -->|"all guards hold"| I["evaluate the target now,<br/>resolve it, read the child"]
+    I --> J["each command it runs:<br/>approved set, or ordinary<br/>shell authorization"]
+```
+
+**The approval walk ignores guards.** It visits every branch and every
+candidate copy of a collection body, evaluates targets, probes paths, and
+reads each available Markdown child, so that a command in that child is
+approved before anything runs, even if a guard will leave the child out. A
+guarded site whose target is `null` or `""`, or whose local lookup finds no
+file, has nothing to inspect and is skipped without an error or a warning.
+A path template is judged by the complete target it renders, not by one of
+its values. A `null`, `""`, or unset value contributes empty text, and the
+walk then reads whatever the full path names. With `suffix: ""`,
+`"./child{{ suffix }}.md"` names `./child.md`: if that file exists, the
+walk reads it and offers its commands, exactly as it would for the literal
+`./child.md`. The same holds for a single expression that still produces a
+path, such as `"{{ suffix || './child.md' }}"`. The rendered target stays one
+path whatever its values hold: with `name: authors' notes`,
+`'./notes/{{ name }}.md'` names `./notes/authors' notes.md`, and its
+apostrophe does not end the quoted target. If the rendered target
+names nothing usable, the guarded site is skipped: `"{{ dir }}/notes.md"`
+with `dir: null` renders `/notes.md`, which matches no local file and is
+no URL, so `::file`, `::code`, and `::url` all pass over it without an
+error.
+
+A guarded target whose expression reads a file that does not exist yet,
+such as `load_data('state.json')` before a command writes `state.json`, is
+skipped too, as is one that reads a value a command before it produces.
+Inside a `::map` or `::filter` body, a target that reads the item local
+(`"./{{ i }}.md"`) is judged once per candidate item, with that item bound.
+
+Every other failure keeps its ordinary handling, guard or not, because the
+walk cannot tell which commands the target leads to. With `bad.json`
+holding `{ bad json`, the walk stops with `data/malformed` at the
+directive below, before anything runs:
+
+```md
+::file "{{ load_data('bad.json').path }}" when="false"
+```
+
+The same holds for a malformed target as written (`::file https://` is
+`transclude/malformed-path`), a parse or type error in the expression, and
+a failure inside an existing child, such as its own `::file ""`
+(`directive/malformed`). In a collection, each candidate copy is judged
+with its own item, so a copy whose item names the malformed file fails
+while a copy whose item names a missing one is skipped.
+
+An unset property the expression also reads changes nothing: it reads as
+`null`, so `{{ load_data(prefix + 'bad.json').path }}` with `prefix` left
+out fails with `data/malformed` just as it does with `prefix: ''`. Likewise
+a target that reads an unset property but still renders a concrete value
+is judged by that value.
+
+An unguarded missing target keeps its ordinary failure. For example, with
+`focus` unset, the walk skips the first line below, and it still reads
+`./setup.md` and offers its commands even though `full` is `false`:
+
+```md
+---
+full: false
+---
+::file "{{ focus }}" when="focus && file_exists(focus)"
+::file ./setup.md when="full"
+```
+
+The same applies to the copies of a selecting collection. Declare `paths`
+as `string[](required)` in `$schema`, and the walk reads each path that
+exists and skips each one that does not; composition then includes only the
+paths the predicate keeps:
+
+```md
+::filter paths "path => file_exists(path)"
+::file "{{path}}"
+::end-filter
+```
+
+**Remote children are inspected under a false guard too.** A remote
+Markdown child (`::url`, or `::file https://…`) is inspected even when a
+guard would leave it out: with `docs.example.test` allowed, discovery
+requests `notes.md` for `::url https://docs.example.test/notes.md when="false"`,
+and any command it holds joins the approval prompt. Composition then omits
+the inclusion and reports only the `condition/always-false` warning for the
+literal `false`. Discovery keeps the run's network permissions. It never
+contacts a host the configuration denies or that still needs approval, and
+it never reads a remote `::code` target; that content is fetched only when
+composition includes it. When
+discovery cannot obtain a remote child (a refused host, or a failed fetch
+such as an HTTP 500), it moves on without an error; composition reports the
+failure with its usual network diagnostic only if it reaches that
+inclusion. Discovery and composition fetch through one runtime per prepared
+request, so the child is requested once across both.
+
+**Composition decides the guards.** It checks them outside in, and only
+when every guard holds does it evaluate the target, at the point the
+inclusion is reached. A file an earlier approved `::shell` command created
+is therefore visible to both the guard and the target, even though the
+walk did not see it. A child that appears only after the walk still meets
+the approval checks: each command it runs must be in the approved set or
+pass ordinary shell authorization, and one that does not never runs. A copy
+repeated by `::map` or `::filter` must match the target the walk discovered
+for it; a target the walk did not see is refused, even when the walk found
+no children at all.
+
+**A dry run that cannot decide a guard** (for example, one that reads a
+command's output) keeps the directive or region as written and records it
+as deferred, with the reason; see [Dry runs](#dry-runs). Its target is not
+evaluated, so it adds no warning and makes no request.
+
 ### Missing values
 
 A shell command never runs with a missing value. A placeholder is missing
@@ -528,7 +653,7 @@ the rest of the run. Saving never changes what the run already captured,
 never edits a repository's file, and never removes an exclusion. When the
 rule cannot be saved (an exclusion still matches it, there is no home, or
 the file cannot be written), the command is still approved for this run and
-the run reports a `dm.config.not_saved` warning saying why. A saved rule
+the run reports a `system/file/not-writable` warning saying why. A saved rule
 answers the next run without a prompt, and a rule already in the list is not
 written again.
 
@@ -620,6 +745,10 @@ and the `has_alias` call. `title` composed, because it reads nothing deferred.
 | `SchemaTemplate` | a `$schema` slot whose read would need approval; the schema's checks are not run | `ReadNeedsApproval` |
 | `SchemaCheck` | a schema problem with a value the host declared written at launch; that value is judged when it is known | `WrittenAtLaunch` |
 
+A transclusion deferred for network approval also records the
+`prologue` or `epilogue` key for a frontmatter section. The section
+adds no text to the preview until the host can read it.
+
 The effectful functions are those that start the login shell (`has_alias`,
 `can_execute`, …), send packets (`ping`, `ping_under`), or query a
 provider's API (`pr`, `cicd`, …). A pure function such as `upper` still
@@ -637,10 +766,36 @@ keeps its own text: a span, a whole `::block` region, a whole `::map` or
 A collection that meets an unavailable value at a later item keeps none of
 the copies earlier items produced. A failure on values the dry run does
 know is still a failure: a boolean `sort=` key is
-`dm.collection.invalid_sort_key` and `i => i / 0` is
-`dm.collection.callback_failed`, dry run or not. The session is shared by every clone of the
+`directive/invalid-option` and `i => i / 0` is
+`expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`, dry run or not. The session is shared by every clone of the
 options, so a transcluded document, a schema slot, and a callback report
 into the same list.
+
+### Did this evaluation defer?
+
+The session's list is the report: it holds each deferral once, however
+many times it was recorded. Two frontmatter values, two sequence tasks, or
+two `with:` bindings holding the same `{{ file_exists('gen/facts.md') }}`
+record equal deferrals, and the list grows only for the first. So a host
+that needs to know whether one evaluation deferred opens a recording scope
+around it and reads the scope, never the list's length:
+
+```rust
+use darkmatter::markdown::compose::passive::PassiveSession;
+
+let session = PassiveSession::new();
+let recording = session.recording_scope();
+// evaluate one value with options holding `session`
+let deferred = recording.deferred();
+drop(recording);
+```
+
+A scope keeps every deferral recorded through the session while it is
+open, repeated ones included, from any handle that shares the session
+(a `forking_declarations` fork, a transcluded child), and scopes nest. Each
+deferral still reaches the session's list once. Open a scope around one
+evaluation at a time: two unrelated evaluations running at once on one
+session would share it.
 
 ### Values a host declares absent
 
@@ -689,7 +844,8 @@ session.defer_written("topic", DeferralReason::WrittenAtLaunch { name: "topic".i
 ### Files a host declares created
 
 A dry run runs no lifecycle event, yet a real run's `initialize` can create
-a file a later read needs, or append to one that exists:
+a file a later read needs, append to one that exists, or rewrite an existing
+file's frontmatter:
 
 ```yaml
 initialize:
@@ -697,13 +853,45 @@ initialize:
 ```
 
 with `::file gen/notes.md` in the body. A host finds such writes with
-`lifecycle::created_files(stack)`, which lists every `ensure_file`,
-`append_line`, and `append_jsonl` whose file operand is text (one under a
-`when:` branch too, marked `conditional`; a `{{ … }}` operand is listed
-with `template: true`). `CreatedFile::change()` says what the effect does:
-`InitializerChange::CreatesIfAbsent` for `ensure_file`, which leaves an
-existing file as it is, and `CreatesOrAppends` for the two appends, which
-also change an existing file's content.
+`lifecycle::created_files(stack)`, which lists every side effect that writes
+a file and whose file operand is text (one under a `when:` branch too,
+marked `conditional`; a `{{ … }}` operand is listed with `template: true`).
+Which effects write a file comes from the effect catalog itself: every
+`EffectDescriptor` declares a `file_change`, and `lifecycle::file_change(verb)`
+reads it, so a new effect cannot be missed. `CreatedFile::change()` says
+what the effect does:
+
+| `InitializerChange` | Effects | Absent file | Existing file |
+|---|---|---|---|
+| `CreatesIfAbsent` | `ensure_file` | created | left as it is |
+| `CreatesOrAppends` | `append_line`, `append_jsonl` | created | content changes |
+| `ChangesExisting` | the seven frontmatter verbs (`set_frontmatter`, `merge_frontmatter`, …) | still missing | content changes |
+
+`ensure_dir`, `set`, and `http_post` write no file. `CreatedFile::properties`
+lists the frontmatter keys a write changes: the key a single-key verb names
+as literal text (`set_frontmatter: [gen/facts.md, ready, true]` → `[ready]`),
+the fields of a literal `merge_frontmatter` object
+(`"{{ {ready: true} }}"` → `[ready]`), or nothing for an effect that writes no
+frontmatter. It is `None` when the keys are known only when the event runs.
+
+`created_files` lists only the writes an effect declares. A stack can also
+change files in ways no listing names: a `shell` command (or a `set` with a
+whole-value `$( … )`), an `edit` the user saves, or a `prep` or `proxy`
+whose target runs its own events. `lifecycle::writes_unknown_files(stack)`
+answers whether a stack holds any of these, so a host that summarizes what
+runs before a later read treats such a stack as possibly writing anything:
+
+```yaml
+start:
+  - shell: "publish ./doc.md"   # writes_unknown_files → true
+  - set_frontmatter: [doc.md, ready, true]   # listed by created_files
+```
+Two writes to the same destination keep both effects
+(`InitializerChange::combine`): `ensure_file` and then `append_line` on one
+file, literal or templated, behaves as the append alone. An ensure paired
+with a frontmatter rewrite retains both effects as `CreatesOrRewrites`.
+The host can use `appended_body(path)` to check whether an existing
+document's cached body may gain more text.
 
 `CreatedFile::target(source, context, mutation_root)` resolves a literal
 operand exactly as the effect will, and gives `None` for a template and for
@@ -731,15 +919,43 @@ what it finds as a verdict:
 
 | Question | Answers | Asked by |
 |---|---|---|
-| `initializer_changes(path)` | a file that may not exist yet, or an existing one an append targets (`ChangedAtLaunch`) | `::file`/`::code`, `prologue`/`epilogue` (`Transclusion`), the pre-flight walk and reference graph (not walked), `load_data` (`Interpolation`), `frontmatter`/`try_frontmatter`/`markdown_title`/`markdown_body_empty`/`validate_schema` and the schema files and named-type imports `validate_schema` reads |
-| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, reference validation |
-| `changes_listing(folders, matches)` | a file absent now that the listing would select, or an unresolved write below one of the folders | `find_files` |
+| `initializer_changes(path)` | a file that may not exist yet, or an existing one an append or frontmatter rewrite targets (`ChangedAtLaunch`) | `::file`/`::code`, `prologue`/`epilogue`, `::toc-linking` (`Transclusion`), the pre-flight walk and reference graph (not walked), `load_data` (`Interpolation`), `frontmatter`/`try_frontmatter`/`markdown_title`/`markdown_body_empty`/`validate_schema` and the schema files and named-type imports `validate_schema` reads |
+| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, `::toc-linking` target selection (composition, the reference graph, and the pre-flight walk), reference validation |
+| `changes_listing(folders, matches)` | a file absent now that the listing would select, or an unresolved write below one of the folders | `find_files`, `::file-links` (glob and `--dir`) (`Transclusion`) |
+
+A `::toc-linking` chain is walked in order: an alternative that is missing
+now but may be created would be selected first, so the directive waits for
+launch, as it does when the run changes the first existing alternative's
+headings. A `::file-links` listing waits only when the run may add a file it
+would list; appending to a file it already lists changes no listing.
 
 A declared file is matched by the entry it names, not by its spelling:
 `sub/../gen/notes.md`, a folder reached through a symbolic link, and, on a
 volume that opens another case's spelling, `GEN/Notes.md` are the same
 file. A pattern is matched by text. A file no declaration reaches is read
 as it is, and every other missing file is still refused.
+
+A host can load a document before a lifecycle action rewrites its
+frontmatter. For example, `set_frontmatter: [doc.md, prologue, ./intro.md]`
+can run before the host composes the document it already loaded. The
+host names the rewritten fields so composition can defer reads of those
+fields on the cached copy:
+
+```rust
+session.declare_rewritten_field(&document, Some("prologue"),
+    DeferralReason::WrittenAtLaunch { name: "prologue".into() });
+// `None` instead of `Some(key)`: every field may change (a `merge_frontmatter`
+// of a value whose keys are known only when it runs).
+```
+
+A host with an unresolved destination can declare the same field with
+`declare_unresolved_rewrite(pattern, key, reason)`. Composition, preflight,
+and reference analysis treat a rewritten `prologue` or `epilogue` as a
+`Transclusion` deferral, including a section absent from the cached
+document. The readers still inspect unaffected fields and documents.
+A host that reads a field by name itself asks `rewritten_field(document, key)`.
+`rewrites_unknown_keys(document)` tells a host when a document-wide
+check needs to wait because the declaration cannot name the affected keys.
 
 ### What a dry run still refuses
 
@@ -780,11 +996,17 @@ When Darkmatter is used through an external orchestrator (such as Claudine), the
 ::toc-linking &missing.md               fails pre-flight with the class `no-match`
 ```
 
+In a dry run, a target the run's initializer may create or change first is
+not resolved here: a `::toc-linking` chain whose selection may differ at
+launch is skipped, as composition leaves it unchecked (see
+[Files a host declares created](#files-a-host-declares-created)), while a miss no
+declared write reaches still fails.
+
 The library returns that failure as a typed error, whose block ends in a
 `failure: no-match` row. `md compose` finds the same target in its earlier
 reference check and lists it in the
 [reference report](../errors/file-reference-failures.md#the-reference-report), whose
-data outputs carry the class in `failure`.
+data outputs carry the class in each diagnostic's `detail.failure`.
 
 Each resolved `::code` and `::toc-linking` target appears in `ComposePreflightReport::preflight_graph` as a `PreflightTargetEdge` on its document's node (`targets`), separate from the `::file` edges that composition reuses.
 

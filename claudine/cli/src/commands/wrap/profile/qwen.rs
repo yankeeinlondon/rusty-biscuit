@@ -1,9 +1,10 @@
 use claudine::provider::Provider;
 use claudine::system_prompt::{PreparedSystemPrompt, SystemPromptMode};
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile, has_flag, option_value, prompt_delivery_append_flags};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 
 pub(crate) struct QwenWrapper;
 
@@ -23,7 +24,9 @@ impl WrapperProfile for QwenWrapper {
         if let Some(value) = option_value(args, "--approval-mode")
             && !value.eq_ignore_ascii_case("yolo")
         {
-            bail!("--yolo conflicts with existing '--approval-mode {value}' for qwen");
+            return Err(super::super::flags::WrapperArgumentError::ApprovalModeConflict {
+                provider: self.provider(), value: value.to_string(),
+            }.into_captured_report());
         }
         if !has_flag(args, "--yolo") {
             args.push("--yolo".to_string());
@@ -38,20 +41,15 @@ impl WrapperProfile for QwenWrapper {
         if has_flag(args, "--approval-mode")
             && option_value(args, "--approval-mode").is_some_and(|v| v.eq_ignore_ascii_case("yolo"))
         {
-            bail!(
-                "do not pass <blue>--approval-mode yolo</blue> directly to claudine qwen; \
-                 use Claudine's <blue>--yolo</blue> or <blue>-y</blue> switches instead. \
-                 Claudine uses this CLI convention for all agents it provides a wrapper to."
-            );
+            return Err(super::super::flags::WrapperArgumentError::DirectYolo {
+                provider: self.provider(), argument: "--approval-mode yolo".into(),
+            }.into());
         }
         Ok(())
     }
 
     fn apply_non_interactive_flags(&self, args: &mut [String]) -> Result<()> {
-        if has_flag(args, "-i") || has_flag(args, "--prompt-interactive") {
-            bail!("--non-interactive conflicts with interactive prompt mode for qwen");
-        }
-        Ok(())
+        super::apply::reject_interactive_prompt_flags(self.provider(), args)
     }
 
     fn apply_system_prompt(
@@ -98,5 +96,25 @@ impl WrapperProfile for QwenWrapper {
             "--resume".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// Qwen resolves its flags at call time over the restored transcript, so
+    /// every per-process setting is repeated.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--yolo", Replay::AfterTail),
+            ResumeOption::value("--approval-mode", Replay::AfterTail),
+            ResumeOption::value("--include-directories", Replay::AfterTail),
+            ResumeOption::switch("--sandbox", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+            ResumeOption::value("--input-format", Replay::AfterTail),
+            ResumeOption::value("--append-system-prompt", Replay::AfterTail),
+            ResumeOption::value("--system-prompt", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

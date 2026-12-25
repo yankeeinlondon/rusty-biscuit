@@ -3,8 +3,9 @@ sequence: "@claudine/docs/research/_provider-tasks.yaml"
 initialize:
     - set:
           research_prompt: "@claudine/docs/research/providers/system-prompt/_research.md"
-agent: opencode
-model: kimi-for-coding/k2p7
+default-values:
+    agent: opencode
+    model: kimi-for-coding/k2p7
 ---
 
 # System Prompt Research Fleet

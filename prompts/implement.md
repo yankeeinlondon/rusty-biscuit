@@ -11,11 +11,13 @@ description: |-
         - if the spec has already been implemented this indicates we're now in a review-to-implement cycle and we'll assume that the intention is to implement the _suggestions_/_findings_ found in the review
         - if the spec has NOT yet been implemented and has no unimplemented review then we will route to a prompt that will implement it
     2. If you pass in a `review` then we will assume that we are in a review-to-implement cycle that originated not from a spec but a review
-    3. An explicit `plan` goes directly to the phase driver so it can reconcile and resume the plan on disk.
-
-log: null
-commit-phase: false
-commit-message: ""
+    3. If you pass in a `plan` then:
+        - we will investigate if there is a associated spec attached to that plan
+        - if there is no associated spec then we will look for an associated review
+        - if neither spec or review's are found nearby we'll implement the plan without linked/associated content
+agent: claude
+model: opus
+yolo: true
 pending-review: |-
     {{ 
         spec && file_exists(spec)
@@ -23,40 +25,32 @@ pending-review: |-
             : null 
     }}
 
-initialize:
-    - when: "plan"
-      then:
-        - proxy:
-              target: ./_implement/implement-plan.md
-              with:
-                  plan: "{{ plan }}"
-                  spec: "{{ spec || (file_exists(dirname(absolute(plan)) + '/spec.md') ? dirname(absolute(plan)) + '/spec.md' : null) }}"
-                  log: "{{ log || dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-                  commit-phase: "{{ commit-phase || false }}"
-                  commit-message: "{{ commit-message || '' }}"
+initialize: 
     - when: "spec && pending-review && file_exists(pending-review) && !frontmatter(pending-review, 'implemented')"
       then:
         - info: |-
             found the specification review that needs implementation: {{link(pending-review)}}. Will route to the **implement-suggestions** prompt for completion
-        - ensure_file: "{{ dirname(spec) + '/implementation-log.md' }}"
+        - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
         - proxy:
               target: ./_implement/implement-suggestions.md
               with:
                   review: "{{ pending-review }}"
                   iteration: "{{ file_index(pending-review) }}"
-                  log: "{{ dirname(spec) + '/implementation-log.md' }}"
+                  log: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
+    # - when: "spec && frontmatter(spec, 'implemented')"
+    #   then: 
+    #     - info: |-
+    #         an _implemented_ spec file was passed into the **implementation** router and will be routed to **implement-suggestions** with the assumption that we are in a _review-to-implement_ looping cycle currently.
+    #     - proxy: ./_implement/implement-suggestions.md
     - when: "spec && !frontmatter(spec, 'implemented')"
       then:
           - info: |-
                 a _specification file_ was passed in that has not been implemented yet; it will be routed to **implement-plan** so that the spec get's implemented
+          - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
           - proxy:
                 target: ./_implement/implement-plan.md
                 with:
-                    plan: "{{ dirname(absolute(spec)) + '/plan.md' }}"
-                    spec: "{{ spec }}"
-                    log: "{{ log || dirname(absolute(spec)) + '/implementation-log.md' }}"
-                    commit-phase: "{{ commit-phase || false }}"
-                    commit-message: "{{ commit-message || '' }}"
+                    log: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
     - when: "review"
       then:
           - info: "a _review_ was passed into the implementation router and will be routed to **implement-review**"

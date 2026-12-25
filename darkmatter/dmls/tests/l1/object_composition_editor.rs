@@ -107,7 +107,7 @@ fn hover_at(fixture: &mut LspFixture<'_>, document: &Document, offset: usize) ->
 fn type_definition_errors(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect()
 }
 
@@ -387,8 +387,8 @@ fn an_unsaved_imported_definition_edit_refreshes_the_importer() {
     // `id: a` is now a type mismatch and `code` is missing, both judged in
     // the consuming document.
     let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
-    assert!(codes.contains(&"dm.schema.type_mismatch"), "{diagnostics:#?}");
-    let mismatch = diagnostics.iter().find(|d| d["code"] == json!("dm.schema.type_mismatch")).unwrap();
+    assert!(codes.contains(&"parameters/invalid-type"), "{diagnostics:#?}");
+    let mismatch = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "parameters/invalid-type")).unwrap();
     let value = offset(&document.text, "id: a", 0, "id: ".len());
     assert_eq!(mismatch["range"], range(&document.text, value, value + 1), "{mismatch:#?}");
     let keys = sorted_labels(&completion_items(&mut fixture, &document, key_line));

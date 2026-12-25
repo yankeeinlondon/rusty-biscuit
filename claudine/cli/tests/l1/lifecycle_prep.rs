@@ -122,7 +122,7 @@ initialize:
 ---
 Helper body
 "#;
-    let seq = r#"---
+    let seq = r#"kind: sequence
 leak: unchanged
 sequence:
   - name: first
@@ -131,9 +131,8 @@ sequence:
     prompt: "@caller.md"
   - name: after
     side_effect: { append_line: [trace.log, "outputs {{ length(seq.outputs) }} {{ leak }}"] }
----
 "#;
-    let run = run("sequence", &[("caller.md", caller), ("helper.md", helper), ("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("caller.md", caller), ("helper.md", helper), ("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.status.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(run.trace, ["first", "helper outputs 0", "outputs 2 unchanged"]);
     assert_eq!(run.prompts, ["Helper body", "Caller sees unchanged"]);
@@ -181,13 +180,13 @@ fn a_call_or_handoff_back_to_an_active_caller_is_refused() {
     let b_calls = "---\nstart:\n  - prep: \"@a.md\"\n---\nB\n";
     let run_calls = run("compose", &[("a.md", a), ("b.md", b_calls)], "a.md");
     assert_eq!(run_calls.status.code(), Some(1), "stderr:\n{}", run_calls.stderr);
-    assert!(run_calls.prose().contains("`prep` of `@a.md` would re-enter an active call"), "stderr:\n{}", run_calls.stderr);
+    assert!(run_calls.prose().contains("The `prep` to `@a.md` would re-enter a document that is still running"), "stderr:\n{}", run_calls.stderr);
     assert!(run_calls.prompts.is_empty(), "{:?}", run_calls.prompts);
 
     let b_proxies = "---\nstart:\n  - proxy: \"@a.md\"\n---\nB\n";
     let run_proxy = run("compose", &[("a.md", a), ("b.md", b_proxies)], "a.md");
     assert_eq!(run_proxy.status.code(), Some(1), "stderr:\n{}", run_proxy.stderr);
-    assert!(run_proxy.prose().contains("forms a cycle or exceeds the"), "stderr:\n{}", run_proxy.stderr);
+    assert!(run_proxy.prose().contains("The `proxy` to `@a.md` would re-enter a document that is still running"), "stderr:\n{}", run_proxy.stderr);
     assert!(run_proxy.prompts.is_empty(), "{:?}", run_proxy.prompts);
 }
 
@@ -201,7 +200,7 @@ mod a_targets_break_stays_in_the_target_and_its_code_decides_the_call {
         format!("---\nloop:\n  until: \"false\"\n  max: 5\nstart:\n  - break: {{ code: {code} }}\n---\nNever sent\n")
     }
 
-    const SEQ: &str = r#"---
+    const SEQ: &str = r#"kind: sequence
 loop:
   until: "loop.count >= 2"
   max: 3
@@ -210,13 +209,12 @@ sequence:
     side_effect: { append_line: [trace.log, "pass {{ loop.count }}"] }
   - name: caller
     prompt: "@caller.md"
----
 "#;
     const CALLER: &str = "---\nstart:\n  - prep: \"@target.md\"\n---\nCaller {{ loop.count }}\n";
 
     #[test]
     fn code_zero_returns_and_the_callers_loop_goes_on() {
-        let returns = run("sequence", &[("seq.md", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(0))], "seq.md");
+        let returns = run("sequence", &[("seq.yaml", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(0))], "seq.yaml");
         assert_eq!(returns.status.code(), Some(0), "stderr:\n{}", returns.stderr);
         assert_eq!(returns.trace, ["pass 1", "pass 2"], "the caller's loop ran both passes");
         assert_eq!(returns.prompts, ["Caller 1", "Caller 2"]);
@@ -224,9 +222,9 @@ sequence:
 
     #[test]
     fn a_non_zero_code_fails_the_call() {
-        let fails = run("sequence", &[("seq.md", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(5))], "seq.md");
+        let fails = run("sequence", &[("seq.yaml", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(5))], "seq.yaml");
         assert_eq!(fails.status.code(), Some(1), "stderr:\n{}", fails.stderr);
-        assert!(fails.prose().contains("it exited with status 5"), "stderr:\n{}", fails.stderr);
+        assert!(fails.prose().contains("and it exited with status 5"), "stderr:\n{}", fails.stderr);
         assert_eq!(fails.trace, ["pass 1"]);
     }
 }
@@ -236,6 +234,7 @@ sequence:
 #[test]
 fn ctrl_c_during_a_target_cancels_the_run() {
     let fixture = CliProcessFixture::named("lifecycle-prep-interrupt");
+    crate::common::write_shell_permissions(fixture.home(), "exact until [ -f never.done ]; do sleep 0.05; done\n");
     fs::write(fixture.cwd().join("caller.md"), "---\nstart:\n  - prep: \"@waiter.md\"\n  - append_line: [trace.log, \"returned\"]\n---\nCaller\n").unwrap();
     fs::write(
         fixture.cwd().join("waiter.md"),
@@ -294,18 +293,17 @@ Caller
 /// call returned and released its place in the chain.
 #[test]
 fn a_helper_called_on_every_outer_pass_runs_each_time() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "loop.count >= 3"
   max: 3
 sequence:
   - name: caller
     prompt: "@caller.md"
----
 "#;
     let caller = "---\nstart:\n  - prep: \"@helper.md\"\n---\nCaller {{ loop.count }}\n";
     let helper = "---\nfinalize:\n  - append_line: [trace.log, \"helper\"]\n---\nHelper\n";
-    let run = run("sequence", &[("seq.md", seq), ("caller.md", caller), ("helper.md", helper)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq), ("caller.md", caller), ("helper.md", helper)], "seq.yaml");
     assert_eq!(run.status.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(run.trace, ["helper", "helper", "helper"]);
     assert_eq!(run.prompts, ["Helper", "Caller 1", "Helper", "Caller 2", "Helper", "Caller 3"]);
@@ -426,5 +424,95 @@ tasks:
     assert!(run.prompts.is_empty(), "{:?}", run.prompts);
     let prose = run.prose();
     assert!(prose.contains("`prep` of `@group.md` failed"), "{prose}");
-    assert!(prose.contains("a group executes only as a sequence task"), "{prose}");
+    assert!(prose.contains("a group runs only as a sequence task"), "{prose}");
+}
+
+// ============================================================================
+// A `yolo: true` caller passes its provider bypass request, never a shell grant
+// ============================================================================
+
+/// A body that composes only when the launch binds `YOLO=true`.
+fn yolo_guarded(text: &str) -> String {
+    format!("::block when=\"env.YOLO == 'true'\"\n{text}\n::end-block\n")
+}
+
+/// A caller requesting the bypass `prep`s a helper that says nothing about
+/// it; the helper alone authors a shell command.
+fn yolo_prep_fixture(rules: &str) -> (CliProcessFixture, std::path::PathBuf) {
+    let fixture = CliProcessFixture::named("lifecycle-prep-yolo");
+    let caller = format!("---\nyolo: true\nstart:\n  - prep: helper.md\n---\n{}", yolo_guarded("Caller body"));
+    let helper = format!("---\nstart:\n  - shell: touch helper-shell.txt\n---\n{}", yolo_guarded("Helper body"));
+    fs::write(fixture.cwd().join("caller.md"), caller).unwrap();
+    fs::write(fixture.cwd().join("helper.md"), helper).unwrap();
+    crate::common::write_shell_permissions(fixture.home(), rules);
+    let recordings = launch_recorder::install(&fixture, "claude", "printf 'ok\\n'");
+    (fixture, recordings)
+}
+
+fn compose_without_flag(fixture: &CliProcessFixture, args: &[&str]) -> std::process::Output {
+    fixture.command().arg("compose").arg("--claude").args(args).output().unwrap()
+}
+
+/// The helper inherits the caller's bypass request: both launches carry
+/// Claude's bypass flag and compose `YOLO=true`. The helper's own command
+/// runs because a saved rule approves it, not because of the request.
+#[test]
+fn a_yolo_caller_passes_the_bypass_to_a_prep_target_whose_shell_a_rule_approves() {
+    let (fixture, recordings) = yolo_prep_fixture("exact touch helper-shell.txt\n");
+
+    let output = compose_without_flag(&fixture, &["caller.md"]);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(fixture.cwd().join("helper-shell.txt").exists(), "the approved command ran: {stderr}");
+    let prompts: Vec<String> = launch_recorder::prompts(&recordings).iter().map(|prompt| prompt.trim().to_owned()).collect();
+    assert_eq!(prompts, ["Helper body", "Caller body"]);
+    for launch in launch_recorder::launches(&recordings) {
+        assert_eq!(launch_recorder::occurrences(&launch, &["--dangerously-skip-permissions"]), 1, "{launch:?}");
+    }
+}
+
+/// The same call without the saved rule: the inherited bypass request
+/// approves nothing, so the helper's command never runs and nothing launches.
+#[test]
+fn a_yolo_caller_does_not_approve_a_prep_targets_shell() {
+    let (fixture, recordings) = yolo_prep_fixture("");
+
+    let output = compose_without_flag(&fixture, &["caller.md"]);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("shell/not-approved"), "{stderr}");
+    assert!(stderr.contains("touch helper-shell.txt"), "{stderr}");
+    assert!(!fixture.cwd().join("helper-shell.txt").exists());
+    assert!(launch_recorder::launches(&recordings).is_empty(), "{stderr}");
+}
+
+/// A dry run does not follow the call, so each active document is previewed
+/// directly: the caller with its own `yolo: true`, and the helper with the
+/// value it inherits supplied as a setter. Both predict the live
+/// `YOLO=true`; the helper without the value predicts the empty body the
+/// live run would refuse. Nothing runs or launches.
+#[test]
+fn previewing_each_prep_document_directly_predicts_the_inherited_bypass() {
+    let (fixture, recordings) = yolo_prep_fixture("exact touch helper-shell.txt\n");
+    let preview = |args: &[&str]| {
+        let output = compose_without_flag(&fixture, &[args, &["--dry-run", "--json"]].concat());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        let codes: Vec<String> = envelope["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["severity"] == "error" || row["code"] == "dm.check.not_checked")
+            .map(|row| row["code"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        (output.status.code(), codes)
+    };
+
+    assert_eq!(preview(&["caller.md"]), (Some(0), vec![]));
+    assert_eq!(preview(&["helper.md", "yolo=true"]), (Some(0), vec![]));
+    assert_eq!(preview(&["helper.md"]), (Some(2), vec!["body/empty".to_owned()]));
+    assert!(!fixture.cwd().join("helper-shell.txt").exists());
+    assert!(launch_recorder::launches(&recordings).is_empty());
 }

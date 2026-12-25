@@ -3,12 +3,10 @@
 
 use super::*;
 
-/// Constructs an [`ExpressionError::Other`] for `function` with `message`.
-pub(crate) fn expression_other(function: &'static str, message: String) -> ExpressionError {
-    ExpressionError::Other {
-        function: function.to_string(),
-        message,
-    }
+/// Constructs an [`ExpressionError::Other`] for `function` with `message`
+/// and its typed cause.
+pub(crate) fn expression_other(function: &'static str, message: String, fault: FunctionFault) -> ExpressionError {
+    ExpressionError::failed(function, message, fault)
 }
 
 /// The bound text of a required (non-null) `string` or `file` parameter.
@@ -20,9 +18,8 @@ pub(super) fn required_text<'a>(
     call: &'a BoundCall<'_>,
     index: usize,
 ) -> Result<&'a str, ExpressionError> {
-    call.args().text(index).ok_or_else(|| ExpressionError::ContractViolation {
-        function: function.to_string(),
-        message: format!("argument {index} did not bind to text"),
+    call.args().text(index).ok_or_else(|| {
+        ExpressionError::violated(function, format!("argument {index} did not bind to text"), FunctionFault::unbound(index + 1))
     })
 }
 
@@ -45,12 +42,12 @@ pub(crate) fn file_reference_diagnostic(
     kind: FileRefFailure,
     source: Option<biscuit_file::FileReferenceError>,
 ) -> FileReferenceDiagnostic {
-    let caller = ctx.active_caller_file_provenance.as_ref().map(|provenance| {
+    let caller = caller_file_value(ctx).map(|file| {
         Arc::new(super::super::CallerFileDiagnosticProvenance {
-            property: provenance.property.clone(),
-            origin: provenance.origin.clone(),
-            candidate: provenance.candidate.clone(),
-            candidate_provenance: provenance.candidate_provenance,
+            property: file.top_level_property().unwrap_or_default().to_string(),
+            origin: file.context().clone(),
+            candidate: file.path().to_path_buf(),
+            candidate_provenance: file.target().provenance(),
         })
     });
     let (reference, cwd) = authored_reference(raw, ctx);
@@ -66,13 +63,86 @@ pub(crate) fn file_reference_diagnostic(
 }
 
 /// The reference a failure names and the directory it was resolved from:
-/// the calling schema property's spelling when the argument was projected
-/// from one, otherwise `raw` in the document's directory.
+/// for an operand bound to a file, the reference as its supplier wrote it and
+/// the directory that selected it, not the spelling the document shows;
+/// otherwise `raw` in the document's directory.
 fn authored_reference(raw: &str, ctx: &ResolutionContext) -> (String, PathBuf) {
-    ctx.active_caller_file_provenance
-        .as_ref()
-        .map(|provenance| (provenance.reference.clone(), provenance.origin.cwd().to_path_buf()))
+    bound_operand(ctx)
+        .map(|file| (file.reference().to_string(), file.context().cwd().to_path_buf()))
         .unwrap_or_else(|| (raw.to_string(), ctx.cwd.clone()))
+}
+
+/// The file bound to the dispatched call's operand, when a caller supplied it.
+fn caller_file_value(ctx: &ResolutionContext) -> Option<&crate::markdown::compose::FileValue> {
+    bound_operand(ctx).filter(|file| file.supplier().is_some())
+}
+
+/// The file bound to the operand of the file-operand call being dispatched
+/// ([`takes_file_operand`]): the call uses this entry, never a fresh lookup
+/// of the operand's spelling from the receiving document.
+pub(crate) fn bound_operand(ctx: &ResolutionContext) -> Option<&crate::markdown::compose::FileValue> {
+    ctx.active_file_value.as_ref()
+}
+
+/// The typed failure of `function` for `error`, raised on its operand `raw`.
+fn typed_reference_error(
+    function: &'static str,
+    raw: &str,
+    ctx: &ResolutionContext,
+    error: biscuit_file::FileReferenceError,
+) -> ExpressionError {
+    file_reference_error(function, raw, ctx, FileRefFailure::classify(&error), Some(error))
+}
+
+/// The bound entry `file`, after the selecting context's containment rule.
+/// Touches no other candidate.
+fn contained_bound_path(
+    function: &'static str,
+    raw: &str,
+    file: &crate::markdown::compose::FileValue,
+    ctx: &ResolutionContext,
+) -> Result<PathBuf, ExpressionError> {
+    file.target().check_containment().map_err(|error| typed_reference_error(function, raw, ctx, error))?;
+    Ok(file.path().to_path_buf())
+}
+
+/// Probes the bound entry `file` for a regular file: `Some(path)` when one is
+/// there, `None` for nothing or another kind of entry. Only that entry is
+/// probed, and only after the slot gate (or, in an editor observation, its
+/// admission) allows probing it; a containment escape or I/O failure is the
+/// typed file-reference failure. A miss is not observed here
+/// ([`bound_miss`]), except by an editor observation, which observes what
+/// it probed.
+pub(crate) fn probe_bound(
+    function: &'static str,
+    raw: &str,
+    file: &crate::markdown::compose::FileValue,
+    ctx: &ResolutionContext,
+) -> Result<Option<PathBuf>, ExpressionError> {
+    if let Some(editor) = &ctx.editor {
+        return super::super::editor_reads::resolve_bound(function, raw, file, ctx, editor);
+    }
+    let path = file.path();
+    ctx.authorize_slot_read(function, ReadKind::Probe, || {
+        Some(crate::markdown::compose::expression::read_gate::ReadLocation::Local(path.to_path_buf()))
+    })?;
+    match file.target().probe_file() {
+        Ok(biscuit_file::ProbeDisposition::Matched) => Ok(Some(path.to_path_buf())),
+        Ok(_) => Ok(None),
+        Err(error) => Err(typed_reference_error(function, raw, ctx, error)),
+    }
+}
+
+/// Settles a miss of the bound entry `file` outside an editor observation:
+/// in a dry run whose launch creates that entry first, the answer is
+/// unavailable (`Some`); otherwise the entry is observed as missing, since
+/// creating it would change the answer.
+pub(crate) fn bound_miss(file: &crate::markdown::compose::FileValue, ctx: &ResolutionContext) -> Option<ExpressionError> {
+    if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.created_among([file.path()])) {
+        return Some(ExpressionError::Unavailable(Box::new(reason)));
+    }
+    ctx.data.observe_existence(file.path(), false);
+    None
 }
 
 /// The failure of `function` for a remote read of `raw` that returned no
@@ -100,6 +170,8 @@ pub(crate) fn remote_text_error(
             reference: authored_reference(raw, ctx).0,
             kind: failure.kind,
             message: failure.message,
+            cause: failure.cause,
+            config: failure.config,
         },
         RemoteTextError::Pending(pending) => *pending.0,
     }
@@ -140,6 +212,7 @@ pub(super) fn reject_remote_url(function: &'static str, raw: &str) -> Result<(),
         return Err(expression_other(
             function,
             format!("{function}() does not accept HTTP(S) URLs"),
+            FunctionFault::new(FunctionRule::RemoteUrl),
         ));
     }
     Ok(())
@@ -151,7 +224,8 @@ pub(super) fn reject_remote_url(function: &'static str, raw: &str) -> Result<(),
 /// the resolver's first candidate for it, lexically normalized: the path a
 /// later write to that reference would create. `absolute` therefore does not
 /// prove existence; [`file_exists_fn`] does. The result uses the platform's
-/// native separators.
+/// native separators. An operand bound to a selected file returns that entry,
+/// whatever its spelling would select from this document.
 ///
 /// ## Examples
 ///
@@ -172,6 +246,10 @@ pub fn absolute_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Valu
     let Some(raw) = call.args().text(0) else {
         return Ok(Value::Null);
     };
+    if let Some(file) = bound_operand(ctx) {
+        let path = contained_bound_path("absolute", raw, file, ctx)?;
+        return Ok(Value::String(path.to_string_lossy().to_string()));
+    }
     reject_remote_url("absolute", raw)?;
     let file_ref = parse_file_ref("absolute", raw, ctx)?;
     observe_reference_probes(&file_ref, ctx);
@@ -203,6 +281,10 @@ pub fn absolute_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Valu
 /// `x` suitable for a `file`. The proof attaches to the checked binding only;
 /// an independent read of the same expression is not refined.
 ///
+/// An operand bound to a selected file probes that entry alone, after the
+/// slot gate or editor admission allows it: a missing planned file is
+/// `false` even when this document's neighbor of the same name exists.
+///
 /// Text that is not a well-formed reference ([`is_well_formed_reference`]:
 /// `""`, `https://`) is `false` before any filesystem or network access; it
 /// can never name a file, so it is never tried as a local path.
@@ -221,6 +303,16 @@ pub fn file_exists_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<V
         return Ok(Value::Bool(false));
     };
     let raw = raw.as_str();
+    if let Some(file) = bound_operand(ctx) {
+        return match probe_bound("file_exists", raw, file, ctx)? {
+            Some(path) => {
+                ctx.data.observe_existence(&path, true);
+                Ok(Value::Bool(true))
+            }
+            None if ctx.editor.is_some() => Ok(Value::Bool(false)),
+            None => bound_miss(file, ctx).map_or(Ok(Value::Bool(false)), Err),
+        };
+    }
     let normalized = normalize_path_arg(raw);
     let Ok(file_ref) = biscuit_file::FileReference::new(&normalized) else {
         return Ok(Value::Bool(false));
@@ -377,11 +469,22 @@ pub(super) fn command_exists(raw: &str, ctx: &ResolutionContext) -> bool {
 /// `relative(file) -> file | Error::InvalidFilePath`
 ///
 /// The returned path uses forward slashes so it can be persisted in Markdown
-/// without platform-dependent text drift.
+/// without platform-dependent text drift. An operand bound to a selected file
+/// projects that entry, which must exist, from this document.
 pub fn relative_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, ExpressionError> {
     let Some(raw) = call.args().text(0) else {
         return Ok(Value::Null);
     };
+    if let Some(file) = bound_operand(ctx) {
+        let Some(path) = probe_bound("relative", raw, file, ctx)? else {
+            if let Some(unavailable) = bound_miss(file, ctx) {
+                return Err(unavailable);
+            }
+            return Err(file_reference_error("relative", raw, ctx, FileRefFailure::NotFound, None));
+        };
+        ctx.data.observe_existence(&path, true);
+        return Ok(Value::String(make_portable_relative_in_context(&path, &ctx.cwd, &ctx.file_resolution_context)));
+    }
     if let Ok(file_ref) = parse_file_ref("relative", raw, ctx) {
         observe_reference_probes(&file_ref, ctx);
     }
@@ -659,6 +762,7 @@ pub(super) fn find_index_endpoint(
             return Err(expression_other(
                 name,
                 format!("failed to scan {}: {error}", parent.display()),
+                scan_fault(parent, &error),
             ));
         }
     };
@@ -666,7 +770,7 @@ pub(super) fn find_index_endpoint(
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| {
-            expression_other(name, format!("failed to read {}: {error}", parent.display()))
+            expression_other(name, format!("failed to read {}: {error}", parent.display()), scan_fault(parent, &error))
         })?;
         let actual_name = entry.file_name().to_string_lossy().into_owned();
         names.push(actual_name.clone());
@@ -847,6 +951,7 @@ pub fn join_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, E
         return Err(expression_other(
             "join",
             "join() does not accept HTTP(S) URLs".to_string(),
+            FunctionFault::new(FunctionRule::RemoteUrl),
         ));
     }
     let left = resolve_path_shape("join", left_raw, ctx)?;
@@ -948,8 +1053,14 @@ pub(super) fn portable_destination(function: &'static str, path: &Path) -> Resul
                 "{function}() cannot render {} as a Markdown destination: no faithful portable spelling exists, and CommonMark would consume the backslash escapes in its native form.",
                 path.display()
             ),
+            FunctionFault::new(FunctionRule::NotPortable).with("path", path.display().to_string()),
         )
     })
+}
+
+/// A directory listing the operating system refused, with its words quoted.
+fn scan_fault(directory: &Path, error: &std::io::Error) -> FunctionFault {
+    FunctionFault::new(FunctionRule::ScanFailed).with("path", directory.display().to_string()).with("os_error", error.to_string())
 }
 
 /// The raw label and destination shared by `link()` and `code_link()`, before
@@ -981,9 +1092,10 @@ pub(super) fn resolve_link_parts(
                     format!(
                         "{function}() one-argument form does not accept HTTP(S) URLs; use {function}(target, desc)"
                     ),
+                    FunctionFault::new(FunctionRule::UrlNeedsLabel),
                 ));
             }
-            let path = resolve_path_shape(function, raw, ctx)?;
+            let path = link_target_path(function, raw, ctx)?;
             let label = make_portable_relative_in_context(
                 &path,
                 &ctx.cwd,
@@ -1002,15 +1114,25 @@ pub(super) fn resolve_link_parts(
                     expression_other(
                         function,
                         format!("{function}() invalid URL {target_raw:?}: {e}"),
+                        FunctionFault::new(FunctionRule::InvalidUrl).with("value", target_raw).with("parser_message", e.to_string()),
                     )
                 })?;
                 target_raw.to_string()
             } else {
-                let path = resolve_path_shape(function, target_raw, ctx)?;
+                let path = link_target_path(function, target_raw, ctx)?;
                 portable_destination(function, &path)?
             };
             Ok(Some(LinkParts { label, destination }))
         }
+    }
+}
+
+/// The local path a `link()`-family target names: the bound entry for an
+/// operand bound to a selected file, else the target's resolved shape.
+fn link_target_path(function: &'static str, raw: &str, ctx: &ResolutionContext) -> Result<PathBuf, ExpressionError> {
+    match bound_operand(ctx) {
+        Some(file) => contained_bound_path(function, raw, file, ctx),
+        None => resolve_path_shape(function, raw, ctx),
     }
 }
 
@@ -1021,6 +1143,8 @@ pub(super) fn resolve_link_parts(
 ///   rejected because a description is required.
 /// - Two arguments: `target` may be a local file reference or an HTTP(S) URL;
 ///   `desc` must be a string and is used as the link text.
+///
+/// A file operand bound to a selected file links that entry.
 pub fn link_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, ExpressionError> {
     Ok(resolve_link_parts("link", call, ctx)?.map_or(Value::Null, |parts| {
         Value::String(format_markdown_link(&parts.label, &parts.destination))
@@ -1072,6 +1196,7 @@ pub fn has_skill_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Val
         return Err(expression_other(
             "has_skill",
             "has_skill() skill name must be a basename without path separators".to_string(),
+            FunctionFault::new(FunctionRule::InvalidSkillName),
         ));
     }
     let agent = ctx.agent();
@@ -1101,6 +1226,7 @@ pub fn has_local_skill_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
             "has_local_skill",
             "has_local_skill() skill name must be a basename without path separators"
                 .to_string(),
+            FunctionFault::new(FunctionRule::InvalidSkillName),
         ));
     }
     let agent = ctx.agent();
@@ -1113,8 +1239,8 @@ pub fn has_local_skill_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
     Ok(Value::Bool(skill_exists_in_roots(&roots, name, ctx)))
 }
 
-/// Loads a Markdown file via the resolution context. `Err` if the path is
-/// invalid or unreadable.
+/// Loads a Markdown file via the resolution context, or the selected entry
+/// of an operand bound to one. `Err` if the path is invalid or unreadable.
 pub(super) fn load_markdown(
     raw: &str,
     ctx: &ResolutionContext,
@@ -1129,7 +1255,11 @@ pub(super) fn load_markdown(
         observe_url_body(ctx, raw, fetched.as_ref().ok().and_then(Option::as_deref));
         return match fetched.map_err(|error| remote_text_error(fname, raw, ctx, error))? {
             Some(body) => Markdown::try_from_content(body).map_err(|e| {
-                expression_other(fname, format!("{fname}() failed to parse {raw:?}: {e}"))
+                expression_other(
+                    fname,
+                    format!("{fname}() failed to parse {raw:?}: {e}"),
+                    FunctionFault::new(FunctionRule::MarkdownParse).with("reference", raw),
+                )
             }),
             None => Err(file_reference_error(
                 fname,
@@ -1140,17 +1270,34 @@ pub(super) fn load_markdown(
             )),
         };
     }
-    let Some(path) = resolve_arg(fname, raw, ctx)? else {
-        // Creating any probed candidate would change the answer.
-        if let Ok(file_ref) = parse_file_ref(fname, raw, ctx) {
-            if let Some(unavailable) = created_before_read(&file_ref, ctx) {
+    let found = match bound_operand(ctx) {
+        Some(file) => {
+            let found = probe_bound(fname, raw, file, ctx)?;
+            if found.is_none()
+                && let Some(unavailable) = bound_miss(file, ctx)
+            {
                 return Err(unavailable);
             }
-            record_probed_candidates(&file_ref, ctx);
+            found
         }
+        None => {
+            let found = resolve_arg(fname, raw, ctx)?;
+            // Creating any probed candidate would change the answer.
+            if found.is_none()
+                && let Ok(file_ref) = parse_file_ref(fname, raw, ctx)
+            {
+                if let Some(unavailable) = created_before_read(&file_ref, ctx) {
+                    return Err(unavailable);
+                }
+                record_probed_candidates(&file_ref, ctx);
+            }
+            found
+        }
+    };
+    let Some(path) = found else {
         return Err(file_reference_error(fname, raw, ctx, FileRefFailure::NotFound, None));
     };
-    // A file the run's initializer appends to holds other bytes by then.
+    // A file the run's initializer changes holds other bytes by then.
     if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
         return Err(ExpressionError::Unavailable(Box::new(reason)));
     }
@@ -1188,7 +1335,13 @@ pub(super) fn load_markdown(
         )
     })?;
     Markdown::try_from_content(content)
-        .map_err(|e| expression_other(fname, format!("{fname}() failed to parse {raw:?}: {e}")))
+        .map_err(|e| {
+            expression_other(
+                fname,
+                format!("{fname}() failed to parse {raw:?}: {e}"),
+                FunctionFault::new(FunctionRule::MarkdownParse).with("reference", raw),
+            )
+        })
 }
 
 /// `frontmatter(file)` → object; `frontmatter(file, prop)` → value | null.
@@ -1441,7 +1594,7 @@ pub fn validate_schema_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
         return Err(refusal);
     }
     // A schema file or named-type import the run's initializer creates or
-    // appends to first decides the verdict only at launch, whether the
+    // changes first decides the verdict only at launch, whether the
     // preparation failed on its absence or read its current bytes.
     if let Some(session) = ctx.passive.as_ref()
         && let Some(reason) = session
@@ -1454,7 +1607,7 @@ pub fn validate_schema_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
         let message = format!("validate_schema() error for {raw:?}: {e}");
         match unread_schema_file(ctx, e) {
             Some(file) => ExpressionError::SchemaFileRead { message, file: Box::new(file) },
-            None => expression_other("validate_schema", message),
+            None => expression_other("validate_schema", message, FunctionFault::new(FunctionRule::SchemaUnusable).with("reference", raw)),
         }
     })?;
     Ok(Value::Bool(report.valid))
@@ -1470,3 +1623,114 @@ fn unread_schema_file(ctx: &ResolutionContext, error: simplified_schema::SchemaE
     }
 }
 
+
+#[cfg(test)]
+mod bound_operand_tests {
+    //! A bound operand puts only its selected entry to the slot gate, so a
+    //! refused or missing entry never leads to a probe of the receiving
+    //! document's same-named neighbor.
+
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadLocation, ReadTarget};
+    use crate::markdown::compose::{FileValue, FileValueMode, ValuePathSegment};
+
+    #[derive(Debug)]
+    struct RecordingGate {
+        allow: bool,
+        asked: Mutex<Vec<ReadTarget>>,
+    }
+
+    impl ReadGate for RecordingGate {
+        fn check(&self, target: &ReadTarget) -> Result<(), GateRefusal> {
+            self.asked.lock().unwrap().push(target.clone());
+            if self.allow { Ok(()) } else { Err(GateRefusal::approval_required()) }
+        }
+
+        fn admits_listed(&self, target: &ReadTarget) -> bool {
+            self.asked.lock().unwrap().push(target.clone());
+            self.allow
+        }
+    }
+
+    /// A repository-less tree with the receiving document's folder `docs/`
+    /// holding `docs/sub/later.md`, and a caller's planned `sub/later.md`
+    /// (missing) bound as the operand.
+    fn fixture(allow: bool) -> (tempfile::TempDir, ResolutionContext, Arc<RecordingGate>, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("docs/sub")).unwrap();
+        std::fs::write(root.join("docs/sub/later.md"), "---\ntitle: neighbor\n---\n").unwrap();
+        let caller = biscuit_file::FileResolutionContext::new(&root);
+        let target = biscuit_file::FileReference::new("sub/later.md").unwrap().plan_local_target(&caller).unwrap();
+        let planned = target.path().to_path_buf();
+        let file = FileValue::new(
+            target,
+            caller,
+            vec![ValuePathSegment::Key("out".to_string())],
+            None,
+            FileValueMode::PlannedLazy,
+        );
+        let gate = Arc::new(RecordingGate { allow, asked: Mutex::new(Vec::new()) });
+        let mut ctx = ResolutionContext::new(biscuit_file::FileResolutionContext::new(root.join("docs")));
+        ctx.active_file_value = Some(file);
+        ctx.slot_gate = Some(gate.clone() as Arc<dyn ReadGate>);
+        (dir, ctx, gate, planned)
+    }
+
+    fn asked_locations(gate: &RecordingGate) -> Vec<ReadLocation> {
+        gate.asked.lock().unwrap().iter().map(|target| target.location.clone()).collect()
+    }
+
+    #[test]
+    fn file_value_refused_bound_operand_asks_only_for_its_entry() {
+        for function in ["file_exists", "relative", "frontmatter", "load_data"] {
+            let (_dir, ctx, gate, planned) = fixture(false);
+            let result = call_function(function, &[json!("sub/later.md")], Some(&ctx)).expect("registered");
+            assert!(
+                matches!(result, Err(ExpressionError::SlotReadRefused { .. })),
+                "{function}: {result:?}"
+            );
+            assert_eq!(asked_locations(&gate), vec![ReadLocation::Local(planned)], "{function}");
+        }
+    }
+
+    #[test]
+    fn file_value_allowed_missing_bound_operand_never_reaches_the_neighbor() {
+        let (_dir, ctx, gate, planned) = fixture(true);
+        let exists = call_function("file_exists", &[json!("sub/later.md")], Some(&ctx)).expect("registered");
+        assert_eq!(exists.unwrap(), json!(false));
+        let read = call_function("frontmatter", &[json!("sub/later.md")], Some(&ctx)).expect("registered");
+        assert!(
+            matches!(&read, Err(ExpressionError::FileReference(diagnostic)) if diagnostic.kind == FileRefFailure::NotFound),
+            "{read:?}"
+        );
+        assert!(
+            asked_locations(&gate).iter().all(|location| *location == ReadLocation::Local(planned.clone())),
+            "{:?}",
+            asked_locations(&gate)
+        );
+        // Without the binding, the same text selects the neighbor.
+        let mut unbound = ctx.clone();
+        unbound.active_file_value = None;
+        unbound.slot_gate = None;
+        let exists = call_function("file_exists", &[json!("sub/later.md")], Some(&unbound)).expect("registered");
+        assert_eq!(exists.unwrap(), json!(true));
+    }
+
+    #[test]
+    fn file_value_bound_failure_names_the_authored_reference_and_selecting_directory() {
+        let (dir, mut ctx, _gate, _planned) = fixture(true);
+        ctx.slot_gate = None;
+        let read = call_function("frontmatter", &[json!("spelled/differently.md")], Some(&ctx)).expect("registered");
+        let Err(ExpressionError::FileReference(diagnostic)) = read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(diagnostic.reference, "sub/later.md");
+        assert_eq!(diagnostic.cwd, biscuit_file::canonicalize_simplified(dir.path()).unwrap());
+        assert!(diagnostic.caller.is_none(), "the document supplied it");
+    }
+}

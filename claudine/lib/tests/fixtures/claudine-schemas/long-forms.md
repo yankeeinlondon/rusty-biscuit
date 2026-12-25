@@ -10,6 +10,6 @@ failure:
         max_attempts: 3
         backoff: exponential
         with:
-            reason: "{{ err.msg }}"
+            reason: "{{ err.message }}"
 ---
 # long forms

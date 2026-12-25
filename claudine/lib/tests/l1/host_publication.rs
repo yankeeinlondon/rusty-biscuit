@@ -583,7 +583,7 @@ fn host_publication_a_previous_manifest_that_fails_admission_retires_nothing() {
         ("version null", Box::new(|t| replace_line(&t, "version:", "version: null"))),
         ("version numeric", Box::new(|t| replace_line(&t, "version:", "version: 7"))),
         ("version omitted", Box::new(|t| replace_line(&t, "version:", ""))),
-        ("format_version wrong", Box::new(|t| replace_line(&t, "format_version:", "format_version: 4"))),
+        ("format_version wrong", Box::new(|t| replace_line(&t, "format_version:", "format_version: 5"))),
         ("digests null", Box::new(|t| format!("{}digests: null\n", t.split("digests:\n").next().unwrap()))),
         ("digest key absent", Box::new(|t| replace_line(&t, RETIRED_DIGEST_KEY, ""))),
         ("digest value null", Box::new(|t| replace_line(&t, RETIRED_DIGEST_KEY, &format!("{RETIRED_DIGEST_KEY} null")))),

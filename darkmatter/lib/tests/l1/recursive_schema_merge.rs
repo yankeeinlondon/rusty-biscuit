@@ -268,6 +268,45 @@ fn a_baseline_cannot_move_its_definitions_into_an_arm_with_its_own_id() {
     assert!(plain.effective_for(&markdown("---\n$schema:\n  - kind: literal(a)\n  - ./scoped.json\n---\nb\n")).is_ok());
 }
 
+/// A baseline whose only definition is an acyclic object type it uses once
+/// gains `$defs` like a recursive one, so the same arm `$id` is refused. The
+/// controls: the arm without its `$id`, and a baseline that writes the same
+/// object inline and has no definitions to move.
+#[test]
+fn a_baseline_storing_a_single_use_type_cannot_move_it_into_an_arm_with_its_own_id() {
+    let dir = TempDir::new().expect("tempdir");
+    let scoped = json!({"$schema": DRAFT_2020_12_DIALECT, "$id": "urn:example:scoped", "type": "object"});
+    write(dir.path(), "scoped.json", &scoped.to_string());
+    let mut unscoped = scoped.clone();
+    unscoped.as_object_mut().expect("an object").remove("$id");
+    write(dir.path(), "unscoped.json", &unscoped.to_string());
+    write(dir.path(), "types.yaml", "kind: schema\ntypes:\n  point: \"{ x: number(required) }\"\n");
+    let stored = write(dir.path(), "stored.yaml", "$schema:\n  at: point@./types.yaml\n");
+    let inline = write(dir.path(), "inline.yaml", "$schema:\n  at: \"{ x: number(required) }\"\n");
+    let schemas = |baseline: &Path| {
+        DarkmatterSchemas::new(FileResolutionContext::new(dir.path())).with_baseline_from_file(baseline).expect("baseline")
+    };
+    let union = |arm: &str| format!("---\n$schema:\n  - kind: literal(a)\n  - ./{arm}\n---\nb\n");
+
+    let outcome = schemas(&stored).effective_for(&markdown(&union("scoped.json")));
+    assert!(
+        matches!(outcome, Err(SchemaError::UnsupportedMergeReference { ref location, .. }) if location == "/anyOf/1"),
+        "{:?}",
+        outcome.map(|_| ())
+    );
+
+    let merged = effective(&schemas(&stored), &union("unscoped.json"));
+    let defs = merged.json_schema["$defs"].as_object().expect("the single-use type is stored");
+    assert_eq!(defs.keys().collect::<Vec<_>>(), ["point"]);
+    assert!(merged.json_schema.to_string().contains("\"#/$defs/point\""), "{:#}", merged.json_schema);
+    assert!(merged.validate(&json!({"kind": "a", "at": {"x": 1}})).valid);
+    assert!(!merged.validate(&json!({"kind": "a", "at": {"x": "one"}})).valid);
+
+    let inlined = effective(&schemas(&inline), &union("scoped.json"));
+    assert!(inlined.json_schema.get("$defs").is_none(), "{:#}", inlined.json_schema);
+    assert!(!inlined.validate(&json!({"kind": "a", "at": {"x": "one"}})).valid);
+}
+
 // ── Raw merge-ingress matrix ──────────────────────────────────────────────
 
 /// What loading an edited baseline does.

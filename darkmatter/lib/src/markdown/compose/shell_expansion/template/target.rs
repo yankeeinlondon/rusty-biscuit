@@ -39,6 +39,19 @@ pub enum TemplateTargetError {
     Unreadable { path: PathBuf, message: String },
 }
 
+impl TemplateTargetError {
+    /// The snake_case token a user event carries as `detail.target_failure`.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::NotFound { .. } => "not_found",
+            Self::Interpreter { .. } => "interpreter",
+            Self::NotNative { .. } => "not_native",
+            Self::Unreadable { .. } => "unreadable",
+        }
+    }
+}
+
 /// Resolves `program` for direct dispatch, as the command executor would find
 /// it, and checks that it can run without an interpreter.
 ///

@@ -100,7 +100,10 @@ fn issue(code: ReferenceIssueCode, severity: ReferenceSeverity, source: ComposeS
         included_via: Vec::new(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -114,6 +117,31 @@ fn file_source(name: &str) -> ComposeSource {
 
 fn rows_with<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.contains(needle)).collect()
+}
+
+/// The header rows of the report's log entries.
+fn entry_headers(text: &str) -> Vec<&str> {
+    text.lines().map(str::trim_start).filter(|line| line.starts_with("■ ")).collect()
+}
+
+/// `text` rendered at `columns` in a plain profile.
+fn plain_at(view: &ValidationReportView, columns: u32) -> String {
+    let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
+    render_output(view, OutputTarget::Plain, &options).unwrap().text
+}
+
+/// Every excerpt's caret sits under a cell of the source row above it.
+fn assert_carets_aligned(text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(caret) = line.strip_suffix('^') else { continue };
+        let source = lines[index - 1];
+        let column = caret.chars().count();
+        let (source_margin, _) = source.split_once("┃ ▶ ").expect("a flagged source row above the caret");
+        let (caret_margin, _) = line.split_once("┃   ").expect("the caret row is indented like the source row");
+        assert_eq!(source_margin, caret_margin, "{text}");
+        assert!(source.chars().count() > column, "the caret is past the source row: {text}");
+    }
 }
 
 #[test]
@@ -131,23 +159,55 @@ fn a_report_reads_as_title_group_rows_and_summary() {
 Broken references in types.md
 
 docs/types.md
-  file not found in hyperlink       `./one.md`   types.md:3:1
-  file not found in image           `./two.png`  types.md:7:1
-  no matching heading in hyperlink  `#nope`      types.md:7:19
+  ■ Error: Missing File for Link: ./one.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./one.md`. Create the file, or correct the link.
+  ┃
+  ┃ docs/types.md:3:1
+  ┃   # Types
+  ┃
+  ┃ ▶ [one](./one.md)
+  ┃   ^
+  ┃
+  ┃   ## Setup
+
+  ■ Error: Missing File for Image: ./two.png (image/missing-file)
+  ┃ No file exists at the image source `./two.png`. Add the image file, or correct the source.
+  ┃
+  ┃ docs/types.md:7:1
+  ┃   ## Setup
+  ┃
+  ┃ ▶ ![two](./two.png) [frag](#nope)
+  ┃   ^
+
+  ■ Error: Missing Heading for Link: #nope (link/missing-anchor)
+  ┃ The hyperlink `#nope` names the heading `#nope`, and no heading of the target matches it.
+  ┃
+  ┃ Correct the anchor to a heading the target has, or add that heading.
+  ┃
+  ┃ docs/types.md:7:19
+  ┃   ## Setup
+  ┃
+  ┃ ▶ ![two](./two.png) [frag](#nope)
+  ┃                     ^
 
 Checked 3 references across 1 document: 0 ok, 3 broken
   2 × file not found · 1 × no matching heading"
     );
 }
 
+/// The published message carries the remedy and the glob advice once; no
+/// evidence row or hint repeats them.
 #[test]
-fn a_report_has_no_failure_row_verdict_or_kind_heading() {
+fn a_report_has_no_verdict_or_kind_heading_and_says_each_fact_once() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[a](./a*.md)\n");
     let text = plain(&fixture.view(&path));
-    for banned in ["failure:", "is not valid", "Invalid Hyperlink", "references scanned"] {
+    for banned in ["is not valid", "Invalid Hyperlink", "references scanned"] {
         assert!(!text.contains(banned), "{banned}: {text}");
     }
+    assert!(rows_with(&text, "failure: no-match").is_empty(), "{text}");
+    assert_eq!(rows_with(&text, "literally").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "Create the file").len(), 1, "{text}");
     assert_eq!(serde_json::to_value(fixture.view(&path).as_data()).unwrap()["issues"][0]["code"], "MissingLocalTarget");
 }
 
@@ -241,6 +301,8 @@ fn clean_documents_still_count() {
                 included_via: vec![darkmatter::markdown::reference::ReferenceTrailStep {
                     file: ComposeSource::File(path.clone()),
                     line: Some(1),
+                    authored_offset: None,
+                    section: None,
                 }],
                 tolerates_invalid_references: false,
             },
@@ -250,8 +312,8 @@ fn clean_documents_still_count() {
 }
 
 /// Each copy records whether composition tolerates an invalid inclusion it
-/// writes, decided on the copy as prepared: its own `ignore_invalid`, else
-/// the one its parent passes down.
+/// writes, decided on the copy as prepared: its own `ignore_invalid`. The
+/// baseline isolates the key, so a parent's never reaches a child.
 #[test]
 fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let fixture = Fixture::new();
@@ -275,7 +337,7 @@ fn each_document_copy_records_whether_it_tolerates_invalid_inclusions() {
     let root = fixture.write("tolerant.md", "---\nignore_invalid: true\n---\n::file plain.md\n::file refuses.md\n");
     assert_eq!(
         tolerance(&root),
-        [("tolerant.md".into(), true), ("plain.md".into(), true), ("refuses.md".into(), false)]
+        [("tolerant.md".into(), true), ("plain.md".into(), false), ("refuses.md".into(), false)]
     );
 }
 
@@ -296,7 +358,12 @@ fn a_remote_group_shows_its_url_unlinked() {
 Broken references in https://example.com/page.md
 
 https://example.com/page.md
-  no matching heading in hyperlink  `#x`  https://example.com/page.md
+  ■ Error: Missing Heading for Link: #x (link/missing-anchor)
+  ┃ The hyperlink `#x` names the heading `#x`, and no heading of the target matches it.
+  ┃
+  ┃ Correct the anchor to a heading the target has, or add that heading.
+  ┃
+  ┃ https://example.com/page.md
 
 Checked 1 reference across 0 documents: 0 ok, 1 broken"
     );
@@ -313,32 +380,36 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
     let report = md.validate_references(options).unwrap();
     assert_eq!(report.issues[0].code, ReferenceIssueCode::InvalidUrl);
     let text = plain(&ValidationReportView::new(report));
-    let rows = rows_with(&text, "malformed URL");
-    assert_eq!(rows.len(), 1, "{text}");
-    assert!(rows[0].trim_end().ends_with("<stdin>"), "{text}");
+    assert_eq!(rows_with(&text, "invalid IPv6 address").len(), 1, "{text}");
+    assert_eq!(entry_headers(&text), ["■ Error: Malformed URL for Link: https://[bad (link/malformed-url)"], "{text}");
+    // The group heading names the input; the entry claims no position in it.
     assert!(!text.contains("<stdin>:"), "{text}");
+    assert!(!text.contains('▶') && !text.contains(" │ "), "no authored line to show: {text}");
     assert!(text.starts_with("Broken references in <stdin>\n\n<stdin>\n"), "{text}");
 }
 
 #[test]
 fn every_issue_code_has_its_reason() {
+    // A `link/*` or `style/*` template words its own message from the
+    // issue's token, so only the families that still read the phrase show it.
     let reasons = [
-        (ReferenceIssueCode::MissingLocalTarget, "file not found"),
-        (ReferenceIssueCode::MissingFragmentTarget, "no matching heading"),
-        (ReferenceIssueCode::UnreadableTarget, "unreadable target"),
-        (ReferenceIssueCode::InvalidUrl, "malformed URL"),
-        (ReferenceIssueCode::RemoteUnreachable, "unreachable"),
-        (ReferenceIssueCode::UnsupportedScheme, "unsupported scheme"),
-        (ReferenceIssueCode::MissingSourceContext, "no document context"),
-        (ReferenceIssueCode::RemoteDisallowed, "remote check disabled"),
-        (ReferenceIssueCode::MalformedHtmlTag, "malformed HTML tag"),
-        (ReferenceIssueCode::MalformedCssImport, "malformed CSS import"),
-        (ReferenceIssueCode::MalformedMetaTag, "malformed meta tag"),
+        (ReferenceIssueCode::MissingLocalTarget, "file not found", false),
+        (ReferenceIssueCode::MissingFragmentTarget, "no matching heading", false),
+        (ReferenceIssueCode::UnreadableTarget, "unreadable target", false),
+        (ReferenceIssueCode::InvalidUrl, "malformed URL", false),
+        (ReferenceIssueCode::RemoteUnreachable, "unreachable", false),
+        (ReferenceIssueCode::UnsupportedScheme, "unsupported scheme", false),
+        (ReferenceIssueCode::MissingSourceContext, "no document context", true),
+        (ReferenceIssueCode::RemoteDisallowed, "remote check disabled", true),
+        (ReferenceIssueCode::MalformedHtmlTag, "malformed HTML tag", false),
+        (ReferenceIssueCode::MalformedCssImport, "malformed CSS import", false),
+        (ReferenceIssueCode::MalformedMetaTag, "malformed meta tag", false),
     ];
-    for (code, reason) in reasons {
+    for (code, reason, shown) in reasons {
         assert_eq!(code.reason_phrase(), reason);
         let report = report_of(vec![issue(code, ReferenceSeverity::Error, file_source("a.md"), "x")], 1);
-        assert!(plain(&ValidationReportView::new(report)).contains(reason), "{reason}");
+        let text = plain(&ValidationReportView::new(report));
+        if shown { assert!(text.contains(reason), "{reason}: {text}"); } else { assert!(!text.contains("could not be prepared"), "{reason}: {text}"); }
     }
 }
 
@@ -372,7 +443,8 @@ fn every_syntax_has_its_construct() {
         let mut only = issue(ReferenceIssueCode::MissingLocalTarget, ReferenceSeverity::Error, file_source("a.md"), "x");
         only.origin.syntax = syntax;
         let text = plain(&ValidationReportView::new(report_of(vec![only], 1)));
-        assert!(text.replace('`', "").contains(construct), "{construct}: {text}");
+        let named = format!("the {} destination `x`", construct.trim_start_matches("in "));
+        assert!(text.contains(&named), "{construct}: {text}");
     }
 }
 
@@ -407,13 +479,27 @@ fn all_visibility_lists_every_severity_and_counts_them_apart() {
     }
     assert!(text.ends_with("2 ok, 1 broken\n  1 warning · 1 info"), "{text}");
 
+    assert_eq!(
+        entry_headers(&text),
+        [
+            "■ Error: Missing File for Link: ./gone.md (link/missing-file)",
+            "■ Warning: Missing File for Link: ./data.md (link/missing-file)",
+            "■ Info: Malformed URL for Link: mailto:x (link/malformed-url)",
+        ],
+        "{text}"
+    );
+
+    // Each entry's bar takes its severity's color.
     let colored = osc8(&view);
-    let red = rows_with(&colored, "./gone.md")[0];
-    let yellow = rows_with(&colored, "./data.md")[0];
-    let dimmed = rows_with(&colored, "mailto:x")[0];
+    let bar = |reference: &str| -> String {
+        let row = rows_with(&colored, reference).into_iter().find(|row| row.contains('┃')).expect("an entry body row");
+        row[..row.find('┃').unwrap()].to_string()
+    };
+    let (red, orange, blue) = (bar("./gone.md"), bar("./data.md"), bar("mailto:x"));
     assert!(red.starts_with("  \x1b[38;2;"), "{red:?}");
-    assert_ne!(red[..20], yellow[..20], "{red:?} {yellow:?}");
-    assert!(dimmed.contains("\x1b[2m"), "{dimmed:?}");
+    assert_ne!(red, orange, "{colored:?}");
+    assert_ne!(red, blue, "{colored:?}");
+    assert_ne!(orange, blue, "{colored:?}");
 }
 
 #[test]
@@ -479,21 +565,46 @@ fn singular_forms_and_empty_documents() {
     );
 }
 
+/// An issue's detail sits in its own entry, once: here the published message
+/// already carries both the glob remedy and the URL parser's reason.
 #[test]
-fn detail_lines_sit_under_their_rows_without_widening_the_columns() {
+fn detail_lines_sit_in_their_own_entries_once() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[glob](./a*.md) [url](https://[bad)\n");
-    let text = plain(&fixture.view(&path));
+    let report = fixture.report(&path);
+    let records = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostics(&report.issues);
+    let malformed = serde_json::to_value(&records[1]).unwrap();
+    assert_eq!(malformed["code"], "link/malformed-url");
+    assert_eq!(malformed["detail"]["reason"], "invalid_url");
+    assert_eq!(malformed["detail"]["parser_message"], "invalid IPv6 address");
+    assert!(malformed["message"].as_str().unwrap().contains("invalid IPv6 address"));
+    let view = ValidationReportView::new(report).with_launch_dir(&fixture.root);
+    let text = plain(&view);
     assert_eq!(
         text,
         "\
 Broken references in doc.md
 
 doc.md
-  file not found in hyperlink  `./a*.md`       doc.md:1:1
-  `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
-  malformed URL in hyperlink   `https://[bad`  doc.md:1:17
-  invalid IPv6 address
+  ■ Error: Missing File for Link: ./a*.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./a*.md`. Create the file, or correct the link.
+  ┃
+  ┃ A link target reads `*`, `?`, and `[` literally. To link a set of files, use `::file-links`, which accepts a glob.
+  ┃
+  ┃ doc.md:1:1
+  ┃ ▶ [glob](./a*.md) [url](https://[bad)
+  ┃   ^
+
+  ■ Error: Malformed URL for Link: https://[bad (link/malformed-url)
+  ┃ The hyperlink destination `https://[bad` is not a valid URL.
+  ┃
+  ┃ Correct the URL's spelling.
+  ┃
+  ┃ The URL parser reported: invalid IPv6 address
+  ┃
+  ┃ doc.md:1:17
+  ┃ ▶ [glob](./a*.md) [url](https://[bad)
+  ┃                   ^
 
 Checked 2 references across 1 document: 0 ok, 2 broken
   1 × file not found · 1 × malformed URL"
@@ -507,10 +618,10 @@ fn a_detail_line_wraps_at_a_bounded_width() {
     let options = OutputOptions::new(Width::Columns(60), TerminalProfile::plain());
     let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
     assert!(text.lines().all(|line| line.chars().count() <= 60), "{text}");
-    assert!(text.contains("are literal in"), "{text}");
+    assert!(text.contains("literally"), "{text}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remote_failure_says_its_status_and_a_timeout_its_limit() {
     use wiremock::matchers::any;
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -532,10 +643,77 @@ async fn a_remote_failure_says_its_status_and_a_timeout_its_limit() {
     options.remote_timeout = Duration::from_secs(1);
     let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
 
+    assert_eq!(report.references_scanned, 2);
+    assert_eq!(report.references_valid, 0);
+    let records = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostics(&report.issues);
+    let events: Vec<_> = records.iter().map(|record| serde_json::to_value(record).unwrap()).collect();
+    assert_eq!(events[0]["code"], "system/network/error-response");
+    assert_eq!(events[0]["detail"]["status_code"], 404);
+    assert_eq!(events[1]["code"], "system/network/slow");
+    assert_eq!(events[1]["detail"]["timeout_ms"], 1000);
+    assert_eq!(events[1]["disposition"], "transient");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(slow.received_requests().await.unwrap().len(), 1);
     let text = plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root));
-    assert_eq!(rows_with(&text, "unreachable").len(), 2, "{text}");
-    assert_eq!(rows_with(&text, "server returned 404").len(), 1, "{text}");
-    assert_eq!(rows_with(&text, "timed out after 1s").len(), 1, "{text}");
+    assert!(text.contains("(system/network/error-response)"), "{text}");
+    assert!(text.contains("(system/network/slow)"), "{text}");
+    assert_eq!(rows_with(&text, "was answered with HTTP status 404").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "time limit of 1000 ms").len(), 1, "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_loop_reports_failure_without_claiming_connection_or_timeout() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any()).respond_with(ResponseTemplate::new(302).insert_header("location", "/loop"))
+        .mount(&server).await;
+    let fixture = Fixture::new();
+    let path = fixture.write("doc.md", &format!("[loop]({}/loop)\n", server.uri()));
+    let mut options = ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(
+        &crate::request_support::request_at(&fixture.root, ComposeOptions::new()),
+    ));
+    options.validate_remote = true;
+    let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
+    assert_eq!(report.references_valid, 0);
+    assert_eq!(report.issues.len(), 1);
+    let record = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostic(&report.issues[0]);
+    let event = serde_json::to_value(record).unwrap();
+    assert_eq!(event["code"], "system/network/failed");
+    assert_eq!(event["disposition"], "correctable");
+    assert!(event["detail"].get("status_code").is_none());
+    assert!(event["detail"].get("timeout_ms").is_none());
+    assert!(plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root)).contains("(system/network/failed)"));
+}
+
+#[test]
+fn a_refused_connection_keeps_its_typed_event_across_report_views() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let fixture = Fixture::new();
+    let url = format!("http://{address}/unreachable");
+    let path = fixture.write("doc.md", &format!("[gone]({url})\n"));
+    let mut options = ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(
+        &crate::request_support::request_at(&fixture.root, ComposeOptions::new()),
+    ));
+    options.validate_remote = true;
+    options.remote_timeout = Duration::from_secs(4);
+    let report = Markdown::try_from(path.as_path()).unwrap().validate_references(options).unwrap();
+    assert_eq!(report.references_valid, 0);
+    assert_eq!(report.issues.len(), 1);
+    let record = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostic(&report.issues[0]);
+    let event = serde_json::to_value(&record).unwrap();
+    assert_eq!(event["code"], "system/network/unreachable");
+    assert_eq!(event["detail"]["url"], url);
+    assert_eq!(event["origin"], "environment");
+    assert_eq!(event["disposition"], "transient");
+    let legacy = darkmatter::markdown::compose::report_diagnostics::reference_issue_legacy_diagnostic(&report.issues[0]);
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), event);
+    let view = ValidationReportView::new(report).with_launch_dir(&fixture.root);
+    assert!(plain(&view).contains("(system/network/unreachable)"));
+    assert!(fold(&view, OutputTarget::Html, 0).contains("system/network/unreachable"));
 }
 
 #[test]
@@ -544,13 +722,13 @@ fn markdown_writes_the_exact_location_link() {
     let path = fixture.write("docs/types.md", "# Simplified Schema Types\n\n[one](./one.md)\n");
     let view = fixture.view(&path);
     let expected = format!(
-        "[types.md:3:1]({}#simplified-schema-types '{{ qp: {{ line: 3, column: 1 }} }}')",
+        "[docs/types.md:3:1]({}#simplified-schema-types '{{ qp: {{ line: 3, column: 1 }} }}')",
         fixture.path_text("docs/types.md"),
     );
     for target in [OutputTarget::Markdown, OutputTarget::MarkdownPlus] {
         let text = fold(&view, target, 0);
         assert!(text.contains(&expected), "{target:?}: {text}");
-        assert!(text.contains("`./one.md`"), "{target:?}: {text}");
+        assert!(text.contains("hyperlink destination `./one.md`"), "{target:?}: {text}");
     }
     let text = fold(&view, OutputTarget::Markdown, 0);
     assert!(text.contains(&format!("[docs/types.md]({})", fixture.path_text("docs/types.md"))), "{text}");
@@ -588,7 +766,10 @@ fn osc8_links_carry_a_bare_uri_and_their_position_as_parameters() {
         "\x1b]8;line=3:column=1:heading=simplified-schema-types;{}\x1b\\",
         fixture.uri("docs/types.md"),
     );
-    assert!(text.contains(&expected), "{text:?}");
+    // The link sits on the entry's primary location line, around its label.
+    let linked = rows_with(&text, &expected);
+    assert_eq!(linked.len(), 1, "{text:?}");
+    assert!(linked[0].contains(&format!("{expected}docs/types.md:3:1\x1b]8;;\x1b\\")), "{text:?}");
     let title = format!("\x1b]8;;{}\x1b\\", fixture.uri("docs/types.md"));
     assert!(text.contains(&title), "the headings link the file: {text:?}");
 }
@@ -598,8 +779,11 @@ fn verbose_plain_prints_the_bare_file_uri() {
     let fixture = Fixture::new();
     let path = fixture.write("docs/types.md", "# Types\n\n[one](./one.md)\n");
     let text = fold(&fixture.view(&path), OutputTarget::Plain, 1);
-    let expected = format!("types.md:3:1 <{}>", fixture.uri("docs/types.md"));
-    assert!(text.contains(&expected), "{text}");
+    let expected = format!("docs/types.md <{}>", fixture.uri("docs/types.md"));
+    assert!(text.lines().any(|line| line == expected), "{text}");
+    // The entry's location line stays the label: a terminal carries no
+    // verbosity into the entry.
+    assert!(text.contains("┃ docs/types.md:3:1\n"), "{text}");
 }
 
 #[test]
@@ -675,21 +859,24 @@ fn an_inserted_reference_points_at_its_construct_in_the_report() {
 }
 
 /// One long reference needs more than 60 columns for its word, and a very
-/// narrow width cannot hold the columns at all; either way no location is lost.
+/// narrow width barely holds an entry; either way no entry or location is
+/// lost, and each excerpt keeps its caret under the reference.
 #[test]
-fn a_width_too_narrow_for_the_columns_keeps_every_row() {
+fn a_width_too_narrow_for_the_reference_keeps_every_entry() {
     let fixture = Fixture::new();
     let long = "./a-very-long-directory-name/with/several/levels/of/nesting/that-goes-on-for-a-while/missing-document-name.md";
     let path = fixture.write("doc.md", &format!("# T\n\n[x]({long}) [y](./gone.md)\n"));
+    let second = format!("doc.md:3:{}", "[x]() ".len() + long.len() + 1);
 
     for columns in [20, 30, 40, 60] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
+        let text = plain_at(&fixture.view(&path), columns);
         assert!(!text.contains("could not be rendered"), "{columns}: {text}");
-        assert!(text.contains("doc.md:3:1"), "{columns}: {text}");
+        assert_eq!(entry_headers(&text).len(), 2, "{columns}: {text}");
+        assert!(text.contains("doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains(&second), "{columns}: {text}");
         assert!(text.contains("./gone.md"), "{columns}: {text}");
-        assert!(columns >= 60 || text.contains(long), "a stacked reference prints as written, {columns}: {text}");
-        assert!(text.contains("file not found"), "{columns}: {text}");
+        assert!(text.contains("Create"), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
 }
 
@@ -701,28 +888,39 @@ fn a_glob_hint_wraps_between_words_at_every_width() {
     for columns in 30..=120 {
         let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
         let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains("`::file-links`"), "{columns}: {text}");
+        // A break after a hyphen is between words; any other is inside one.
+        let joined = text
+            .lines()
+            .map(|line| line.trim().trim_start_matches('┃').trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("-\n", "-");
+        assert!(joined.contains("`::file-links`"), "{columns}: {text}");
     }
 }
 
-/// The row is 59 columns, plus the two-column indent. Every width keeps the
-/// reference and the location whole, on one line when they fit.
+/// The entry's title names the reference. Every width keeps the reference and
+/// the location whole on one row, and no body row is wider than the width.
 #[test]
 fn a_reference_is_never_split_at_any_width() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "# T\n\n[x](./missing-one.md)\n");
-    let row = "file not found in hyperlink  `./missing-one.md`  doc.md:3:1";
 
-    for columns in [61, 62, 70, 80, 120, 200] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains(row), "{columns}: {text}");
+    for columns in [30, 40, 50, 60, 61, 62, 70, 80, 120, 200] {
+        let text = plain_at(&fixture.view(&path), columns);
+        assert!(text.lines().any(|line| line.contains("./missing-one.md") && !line.contains('▶')), "{columns}: {text}");
+        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        // An entry's header holds its whole code, which may be the wider.
+        let body = text.lines().filter(|line| !line.trim_start().starts_with("■ "));
+        assert!(body.into_iter().all(|line| line.chars().count() <= columns as usize), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
-    for columns in [20, 30, 40, 50, 60] {
-        let options = OutputOptions::new(Width::Columns(columns), TerminalProfile::plain());
-        let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
-        assert!(text.contains("`./missing-one.md`"), "{columns}: {text}");
-        assert!(text.contains("doc.md:3:1"), "{columns}: {text}");
+    // Narrower than the location row, the location and caret still hold.
+    for columns in [20, 24] {
+        let text = plain_at(&fixture.view(&path), columns);
+        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains("┃ ▶ [x](./"), "{columns}: {text}");
+        assert_carets_aligned(&text);
     }
 }
 
@@ -756,7 +954,7 @@ fn a_location_is_portable_through_spaces_unicode_and_crlf() {
     let markdown = fold(&view, OutputTarget::Markdown, 0);
     let destination = fixture.path_text(name);
     assert!(markdown.contains(&format!("(<{destination}#intro> '{{ qp: {{ line: 3, column: 8 }} }}')")), "{markdown}");
-    assert!(!markdown.contains('\\'), "{markdown}");
+    assert!(!destination.contains('\\'), "{destination}");
 
     let lf = fixture.write("my docs/Café/lf.md", "# Intro\n\nCafé — [gone](./nope.md)\n");
     assert!(plain(&fixture.view(&lf)).contains("lf.md:3:8"));
@@ -783,4 +981,68 @@ fn the_view_delegates_to_the_findings_reference_presentation() {
     assert!(terminal.contains("child.md (transcluded at root.md:5)"), "{terminal}");
     assert_eq!(fold(&view, OutputTarget::Plain, 0), terminal);
     assert_eq!(view.as_prose(), presentation.as_prose());
+}
+
+#[test]
+fn classified_reference_entries_share_terminal_and_html_frames() {
+    let fixture = Fixture::new();
+    let document = fixture.write("doc.md", "[missing](./gone.md)\n");
+    let view = fixture.view(&document);
+    let terminal = plain(&view);
+    let html = fold(&view, OutputTarget::Html, 0);
+    assert!(terminal.contains("(link/missing-file)"), "{terminal}");
+    assert!(terminal.contains("■ Error:"), "{terminal}");
+    assert!(html.contains("status-block__header"), "{html}");
+    assert!(html.contains("status-block__body"), "{html}");
+    assert!(html.contains("link/missing-file"), "{html}");
+}
+
+/// A target bound to a caller's file is reported at that file, for the same
+/// occurrence composition reads: in a checkout whose receiving document has
+/// a same-named neighbor, the bound `::file` and the bound item of a
+/// collection copy name the caller's file, while the copy whose item is a
+/// plain string with equal text names the neighbor.
+#[test]
+fn file_value_reference_report_names_the_bound_file_for_each_occurrence() {
+    use darkmatter::markdown::compose::{CallerInputRecord, ComposeContext};
+    use darkmatter::markdown::reference::ReferenceTarget;
+
+    let fixture = Fixture::new();
+    gix::init(&fixture.root).unwrap();
+    let bound = fixture.write("sub/mod.md", "# Bound\n");
+    let neighbor = fixture.write("docs/sub/mod.md", "# Neighbor\n");
+    let document = "---\n$schema:\n  spec: file(required; eager)\n  files: string[]\nfiles: \"{{ [spec, 'sub/mod.md'] }}\"\n---\n::file {{ spec }}\n\n::map files\n::file {{ i }}\n::end-map\n";
+    let path = fixture.write("docs/prompt.md", document);
+    let origin = crate::request_support::context_at(&fixture.root);
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(&fixture.root, document))
+        .with_source_file(&path)
+        .with_set_overrides(serde_json::json!({"spec": "sub/mod.md"}))
+        .with_caller_input_records(
+            [("spec".to_string(), CallerInputRecord::new(serde_json::json!("sub/mod.md"), origin))].into_iter().collect(),
+        );
+    let request = crate::request_support::request_at(&fixture.root, options);
+    let report = Markdown::try_from(path.as_path())
+        .unwrap()
+        .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)))
+        .unwrap();
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    let included: Vec<&ComposeSource> = report.documents.iter().map(|document| &document.source).collect();
+    let bound_source = ComposeSource::File(bound.clone());
+    let neighbor_source = ComposeSource::File(neighbor);
+    assert_eq!(included.iter().filter(|source| ***source == bound_source).count(), 2, "{included:?}");
+    assert_eq!(included.iter().filter(|source| ***source == neighbor_source).count(), 1, "{included:?}");
+
+    let inclusions: Vec<PathBuf> = report
+        .references
+        .iter()
+        .filter(|record| record.kind == ReferenceKind::Transclusion)
+        .filter_map(|record| match &record.target {
+            ReferenceTarget::LocalPath { raw } => Some(raw.clone()),
+            _ => None,
+        })
+        .collect();
+    let bound_text = PathBuf::from(biscuit_file::faithful_path_text(&bound).unwrap());
+    assert_eq!(inclusions.iter().filter(|raw| **raw == bound_text).count(), 2, "{inclusions:?}");
+    assert!(inclusions.contains(&PathBuf::from("sub/mod.md")), "the plain item keeps its text: {inclusions:?}");
 }

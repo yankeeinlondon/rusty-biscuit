@@ -82,9 +82,9 @@ fn edit(name: &str, before: &str, after: &str, kind: SymbolKindV2, qualified_nam
 
 #[test]
 fn the_comparison_capability_is_appended_and_needs_only_declarations() {
-    // Appended after the earlier capabilities; `Documentation` and `Imports`
-    // follow it.
-    assert_eq!(Capability::ALL[Capability::ALL.len() - 3], Capability::Comparison);
+    // Appended after the earlier capabilities; `Documentation`, `Imports`
+    // and `InputReads` follow it.
+    assert_eq!(Capability::ALL[Capability::ALL.len() - 4], Capability::Comparison);
     assert_eq!(serde_json::to_value(Capability::Comparison).expect("json"), serde_json::json!("comparison"));
     let query = SymbolQuery::new().capabilities([Capability::Comparison]);
     assert_eq!(query.required_capabilities(), [Capability::Declarations, Capability::Comparison]);

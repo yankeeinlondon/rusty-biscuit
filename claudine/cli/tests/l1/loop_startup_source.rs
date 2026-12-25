@@ -386,6 +386,7 @@ fn delegated_proxy_loop_retains_the_harness_read() {
         .first_launch_rewrites("target.md", DELEGATED_THIRD)
         .recording_editor();
     run.install_rewrite_source();
+    crate::common::write_shell_permissions(run.fixture.home(), "exact rewrite-source target.md\n");
     run.committed(
         "target.md",
         r#"---
@@ -569,11 +570,11 @@ fn sequence_task_reopens_root_between_invocations() {
         "---\nloop:\n  until: \"loop.count >= 2\"\n  max: 3\n---\nFIRST-SOURCE pass={{ loop.count }}\n",
     );
     run.committed(
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: loop.md\n  - name: two\n    prompt: loop.md\n---\nBody.\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: loop.md\n  - name: two\n    prompt: loop.md\n",
     );
 
-    let outcome = run.run("sequence", "ok,ok,ok,ok,ok", &["sequence", "--goose", "seq.md"]);
+    let outcome = run.run("sequence", "ok,ok,ok,ok,ok", &["sequence", "--goose", "seq.yaml"]);
 
     let prompts = run.prompts("sequence");
     assert_eq!(outcome.code, Some(0), "{}", outcome.output);
@@ -741,5 +742,5 @@ fn a_bare_inline_sentinel_reads_the_kept_document() {
 
     assert_eq!(run.prompts("bare").len(), 2, "{}", outcome.output);
     assert_ne!(outcome.code, Some(0), "the cap is reached with `done` still false\n{}", outcome.output);
-    assert!(outcome.output.contains("loop limit exceeded"), "the cap failure is reported:\n{}", outcome.output);
+    assert!(outcome.output.contains("(loop/never-ends)"), "the cap failure is reported:\n{}", outcome.output);
 }

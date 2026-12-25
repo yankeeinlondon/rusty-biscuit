@@ -1,0 +1,130 @@
+records: 11
+[0] id: 0000000000000000:1:14
+    kind: Image
+    target: LocalPath { raw: "./zitat.png" }
+    attributes: {"alt":"Größe"}
+    origin.source: Unknown
+    origin.line: 1
+    origin.span: 14..61
+    origin.slice: Some("<img\r\n>   src=\"./zitat.png\"\r\n>   alt=\"Größe\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[1] id: 0000000000000000:6:77
+    kind: Hyperlink
+    target: LocalPath { raw: "./naïve.md" }
+    attributes: {"display":"café"}
+    origin.source: Unknown
+    origin.line: 6
+    origin.span: 77..99
+    origin.slice: Some("<a href=\"./naïve.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[2] id: 0000000000000000:7:112
+    kind: Image
+    target: LocalPath { raw: "./résumé.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 7
+    origin.span: 112..143
+    origin.slice: Some("<img\r\n>   src=\"./résumé.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[3] id: 0000000000000000:11:169
+    kind: Hyperlink
+    target: LocalPath { raw: "./liste.md" }
+    attributes: {"display":""}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 169..193
+    origin.slice: Some("<a\r\n  href=\"./liste.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[4] id: 0000000000000000:14:215
+    kind: HtmlVideo
+    target: LocalPath { raw: "./vidéo.mp4" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 14
+    origin.span: 215..246
+    origin.slice: Some("<video\r\n    src=\"./vidéo.mp4\">")
+    origin.syntax: HtmlVideoTag
+    origin.authored: None
+    origin.section: None
+[5] id: 0000000000000000:18:271
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\r\n@import \"./numérique.css\";\r\n"}
+    origin.source: Unknown
+    origin.line: 18
+    origin.span: 271..323
+    origin.slice: Some("<style>\r\n   @import \"./numérique.css\";\r\n   </style>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[6] id: 0000000000000000:19:283
+    kind: CssImport
+    target: LocalPath { raw: "./numérique.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 19
+    origin.span: 283..309
+    origin.slice: Some("@import \"./numérique.css\"")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[7] id: 0000000000000000:27:426
+    kind: Image
+    target: LocalPath { raw: "./after-quoted.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 27
+    origin.span: 426..456
+    origin.slice: Some("<img src=\"./after-quoted.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[8] id: 0000000000000000:29:462
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\r\n@import \"./listed-open.css\";\r\n\r\n[inert](./inert-listed.md)\r\n\r\n"}
+    origin.source: Unknown
+    origin.line: 29
+    origin.span: 462..547
+    origin.slice: Some("<style>\r\n  @import \"./listed-open.css\";\r\n\r\n  [inert](./inert-listed.md)\r\n\r\n  </style>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[9] id: 0000000000000000:30:473
+    kind: CssImport
+    target: LocalPath { raw: "./listed-open.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 30
+    origin.span: 473..500
+    origin.slice: Some("@import \"./listed-open.css\"")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[10] id: 0000000000000000:34:548
+    kind: Image
+    target: LocalPath { raw: "./after-listed.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 34
+    origin.span: 548..578
+    origin.slice: Some("<img src=\"./after-listed.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+links: 0
+image_references: 0
+inline_html_links: 2
+[0] Link { kind: File, display: "café", link_to: "./naïve.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[1] Link { kind: File, display: "liste", link_to: "./liste.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+inline_html_image_references: 2
+[0] ImageRef { alt: "", src: Some("./after-quoted.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[1] ImageRef { alt: "", src: Some("./after-listed.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }

@@ -27,10 +27,10 @@ use common::{LspFixture, LspWorkspace};
 use dmls::work_counters::work_counts;
 use serde_json::{Value, json};
 
-const MISSING_ANCHOR: &str = "dm.links.missing_anchor";
-const BROKEN_PATH: &str = "dm.links.broken_path";
-const CYCLE: &str = "dm.transclusion.cycle";
-const TRANSCLUSION_BROKEN: &str = "dm.transclusion.broken_path";
+const MISSING_ANCHOR: &str = "link/missing-anchor";
+const BROKEN_PATH: &str = "link/missing-file";
+const CYCLE: &str = "transclude/cycle";
+const TRANSCLUSION_BROKEN: &str = "transclude/missing-file";
 
 /// How the source reaches `target.md`.
 #[derive(Clone, Copy, Debug)]
@@ -149,12 +149,16 @@ fn uri(path: &Path) -> String {
     url::Url::from_file_path(path).unwrap().to_string()
 }
 
-/// The diagnostics last published for `uri` once the server has handled
-/// every earlier message and finished the registry jobs they queued. The
-/// round trip is `documentSymbol`, which parses only `uri`, so lazy parse
-/// counts are unaffected.
-fn latest(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<Value> {
+/// Waits until the server has handled every earlier message and finished the
+/// registry jobs they queued. The round trip is `documentSymbol`, which parses
+/// only `uri`, so lazy parse counts are unaffected.
+fn flush(fixture: &mut LspFixture<'_>, uri: &str) {
     fixture.flush_server_with("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri } }));
+}
+
+/// The diagnostics last published for `uri` after a [`flush`].
+fn latest(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<Value> {
+    flush(fixture, uri);
     let latest = fixture.take_buffered_diagnostics(uri).expect("diagnostics were published");
     while fixture.take_buffered_diagnostics(uri).is_some() {}
     latest["diagnostics"].as_array().cloned().unwrap_or_default()
@@ -452,12 +456,13 @@ fn summary_refresh(case: Case, client: Client, refresh: fn(&Scenario, &mut LspFi
 
     write(&scenario.target, &summary_target("Changed summary."));
     refresh(&scenario, &mut fixture, 2);
-    latest(&mut fixture, &uri(&scenario.source));
+    // No diagnostic depends on a summary, so nothing need be published.
+    flush(&mut fixture, &uri(&scenario.source));
     assert_summary(&link_hovers(&scenario, &mut fixture), "Changed summary.", &format!("{case:?} after the change"));
 
     std::fs::remove_file(&scenario.target).unwrap();
     refresh(&scenario, &mut fixture, 3);
-    latest(&mut fixture, &uri(&scenario.source));
+    flush(&mut fixture, &uri(&scenario.source));
     let hovers = link_hovers(&scenario, &mut fixture);
     assert_no_summary(&hovers, &format!("{case:?} after deletion"));
     assert!(hovers.0.contains("target.md"), "{case:?}: the deleted target's hover names it: {}", hovers.0);

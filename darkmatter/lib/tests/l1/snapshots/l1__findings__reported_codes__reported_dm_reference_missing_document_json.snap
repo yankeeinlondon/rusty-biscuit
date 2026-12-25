@@ -5,25 +5,30 @@ expression: "portable(&json, &root)"
 {
   "diagnostics": [
     {
-      "code": "dm.reference.missing_document",
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "the prompt file does not exist",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "prompt:",
-      "reference": "./metadata.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "[ROOT]/work",
-      "resolved": "[ROOT]/work/metadata.md",
-      "suggestions": [
-        "[ROOT]/work/metadata.yaml"
-      ],
-      "hint": "create metadata.md before a real run, or correct the reference"
+      "app": "md",
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "missing_document",
+        "reference": "./metadata.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "base": "[ROOT]/work",
+        "resolved": "[ROOT]/work/metadata.md",
+        "suggestions": [
+          "[ROOT]/work/metadata.yaml"
+        ],
+        "certain": false
+      },
+      "title": "Sequence Target Is Missing: ./metadata.md",
+      "message": "The `prompt:` reference `./metadata.md` names no document. Create the document before a real run, or correct the reference."
     }
   ],
   "counts": {

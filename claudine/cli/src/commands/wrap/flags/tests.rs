@@ -301,12 +301,14 @@ fn find_passthrough_dash_boundary_returns_none_without_dash() {
 }
 
 #[test]
-fn model_value_from_args_supports_short_and_long_forms() {
-    let long_inline = vec!["--model=foo".to_string()];
-    let short_next = vec!["-m".to_string(), "bar".to_string()];
-
-    assert_eq!(model_value_from_args(&long_inline), Some("foo".to_string()));
-    assert_eq!(model_value_from_args(&short_next), Some("bar".to_string()));
+fn forwarded_model_uses_the_provider_switch_and_its_value() {
+    let profile = crate::commands::wrap::profile::profile_for_provider(Provider::OpenCode).unwrap();
+    for args in [&["--model=foo"][..], &["-m", "bar"], &["-mfoo"], &["--m", "foo"]] {
+        assert!(has_forwarded_model(profile, &string_args(args)), "{args:?}");
+    }
+    for args in [&["--model="][..], &["-m", ""], &["--model", "--help"], &["--", "-mfoo"]] {
+        assert!(!has_forwarded_model(profile, &string_args(args)), "{args:?}");
+    }
 }
 
 fn string_args(args: &[&str]) -> Vec<String> {

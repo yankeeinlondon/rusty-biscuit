@@ -1,0 +1,104 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/seq.yaml",
+        "line": 6,
+        "column": 21
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "review",
+          "property": "sequence[0].default-values"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "default_values_not_mapping",
+        "property": "sequence[0].default-values",
+        "certain": true
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 21,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 6,
+            "column": 21,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "review",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

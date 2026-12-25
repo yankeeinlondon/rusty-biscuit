@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod resume_delivery;
+
 /// Inputs modelling a Goose invocation: non-interactive, no `--yolo`, no MCP.
 fn inputs() -> LaunchPlanInputs {
     inputs_for(Provider::Goose)
@@ -16,6 +18,7 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };
@@ -27,8 +30,6 @@ fn inputs_for(provider: Provider) -> LaunchPlanInputs {
         system_prompt_cwd: PathBuf::new(),
         system_prompt_scoped_tmp: PathBuf::new(),
         sandbox_requested: false,
-        has_model_env: false,
-        environment: claudine::invocation_context::DocumentEnvironment::default(),
         mcp: None,
         opencode_config_base: None,
         kilo_config_base: None,
@@ -569,6 +570,9 @@ fn a_replay_onto_a_provider_that_cannot_honor_repo_refuses_typed() {
         .expect("the refusal keeps its registered diagnostic");
     assert_eq!(snapshot.code, "provider.overlay_unsupported");
     assert!(!error.to_string().to_lowercase().contains("credential"), "{error}");
+    let occurrence = crate::output::error_walker::selected_occurrence(&error).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "agent/unsupported");
+    assert_eq!(occurrence.facts().detail()["provider"], "antigravity");
 }
 
 /// A rebuild that holds the provider still leaves credential admission alone:
@@ -617,6 +621,26 @@ fn moving_the_session_mode_moves_structured_streaming() {
         "an interactive refresh must drop the structured-stream flags; got {:?}",
         plan.args,
     );
+}
+
+#[test]
+fn replay_uses_the_recorded_environment_model_verdict() {
+    let mut inputs = inputs();
+    let facets = DocumentLaunchFacets { provider: Provider::OpenCode, ..inputs.invocation.facets.clone() };
+    let xdg = tempfile::tempdir().unwrap();
+    let _xdg = test_toolkit::EnvGuard::set_safe("XDG_CONFIG_HOME", xdg.path());
+
+    // Provider-shaped writes on the opening attempt cannot supply the model
+    // for a new attempt. The caller's original decision is the replay input.
+    inputs.invocation.env_overlay.push(("MODEL".into(), "opening/model".into()));
+    let Err(LaunchPlanError::ProducerReport { report, .. }) = build_launch_plan(&inputs, &facets) else {
+        panic!("a moved OpenCode launch should check its model requirement");
+    };
+    assert!(matches!(
+        report.downcast_ref::<claudine::composition::CompositionError>(),
+        Some(claudine::composition::CompositionError::ModelRequired { .. })
+    ));
+
 }
 
 /// `--yolo` is a request; the plan records what the provider actually achieved,
@@ -933,11 +957,18 @@ fn recorded_only_inputs_refuse_a_moved_facet() {
         yolo_requested: false,
         is_inline: false,
         model: None,
+        configured_model_source: None,
         mcp_body_tags: Vec::new(),
         writable_document: None,
     };
     let inputs =
-        LaunchPlanInputs::recorded_only(facets.clone(), vec!["recorded".to_string()], None, None);
+        LaunchPlanInputs::recorded_only(
+            facets.clone(),
+            claudine::composition::ProviderTail::default(),
+            vec!["recorded".to_string()],
+            None,
+            None,
+        );
 
     // Unchanged facets still work: the recorded plan is all this path needs.
     assert_eq!(
@@ -994,4 +1025,143 @@ fn report_producer_failure_restores_its_registered_diagnostic() {
 
     assert_eq!(actual, expected);
     assert!(error.to_string().starts_with("replay context: "));
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "parameters/missing-file");
+    assert_eq!(event.facts().detail()["reference"], "missing.md");
+}
+
+#[test]
+fn system_prompt_replay_keeps_the_composition_diagnostic() {
+    use claudine::composition::LifecycleErrorInfoExt;
+
+    let cause = claudine::error::ClaudineError::SystemPromptComposition(
+        darkmatter::markdown::MarkdownError::AstParse("the authored prompt could not be parsed".into()),
+    );
+    let expected = claudine::diagnostics::DiagnosticSnapshot::from_diagnostic(&cause);
+    let error = LaunchPlanError::producer_report("system-prompt replay failed", cause.into());
+    assert_eq!(DiagnosticSnapshot::select(&error), Some(expected));
+
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "directive/malformed");
+    assert_eq!(event.facts().detail()["reason"], "ast_parse");
+    assert!(event.facts().detail()["parser_message"].as_str().unwrap().contains("the authored prompt"));
+    let handler = claudine::composition::LifecycleErrorInfo::from_error_or_action("harness_launch", &error);
+    assert!(std::sync::Arc::ptr_eq(&handler.event.finished().unwrap(), &event));
+}
+
+#[test]
+fn replay_keeps_a_system_prompt_temporary_file_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing_directory = tmp.path().join("missing");
+    let mut inputs = inputs();
+    inputs.system_prompt = Some(ready_system_prompt(tmp.path(), claudine::system_prompt::SystemPromptMode::Replace));
+    inputs.system_prompt_scoped_tmp = missing_directory.clone();
+    let facets = DocumentLaunchFacets { provider: Provider::Codex, ..inputs.invocation.facets.clone() };
+    let error = build_launch_plan(&inputs, &facets).err().expect("temporary file cannot be created");
+    assert!(error.to_string().starts_with("system-prompt replay failed"), "{error}");
+    let occurrence = crate::output::error_walker::selected_occurrence(&error).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-writable");
+    assert_eq!(occurrence.facts().detail()["operation"], "create");
+    assert_eq!(occurrence.facts().detail()["path"], biscuit_file::to_forward_slash_string(&missing_directory));
+}
+
+#[test]
+fn replay_keeps_the_codex_system_prompt_argument_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inputs = inputs();
+    let ResolvedSystemPrompt::Ready(mut prompt) = ready_system_prompt(tmp.path(), claudine::system_prompt::SystemPromptMode::Append) else {
+        unreachable!("fixture prepares a prompt")
+    };
+    let limit = 64 * 1024;
+    prompt.composed_markdown = "x".repeat(limit + 1);
+    inputs.system_prompt = Some(ResolvedSystemPrompt::Ready(prompt));
+    let facets = DocumentLaunchFacets { provider: Provider::Codex, ..inputs.invocation.facets.clone() };
+    let error = build_launch_plan(&inputs, &facets).err().expect("Codex inline argv has a size limit");
+    assert!(error.to_string().starts_with("system-prompt replay failed"), "{error}");
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
+    assert_eq!(event.facts().detail()["option"], "--append-system-prompt");
+    assert_eq!(event.facts().detail()["count"], limit + 1);
+    assert_eq!(event.facts().detail()["maximum"], limit);
+    assert!(event.message().contains("--replace-system-prompt"));
+}
+
+#[rstest::rstest]
+#[case(Provider::Gemini, "-i")]
+#[case(Provider::Gemini, "--prompt-interactive")]
+#[case(Provider::QwenCode, "-i")]
+#[case(Provider::QwenCode, "--prompt-interactive")]
+fn replay_keeps_the_provider_and_conflicting_argv_option(#[case] provider: Provider, #[case] option: &str) {
+    use claudine::composition::LifecycleErrorInfoExt;
+
+    let mut inputs = inputs();
+    inputs.provider_tail = claudine::composition::ProviderTail::new(vec![option.to_string()], None);
+    let facets = DocumentLaunchFacets { provider, ..inputs.invocation.facets.clone() };
+    let error = build_launch_plan(&inputs, &facets).err().expect("conflicting argv must refuse replay");
+    assert!(error.to_string().starts_with("non-interactive argv replay failed"), "{error}");
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
+    assert_eq!(event.facts().detail()["provider"], provider.as_slug());
+    assert_eq!(event.facts().detail()["option"], option);
+    assert!(event.message().contains("--non-interactive"));
+    let lifecycle = claudine::composition::LifecycleErrorInfo::from_error_or_action("harness_launch", &error);
+    assert!(std::sync::Arc::ptr_eq(&lifecycle.event.finished().unwrap(), &event));
+}
+
+#[rstest::rstest]
+#[case(Provider::Gemini)]
+#[case(Provider::QwenCode)]
+fn replay_keeps_the_conflicting_approval_mode(#[case] provider: Provider) {
+    let mut inputs = inputs();
+    inputs.provider_tail = claudine::composition::ProviderTail::new(
+        vec!["--approval-mode".to_string(), "default".to_string()], None,
+    );
+    let facets = DocumentLaunchFacets { provider, yolo_requested: true, ..inputs.invocation.facets.clone() };
+    let error = build_launch_plan(&inputs, &facets).err().expect("conflicting approval mode must refuse replay");
+    assert!(error.to_string().starts_with("permission-mode replay failed"), "{error}");
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
+    assert_eq!(event.facts().detail()["provider"], provider.as_slug());
+    assert_eq!(event.facts().detail()["option"], "--approval-mode");
+    assert_eq!(event.facts().detail()["value"], "default");
+    let mut direct_argv = vec!["--approval-mode".to_string(), "default".to_string()];
+    let profile = profile_for_provider(provider).unwrap();
+    let direct = profile.apply_yolo_for_mode(&mut direct_argv, &mut Vec::new(), false).unwrap_err();
+    let direct_event = claudine::diagnostics::user_events::selected(direct.as_ref()).unwrap();
+    assert_eq!(direct_event.facts().detail(), event.facts().detail());
+    let terminal = crate::output::error_walker::selected_occurrence(direct.as_ref()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&terminal.finished(), &direct_event.finished()));
+}
+
+#[test]
+fn replay_keeps_the_missing_model_remedy() {
+    let inputs = inputs();
+    let facets = DocumentLaunchFacets { provider: Provider::OpenCode, ..inputs.invocation.facets.clone() };
+    let error = build_launch_plan(&inputs, &facets).err().expect("OpenCode requires a model");
+    assert!(error.to_string().starts_with("model replay failed"), "{error}");
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "agent/missing");
+    assert_eq!(event.facts().detail()["provider"], "OpenCode");
+    assert!(event.message().contains("OPENCODE_MODEL"), "{}", event.message());
+    assert!(event.message().contains("-m <model>"), "{}", event.message());
+}
+
+#[test]
+fn replay_keeps_the_permission_overlay_failure() {
+    let mut inputs = inputs();
+    inputs.opencode_config_base = Some("fixture-baseline-must-stay-redacted".to_string());
+    let facets = DocumentLaunchFacets {
+        provider: Provider::OpenCode,
+        model: Some("example/model".to_string()),
+        yolo_requested: true,
+        ..inputs.invocation.facets.clone()
+    };
+    let error = build_launch_plan(&inputs, &facets).err().expect("OpenCode rejects malformed permissions");
+    assert!(error.to_string().starts_with("permission overlay replay failed"), "{error}");
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "config/invalid-value");
+    assert_eq!(event.facts().detail()["reason"], "config_validation");
+    assert_eq!(event.facts().detail()["rule"], "existing_not_json");
+    assert_eq!(event.facts().detail()["name"], "OPENCODE_CONFIG_CONTENT");
+    assert!(!event.message().contains("fixture-baseline-must-stay-redacted"));
 }

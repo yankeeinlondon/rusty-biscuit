@@ -13,7 +13,7 @@ use darkmatter::markdown::compose::expression::reserved_root_descriptors;
 use serde_json::{Value, json};
 
 const UNDECLARED: &str = "dm.expression.undeclared_property";
-const UNKNOWN_FUNCTION: &str = "dm.expression.unknown_function";
+const UNKNOWN_FUNCTION: &str = "expression/unknown";
 
 fn initialize_params(root: &Path) -> Value {
     let root_uri = url::Url::from_directory_path(root).unwrap();
@@ -60,7 +60,7 @@ type Reported = ((u64, u64, u64), String, u64, String);
 fn with_code(diagnostics: &[Value], code: &str) -> Vec<Reported> {
     let mut found: Vec<_> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!(code))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .map(|diagnostic| {
             let range = &diagnostic["range"];
             (
@@ -122,7 +122,7 @@ fn an_undeclared_property_is_one_advisory_and_an_unknown_function_an_error() {
         ],
         "{diagnostics:#?}"
     );
-    assert!(with_code(&diagnostics, "dm.expression.malformed").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "expression/malformed").is_empty(), "{diagnostics:#?}");
 
     // Unknown functions are distinct ERRORs, ranged on the name, in every
     // branch: the closed catalog makes compose fail on each.
@@ -386,14 +386,27 @@ fn production_lines(src: &Path) -> Vec<(String, usize, String)> {
 }
 
 /// R7b: DMLS takes reserved roots and globals from Darkmatter's binding model,
-/// so no source line spells a root name as a string literal, keeps a host
-/// global list, or opens an evaluation session (which could run a lazy
-/// provider).
+/// so source literals may name authored fields but never classify runtime
+/// roots, keep a host global list, or open an evaluation session (which could
+/// run a lazy provider).
 #[test]
 fn dmls_has_no_separate_root_catalog_or_evaluation_session() {
     // `corpus.rs` draws synthetic file names from a word list that includes
     // the English word "current"; it names no expression root.
-    const ALLOWED: &[(&str, &str)] = &[("corpus.rs", "\"current\"")];
+    // `group` is also an authored YAML dispatch key. Its allowances name
+    // exact dispatch branches so a root catalog in that file still fails.
+    const ALLOWED: &[(&str, &str, Option<&str>)] = &[
+        ("corpus.rs", "\"current\"", None),
+        ("overlay/sequence_states.rs", "\"group\"", Some("let raw = if key == \"group\" {")),
+        ("overlay/sequence_states.rs", "\"group\"", Some("} else if key == \"group\" && let Some(tasks) = value.get(\"tasks\") {")),
+        ("overlay/sequence_states.rs", "\"group\"", Some("Some(\"group\") => {")),
+    ];
+    let allowed = |file: &str, needle: &str, text: &str| {
+        ALLOWED.iter().any(|(path, literal, context)| {
+            file == *path && needle == *literal && context.is_none_or(|context| text.trim() == context)
+        })
+    };
+    assert!(!allowed("overlay/sequence_states.rs", "\"group\"", "const ROOTS: &[&str] = &[\"group\"];"));
 
     let src = biscuit_test_harness::manifest_dir!().join("src");
     let lines = production_lines(&src);
@@ -418,16 +431,18 @@ fn dmls_has_no_separate_root_catalog_or_evaluation_session() {
             forbidden
                 .iter()
                 .filter(|needle| text.contains(needle.as_str()))
-                .filter(|needle| !ALLOWED.contains(&(file.as_str(), needle.as_str())))
+                .filter(|needle| !allowed(file, needle, text))
                 .map(move |needle| format!("src/{file}:{number}: {needle}"))
         })
         .collect();
     assert!(violations.is_empty(), "DMLS spells its own root classification:\n{}", violations.join("\n"));
 
     // Each allowance still matches a live line, so a stale one fails.
-    for (file, needle) in ALLOWED {
+    for (file, needle, context) in ALLOWED {
         assert!(
-            lines.iter().any(|(path, _, text)| path == file && text.contains(needle)),
+            lines.iter().any(|(path, _, text)| {
+                path == file && text.contains(needle) && context.is_none_or(|context| text.trim() == context)
+            }),
             "stale allowance {file} {needle}"
         );
     }

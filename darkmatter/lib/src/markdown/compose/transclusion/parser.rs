@@ -1,11 +1,14 @@
 //! Block and frontmatter transclusion parsing.
 
 use super::types::{
-    BlockDirective, BlockOptions, DeferredSetError, DirectiveKind, FrontmatterRefs, ReplaceOption,
+    AssignmentProblem, BlockDirective, BlockOptions, DeferredSetError, DirectiveKind, FrontmatterRefs, ReplaceOption,
     TransclusionError,
 };
 use crate::markdown::FrontmatterMap;
+use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::body_origin::DataRanges;
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
+use crate::markdown::compose::passive::{Deferral, DeferredConstruct, PassiveSession};
 use crate::markdown::compose::parse_utils::{
     Cursor, authored_directive, find_code_regions, is_in_code_region, structural_view,
 };
@@ -119,14 +122,13 @@ pub(crate) fn parse_directives_deferring(
                     line_number += 1;
                     continue;
                 }
-                let (kind, raw_target, mut options) =
+                let (kind, raw_target, target_end, mut options) =
                     parse_directive_line(trimmed, line_number, &ctx)?;
                 if let Some(data) = data {
-                    let after_keyword = first_non_ws + keyword_len;
-                    let options_start = content[after_keyword..line_end]
-                        .find(raw_target.as_str())
-                        .filter(|_| !raw_target.is_empty())
-                        .map_or(after_keyword, |at| after_keyword + at + raw_target.len());
+                    // The target token ends where the cursor stopped reading
+                    // it; its decoded text can differ from its bytes and can
+                    // also occur in the keyword or an option.
+                    let options_start = first_non_ws + target_end;
                     if data.intersects(&(options_start..line_end)) {
                         options.values_origin = crate::markdown::compose::OverrideOrigin::Data;
                     }
@@ -159,23 +161,71 @@ pub fn parse_frontmatter_refs(
     frontmatter: &FrontmatterMap,
     ctx: SourceContext,
 ) -> Result<FrontmatterRefs, TransclusionError> {
-    let prologue = parse_reference_field(frontmatter.get("prologue"), "prologue", &ctx)?;
-    let epilogue = parse_reference_field(frontmatter.get("epilogue"), "epilogue", &ctx)?;
+    let prologue = parse_reference_field(frontmatter.get("prologue"), "prologue", &ctx, None)?;
+    let epilogue = parse_reference_field(frontmatter.get("epilogue"), "epilogue", &ctx, None)?;
 
     Ok(FrontmatterRefs { prologue, epilogue })
 }
 
+/// Reads `document`'s section slots at the point when it composes.
+/// `document` is the prepared copy: its frontmatter is the effective one and
+/// names who supplied each key it did not author, so a shape refusal of a
+/// supplied value names the supplier and no line of the document. A
+/// declared rewrite can add, remove, or replace the entire field, so its
+/// cached value gives no targets or shape verdict.
+pub(crate) fn parse_frontmatter_refs_observing(
+    document: &crate::markdown::Markdown,
+    ctx: SourceContext,
+    source: &ComposeSource,
+    session: Option<&PassiveSession>,
+) -> Result<FrontmatterRefs, TransclusionError> {
+    let frontmatter = document.frontmatter().as_map();
+    // A generated body's frontmatter was written in a file
+    // (`Markdown::with_frontmatter_authored_in`): a section's key line is
+    // that file's, as its target failures are.
+    let ctx = match document.frontmatter_origin() {
+        Some(origin) if document.loaded_source_context_for_errors().is_none() => {
+            let absolute = biscuit_file::canonicalize_simplified(&origin.file).unwrap_or_else(|_| origin.file.clone());
+            SourceContext::new(absolute, origin.file.clone(), origin.text.clone())
+        }
+        _ => ctx,
+    };
+    let read = |key: &'static str| {
+        let value = frontmatter.get(key);
+        if let (ComposeSource::File(path), Some(session)) = (source, session)
+            && let Some(reason) = session.rewritten_field(path, key)
+        {
+            session.record(Deferral {
+                construct: DeferredConstruct::Transclusion,
+                reason,
+                authored: value.and_then(Value::as_str).unwrap_or_default().to_string(),
+                key: Some(key.to_string()),
+                line: crate::markdown::compose::shell_expansion::types::authored_key_line(document, &ctx, key),
+            });
+            return Ok(Vec::new());
+        }
+        parse_reference_field(value, key, &ctx, super::section_site::section_supplier(document, key))
+    };
+    Ok(FrontmatterRefs { prologue: read("prologue")?, epilogue: read("epilogue")? })
+}
+
+/// `field_name`'s entries, or its [`TransclusionError::SectionShape`]
+/// refusal: at the key's line in `ctx` when the document wrote it, naming
+/// `supplier` and no line when a supplier did.
 fn parse_reference_field(
     value: Option<&Value>,
-    field_name: &str,
+    field_name: &'static str,
     ctx: &SourceContext,
+    supplier: Option<&crate::markdown::compose::Supplier>,
 ) -> Result<Vec<String>, TransclusionError> {
-    let invalid = || TransclusionError::ParseDirective {
+    let invalid = || TransclusionError::SectionShape {
+        key: field_name,
         ctx: Box::new(ctx.clone()),
-        line: crate::markdown::compose::shell_expansion::types::frontmatter_key_line(ctx, field_name).unwrap_or(0),
-        message: format!("Frontmatter '{field_name}' must be a string or array of strings"),
-        caret_col: None,
-        authored: None,
+        line: match supplier {
+            Some(_) => 0,
+            None => crate::markdown::compose::shell_expansion::types::frontmatter_key_line(ctx, field_name).unwrap_or(0),
+        },
+        supplier: supplier.cloned(),
     };
     match value {
         None => Ok(Vec::new()),
@@ -188,11 +238,13 @@ fn parse_reference_field(
     }
 }
 
+/// Parses one trimmed directive line into its kind, decoded target, the byte
+/// offset in `input` just past the target token, and its options.
 fn parse_directive_line(
     input: &str,
     line: usize,
     ctx: &SourceContext,
-) -> Result<(DirectiveKind, String, BlockOptions), TransclusionError> {
+) -> Result<(DirectiveKind, String, usize, BlockOptions), TransclusionError> {
     let mut cursor = Cursor::new(input);
 
     cursor
@@ -213,6 +265,7 @@ fn parse_directive_line(
                     "Unknown directive kind '{}': expected file/code/url",
                     kind_str
                 ),
+                    failure: DirectiveFailure::of(DirectiveRule::Expected).expected("file, code, or url").found(kind_str.clone()),
                 caret_col: None,
                 authored: None,
             });
@@ -222,12 +275,14 @@ fn parse_directive_line(
     cursor.skip_ws();
     let raw_target = cursor
         .read_value(line)
-        .map_err(|e| e.into_transclusion_error(ctx.clone()))?;
+        .map_err(|e| e.for_target().into_transclusion_error(ctx.clone()))?;
+    let target_end = cursor.pos();
     if raw_target.is_empty() {
         return Err(TransclusionError::ParseDirective {
             ctx: Box::new(ctx.clone()),
             line,
             message: "Directive target cannot be empty".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::MissingTarget),
             caret_col: None,
             authored: None,
         });
@@ -269,7 +324,7 @@ fn parse_directive_line(
         apply_option(&mut options, &key, &value, line, ctx)?;
     }
 
-    Ok((kind, raw_target, options))
+    Ok((kind, raw_target, target_end, options))
 }
 
 /// Parses an `interpolate=<value>` clause on `::file` or `::url`.
@@ -309,6 +364,7 @@ fn parse_interpolate_option(
             ctx: Box::new(ctx.clone()),
             line,
             message,
+            failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("interpolate").expected("true or false").found(decoded.clone()),
             caret_col: Some(column),
             authored: None,
         }),
@@ -348,6 +404,8 @@ fn parse_set_option(
                 Some(name) => format!("'set.{}=' requires a JSON5 value", name),
                 None => "'set=' requires a JSON5 value".to_string(),
             },
+            failure: DirectiveFailure::of(DirectiveRule::MissingValue)
+                .option(dotted.as_ref().map_or_else(|| "set".to_string(), |name| format!("set.{name}"))).expected("JSON5 value"),
             caret_col: None,
             authored: None,
         });
@@ -379,6 +437,7 @@ fn apply_set_property(
             ctx: Box::new(ctx.clone()),
             line,
             message: format!("'set.{}=' requires a JSON5 value: {}", name, e),
+            failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option(format!("set.{name}")).expected("JSON5 value").found(raw),
             caret_col: None,
             authored: None,
         })?
@@ -411,7 +470,7 @@ fn apply_set_object(
                 .deferred_set_errors
                 .push(DeferredSetError::InvalidAssignment {
                     raw: format_raw_for_error(raw, was_quoted),
-                    reason: format!("failed to parse as JSON5: {}", e),
+                    reason: AssignmentProblem::NotJson5 { parser_message: e.to_string() },
                     line,
                 });
             return Ok(());
@@ -423,7 +482,7 @@ fn apply_set_object(
             .deferred_set_errors
             .push(DeferredSetError::InvalidAssignment {
                 raw: format_raw_for_error(raw, was_quoted),
-                reason: "expected JSON5 object".to_string(),
+                reason: AssignmentProblem::NotAnObject,
                 line,
             });
         return Ok(());
@@ -453,7 +512,7 @@ fn format_raw_for_error(raw: &str, was_quoted: bool) -> String {
 
 /// Parses `raw` as a JSON5 value, returning the underlying JSON value. A
 /// non-finite number (`Infinity`, `NaN`, `1e400`) is an error, never `null`.
-fn parse_json5_value(raw: &str) -> Result<Value, String> {
+pub(crate) fn parse_json5_value(raw: &str) -> Result<Value, String> {
     let json5 = biscuit_file::Json5::from_str(raw).map_err(|e| e.to_string())?;
     simplified_schema::numeric::reject_non_finite_json5(&json5)
         .map_err(|reason| format!("a number is {reason}"))?;
@@ -479,6 +538,7 @@ fn apply_option(
                         ctx: Box::new(ctx.clone()),
                         line,
                         message: "replace option must be true/false or a JSON object".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("replace").expected("true, false, or a JSON object").found(value),
                         caret_col: None,
                         authored: None,
                     })?;
@@ -487,6 +547,7 @@ fn apply_option(
                         ctx: Box::new(ctx.clone()),
                         line,
                         message: "replace option must be true/false or a JSON object".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("replace").expected("true, false, or a JSON object").found(value),
                         caret_col: None,
                         authored: None,
                     });

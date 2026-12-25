@@ -130,9 +130,9 @@ fn stub_entrypoint() {
             ("issue", "Restore fixed.txt so the regressed test passes.".into()),
             ("failures", Value::Sequence(Vec::new())),
         ]),
-        "triage" => update_report(&scenario.report, &[("fix_requested", scenario.triage_wants_fix.into())]),
+        "triage" => update_report(&scenario.report, &[("fix-requested", scenario.triage_wants_fix.into())]),
         "fix" => {
-            let attempt = report_value(&scenario.report, "fix_attempts")
+            let attempt = report_value(&scenario.report, "fix-attempts")
                 .and_then(|value| value.as_u64())
                 .expect("fix.md counts attempts before the agent starts");
             let verifies = scenario.fix_attempts.get(attempt as usize - 1).copied().unwrap_or(false);
@@ -148,7 +148,7 @@ fn stub_entrypoint() {
         }
         "open" => update_report(&scenario.report, &[
             ("status", "pr_opened".into()),
-            ("pr_url", "https://github.com/example/pr-rehearsal/pull/1".into()),
+            ("pr-url", "https://github.com/example/pr-rehearsal/pull/1".into()),
         ]),
         "commit" => {
             git(&["commit", "-q", "-m", "rehearsal commit"]);
@@ -577,6 +577,12 @@ fn a_path_the_commit_stage_leaves_dirty_is_listed_in_the_push_prompt() {
     assert!(!push.contains("wip.txt"), "the committed path is gone:\n{push}");
 }
 
+/// `output` with the event box's gutter removed and its wrapped lines joined,
+/// so a phrase the renderer wrapped still matches.
+fn flattened(output: &str) -> String {
+    output.replace(['┃', '│'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn dirty_tree_with_abort_stops_before_any_agent() {
     let rehearsal = Rehearsal::new("pr-flow-dirty-abort", Start::FeatureBranch);
@@ -584,7 +590,7 @@ fn dirty_tree_with_abort_stops_before_any_agent() {
     let outcome = rehearsal.run(&["uncommitted=abort"]);
     assert_route(&outcome, false, &[]);
     assert_eq!(rehearsal.status().as_deref(), Some("error"));
-    assert!(outcome.output.contains("stopped at the caller's request"), "{}", outcome.output);
+    assert!(flattened(&outcome.output).contains("stopped at the caller's request"), "{}", outcome.output);
     assert!(rehearsal.git(&["status", "--porcelain"]).contains("wip.txt"));
 }
 
@@ -594,8 +600,10 @@ fn dirty_tree_without_an_answer_or_a_terminal_names_the_question() {
     rehearsal.make_dirty();
     let outcome = rehearsal.run(&[]);
     assert_route(&outcome, false, &[]);
+    let output = flattened(&outcome.output);
     assert!(
-        outcome.output.contains("- `uncommitted`: enum(commit|abort)"),
+        output.contains("Missing Parameter: uncommitted (parameters/missing)")
+            && output.contains("`uncommitted` (enum(commit|abort)"),
         "the error names the unanswered property:\n{}",
         outcome.output
     );
@@ -621,7 +629,7 @@ fn starting_on_the_base_branch_pushes_a_new_branch_and_leaves_the_base_alone() {
 fn blocked_push_with_ask_triages_then_fixes_and_commits() {
     let mut rehearsal = Rehearsal::new("pr-flow-blocked-ask", Start::FeatureBranch);
     rehearsal.scenario.push_passes = false;
-    let outcome = rehearsal.run(&["on_failure=ask"]);
+    let outcome = rehearsal.run(&["on-failure=ask"]);
     assert_route(&outcome, true, &["push", "diagnose", "triage", "fix", "commit"]);
     assert_eq!(rehearsal.git(&["log", "-1", "--format=%s"]), "rehearsal commit");
     assert!(!rehearsal.remote_branches().contains(&"feat/demo".to_string()), "the hook blocked the push");
@@ -631,9 +639,9 @@ fn blocked_push_with_ask_triages_then_fixes_and_commits() {
 fn blocked_push_with_fix_fixes_and_commits_without_asking() {
     let mut rehearsal = Rehearsal::new("pr-flow-blocked-fix", Start::FeatureBranch);
     rehearsal.scenario.push_passes = false;
-    let outcome = rehearsal.run(&["on_failure=fix"]);
+    let outcome = rehearsal.run(&["on-failure=fix"]);
     assert_route(&outcome, true, &["push", "diagnose", "fix", "commit"]);
-    assert_eq!(rehearsal.report("fix_attempts").and_then(|value| value.as_u64()), Some(1));
+    assert_eq!(rehearsal.report("fix-attempts").and_then(|value| value.as_u64()), Some(1));
     assert!(outcome.output.contains("Run the PR prompt again"), "{}", outcome.output);
     let commit = rehearsal.prompt("commit");
     assert_no_stale_handoff_text(&commit);
@@ -648,7 +656,7 @@ fn blocked_push_with_fix_fixes_and_commits_without_asking() {
 fn blocked_push_with_stop_ends_with_the_diagnosis() {
     let mut rehearsal = Rehearsal::new("pr-flow-blocked-stop", Start::FeatureBranch);
     rehearsal.scenario.push_passes = false;
-    let outcome = rehearsal.run(&["on_failure=stop"]);
+    let outcome = rehearsal.run(&["on-failure=stop"]);
     assert_route(&outcome, true, &["push", "diagnose"]);
     assert_eq!(rehearsal.status().as_deref(), Some("diagnosed"));
     assert!(outcome.output.contains("is paused with its diagnosis"), "{}", outcome.output);
@@ -659,9 +667,9 @@ fn a_fix_that_verifies_on_a_later_attempt_is_committed() {
     let mut rehearsal = Rehearsal::new("pr-flow-fix-later", Start::FeatureBranch);
     rehearsal.scenario.push_passes = false;
     rehearsal.scenario.fix_attempts = vec![false, true];
-    let outcome = rehearsal.run(&["on_failure=fix"]);
+    let outcome = rehearsal.run(&["on-failure=fix"]);
     assert_route(&outcome, true, &["push", "diagnose", "fix", "fix", "commit"]);
-    assert_eq!(rehearsal.report("fix_attempts").and_then(|value| value.as_u64()), Some(2));
+    assert_eq!(rehearsal.report("fix-attempts").and_then(|value| value.as_u64()), Some(2));
     assert_eq!(rehearsal.git(&["log", "-1", "--format=%s"]), "rehearsal commit");
 }
 
@@ -670,11 +678,11 @@ fn a_fix_that_never_verifies_fails_after_its_budget() {
     let mut rehearsal = Rehearsal::new("pr-flow-fix-never", Start::FeatureBranch);
     rehearsal.scenario.push_passes = false;
     rehearsal.scenario.fix_attempts = vec![false, false, false];
-    let outcome = rehearsal.run(&["on_failure=fix"]);
+    let outcome = rehearsal.run(&["on-failure=fix"]);
     assert_route(&outcome, false, &["push", "diagnose", "fix", "fix", "fix"]);
-    assert_eq!(rehearsal.report("fix_attempts").and_then(|value| value.as_u64()), Some(3));
+    assert_eq!(rehearsal.report("fix-attempts").and_then(|value| value.as_u64()), Some(3));
     assert_eq!(
-        outcome.output.matches("the fix did not verify within 3 attempts").count(),
+        flattened(&outcome.output).matches("the fix did not verify within 3 attempts").count(),
         1,
         "one rendered error, no duplicate warning:\n{}",
         outcome.output

@@ -1,7 +1,12 @@
 //! The `darkmatter-host` manifest envelope: its shipped schema, the
-//! validation a manifest passes before any member is read, and (for format
-//! 3) the normalized member specification a verified snapshot reads,
+//! validation a manifest passes before any member is read, and (for formats
+//! 3 and 4) the normalized member specification a verified snapshot reads,
 //! including the facts companion each expression catalog derives.
+//!
+//! Formats 3 and 4 share every manifest field and rule; format 4 lets a
+//! `yaml-schema` member declare `list-rendering`
+//! ([`simplified_schema::member_envelope::ListRendering`]), which a format 3
+//! bundle refuses.
 //!
 //! The format 2 decoder is kept for one reader only: a publisher deciding
 //! which files its previous, format 2 manifest lets it retire
@@ -18,25 +23,30 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, PathIdentity};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use simplified_schema::yaml_documents::{LoadedYaml, load_yaml_document, locating_problem};
 use simplified_schema::{SchemaError, SimplifiedSchema, ValidationFailure, ValidationProblem};
 
 use super::bundle::BundleMember;
-use super::{HOST_REGISTRATION_CODE, Refusal};
+use super::{HOST_REGISTRATION_CODE, Refusal, RegistrationReason};
 use crate::config::load::{SourcePosition, line_column};
 
 /// The virtual path of the shipped manifest schema.
 pub const HOST_MANIFEST_SCHEMA_PATH: &str = crate::markdown::schemas::embedded::HOST_MANIFEST_SCHEMA_PATH;
 
-/// The manifest schema's text, as shipped: the format 3 contract.
-pub const HOST_MANIFEST_SCHEMA_SOURCE: &str = include_str!("../../../../schemas/darkmatter-host.yaml");
+/// The manifest schema's text, as shipped: the format 3 and 4 contract.
+pub const HOST_MANIFEST_SCHEMA_SOURCE: &str = include_str!("../../../../registration/darkmatter-host.yaml");
 
 /// The named type a whole manifest satisfies.
 pub const HOST_MANIFEST_TYPE: &str = "darkmatter-host";
 
-/// The manifest format the shipped contract describes.
-pub const HOST_MANIFEST_FORMAT_VERSION: u64 = 3;
+/// The latest manifest format the shipped contract describes.
+pub const HOST_MANIFEST_FORMAT_VERSION: u64 = 4;
+
+/// Every manifest format this reader loads, oldest first. Each loads with
+/// the same manifest contract; the format decides which member fields a
+/// bundle may use.
+pub const HOST_MANIFEST_FORMAT_VERSIONS: [u64; 2] = [3, HOST_MANIFEST_FORMAT_VERSION];
 
 /// The format a publisher's previous manifest may still have, read only to
 /// learn which files it published ([`read_for_cleanup`]).
@@ -72,8 +82,8 @@ fn locate(loaded: &LoadedYaml, text: &str, segments: &[&str]) -> Option<SourcePo
     loaded.byte_range(&locating_problem(&segments)).map(|range| line_column(text, range.start))
 }
 
-fn refusal(path: &Path, at: Option<SourcePosition>, message: String) -> Refusal {
-    Refusal { code: HOST_REGISTRATION_CODE, file: path.to_path_buf(), at, member: None, message, related: Vec::new()  }
+fn refusal(path: &Path, at: Option<SourcePosition>, reason: RegistrationReason, message: String) -> Refusal {
+    Refusal { event: Default::default(), code: HOST_REGISTRATION_CODE, file: path.to_path_buf(), at, member: None, message, reason, related: Vec::new() }
 }
 
 /// The manifest's text and its one YAML mapping.
@@ -81,19 +91,29 @@ fn load_mapping(path: &Path, bytes: Vec<u8>) -> Result<(String, LoadedYaml), Ref
     let text = String::from_utf8(bytes).map_err(|error| {
         let at = error.utf8_error().valid_up_to();
         let text = String::from_utf8_lossy(error.as_bytes()).into_owned();
-        refusal(path, Some(line_column(&text, at)), "the manifest is not valid UTF-8".to_string())
+        refusal(path, Some(line_column(&text, at)), RegistrationReason::ManifestNotUtf8, "the manifest is not valid UTF-8".to_string())
     })?;
     let loaded = load_yaml_document(&text, path).map_err(|error| match error {
-        SchemaError::SchemaDocument { message, span, .. } => refusal(
+        SchemaError::SchemaDocument { message, span, parser_message, .. } => refusal(
             path,
             span.map(|span| line_column(&text, span.start)),
+            RegistrationReason::ManifestYamlSyntax { parser_message },
             format!("the manifest is not valid YAML: {message}"),
         ),
-        other => refusal(path, None, format!("the manifest is not valid YAML: {other}")),
+        other => refusal(
+            path,
+            None,
+            RegistrationReason::ManifestYamlSyntax { parser_message: None },
+            format!("the manifest is not valid YAML: {other}"),
+        ),
     })?;
     if !loaded.json.is_object() {
-        let what = if loaded.json.is_null() { "is empty" } else { "is not a mapping" };
-        return Err(refusal(path, Some(SourcePosition::START), format!("the manifest {what}; a `{HOST_MANIFEST_TYPE}` manifest is a mapping")));
+        let (what, reason) = if loaded.json.is_null() {
+            ("is empty", RegistrationReason::ManifestEmpty)
+        } else {
+            ("is not a mapping", RegistrationReason::ManifestNotAMapping)
+        };
+        return Err(refusal(path, Some(SourcePosition::START), reason, format!("the manifest {what}; a `{HOST_MANIFEST_TYPE}` manifest is a mapping")));
     }
     Ok((text, loaded))
 }
@@ -110,11 +130,11 @@ fn judge(contract: &SimplifiedSchema, path: &Path, text: &str, loaded: &LoadedYa
         _ => &[],
     };
     let Some(first) = problems.first() else {
-        return Err(refusal(path, None, format!("the manifest schema cannot judge it: {failure:?}")));
+        return Err(refusal(path, None, RegistrationReason::ManifestUnjudged, format!("the manifest schema cannot judge it: {failure:?}")));
     };
     let at = problem_location(loaded, text, first);
     let message = problems.iter().map(describe).collect::<Vec<_>>().join("; ");
-    Err(refusal(path, at, message))
+    Err(refusal(path, at, reason_of(first), message))
 }
 
 /// Where `problem` is: the offending key for an unknown one, else its value
@@ -135,6 +155,18 @@ fn unknown_key(problem: &ValidationProblem) -> Option<&str> {
         .map(String::as_str)
 }
 
+/// The typed reason of `problem`: an unknown or missing field by name, else
+/// what the validator said ([`ValidatorRefusal`](crate::user_events::document_schema::ValidatorRefusal)).
+fn reason_of(problem: &ValidationProblem) -> RegistrationReason {
+    if let Some(key) = unknown_key(problem) {
+        return RegistrationReason::UnknownManifestField { field: key.to_string() };
+    }
+    if let Some(missing) = &problem.property {
+        return RegistrationReason::MissingManifestField { field: missing.clone() };
+    }
+    RegistrationReason::ManifestContract { refusal: crate::user_events::document_schema::ValidatorRefusal::of(problem) }
+}
+
 /// One problem, worded for a manifest author.
 fn describe(problem: &ValidationProblem) -> String {
     let at = simplified_schema::yaml_documents::pointer_string(problem.instance_path.segments());
@@ -149,21 +181,55 @@ fn describe(problem: &ValidationProblem) -> String {
     if at.is_empty() { problem.message.clone() } else { format!("`{at}`: {}", problem.message) }
 }
 
-// ── format 3 ────────────────────────────────────────────────────────────────
+// ── formats 3 and 4 ─────────────────────────────────────────────────────────
 
-/// A format 3 manifest the shipped contract accepted. Every field is
+/// A host's authored Markdown sequence state contract.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct MarkdownSequenceStates {
+    /// Keys that dispatch an action in the host's executable grammar.
+    pub action_keys: Vec<String>,
+    /// Task options reserved from the state row.
+    pub task_option_keys: Vec<String>,
+    /// The host's error codes and the shape of each detail object.
+    pub errors: BTreeMap<String, BTreeMap<String, SequenceDetailField>>,
+}
+
+/// The shape of one value in a sequence diagnostic's detail object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceDetailField {
+    /// The type of the value when known.
+    #[serde(rename = "type")]
+    pub value_type: SequenceDetailType,
+    /// Whether the diagnostic may carry null for an unavailable value.
+    pub optional: bool,
+}
+
+/// Supported sequence diagnostic detail value types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SequenceDetailType {
+    /// A name, property, or file path.
+    String,
+    /// A row ordinal.
+    Number,
+}
+
+/// A format 3 or 4 manifest the shipped contract accepted. Every field is
 /// required by the schema, so none is defaulted here.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestV3 {
+struct ManifestCurrent {
     #[serde(rename = "kind")]
     _kind: String,
-    #[serde(rename = "format_version")]
-    _format_version: u64,
+    format_version: u64,
     host: String,
     version: String,
     files: Vec<String>,
     lifecycle: String,
+    #[serde(rename = "markdown-sequence-states")]
+    markdown_sequence_states: Option<MarkdownSequenceStates>,
     digests: BTreeMap<String, String>,
 }
 
@@ -199,8 +265,10 @@ pub(super) struct Manifest {
     pub files: Vec<String>,
     pub lifecycle: String,
     /// A format 2 manifest's `functions` pairs (catalog, facts); empty for
-    /// format 3, whose catalogs are `files` and whose companions are derived.
+    /// formats 3 and 4, whose catalogs are `files` and whose companions are
+    /// derived.
     pub previous_pairs: Vec<(String, String)>,
+    pub markdown_sequence_states: Option<MarkdownSequenceStates>,
     pub digests: BTreeMap<String, String>,
 }
 
@@ -220,7 +288,7 @@ pub(super) struct ReadManifest {
     pub manifest: Manifest,
 }
 
-/// Validates the format 3 manifest `bytes` read from `path`.
+/// Validates the format 3 or 4 manifest `bytes` read from `path`.
 ///
 /// The integer `format_version` is checked before the closed contract, so a
 /// manifest of any other format (1, 2, or a later one) is refused with one
@@ -229,28 +297,37 @@ pub(super) struct ReadManifest {
 pub(super) fn read(path: &Path, bytes: Vec<u8>) -> Result<ReadManifest, ManifestRefusal> {
     let (text, loaded) = load_mapping(path, bytes).map_err(ManifestRefusal::Invalid)?;
     if let Some((version, at)) = declared_version(&loaded, &text)
-        && version != i128::from(HOST_MANIFEST_FORMAT_VERSION)
+        && !HOST_MANIFEST_FORMAT_VERSIONS.iter().any(|supported| i128::from(*supported) == version)
     {
         return Err(ManifestRefusal::Unsupported { version, refusal: unsupported_refusal(path, version, at) });
     }
     judge(contract(), path, &text, &loaded).map_err(ManifestRefusal::Invalid)?;
     // The contract admitted the shape; this typed read refuses only what a
     // JSON Schema `const` cannot (a `format_version` written `3.0`).
-    let accepted: ManifestV3 = serde_json::from_value(loaded.json.clone()).map_err(|error| {
+    let accepted: ManifestCurrent = serde_json::from_value(loaded.json.clone()).map_err(|error| {
         ManifestRefusal::Invalid(refusal(
             path,
             locate(&loaded, &text, &["format_version"]),
+            RegistrationReason::NotAHostManifest { parser_message: error.to_string() },
             format!("the manifest is not a `{HOST_MANIFEST_TYPE}` manifest: {error}"),
         ))
     })?;
+    if accepted.format_version != 4 && accepted.markdown_sequence_states.is_some() {
+        return Err(ManifestRefusal::Invalid(refusal(
+            path, locate(&loaded, &text, &["markdown-sequence-states"]),
+            RegistrationReason::SequenceStatesNeedFormat4,
+            "markdown-sequence-states requires host registration format 4".into(),
+        )));
+    }
     let manifest = Manifest {
-        format_version: HOST_MANIFEST_FORMAT_VERSION,
+        format_version: accepted.format_version,
         host: accepted.host,
         version: accepted.version,
         files: accepted.files,
         lifecycle: accepted.lifecycle,
         previous_pairs: Vec::new(),
         digests: accepted.digests,
+        markdown_sequence_states: accepted.markdown_sequence_states,
     };
     Ok(ReadManifest { text, loaded, manifest })
 }
@@ -264,7 +341,9 @@ pub(super) fn read_for_cleanup(path: &Path, bytes: Vec<u8>) -> Result<ReadManife
         Some((version, _)) if version == i128::from(PREVIOUS_FORMAT_VERSION) => {}
         _ => return read(path, bytes),
     }
-    let invalid = |message: String| ManifestRefusal::Invalid(refusal(path, Some(SourcePosition::START), message));
+    let invalid = |message: String| {
+        ManifestRefusal::Invalid(refusal(path, Some(SourcePosition::START), RegistrationReason::MalformedPreviousFormat, message))
+    };
     let previous: ManifestV2 = serde_json::from_value(loaded.json.clone())
         .map_err(|error| invalid(format!("the format 2 manifest is malformed: {error}")))?;
     let well_formed = previous.kind == HOST_MANIFEST_TYPE
@@ -283,6 +362,7 @@ pub(super) fn read_for_cleanup(path: &Path, bytes: Vec<u8>) -> Result<ReadManife
         lifecycle: previous.lifecycle,
         previous_pairs: previous.functions.into_iter().map(|pair| (pair.catalog, pair.facts)).collect(),
         digests: previous.digests,
+        markdown_sequence_states: None,
     };
     Ok(ReadManifest { text, loaded, manifest })
 }
@@ -312,6 +392,7 @@ fn unsupported_refusal(path: &Path, version: i128, at: Option<SourcePosition>) -
     refusal(
         path,
         at.or(Some(SourcePosition::START)),
+        RegistrationReason::UnsupportedFormat { version },
         format!(
             "unsupported host registration format version {version}; update Darkmatter and the host tool, then \
              republish the registration"
@@ -371,9 +452,14 @@ impl ReadManifest {
             let field = super::field(&segment_refs);
             let at = self.locate(&segment_refs);
             let refuse = member_refusal(manifest, &field, at.as_ref());
-            let (path, location) = roots.normalize(manifest, authored).map_err(&refuse)?;
+            let (path, location) = roots
+                .normalize(manifest, authored)
+                .map_err(|message| refuse(RegistrationReason::InvalidMemberPath { value: authored.to_string() }, message))?;
             let Some(digest) = self.manifest.digests.get(authored) else {
-                return Err(refuse(format!("`{authored}` has no entry in `digests`; every member lists its digest")));
+                return Err(refuse(
+                    RegistrationReason::MissingDigest { value: authored.to_string() },
+                    format!("`{authored}` has no entry in `digests`; every member lists its digest"),
+                ));
             };
             let member = BundleMember { field: field.clone(), reference: authored.to_string(), path, location, at: at.clone(), digest: digest.clone() };
             check_identity(manifest, &members, &member)?;
@@ -382,7 +468,9 @@ impl ReadManifest {
 
         let mut members = members.into_iter();
         let files: Vec<BundleMember> = members.by_ref().take(self.manifest.files.len()).collect();
-        let lifecycle = members.next().ok_or_else(|| refusal(manifest, None, "the manifest has no `lifecycle`".to_string()))?;
+        let lifecycle = members
+            .next()
+            .ok_or_else(|| refusal(manifest, None, RegistrationReason::MissingLifecycle, "the manifest has no `lifecycle`".to_string()))?;
         Ok(MemberSpec { files, lifecycle, previous: members.collect() })
     }
 
@@ -400,19 +488,22 @@ impl ReadManifest {
     ) -> Result<BundleMember, Refusal> {
         let refuse = member_refusal(manifest, &catalog.field, catalog.at.as_ref());
         let Some(spelling) = companion_spelling(&catalog.reference) else {
-            return Err(refuse(format!(
+            return Err(refuse(RegistrationReason::CatalogExtension { value: catalog.reference.clone() }, format!(
                 "`{}` is an expression catalog, whose file name must end in `.yaml` or `.yml` so its facts \
                  companion can be named",
                 catalog.reference
             )));
         };
         let Some(digest) = self.manifest.digests.get(&spelling) else {
-            return Err(refuse(format!(
+            let reason = RegistrationReason::MissingCompanionDigest { value: catalog.reference.clone(), companion: spelling.clone() };
+            return Err(refuse(reason, format!(
                 "`{}` is an expression catalog, so `digests` must list its facts companion `{spelling}`",
                 catalog.reference
             )));
         };
-        let (path, location) = roots.normalize(manifest, &spelling).map_err(&refuse)?;
+        let (path, location) = roots
+            .normalize(manifest, &spelling)
+            .map_err(|message| refuse(RegistrationReason::InvalidMemberPath { value: spelling.clone() }, message))?;
         if let Some(listed) = known.iter().find(|member| member.path == path) {
             let message = if listed.field.starts_with("files[") && listed.reference != catalog.reference {
                 format!(
@@ -423,7 +514,12 @@ impl ReadManifest {
             } else {
                 format!("`{}` derives the facts companion `{spelling}`, which `{}` already names", catalog.reference, listed.field)
             };
-            return Err(refuse(message));
+            let reason = RegistrationReason::CompanionAlreadyNamed {
+                value: catalog.reference.clone(),
+                companion: spelling.clone(),
+                other: listed.field.clone(),
+            };
+            return Err(refuse(reason, message));
         }
         let member = BundleMember { field: catalog.field.clone(), reference: spelling, path, location, at: catalog.at.clone(), digest: digest.clone() };
         check_identity(manifest, known, &member)?;
@@ -445,10 +541,12 @@ impl ReadManifest {
             return Ok(());
         };
         Err(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: manifest.to_path_buf(),
             at: self.locate(&["digests", stray]),
             member: Some(format!("digests.{stray}")),
+            reason: RegistrationReason::StrayDigest { value: stray.clone() },
             message: format!(
                 "`digests` lists `{stray}`, which no member entry names and no expression catalog derives; list each \
                  member's digest, and each catalog companion's, only"
@@ -467,7 +565,9 @@ impl ReadManifest {
                 && let Some(digest) = self.manifest.digests.get(&spelling)
             {
                 let refuse = member_refusal(manifest, &file.field, file.at.as_ref());
-                let (path, location) = roots.normalize(manifest, &spelling).map_err(&refuse)?;
+                let (path, location) = roots
+                    .normalize(manifest, &spelling)
+                    .map_err(|message| refuse(RegistrationReason::InvalidMemberPath { value: spelling.clone() }, message))?;
                 companions.push(BundleMember { field: file.field.clone(), reference: spelling, path, location, at: file.at.clone(), digest: digest.clone() });
             }
         }
@@ -476,13 +576,19 @@ impl ReadManifest {
 }
 
 /// A refusal at a member's manifest entry.
-fn member_refusal<'a>(manifest: &'a Path, field: &'a str, at: Option<&'a SourcePosition>) -> impl Fn(String) -> Refusal + 'a {
-    move |message| Refusal {
+fn member_refusal<'a>(
+    manifest: &'a Path,
+    field: &'a str,
+    at: Option<&'a SourcePosition>,
+) -> impl Fn(RegistrationReason, String) -> Refusal + 'a {
+    move |reason, message| Refusal {
+        event: Default::default(),
         code: HOST_REGISTRATION_CODE,
         file: manifest.to_path_buf(),
         at: at.cloned(),
         member: Some(field.to_string()),
         message,
+        reason,
         related: Vec::new(),
     }
 }
@@ -492,7 +598,8 @@ fn member_refusal<'a>(manifest: &'a Path, field: &'a str, at: Option<&'a SourceP
 fn check_identity(manifest: &Path, earlier: &[impl std::borrow::Borrow<BundleMember>], member: &BundleMember) -> Result<(), Refusal> {
     let refuse = member_refusal(manifest, &member.field, member.at.as_ref());
     if let Some(earlier) = earlier.iter().map(std::borrow::Borrow::borrow).find(|earlier| earlier.path == member.path) {
-        return Err(refuse(format!(
+        let reason = RegistrationReason::DuplicateMember { value: member.reference.clone(), other: earlier.field.clone() };
+        return Err(refuse(reason, format!(
             "`{}` names `{}`, which `{}` (`{}`) already names; each bundle file is listed once",
             member.reference, member.path, earlier.field, earlier.reference
         )));
@@ -508,7 +615,8 @@ fn check_identity(manifest: &Path, earlier: &[impl std::borrow::Borrow<BundleMem
             }
             let spelled = other_names[..depth].join("/");
             if spelled.to_ascii_lowercase() == folded && spelled != prefix {
-                return Err(refuse(format!(
+                let reason = RegistrationReason::CaseCollision { value: prefix.clone(), other: spelled.clone() };
+                return Err(refuse(reason, format!(
                     "`{prefix}` differs only in letter case from `{spelled}` (named by `{}`); a bundle must load the \
                      same on file systems that ignore case",
                     other.field

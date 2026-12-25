@@ -27,7 +27,7 @@ use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::DeferredCapabilities;
 use crate::markdown::compose::frontmatter_interpolation::interpolate_frontmatter_best_effort;
 use crate::markdown::compose::frontmatter_shell_expansion::{
-    directive_reachable_pipelines, parse_shell_value, scan_frontmatter,
+    directive_reachable_pipelines, parse_shell_value, scan_frontmatter, unplace_supplied, unplaced_supplied,
 };
 use crate::markdown::compose::prepare_frontmatter_for_compose;
 use crate::markdown::compose::value_origin::FrontmatterProvenance;
@@ -39,7 +39,7 @@ use simplified_schema::expression::ObjectEntry;
 use crate::markdown::compose::icmp::PlannedIcmpProbe;
 use crate::markdown::compose::shell_expansion::policy::normalize_command;
 use crate::markdown::compose::shell_expansion::types::{
-    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, frontmatter_key_line,
+    ShellCommandEntry, ShellCommandOrigin, ShellDirective, ShellExpansionError, authored_key_line, frontmatter_key_line,
 };
 use crate::markdown::compose::shell_expansion::template::{ModeRequirement, ShellCandidate};
 use crate::markdown::compose::shell_expansion::template::candidate::{CandidateScope, derived_deferred_keys};
@@ -444,10 +444,16 @@ fn collect_document(
     // login shell (R8) or compose nested content: `as_markdown` records what
     // it was given, and that content is walked below like a child.
     let mut discovery = options.clone();
+    if options.is_enabled(ComposeOperation::FrontmatterShellExpansion) && discovery.pending_shell_inputs.is_none() {
+        discovery.pending_shell_inputs = Some(HashSet::new());
+    }
     discovery.suppress_shell_probes = true;
     discovery.nested_compose = NestedComposeSlot::discover();
     discovery.icmp = options.icmp.discovering();
     discovery.current = options.current_authority().discovering();
+    // The inline passes below read URLs through the walk's runtime, so a URL
+    // they and a child fetch both read is requested once.
+    discovery.remote_fetch = Some(remote_fetch.clone());
 
     // Per-document accumulator: shell entries first discovered *here* (so the
     // returned graph node can attribute them to this document). The global
@@ -540,6 +546,9 @@ fn collect_document(
         // The call check covers what the terminal pass composes, so a rejection
         // here is the one that pass would raise, with the same earlier warnings.
         inline_options.call_check_operations = Some(discovery.enabled_operations);
+        inline_options.body_inclusion_mode = crate::markdown::compose::context::options::BodyInclusionMode::Discovery {
+            operations: discovery.inclusion_operations(),
+        };
         inline_options
     };
     let inline_options = inline_options_for(&inline_ops);
@@ -569,7 +578,30 @@ fn collect_document(
     // so the approval set is exactly what can execute.
     // Where each byte of the prepared body was written, for a directive's
     // parse failure.
+    let pending_sections = std::mem::take(&mut prepared_report.pending_sections);
+    let mut excused_targets = std::mem::take(&mut prepared_report.excused_targets);
+    // The files this document bound go to its children with the state that
+    // carries them, as the compose pass passes them
+    // (`transclusion::inherited_child_options`), so a child is walked with
+    // the values and bindings it executes with.
+    let files = std::mem::take(&mut prepared_report.file_values);
+    let child_options = (prepared_report.pending_shell_outputs.is_some() || !files.is_empty()).then(|| {
+        let mut child_options = options.clone();
+        if let Some(pending) = prepared_report.pending_shell_outputs.take() {
+            child_options.pending_shell_inputs = Some(pending);
+        }
+        child_options.file_values = files;
+        child_options
+    });
+    let options = child_options.as_ref().unwrap_or(options);
     let prepared_origin = prepared_report.body_origin.take();
+    let prepared_authored = std::mem::take(&mut prepared_report.body_sites).authored;
+    // The keys of this document's state its children never inherit, as the
+    // compose pass derives them.
+    let isolated_keys = prepared_report
+        .isolated_keys
+        .take()
+        .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys()));
     let body_data = prepared_report.body_data.unwrap_or_else(|| {
         crate::markdown::compose::body_origin::DataRanges::none_for(prepared.content())
     });
@@ -590,7 +622,8 @@ fn collect_document(
         ops.push(ComposeOperation::CollectionBlocks);
         let mut expanded = markdown.clone();
         let (outcome, failed_warnings) = expanded.run_root_pipeline_collecting(inline_options_for(&ops), None);
-        let report = outcome.inspect_err(|_| options.preflight_failure_warnings.record(failed_warnings))?;
+        let mut report = outcome.inspect_err(|_| options.preflight_failure_warnings.record(failed_warnings))?;
+        excused_targets.append(&mut report.excused_targets);
         let data = report
             .body_data
             .clone()
@@ -621,6 +654,7 @@ fn collect_document(
     let mut with_setters = markdown.clone();
     let mut prepared_provenance = prepare_frontmatter_for_compose(&mut with_setters, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut with_setters, options, &mut prepared_provenance)?;
+    crate::markdown::compose::util::apply_data_defaults(&mut with_setters, options, &mut prepared_provenance);
     let mut pending = pending_shell_literals(&prepared, &prepared_provenance, &prepared_ctx);
     pending.extend(still_inherited_pending(&prepared, &inherited.pending));
     let for_children = InheritedDiscovery {
@@ -711,12 +745,15 @@ fn collect_document(
             }
         };
         // The line it was written on: the prepared body's count is shifted
-        // by whatever interpolation inserted. Only the line moves; the error
-        // contexts of discovery are the root's, so a placed origin would
-        // publish a child's line against it.
+        // by whatever interpolation inserted. A site keeps only the moved
+        // line, because its errors are raised in the root's context; an
+        // entry also keeps the opener and the file that wrote it, so a
+        // refused command is shown where it was authored.
         let mut directive = directive;
-        if let DirectiveSite::Authored(_, at) = DirectiveSite::of_span(&prepared, prepared_origin.as_ref(), &directive_line.span) {
+        let mut authored = None;
+        if let DirectiveSite::Authored(context, at) = DirectiveSite::of_span(&prepared, prepared_origin.as_ref(), &directive_line.span) {
             directive.origin = ShellCommandOrigin::Body { line: at.line() };
+            authored = Some((Box::new(context), Box::new(at)));
         }
         let directive = &directive;
         let line = directive.origin.line_number();
@@ -742,7 +779,11 @@ fn collect_document(
                     args,
                     normalized,
                     source_file: source_file.clone(),
-                    origin: ShellCommandOrigin::Body { line },
+                    origin: match &authored {
+                        Some((_, at)) => ShellCommandOrigin::Authored { site: Box::new(ShellCommandOrigin::Body { line }), at: at.clone() },
+                        None => ShellCommandOrigin::Body { line },
+                    },
+                    context: authored.as_ref().map(|(context, _)| context.clone()),
                 };
                 local_entries.push(entry.clone());
                 entries.push(entry);
@@ -807,7 +848,7 @@ fn collect_document(
         .collect();
     let blocks_linked = authored_blocks.len() == resolved_pairs.len();
     let mut add_entries = |pipeline: &crate::markdown::compose::shell_expansion::types::ShellPipeline,
-                           origin: &ShellCommandOrigin,
+                           (origin, context): &(ShellCommandOrigin, Option<Box<biscuit_terminal::errors::SourceContext>>),
                            template_required: bool|
      -> Vec<String> {
         let mut site_keys = Vec::new();
@@ -833,6 +874,7 @@ fn collect_document(
                 normalized,
                 source_file: source_file.clone(),
                 origin: origin.clone(),
+                context: context.clone(),
             };
             local_entries.push(entry.clone());
             entries.push(entry);
@@ -882,7 +924,18 @@ fn collect_document(
                         site.requirement = ModeRequirement::TemplateRequired;
                         continue;
                     }
-                    let origin = site.site.origin.clone();
+                    // The site's lines count the loaded file; the body's are
+                    // `authored_offset` fewer.
+                    let placed = match &site.site.origin {
+                        ShellCommandOrigin::ShellBlock { start_line: opener, .. } => placed_block_command(
+                            markdown,
+                            crate::markdown::compose::body_origin::BodyOrigin::capture(markdown).as_ref(),
+                            opener.saturating_sub(authored_offset),
+                            *start_line,
+                            site.site.origin.clone(),
+                        ),
+                        origin => (origin.clone(), None),
+                    };
                     let mut keys = Vec::new();
                     // Its authored bytes, so its lines are the loaded file's.
                     let authored = |error: super::super::shell_blocks::ShellBlockError| {
@@ -898,7 +951,7 @@ fn collect_document(
                     for command in super::super::shell_blocks::split_block_commands(raw, *start_line, authored_offset)
                         .map_err(authored)?
                     {
-                        keys.extend(add_entries(&command.pipeline, &origin, false));
+                        keys.extend(add_entries(&command.pipeline, &placed, false));
                     }
                     site.resolved = Some(keys);
                 }
@@ -926,7 +979,9 @@ fn collect_document(
             let template_required = site
                 .as_ref()
                 .is_some_and(|site| site.requirement == ModeRequirement::TemplateRequired);
-            let keys = add_entries(&command.pipeline, &origin, template_required || awaiting);
+            let placed =
+                placed_block_command(&prepared, prepared_origin.as_ref(), pair.start_line, command.start_line, origin.clone());
+            let keys = add_entries(&command.pipeline, &placed, template_required || awaiting);
             if let Some(site) = site {
                 site.site.origin = origin;
                 if site.requirement == ModeRequirement::AnyMode {
@@ -946,11 +1001,43 @@ fn collect_document(
     // ── Recurse into referenced children (condition-blind) ─────────
     let transclusion_opts = options.transclusion_options();
 
-    let (scan_document, scan_content, scan_data, scan_ctx, scan_sites, scan_origin) = match &expansion {
-        Some((expanded, sites, data, origin)) => {
-            (expanded, expanded.content(), data, expanded.full_source_context_for_errors(), Some(sites), origin.as_ref())
-        }
-        None => (&prepared, prepared.content(), &body_data, prepared_ctx.clone(), None, prepared_origin.as_ref()),
+    let (scan_document, scan_content, scan_data, scan_ctx, scan_sites, scan_origin, scan_authored) = match &expansion {
+        Some((expanded, sites, data, origin)) => (
+            expanded,
+            expanded.content(),
+            data,
+            expanded.full_source_context_for_errors(),
+            Some(sites),
+            origin.as_ref(),
+            sites.authored.as_ref(),
+        ),
+        None => (
+            &prepared,
+            prepared.content(),
+            &body_data,
+            prepared_ctx.clone(),
+            None,
+            prepared_origin.as_ref(),
+            prepared_authored.as_ref(),
+        ),
+    };
+    // Discovery reads every candidate, but a guarded target whose file does
+    // not exist is one a guard can leave out: it is skipped, so a missing
+    // optional file never hides its siblings. Only the lookup's own miss is
+    // excused; every other failure keeps its handling.
+    let inclusion_operations = options.inclusion_operations();
+    // A guarded target that names no file, or whose complete target the
+    // body passes excused at this site (it names nothing yet; see
+    // `ExcusedTarget`), is one the guard may keep from ever being read.
+    let guarded_miss = |directive: &transclusion::BlockDirective, error: &transclusion::TransclusionError| {
+        scan_authored.is_some_and(|authored| {
+            let keyword = directive_keyword(scan_content, directive);
+            authored.inclusion_at(scan_content, &keyword).is_some_and(|site| {
+                authored.inclusion_sites().is_guarded(site, &inclusion_operations)
+                    && (error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch)
+                        || excused_targets.iter().any(|excused| excused.excuses(site.target.as_ref(), &directive.raw_target)))
+            })
+        })
     };
     // The site of a directive a collection body repeated, and the
     // children already walked for a repeated site's target and values.
@@ -962,9 +1049,12 @@ fn collect_document(
     // produce as written, as composition does: its target is no path.
     let session = options.passive_session();
     let deferred = |line: &str| session.and_then(|session| session.deferred_span_in(line));
-    let (directives, set_aside) =
+    let (mut directives, set_aside) =
         transclusion::parse_directives_deferring(scan_content, Some(scan_data), scan_ctx.clone(), line_offset, &deferred)
             .map_err(|error| error.at_authored_directive(scan_document, scan_origin, line_offset))?;
+    // A setter that copies a bound value hands the child its file, as in
+    // composition.
+    transclusion::bind_setter_files(&mut directives, scan_content, Some(scan_data));
     if let Some(session) = session {
         for directive in set_aside {
             session.record(crate::markdown::compose::passive::Deferral {
@@ -981,13 +1071,9 @@ fn collect_document(
         // A target failure names the directive's opener in its file.
         let inclusion = || {
             let opener = crate::markdown::compose::site_scope::DirectiveSite::of_span(scan_document, scan_origin, &directive.span);
-            transclusion::InclusionSite::of_directive(scan_document, &opener)
+            transclusion::InclusionSite::of_directive(scan_document, &opener).map(|site| site.written_by(directive.kind))
         };
         let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
-        // A copy whose item produced no target has nothing to resolve.
-        if site.is_some() && directive.raw_target.trim().is_empty() {
-            continue;
-        }
         // `::file` and `::url` can both reference Markdown children that
         // contain shell directives. `::code` inserts literal code (no shell
         // directives): its target is resolved but never read.
@@ -1003,7 +1089,7 @@ fn collect_document(
                 directive.line,
                 scan_ctx.clone(),
             ) {
-                // A file the run's initializer appends to is not walked;
+                // A file the run's initializer changes is not walked;
                 // composition leaves it unchecked.
                 Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
                 Ok(transclusion::ResolvedTarget::File { path, resolved, .. }) => {
@@ -1016,11 +1102,13 @@ fn collect_document(
                 // leaves it unchecked.
                 Err(e) if transclusion::created_before_read(options, &e).is_some() => continue,
                 Err(e) if transclusion::skips_unresolved(options, &prepared, &e) => continue,
+                Err(e) if guarded_miss(&directive, &e) => continue,
                 Err(e) => return Err(at_directive(e).into()),
             };
             targets.push(super::PreflightTargetEdge {
                 site: site.clone(),
                 kind: super::PreflightTargetKind::Code,
+                parameters: None,
                 line: directive.line,
                 raw_target: directive.raw_target.clone(),
                 resolved_target,
@@ -1038,7 +1126,7 @@ fn collect_document(
             directive.line,
             scan_ctx.clone(),
         ) {
-            // A file the run's initializer appends to is not walked;
+            // A file the run's initializer changes is not walked;
             // composition leaves it unchecked.
             Ok(transclusion::ResolvedTarget::File { path, .. }) if transclusion::changed_before_read(options, &path) => continue,
             Ok(r) => r,
@@ -1051,6 +1139,7 @@ fn collect_document(
             // leaves it unchecked.
             Err(e) if transclusion::created_before_read(options, &e).is_some() => continue,
             Err(e) if transclusion::skips_unresolved(options, &prepared, &e) => continue,
+            Err(e) if guarded_miss(&directive, &e) => continue,
             Err(e) => return Err(at_directive(e).into()),
         };
 
@@ -1071,6 +1160,7 @@ fn collect_document(
                         let child_options = transclusion::markdown_child_options(
                             options,
                             &child_state_data,
+                            &isolated_keys,
                             &directive.options,
                             &path,
                             transclusion::source_opening(&directive.raw_target, &resolved),
@@ -1112,15 +1202,29 @@ fn collect_document(
                 });
             }
             transclusion::ResolvedTarget::Url { url, .. } => {
-                let Some(body) = fetch_remote_child_body(&url, remote_fetch, inclusion())? else {
+                let parameters = super::parameters_identity(&directive.options);
+                let Some(body) = read_remote_child_body(&url, remote_fetch) else {
+                    // A repeated copy is still matched by its site; the copy
+                    // composition reaches reports the read's own failure.
+                    if site.is_some() {
+                        targets.push(super::PreflightTargetEdge {
+                            site,
+                            kind: super::PreflightTargetKind::UnreadRemoteMarkdown,
+                            parameters: Some(parameters),
+                            line: directive.line,
+                            raw_target: directive.raw_target.clone(),
+                            resolved_target: super::PreflightResolvedTarget::Url(url),
+                        });
+                    }
                     continue;
                 };
                 // Composition gives a remote child its parent's options with
                 // the directive's own inputs (`interpolate=`, `replace=`) and
                 // its `set` overlay written over the child's frontmatter, and
                 // nothing of the parent's state; its commands are approved for
-                // exactly that.
-                let mut child = Markdown::from(body);
+                // exactly that. A child that does not parse names its URL, as
+                // in composition.
+                let mut child = Markdown::try_from_named_content(body, url.as_str())?;
                 transclusion::apply_directive_set_overlay(&mut child, &directive.options);
                 let child_options = transclusion::remote_child_options(options, &directive.options, url.clone());
                 let child = collect_recursive(
@@ -1140,7 +1244,7 @@ fn collect_document(
                 )?;
                 edges.push(super::PreflightGraphEdge {
                     site,
-                    parameters: super::parameters_identity(&directive.options),
+                    parameters,
                     directive: directive.clone(),
                     resolved_target: super::PreflightResolvedTarget::Url(url),
                     child: std::sync::Arc::new(child),
@@ -1152,9 +1256,10 @@ fn collect_document(
     // ── `::toc-linking` targets (resolved, never read) ─────────────
     // The chain's selection rule is composition's: the first existing
     // alternative wins, a trailing `false` suppresses, and otherwise the
-    // first alternative's failure class is the error.
+    // first alternative's failure class is the error. In a dry run, a chain
+    // whose selection the run's initializer may change is selected only by
+    // the run, as in composition and the reference graph.
     if options.is_enabled(ComposeOperation::TocLinking) {
-        // Each failure names this document, as the compose pass does.
         // Each failure names this document, and the line it was written on,
         // as the compose pass does.
         let in_document = |error: crate::markdown::compose::TocLinkingError| {
@@ -1163,6 +1268,18 @@ fn collect_document(
         for directive in crate::markdown::compose::toc_linking::parse_directives_in(prepared.content(), Some(&body_data))
             .map_err(in_document)?
         {
+            if let Some(session) = options.passive_session()
+                && crate::markdown::compose::toc_linking::changed_at_launch(
+                    &directive,
+                    &options.source,
+                    &transclusion_opts,
+                    prepared.source_context_for_errors(),
+                    session,
+                )
+                .is_some()
+            {
+                continue;
+            }
             if let Some((raw_target, path)) = crate::markdown::compose::toc_linking::resolve_target_chain(
                 &directive,
                 &options.source,
@@ -1182,6 +1299,7 @@ fn collect_document(
                 targets.push(super::PreflightTargetEdge {
                     site: None,
                     kind: super::PreflightTargetKind::TocLinking,
+                    parameters: None,
                     line: directive.line + line_offset,
                     raw_target,
                     // The chain yields only the canonical path.
@@ -1191,8 +1309,12 @@ fn collect_document(
         }
     }
 
-    let refs =
-        transclusion::parse_frontmatter_refs(prepared.frontmatter().as_map(), markdown.frontmatter_error_context())?;
+    let refs = transclusion::parse_frontmatter_refs_observing(
+        &prepared,
+        markdown.frontmatter_error_context(),
+        &options.source,
+        options.passive_session(),
+    )?;
     // Refcount bumps, not subtree deep-clones (Finding 16): each entry is the
     // same `Arc` already held by the corresponding edge.
     let mut children: Vec<std::sync::Arc<super::PreflightGraphNode>> =
@@ -1200,12 +1322,26 @@ fn collect_document(
     let values = refs.prologue.iter().enumerate().map(|(index, value)| ("prologue", index, value));
     for (key, index, reference) in values.chain(refs.epilogue.iter().enumerate().map(|(index, value)| ("epilogue", index, value))) {
         // A target failure names the key, or the list entry, that wrote it.
-        let inclusion = || transclusion::InclusionSite::of_frontmatter_value(markdown, key, index, reference);
-        let at_value = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+        // The prepared copy records who won the key, so a supplied value is
+        // never placed at the document's displaced one.
+        let inclusion = || transclusion::InclusionSite::of_section_value(&prepared, key, index, reference);
+        let at_value = |error: transclusion::TransclusionError| match crate::findings::SectionKey::named(key) {
+            Some(section) => error
+                .in_section(section, transclusion::section_supplier(&prepared, key))
+                .at_inclusion(inclusion()),
+            None => error.at_inclusion(inclusion()),
+        };
+        if let Some(pending) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) {
+            let site = transclusion::InclusionSite::of_section_value(&prepared, key, index, &pending.authored);
+            return Err(transclusion::TransclusionError::PendingSectionTarget {
+                section: key,
+                dependency: pending.dependency.clone(),
+            }.at_inclusion(site).into());
+        }
         // A dry run's value it could not produce names no target, as in
         // composition.
         if let Some((session, reason)) =
-            options.passive_session().and_then(|session| Some((session, session.deferred_reference(reference)?)))
+            options.passive_session().and_then(|session| Some((session, session.section_read_deferral(reference, false)?)))
         {
             session.record(crate::markdown::compose::passive::Deferral {
                 construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
@@ -1216,7 +1352,11 @@ fn collect_document(
             });
             continue;
         }
-        let file_ref = match transclusion::classify_frontmatter_reference(reference) {
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = transclusion::section_target_text(&prepared, &options.file_values, key, index, reference)
+            .map_err(at_value)?;
+        let file_ref = match transclusion::classify_frontmatter_reference(&target) {
             transclusion::FrontmatterReference::Inline => continue,
             transclusion::FrontmatterReference::Parsed(file_ref) => file_ref,
             transclusion::FrontmatterReference::ParseError(error) => {
@@ -1251,6 +1391,7 @@ fn collect_document(
                 let child_options = transclusion::markdown_child_options(
                     options,
                     &child_state_data,
+                    &isolated_keys,
                     &transclusion::BlockOptions::default(),
                     &path,
                     Some(crate::markdown::compose::context::options::SourceOpening {
@@ -1317,6 +1458,7 @@ fn collect_document(
         let mut nested_options = transclusion::inherited_child_options(
             options,
             &child_state_data,
+            &isolated_keys,
             &transclusion::BlockOptions::default(),
         );
         nested_options.source = root.0.clone();
@@ -1357,7 +1499,51 @@ fn collect_document(
     })
 }
 
-/// Fetches a remote Markdown child for pre-flight collection.
+/// The span of `directive`'s keyword (`::file`, …) in `content`, the text it
+/// was parsed from.
+fn directive_keyword(content: &str, directive: &transclusion::BlockDirective) -> std::ops::Range<usize> {
+    let line = &content[directive.span.clone()];
+    let start = directive.span.start + (line.len() - line.trim_start().len());
+    start..start + 2 + directive.kind.as_str().len()
+}
+
+/// `origin`, a shell-block command's, with the block opener and command line
+/// in the file that wrote them and that file's context, when `document`'s
+/// body map proves both lines (one-based lines of its current body).
+fn placed_block_command(
+    document: &Markdown,
+    body_origin: Option<&crate::markdown::compose::body_origin::BodyOrigin>,
+    opener_line: usize,
+    command_line: usize,
+    origin: ShellCommandOrigin,
+) -> (ShellCommandOrigin, Option<Box<biscuit_terminal::errors::SourceContext>>) {
+    let opener = DirectiveSite::of_line(document, body_origin, opener_line);
+    let command = DirectiveSite::of_line(document, body_origin, command_line);
+    let context = match (&opener, &command) {
+        (DirectiveSite::Authored(..), DirectiveSite::Authored(context, _)) => Some(Box::new(context.clone())),
+        _ => None,
+    };
+    (origin.placed_in_block(&opener, &command), context)
+}
+
+/// The body of a remote Markdown child a body inclusion names, when
+/// discovery can obtain it.
+///
+/// Discovery inspects the child whatever guards surround the inclusion, so
+/// it cannot tell whether composition will read it at all. Not obtaining the
+/// bytes is therefore no failure here: a host the run denies or that still
+/// needs an approval is never contacted, and a failed fetch is left to the
+/// composition that reaches the inclusion, which reports it at its site. The
+/// fetch registers on `remote_fetch`, which composition shares, so the child
+/// is requested once across both passes.
+fn read_remote_child_body(url: &url::Url, remote_fetch: &remote_fetch::RemoteFetchRuntime) -> Option<String> {
+    remote_fetch.check_allowed(url).ok()?;
+    remote_fetch.register_nested(url.clone());
+    remote_fetch.get_content_typed(url).ok().flatten()
+}
+
+/// Fetches a frontmatter `prologue` / `epilogue` child for pre-flight
+/// collection.
 ///
 /// Registers the URL on demand (the eager pre-scan only covers the root) and
 /// blocks until the fetch completes. Returns `None` when the URL was not
@@ -1376,9 +1562,42 @@ fn fetch_remote_child_body(
         return Ok(None);
     }
     remote_fetch.register_nested(url.clone());
-    remote_fetch.get_content(url).map_err(|reason| {
-        transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason }.at_inclusion(site).into()
+    remote_fetch.get_content_typed(url).map_err(|failure| {
+        transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason: failure.message, cause: failure.cause, config: failure.config }
+            .at_inclusion(site)
+            .into()
     })
+}
+
+/// `options` with the caller's selected files, and the document's own eager
+/// files, projected into `markdown` as the compose pass projects them: each
+/// value spelled and bound, so a command reading `{{ spec }}` or
+/// `{{ absolute(spec) }}` is approved as the bytes it executes. The effective
+/// schema comes with it, for binding the eager files the frontmatter's
+/// expressions produce. `None` when the schema cannot be prepared:
+/// composition reports that failure at its own stage.
+fn project_caller_files(
+    markdown: &mut Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+    provenance: &mut FrontmatterProvenance,
+    data_default_winners: crate::markdown::compose::CallerInputRecords,
+) -> Option<(crate::markdown::compose::ComposeRequest, Option<crate::markdown::schemas::EffectiveSchema>)> {
+    use crate::markdown::compose::schema_validation;
+    let mut projected = options.clone();
+    projected.data_default_winners = data_default_winners;
+    projected.inherited_leaves = std::sync::Arc::new(crate::markdown::compose::util::inherited_leaves(markdown, &projected));
+    let mut prepared = schema_validation::prepare_schemas(markdown, &projected, &mut None).ok()?;
+    prepared.adopt_data_defaults(&projected);
+    let projection = schema_validation::prepare_caller_projection(markdown, &projected, &prepared, provenance.data()).ok()?;
+    projection.install(markdown);
+    projection.install_files(&mut projected);
+    projected.adopt_inherited_file_values(markdown);
+    projected.adopt_caller_file_values(markdown);
+    for default in schema_validation::materialize_document_files(markdown, &mut projected, &prepared, provenance.data()) {
+        provenance.data_mut().mark(default.path().to_vec());
+    }
+    let effective = prepared.effective_for(markdown);
+    Some((projected, effective))
 }
 
 /// Collects the frontmatter `$(...)` commands for a single document.
@@ -1396,6 +1615,13 @@ fn scan_one_frontmatter(
     let mut fm_clone = markdown.clone();
     let mut provenance = prepare_frontmatter_for_compose(&mut fm_clone, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut fm_clone, options, &mut provenance)?;
+    let data_default_winners = crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
+    let (projected, effective) = match project_caller_files(&mut fm_clone, options, &mut provenance, data_default_winners) {
+        Some((projected, effective)) => (Some(projected), effective),
+        None => (None, None),
+    };
+    let options = projected.as_ref().unwrap_or(options);
+    let document_files = crate::markdown::compose::document_files::DocumentFiles::new(effective, options);
     let mut preflight_exclude_keys = options.exclude_keys.clone();
     preflight_exclude_keys.insert("$schema".to_string());
     let mut best_effort_missing_context = None;
@@ -1424,6 +1650,7 @@ fn scan_one_frontmatter(
             Some(options.frontmatter_resolution_context()),
             &preflight_exclude_keys,
             &options.name_coercion_keys,
+            document_files.as_ref(),
         )
         .ok()
         .and_then(|report| report.missing_runtime_context);
@@ -1448,7 +1675,7 @@ fn scan_one_frontmatter(
     if let Err(error) =
         detect_dynamic_frontmatter_command_shape(fm_clone.frontmatter(), &provenance, &scan_ctx)
     {
-        return Err(best_effort_missing_context.unwrap_or(error));
+        return Err(best_effort_missing_context.unwrap_or_else(|| unplaced_supplied(error, &provenance)));
     }
 
     let candidates = scan_frontmatter(
@@ -1521,7 +1748,11 @@ fn scan_one_frontmatter(
             fm_clone.frontmatter(),
             options,
             &scan_ctx,
-        )?;
+        )
+        .map_err(|mut error| {
+            unplace_supplied(&mut error, &provenance);
+            error
+        })?;
 
         for pipeline in pipelines {
             let executable = pipeline
@@ -1572,6 +1803,9 @@ fn scan_one_frontmatter(
                         normalized,
                         source_file: source_file.to_path_buf(),
                         origin: origin.clone(),
+                        // The file whose frontmatter holds the key: for a
+                        // transcluded child, not the root's.
+                        context: Some(Box::new(authored_ctx.clone())),
                     };
                     local_entries.push(entry.clone());
                     entries.push(entry);
@@ -2311,7 +2545,7 @@ fn detect_unevaluated_dependency_shape(
         let Some(text) = value.as_str() else { continue };
         let origin = || ShellCommandOrigin::Frontmatter {
             key: key.clone(),
-            line: frontmatter_key_line(ctx, key),
+            line: authored_key_line(markdown, ctx, key),
         };
         for location in ExpressionFinder::find_all_plain(text) {
             let Ok(expression) = parse(&location.expression) else { continue };
@@ -2571,6 +2805,52 @@ mod tests {
         assert_eq!(entries[0].raw_command, "echo sibling-command");
         assert_eq!(graph.edges.len(), 1, "only the concrete child forms an edge");
         assert_eq!(graph.children.len(), 1, "only the concrete child is retained");
+    }
+
+    /// A guarded local target that does not exist is a candidate a guard can
+    /// leave out: discovery skips it without a target or warning and still
+    /// walks its sibling. The same miss with no guard, or a guard that is
+    /// only a `sort=`, keeps the ordinary failure.
+    #[test]
+    fn guarded_inclusion_discovery_skips_a_guarded_local_miss_only() {
+        let temp = TempDir::new().unwrap();
+        std::fs::write(temp.path().join("child.md"), "::shell echo sibling-command\n").unwrap();
+        let root = temp.path().join("root.md");
+        let discover = |body: &str| {
+            std::fs::write(&root, format!("---\nnames: [a]\n$schema:\n  names: string[](required)\n---\n{body}\n::file ./child.md when=\"false\"\n")).unwrap();
+            let md = Markdown::try_from(root.as_path()).unwrap();
+            collect_shell_commands_with_graph(
+                &md,
+                &crate::markdown::compose::test_request(ComposeOptions::new().with_source_file(&root)),
+            )
+        };
+        for body in [
+            "::file ./absent.md when=\"false\"",
+            "::file ./absent.md when=\"file_exists('./absent.md')\"",
+            "::code ./absent.rs when=\"false\"",
+            "::block when=\"false\"\n::file ./absent.md\n::end-block",
+            "::block when=\"false\"\n::code ./absent.rs\n::end-block",
+            "::filter names \"n => false\"\n::file ./absent-{{ n }}.md\n::end-filter",
+            "::map names filter=\"n => false\"\n::file ./absent-{{ i }}.md\n::end-map",
+        ] {
+            let (entries, graph) = discover(body).unwrap_or_else(|error| panic!("{body}: {error}"));
+            let commands: Vec<_> = entries.iter().map(|entry| entry.raw_command.as_str()).collect();
+            assert_eq!(commands, ["echo sibling-command"], "{body}");
+            assert_eq!(graph.edges.len(), 1, "{body}: only the sibling is an edge");
+            assert!(graph.targets.is_empty(), "{body}: a missing guarded target records nothing");
+        }
+        for body in [
+            "::file ./absent.md",
+            "::code ./absent.rs",
+            "::block\n::file ./absent.md\n::end-block",
+            "::map names sort=\"n => n\"\n::file ./absent-{{ i }}.md\n::end-map",
+        ] {
+            let error = discover(body).expect_err(body);
+            let crate::markdown::types::MarkdownError::Transclusion(transclusion) = error.without_iteration() else {
+                panic!("{body}: {error:?}");
+            };
+            assert_eq!(transclusion.resolution_failure(), Some(biscuit_file::ResolutionFailure::NoMatch), "{body}");
+        }
     }
 
     #[test]
@@ -3090,11 +3370,16 @@ replace:
             child_entry.source_file.canonicalize().unwrap(),
             child_path.canonicalize().unwrap()
         );
-        assert_eq!(
-            child_entry.origin,
-            ShellCommandOrigin::Body { line: 2 },
-            "line should be 2 in the child file"
-        );
+        let ShellCommandOrigin::Authored { site, at } = &child_entry.origin else {
+            panic!("a file-backed body command is placed: {:?}", child_entry.origin);
+        };
+        assert_eq!(**site, ShellCommandOrigin::Body { line: 2 }, "line should be 2 in the child file");
+        assert_eq!((at.line(), at.column()), (2, 1));
+        // The entry holds the child's own context, so a refusal is never
+        // reported at the child's line in the root.
+        let context = child_entry.context.as_ref().expect("a placed entry keeps its file's context");
+        assert_eq!(context.absolute.canonicalize().unwrap(), child_path.canonicalize().unwrap());
+        assert!(context.content.contains("echo from-child"), "{:?}", context.content);
     }
 
     #[test]
@@ -3511,16 +3796,14 @@ out: \"$(flag ? {{cmd_name}} hi : '')\"
             child_entry.source_file.canonicalize().unwrap(),
             child_path.canonicalize().unwrap()
         );
-        match &child_entry.origin {
-            ShellCommandOrigin::ShellBlock {
-                start_line,
-                command_line,
-            } => {
-                assert_eq!(*start_line, 2);
-                assert_eq!(*command_line, 3);
-            }
-            other => panic!("Expected ShellBlock origin, got: {other:?}"),
-        }
+        // Placed in the child's file, whose context the entry holds.
+        let ShellCommandOrigin::Authored { site, at } = &child_entry.origin else {
+            panic!("expected a placed origin, got: {:?}", child_entry.origin);
+        };
+        assert_eq!(**site, ShellCommandOrigin::ShellBlock { start_line: 2, command_line: 3 });
+        assert_eq!((at.line(), at.column()), (3, 1));
+        let context = child_entry.context.as_ref().expect("a placed entry keeps its file's context");
+        assert_eq!(context.absolute.canonicalize().unwrap(), child_path.canonicalize().unwrap());
     }
 
     /// T1 (remote): a `::url` remote transclusion child contributes its commands

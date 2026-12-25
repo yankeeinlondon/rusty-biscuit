@@ -296,6 +296,7 @@ flowchart LR
     D --> M[Metrics]
     D --> RX[Reexports] --> DG[Diagnostics]
     D --> CMP[Comparison]
+    D --> IR[InputReads]
 ```
 
 The query can also filter and name the records it returns. These
@@ -407,6 +408,16 @@ token) and `file_text` describe imports and other file-level code.
 The persistent cache stores the facts as their own section, read only by a
 query that asks for them.
 
+## Files a Rust source reads
+
+`Capability::InputReads` fills `index.input_reads` with the repository files
+a Rust source reads by a path it spells (`include_str!("../README.md")`,
+`repo_root().join("docs/guide.md")`), each relative to its anchor so the
+cached facts serve every checkout.
+`package::references::input_reads::package_input_reads` resolves a whole
+package's reads to repository paths and says whether each is a shipped embed
+or a test read. See [Files a Package's Rust Code Reads](./input-reads.md).
+
 ## The persistent cache
 
 `SymbolCache` stores each file's analysis in the Tree Hugger database and
@@ -432,7 +443,19 @@ let records = cached.result.index.symbols;
 only when there is no usable path (the variable is empty, or there is no home
 directory). `SymbolCache::open(path)` uses a database at a path you choose,
 which is how tests isolate it. Either way the database is opened, and
-created when absent, on first use.
+created when absent, on first use. A host that captured its environment and
+home once (a composition request, say) uses
+`SymbolCache::configured_from(variable, current_dir, home)` instead: the same
+rule over the captured `TREE_HUGGER_DB` value, launch directory, and home, so
+nothing is read from the process (`database::configured_db_path_from` gives
+just the path).
+
+A caller that must not wait on analysis, or even on reading the files (an
+editor), can keep a list of a directory's files and their analyses in the
+database and read every declaration back from it:
+`cache.begin_scope`, `cache.publish_scope`, and `cache.stored_scope`. See
+[Scope inventories](./cache-design.md#scope-inventories) for a full example.
+`cached.analysis` identifies a query's stored analysis for that list.
 
 `cached.result` is exactly what `SourceFile::query` returns for the same
 query, so the cache never changes an answer. Cache trouble is never an
@@ -744,8 +767,8 @@ persistent cache; the report is identical to `CachePolicy::Disabled`.
 
 `tree_hugger::blast_radius` runs the comparison above for the package
 enclosing `start`, narrows the changes with the request's filters, and
-searches the same package for the dependents of each selected declaration.
-It is the engine of `hug blast-radius`:
+searches the same package for the dependents of each selected declaration
+and the runnable tests they reach. It is the engine of `hug blast-radius`:
 
 ```rust
 use std::collections::BTreeSet;
@@ -754,7 +777,10 @@ use std::path::Path;
 use tree_hugger::change::CachePolicy;
 use tree_hugger::package::checkout::ChangedBase;
 use tree_hugger::scanner::SourceSelection;
-use tree_hugger::{BlastEntry, BlastRadiusRequest, DependentSearch, SymbolQuery, SymbolScope, blast_radius};
+use tree_hugger::{
+    BlastEntry, BlastRadiusRequest, DependentSearch, RunnerPlacement, SymbolQuery, SymbolScope, TestPlacement,
+    blast_radius,
+};
 
 let report = blast_radius(BlastRadiusRequest {
     start: Path::new("."),
@@ -766,12 +792,21 @@ let report = blast_radius(BlastRadiusRequest {
     changes: BTreeSet::new(),         // empty keeps every ChangeKind
     classes: BTreeSet::new(),         // empty keeps every ChangeClass
     include_formatting: false,
-    dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+    dependents: DependentSearch::Search {
+        depth: NonZeroUsize::MIN,
+        include_name_only: false,
+        include_name_only_test_paths: false,
+    },
 })?;
 for entry in &report.entries {
     if let BlastEntry::Symbol(symbol) = entry {
         for dependent in symbol.dependents.iter().flat_map(|found| &found.dependents) {
             println!("{} <- {:?} {}", symbol.change.name, dependent.tier, dependent.path.display());
+        }
+        for test in symbol.tests.iter().flatten() {
+            if let TestPlacement::Placed(RunnerPlacement::Nextest(nextest)) = &test.placement {
+                println!("{} test {}", symbol.change.name, nextest.filter.as_deref().unwrap_or_default());
+            }
         }
     }
 }
@@ -787,6 +822,29 @@ traced through it (`Dependent::dangling`). A request failure (Git, base,
 manifest) is a `ChangeRequestError`; unanalyzable sources are
 `report.errors`; package configuration a resolver could not use is
 `report.coverage.config_limits`.
+
+Each `SymbolBlast` also carries `tests: Option<Vec<TestDependent>>` and
+`test_discovery: TestDiscoveryCoverage`. `tests` is `Some` exactly when
+`test_discovery.status` is `TestDiscoveryStatus::Searched`, and an empty
+list means searched and found nothing within the counted limits
+(`name_only_helper_sites_unfollowed`, `unexpanded_helpers`,
+`ownerless_sites_without_tests`, `unresolved_placement_sites`). A
+`TestDependent` has the test's `file`, `owner` (a `DependentOwner`, whose
+`is_test` and `is_runnable_test` copy the record's flags), `span`,
+`selection` (`TestSelection::{ChangedTest, ReferencePath, FileFallback}`),
+`distance`, `tier` (`None` for a changed test or a file fallback), its
+witness `evidence` (`TestEvidenceStep`s from the change toward the test)
+and its `placement`: `TestPlacement::Placed(RunnerPlacement::Nextest(_))`,
+where every `NextestPlacement` field is `Some`, or
+`TestPlacement::Unplaced { reason: UnplacedReason, nextest }`. A file-level
+entry is `BlastEntry::FileLevel(FileBlast)`, whose `test_discovery` status
+is `FileLevel`. `include_name_only_test_paths` follows name-only references
+through helpers for the test lists only, and `report.coverage.test_search`
+(`TestSearchCoverage`) lists what limited the searches only the test search
+ran. The work counter `WorkCounters::package_search_seeds` (read with
+`tree_hugger::work_counters()`) counts each declaration a package search
+looked up, once per search level, so it shows that a helper several changes
+reach is searched once.
 
 The search on its own is `tree_hugger::package_references`: capture a
 `PackageInventory` from a `PackageScope` (`PackageScope::discover`, then
@@ -829,7 +887,41 @@ the deciding manifest is malformed. It reads only a `Cargo.toml` or
 `find_package_root` keep treating a malformed manifest as "not a package".
 `load_cargo_manifest` and `load_node_manifest` read the facts a
 package-scoped resolver needs (Cargo targets and `auto*` flags; Node
-`name`, `workspaces` and `exports`). The Node loader accepts standard JSON
+`name`, `workspaces` and `exports`). Each `CargoTarget` carries its `kind`
+(`CargoTargetKind::{Lib, ProcMacro, Bin, Test, Example, Bench}`), `name`,
+`path`, `edition`, and its `test`, `harness`, `required_features` and
+`proc_macro` settings, with Cargo's defaults applied where the manifest
+omits them (`effective_required_features()` is empty for a library, where
+Cargo ignores the setting); a setting of the wrong type is a located
+`ManifestError`.
+
+`CargoManifest::dependencies` lists every declaration of
+`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]` and their
+`[target.<spec>]` forms (each table's entries by key), and
+`workspace_dependencies` those of `[workspace.dependencies]`. Each
+`CargoDependency` carries the key, the provider `package` (the key unless
+`package = "…"` renames it, with `renamed` set), its `kind`
+(`CargoDependencyKind::{Normal, Dev, Build}`), the `target` spec, its
+`source` (`CargoDependencySource::{Path, Registry, Git, Workspace,
+Other}`), `optional` (`false` when omitted), `features` (none when omitted
+or `[]`), and the declaration's JSON Pointer and location:
+
+```toml
+[dependencies]
+p = { path = "../prov", package = "prov" }  # key "p", package "prov", Path("../prov")
+serde = "1"                                  # Registry { version: "1" }
+shared = { workspace = true }                # Workspace: the root's [workspace.dependencies] entry
+```
+
+Absent and empty tables declare nothing. A table or entry of the wrong
+type, an empty or non-string `path`, `package`, `version`, `git` or
+`registry`, a `workspace` or `optional` that is not a boolean,
+`workspace = false`, a feature that is not a nonempty string, a `path`
+together with a `git`, and `workspace` or `optional` inside
+`[workspace.dependencies]` are located `ManifestError`s. `[patch]`,
+`[replace]` and the legacy `dev_dependencies`/`build_dependencies`
+spellings are valid but not modeled: they are listed in
+`dependency_limits` with their location. The Node loader accepts standard JSON
 only: comments, trailing commas, duplicate keys and trailing text are
 errors. `blast_radius` decides its package scope with
 `classify_package_root`, and the package resolvers read the Cargo targets,
@@ -865,5 +957,6 @@ diagnostic. `TreeHuggerError` implements `std::error::Error` (via
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language rules
 - [Scope-Aware References](./references.md): occurrences and confidence
 - [Blast Radius](./blast-radius.md): changed declarations and their dependents
+- [Files a Package's Rust Code Reads](./input-reads.md): embeds and path reads, resolved and classified
 - [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database, keys and invalidation
 - [Using the `hug` CLI](./cli.md): the command-line interface built on this library

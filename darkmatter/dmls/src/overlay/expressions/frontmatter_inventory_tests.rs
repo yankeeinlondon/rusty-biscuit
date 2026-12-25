@@ -215,6 +215,49 @@ fn folded_tagged_and_multiline_scalars_range_whole_and_offer_no_rewrite() {
     }
 }
 
+/// A folded block and a quoted value continued across lines stay inexact
+/// (whole-scalar ranges, no rewrite) but carry a cursor map: each span is
+/// located, and a cursor in the second span maps into that span's own text,
+/// across the folded line break. A tagged value has no map.
+#[test]
+fn multi_line_scalars_locate_each_span_for_a_cursor_but_stay_inexact() {
+    let text = concat!(
+        "---\n",
+        "folded: >-\n  A {{ first }} /\n  {{ second }}\n",
+        "multiline: \"A {{ first }} /\n  {{ second }}\"\n",
+        "tagged: !!str \"{{ first }} {{ second }}\"\n",
+        "---\n\nbody\n",
+    );
+    let ast = ast(text);
+    let spans = frontmatter_interpolations(text, &ast);
+    let located: Vec<(&str, &str, Option<&str>)> = spans
+        .iter()
+        .map(|span| (span.entry.key.as_str(), span.text.as_str(), span.located_outer().map(|outer| &text[outer])))
+        .collect();
+    assert_eq!(
+        located,
+        [
+            ("folded", "first", Some("{{ first }}")),
+            ("folded", "second", Some("{{ second }}")),
+            ("multiline", "first", Some("{{ first }}")),
+            ("multiline", "second", Some("{{ second }}")),
+            ("tagged", "first", None),
+            ("tagged", "second", None),
+        ]
+    );
+    for span in &spans {
+        assert!(!span.projection().is_exact(), "{}", span.entry.dotted);
+        assert_eq!(span.outer_span(), span.entry.value_span, "{}", span.entry.dotted);
+    }
+    for key in ["folded", "multiline"] {
+        let line = text.find(&format!("{key}:")).unwrap();
+        let second = line + text[line..].find("second").unwrap();
+        let [first_span, second_span] = [0, 1].map(|n| spans.iter().filter(|span| span.entry.key == key).nth(n).unwrap());
+        assert_eq!(second_span.cursor_offset(second + 3), Some(3), "{key}");
+        assert_eq!(first_span.cursor_offset(second + 3), None, "{key}");
+    }
+}
+
 #[test]
 fn literal_spanning_a_line_break_keeps_its_range_but_offers_no_rewrite() {
     let text = "---\nsay: |-\n  {{ ok ? \"done {{ x }}\n    later\" : \"b\" }}\n---\n\nbody\n";

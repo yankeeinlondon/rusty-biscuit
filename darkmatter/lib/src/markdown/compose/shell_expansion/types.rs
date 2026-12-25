@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::executor::ShellOutcome;
+use super::syntax::{ShellSyntax, ShellSyntaxRule};
 use thiserror::Error;
 
 use crate::markdown::Markdown;
@@ -79,6 +80,21 @@ impl ShellCommandOrigin {
         }
     }
 
+    /// `body` followed by the source lines around this origin; `body` alone
+    /// without a line, which a frontmatter value a supplier wrote never has
+    /// (the document's line for its key holds the value it displaced).
+    fn excerpted(
+        &self,
+        ctx: &SourceContext,
+        mut body: Vec<biscuit_terminal::components::prose::Prose>,
+    ) -> Vec<biscuit_terminal::components::prose::Prose> {
+        let line = self.line_number();
+        if line > 0 {
+            body.push(ctx.excerpt_prose(line, 1, "md"));
+        }
+        body
+    }
+
     /// Whether the command was written in the body (a `::shell` line or a
     /// shell-block command), placed or not.
     pub fn is_body(&self) -> bool {
@@ -137,6 +153,17 @@ pub(crate) fn frontmatter_key_line(ctx: &SourceContext, key: &str) -> Option<usi
     }
 
     None
+}
+
+/// [`frontmatter_key_line`] for a finding about `markdown`'s effective value
+/// of `key`: `None` also when a supplier won the key or a value below it
+/// ([`Markdown::holds_supplied_value`](crate::markdown::Markdown)), because
+/// the document's lines then do not hold what the finding read.
+pub(crate) fn authored_key_line(markdown: &crate::markdown::Markdown, ctx: &SourceContext, key: &str) -> Option<usize> {
+    if markdown.holds_supplied_value(key) {
+        return None;
+    }
+    frontmatter_key_line(ctx, key)
 }
 
 /// Parsed `::shell` directive with raw command, executable, args, span, and origin.
@@ -347,6 +374,11 @@ pub struct ShellCommandEntry {
     pub source_file: PathBuf,
     /// Where this command originates (body line or frontmatter key).
     pub origin: ShellCommandOrigin,
+    /// `source_file`'s context, held when `origin` is
+    /// [`ShellCommandOrigin::Authored`] or a frontmatter key: a refusal of the
+    /// command is reported in the file that wrote it, which for a transcluded
+    /// child is not the document discovery started from.
+    pub context: Option<Box<SourceContext>>,
 }
 
 /// Error handling options parsed from `::shell` directive flags.
@@ -664,13 +696,64 @@ pub enum ShellApprovalDecision {
 use biscuit_terminal::errors::SourceContext;
 use super::template::ApprovalKey;
 
+/// The operation and resource involved in policy or approval I/O.
+#[derive(Debug, Clone)]
+pub enum PolicyIoTarget {
+    /// A policy file the handler reads.
+    ReadFile(PathBuf),
+    /// A policy file the handler writes.
+    WriteFile(PathBuf),
+    /// The stream supplying approval answers.
+    ApprovalInput,
+    /// The stream receiving approval prompts.
+    ApprovalOutput,
+}
+
+impl PolicyIoTarget {
+    pub(crate) fn operation(&self) -> &'static str {
+        match self {
+            Self::ReadFile(_) | Self::ApprovalInput => "read",
+            Self::WriteFile(_) | Self::ApprovalOutput => "write",
+        }
+    }
+
+    pub(crate) fn file(&self) -> Option<&Path> {
+        match self {
+            Self::ReadFile(path) | Self::WriteFile(path) => Some(path),
+            Self::ApprovalInput | Self::ApprovalOutput => None,
+        }
+    }
+
+    pub(crate) fn stream(&self) -> Option<&'static str> {
+        match self {
+            Self::ApprovalInput => Some("stdin"),
+            Self::ApprovalOutput => Some("stderr"),
+            Self::ReadFile(_) | Self::WriteFile(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PolicyIoTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(path) = self.file() {
+            write!(formatter, "{}", path.display())
+        } else {
+            formatter.write_str(self.stream().expect("approval stream"))
+        }
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ShellExpansionError {
     #[error("Shell directive parse error at {origin}: {message}")]
     ParseDirective {
         ctx: Box<SourceContext>,
         origin: ShellCommandOrigin,
+        /// The parser's native message, for `Display`.
         message: String,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
     },
 
     /// A frontmatter `$()` ternary's condition or branch expression failed to
@@ -854,10 +937,11 @@ pub enum ShellExpansionError {
     #[error("shell commands cannot run: {0}")]
     Config(Box<crate::config::load::ConfigError>),
 
-    /// Reading an approval answer or writing its prompt failed.
-    #[error("Policy I/O error for {path}: {source}")]
+    /// Reading or writing a policy file or approval stream failed.
+    #[error("could not {} {target}: {source}", .target.operation())]
     PolicyIo {
-        path: PathBuf,
+        target: PolicyIoTarget,
+        #[source]
         source: std::io::Error,
     },
 
@@ -953,6 +1037,16 @@ impl ShellExpansionError {
         }
     }
 
+    /// The grammar rule a parse failure broke; another failure that reached
+    /// a parse boundary reads as [`ShellSyntaxRule::Unparsed`].
+    #[must_use]
+    pub fn parse_syntax(&self) -> ShellSyntax {
+        match self {
+            Self::ParseDirective { syntax, .. } => syntax.clone(),
+            _ => ShellSyntax::of(ShellSyntaxRule::Unparsed),
+        }
+    }
+
     /// The document context this error was raised against, when it has one.
     pub fn context(&self) -> Option<&SourceContext> {
         match self {
@@ -1026,13 +1120,84 @@ impl ShellExpansionError {
             Self::PolicyIo { .. } | Self::Config(_) | Self::Preflight(_) => None,
         }
     }
+
+    /// The one next step for this failure: what its status block shows as
+    /// its hint and its record carries as `hint`.
+    pub fn remedy(&self) -> crate::markdown::errors::Remedy {
+        use crate::markdown::errors::{NoRemedy, Remedy};
+        let text = match self {
+            Self::ParseDirective { .. } => "body syntax: `::shell \"command\"`. Frontmatter syntax: `key: $(command)`",
+            Self::ExpressionEvaluation { .. } => "frontmatter ternary syntax: `key: $(condition ? command : command)`",
+            Self::CommandNotFound { .. } => "install the binary or update `$PATH` so it is discoverable",
+            Self::Blacklisted { .. } => {
+                "the built-in blacklist cannot be overridden; run the command yourself if you trust it"
+            }
+            Self::ApprovalRequired { exclusion: Some(_), .. } => "excluded commands ask each time: approve it when prompted",
+            Self::ApprovalRequired { exclusion: None, .. } => "approve it when prompted or add a `shell-commands` rule",
+            Self::Denied { .. } => "approve the command when prompted, or add a `shell-commands` rule that allows it",
+            Self::SkippedInDryRun { .. } => "a dry run runs no command; run without `--dry-run` to see its output",
+            // The pre-flight scan approves every command before any runs.
+            Self::NotPreApproved { .. } => return Remedy::None(NoRemedy::Internal),
+            Self::MissingValue { .. } => {
+                "a shell command never runs with a missing value. Supply the value, or give the expression a \
+                 fallback such as `{{ name || 'default' }}`"
+            }
+            Self::TemplateGrammar { .. } => {
+                "a command that reads a value produced later in the run can be approved only as a template: keep \
+                 placeholders in arguments and use only `&&`, `||`, and the curated redirections"
+            }
+            Self::TemplateValueRejected { .. } => {
+                "each placeholder fills exactly one argument with a string, number, or boolean that its declared \
+                 type accepts; the command did not run"
+            }
+            Self::TemplateTarget { .. } => {
+                "a template command runs its program directly with one argument per placeholder: use a native \
+                 executable on `PATH`, not a shell builtin, a script without `#!`, or a `.cmd`/`.bat` file"
+            }
+            Self::DynamicCommandShape { .. } => {
+                "move the dynamic value into the frontmatter command and reference its output as content, use a \
+                 stable command shape, or split into two compose runs"
+            }
+            Self::UnevaluatedDependencyShape { .. } => {
+                "pass `as_markdown` a string literal, keep shell probes out of commands and nested content, or \
+                 split into two compose runs"
+            }
+            Self::Timeout { .. } => "raise the timeout, or pass `--allow shell-timeout` to warn instead of fail",
+            Self::ExecutionFailed { .. } => "run the command directly to reproduce the failure",
+            Self::Config(_) => "fix the `permissions` block; until then no shell command runs",
+            Self::PolicyIo { target, .. } => match target {
+                PolicyIoTarget::ReadFile(_) => "check that the policy file can be read",
+                PolicyIoTarget::WriteFile(_) => "check that the policy file can be written",
+                PolicyIoTarget::ApprovalInput => "check that the approval terminal can read an answer",
+                PolicyIoTarget::ApprovalOutput => "check that the approval terminal can display prompts",
+            },
+            Self::Preflight(inner) => return inner.remedy(),
+        };
+        Remedy::fix(text)
+    }
 }
 
 impl biscuit_terminal::errors::BlockError for ShellExpansionError {
     fn status_block(
         &self,
-        _term: &biscuit_terminal::terminal::Terminal,
+        term: &biscuit_terminal::terminal::Terminal,
     ) -> biscuit_terminal::components::status_block::StatusBlock {
+        let block = self.bare_block(term);
+        match self {
+            // A pre-flight failure's block already shows its own remedy.
+            ShellExpansionError::Preflight(_) => block,
+            _ => self.remedy().apply(block),
+        }
+    }
+}
+
+impl ShellExpansionError {
+    /// The block of this failure without its remedy.
+    fn bare_block(
+        &self,
+        term: &biscuit_terminal::terminal::Terminal,
+    ) -> biscuit_terminal::components::status_block::StatusBlock {
+        use biscuit_terminal::errors::BlockError as _;
         use biscuit_terminal::components::prose::{LineBreaks, Prose};
         use biscuit_terminal::components::status::StatusState;
         use biscuit_terminal::components::status_block::StatusBlock;
@@ -1043,16 +1208,15 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 ctx,
                 origin,
                 message,
+                ..
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "ShellExpansionError",
                     "directive parse failed",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!("<dim>Origin:</dim> {origin}\n<dim>Message:</dim> {message}")).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("Body syntax: <cyan>::shell \"command\"</cyan>. Frontmatter syntax: <cyan>key: $(command)</cyan>."),
+                ])),
 
             ShellExpansionError::ExpressionEvaluation {
                 ctx,
@@ -1064,11 +1228,9 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                     "ShellExpansionError",
                     "expression evaluation failed",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!("<dim>Origin:</dim> {origin}\n<dim>Message:</dim> {message}")).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("Frontmatter ternary syntax: <cyan>key: $(condition ? command : command)</cyan>."),
+                ])),
 
             ShellExpansionError::CommandNotFound {
                 ctx,
@@ -1076,13 +1238,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command not found"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("Install the binary or update <cyan>$PATH</cyan> so it is discoverable."),
+                ])),
 
             ShellExpansionError::Blacklisted {
                 ctx,
@@ -1091,13 +1251,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command blacklisted"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Reason:</dim> {reason}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("The built-in blacklist cannot be overridden; run the command yourself if you trust it."),
+                ])),
 
             ShellExpansionError::ApprovalRequired {
                 ctx,
@@ -1118,18 +1276,9 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 if let Some(target) = save_target {
                     text.push_str(&format!("\n<dim>Configuration:</dim> {}", target.display()));
                 }
-                let hint = if exclusion.is_some() {
-                    "Excluded commands ask each time: approve it when prompted."
-                } else {
-                    "Approve it when prompted or add a <cyan>shell-commands</cyan> rule."
-                };
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ShellExpansionError", "approval required"))
-                    .body(vec![
-                        Prose::new(text).with_line_breaks(LineBreaks::Hard),
-                        ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                    ])
-                    .hint(hint)
+                    .body(origin.excerpted(ctx, vec![Prose::new(text).with_line_breaks(LineBreaks::Hard)]))
             }
 
             ShellExpansionError::Denied {
@@ -1138,13 +1287,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command denied"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("The user declined to approve this shell expansion."),
+                ])),
 
             ShellExpansionError::SkippedInDryRun {
                 ctx,
@@ -1152,13 +1299,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Warning)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command skipped by the dry run"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("A dry run runs no command; run without <cyan>--dry-run</cyan> to see its output."),
+                ])),
 
             ShellExpansionError::NotPreApproved {
                 ctx,
@@ -1170,13 +1315,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                     "ShellExpansionError",
                     "command not pre-approved",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Source:</dim> {source_desc}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("This is a bug in the pre-flight scanner — please report it."),
+                ])),
 
             ShellExpansionError::MissingValue {
                 ctx,
@@ -1185,13 +1328,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "missing shell value"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reads:</dim> <cyan>{expression}</cyan>, which is missing\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("A shell command never runs with a missing value. Supply the value, or give the expression a fallback such as <cyan>{{ name || 'default' }}</cyan>."),
+                ])),
 
             ShellExpansionError::TemplateGrammar {
                 ctx,
@@ -1200,13 +1341,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "not a valid command template"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reason:</dim> {reason}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("A command that reads a value produced later in the run can be approved only as a template: keep placeholders in arguments and use only <cyan>&&</cyan>, <cyan>||</cyan>, and the curated redirections."),
+                ])),
 
             ShellExpansionError::TemplateValueRejected {
                 ctx,
@@ -1217,13 +1356,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "shell value rejected"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reads:</dim> <cyan>{placeholder}</cyan>, whose value {reason}\n<dim>Declared type:</dim> {declared_type}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("Each placeholder fills exactly one argument with a string, number, or boolean that its declared type accepts; the command did not run."),
+                ])),
 
             ShellExpansionError::TemplateTarget {
                 ctx,
@@ -1232,13 +1369,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "template target refused"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Reason:</dim> {reason}\n<dim>Origin:</dim> {origin}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("A template command runs its program directly with one argument per placeholder: use a native executable on PATH, not a shell builtin, a script without #!, or a .cmd/.bat file."),
+                ])),
 
             ShellExpansionError::DynamicCommandShape {
                 ctx,
@@ -1250,16 +1385,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                     "ShellExpansionError",
                     "dynamic command shape",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Depends on:</dim> frontmatter.{key}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint(
-                    "Move the dynamic value into the frontmatter command and reference its output \
-                     as content, use a stable command shape, or split into two compose runs.",
-                ),
+                ])),
 
             ShellExpansionError::UnevaluatedDependencyShape {
                 ctx,
@@ -1271,16 +1401,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                     "ShellExpansionError",
                     "dynamic command shape",
                 ))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Depends on:</dim> {dependency}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint(
-                    "Pass `as_markdown` a string literal, keep shell probes out of commands and \
-                     nested content, or split into two compose runs.",
-                ),
+                ])),
 
             ShellExpansionError::Timeout {
                 ctx,
@@ -1289,13 +1414,11 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 origin,
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "command timed out"))
-                .body(vec![
+                .body(origin.excerpted(ctx, vec![
                     Prose::new(format!(
                         "<dim>Command:</dim> <cyan>{command}</cyan>\n<dim>Origin:</dim> {origin}\n<dim>Timeout:</dim> {timeout:?}"
                     )).with_line_breaks(LineBreaks::Hard),
-                    ctx.excerpt_prose(origin.line_number(), 1, "md"),
-                ])
-                .hint("Raise the timeout, or pass <cyan>--allow shell-timeout</cyan> to warn instead of fail."),
+                ])),
 
             ShellExpansionError::ExecutionFailed {
                 ctx,
@@ -1359,26 +1482,23 @@ impl biscuit_terminal::errors::BlockError for ShellExpansionError {
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ShellExpansionError", "execution failed"))
                     .body(body)
-                    .hint("Run the command directly to reproduce the failure.")
             }
 
             ShellExpansionError::Config(error) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "permissions invalid"))
-                .body(Prose::new(error.to_string()))
-                .hint("Fix the <cyan>permissions</cyan> block; until then no shell command runs."),
+                .body(Prose::new(error.to_string())),
 
-            ShellExpansionError::PolicyIo { path, source } => StatusBlock::new(StatusState::Error)
+            ShellExpansionError::PolicyIo { target, source } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "policy I/O error"))
                 .body(Prose::new(format!(
-                    "<dim>Path:</dim> {}\n<dim>Kind:</dim> {:?}\n{source}",
-                    path.display(),
-                    source.kind()
-                )).with_line_breaks(LineBreaks::Hard))
-                .hint("Check that the terminal can be read from and written to."),
+                    "<dim>{}:</dim> {target}\n<dim>Operation:</dim> {}\n<dim>Kind:</dim> {:?}\n{source}",
+                    if target.file().is_some() { "Path" } else { "Stream" },
+                    target.operation(), source.kind()
+                )).with_line_breaks(LineBreaks::Hard)),
 
             // Delegate to the wrapped rich error so its styled block (excerpt,
             // gutter, OSC8 header, schema problems, …) is preserved verbatim.
-            ShellExpansionError::Preflight(inner) => inner.status_block(_term),
+            ShellExpansionError::Preflight(inner) => inner.status_block(term),
         }
     }
 }
@@ -1930,7 +2050,8 @@ pub(crate) fn save_user_rule(
     use crate::config::permissions::persist::{PersistentApproval, save_user_approval};
     let approval = PersistentApproval::ShellRule { rule: rule.clone(), command };
     save_user_approval(policy, &approval).err().map(|not_saved| {
-        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string());
+        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string())
+            .with_event_facts("system/file/not-writable".parse().expect("registered classification"), not_saved.event_detail());
         warning.code = Some(not_saved.code().to_string());
         warning.source = Some(NOT_SAVED_SOURCE.to_string());
         warning.path = not_saved.file;
@@ -2081,6 +2202,30 @@ impl PipelineRuntime {
         }
     }
 
+    /// [`Self::clone_for_child`], keeping the warnings of the child's failed
+    /// documents apart until the inclusion that composed it places them
+    /// ([`Self::adopt_failed_warnings`]).
+    pub(crate) fn clone_for_included_child(&self) -> Self {
+        let mut child = self.clone_for_child();
+        child.failed_warnings = Default::default();
+        child
+    }
+
+    /// Keeps `child`'s failed documents' warnings as [`Self::record_failed_document`]
+    /// does, after `place` records how they were reached. Called whether the
+    /// child failed or not: a failure it tolerated can still be reported by a
+    /// later failure of the root.
+    pub(crate) fn adopt_failed_warnings(
+        &self,
+        child: &Self,
+        place: impl FnOnce(&mut [crate::markdown::compose::ComposeWarning]),
+    ) {
+        let mut warnings =
+            std::mem::take(&mut *child.failed_warnings.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        place(&mut warnings);
+        self.record_failed_document(warnings);
+    }
+
     /// Keeps the warnings a document reported before it failed. A parent
     /// fails after its child, and its warnings came first, so they lead.
     #[inline(never)]
@@ -2203,7 +2348,7 @@ mod tests {
         let runtime = ShellExpansionRuntime::new();
         let failed = runtime.cached_outcome("key", || {
             Err(ShellExpansionError::PolicyIo {
-                path: PathBuf::from("x"),
+                target: PolicyIoTarget::ApprovalOutput,
                 source: std::io::Error::other("spawn"),
             })
         });
@@ -2836,7 +2981,7 @@ mod tests {
         assert_eq!(located.origin(), Some(&origin));
 
         let unscoped = ShellExpansionError::PolicyIo {
-            path: std::path::PathBuf::from("/policy.toml"),
+            target: PolicyIoTarget::ReadFile(PathBuf::from("/policy.toml")),
             source: std::io::Error::other("unreadable"),
         };
         assert_eq!(unscoped.origin(), None);
@@ -2861,7 +3006,7 @@ mod tests {
         assert_eq!(located.context(), Some(&full_file_source_context()));
 
         let mut unscoped = ShellExpansionError::PolicyIo {
-            path: std::path::PathBuf::from("/policy.toml"),
+            target: PolicyIoTarget::ReadFile(PathBuf::from("/policy.toml")),
             source: std::io::Error::other("unreadable"),
         };
         assert!(unscoped.location_mut().is_none());

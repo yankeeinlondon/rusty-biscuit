@@ -6,12 +6,16 @@
 //! bundle without reading the published copy: [`claudine_profile`] verifies
 //! the compiled manifest and members from memory
 //! ([`VerifiedSnapshot::from_embedded`]) and loads them as a registered host
-//! profile ([`registration::load_embedded`]), the path an installed
-//! registration takes. Its triggers therefore layer as one checked host
+//! profile ([`registration::load_embedded_deferred`]), the path an installed
+//! registration takes except that the YAML kinds are prepared at their
+//! first lookup and the declared-type check runs only where the inventory
+//! is verified as a whole ([`verified_compiled_profile`]). Its triggers therefore layer as one checked host
 //! layer, root unions included (`inline-composition.yaml`'s `prompt` /
 //! `sections` arms), below every ordinary schema-root trigger, which keeps
 //! its higher precedence. Its triggers' origins are
-//! `embedded:claudine/schemas/<file>`; no host file is named.
+//! `embedded:claudine/schemas/<file>`; no host file is named. The bundle is
+//! the format 4 inventory ([`RegistrationInventory::claudine_lists`]), so
+//! `kind: sequence` is a registered list kind in process.
 //!
 //! The trigger payloads are served prepared from Claudine's shipped artifact
 //! ([`super::shipped`]) while it is accepted, and prepared from the
@@ -22,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use darkmatter::config::registration::bundle::{SnapshotRefusal, VerifiedSnapshot};
 use darkmatter::config::registration::{
-    LoadedRegistrations, RegisteredHostProfile, RegisteredHosts, load_embedded, md_owned_names,
+    LoadedRegistrations, RegisteredHostProfile, RegisteredHosts, load_embedded, load_embedded_deferred, md_owned_names,
 };
 use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema};
 use simplified_schema::SchemaOriginKind;
@@ -109,12 +113,80 @@ pub fn snapshot_of(inventory: &RegistrationInventory) -> Result<VerifiedSnapshot
 /// `profile` as the only registered host of a request.
 #[must_use]
 pub fn hosts_of(profile: RegisteredHostProfile) -> Arc<RegisteredHosts> {
-    let loaded = LoadedRegistrations { profiles: vec![Arc::new(profile)], diagnostics: Vec::new(), watches: Vec::new() };
+    hosts_of_shared(Arc::new(profile))
+}
+
+fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> {
+    let loaded = LoadedRegistrations { profiles: vec![profile], diagnostics: Vec::new(), watches: Vec::new() };
     Arc::new(RegisteredHosts::new(Arc::new(loaded)))
 }
 
-/// The registered hosts of an in-process launch: Claudine's compiled
-/// registration alone, built once per process.
+/// The profile of the compiled format 4 inventory, prepared once per
+/// process: [`claudine_hosts`]' profile.
+///
+/// Preparing it is most of a short command's run, so it is loaded with
+/// [`load_embedded_deferred`]: the YAML kinds are prepared when a document
+/// first needs one, and the declared-type check, which
+/// `claudine_schemas_embedded::the_compiled_profile_defers_nothing_that_refuses`
+/// proves for the compiled bytes, is not repeated in every process.
+/// [`verified_compiled_profile`] runs both.
+///
+/// ## Panics
+///
+/// When the compiled registration does not verify: a build defect the
+/// registration tests catch.
+pub(crate) fn compiled_profile() -> &'static Arc<RegisteredHostProfile> {
+    static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        let inventory = RegistrationInventory::compiled_claudine_lists();
+        let loaded = snapshot_of(inventory)
+            .map_err(|refusal| vec![*refusal])
+            .and_then(|snapshot| load_embedded_deferred(snapshot, md_owned_names(), &super::shipped::registered_payload));
+        Arc::new(loaded.unwrap_or_else(|refusals| unverified(inventory, &refusals)))
+    })
+}
+
+/// [`compiled_profile`] with everything it put off prepared and checked:
+/// [`RegistrationInventory::claudine_lists`]' verification, for a command
+/// that publishes, lists, or repairs the inventory.
+///
+/// ## Panics
+///
+/// As [`compiled_profile`].
+pub(crate) fn verified_compiled_profile() -> &'static Arc<RegisteredHostProfile> {
+    let profile = compiled_profile();
+    match profile.deferred_refusals() {
+        [] => profile,
+        refusals => unverified(RegistrationInventory::compiled_claudine_lists(), refusals),
+    }
+}
+
+fn unverified(inventory: &RegistrationInventory, refusals: &[SnapshotRefusal]) -> ! {
+    panic!("Claudine's compiled format {} registration inventory must verify: {refusals:#?}", inventory.format_version())
+}
+
+/// The profile of the compiled format 3 inventory, prepared once per
+/// process: [`RegistrationInventory::claudine`]'s verification. Only a
+/// process that publishes, inspects, or repairs a format 3 installation
+/// prepares it.
+///
+/// ## Panics
+///
+/// As [`compiled_profile`].
+pub(crate) fn compiled_fresh_profile() -> &'static Arc<RegisteredHostProfile> {
+    static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
+    PROFILE.get_or_init(|| compiled_profile_of(RegistrationInventory::compiled_claudine()))
+}
+
+fn compiled_profile_of(inventory: &RegistrationInventory) -> Arc<RegisteredHostProfile> {
+    profile_of_with(inventory, &super::shipped::registered_payload)
+        .map(Arc::new)
+        .unwrap_or_else(|refusals| unverified(inventory, &refusals))
+}
+
+/// The registered hosts of an in-process launch: Claudine's compiled format
+/// 4 registration alone, built once per process, so in-process selection
+/// knows the `sequence` list kind whatever is installed.
 ///
 /// ## Panics
 ///
@@ -122,14 +194,10 @@ pub fn hosts_of(profile: RegisteredHostProfile) -> Arc<RegisteredHosts> {
 /// registration tests catch.
 pub fn claudine_hosts() -> &'static Arc<RegisteredHosts> {
     static HOSTS: OnceLock<Arc<RegisteredHosts>> = OnceLock::new();
-    HOSTS.get_or_init(|| {
-        let profile = profile_of_with(RegistrationInventory::claudine(), &super::shipped::registered_payload)
-            .unwrap_or_else(|refusals| panic!("Claudine's compiled registration must load: {refusals:#?}"));
-        hosts_of(profile)
-    })
+    HOSTS.get_or_init(|| hosts_of_shared(Arc::clone(compiled_profile())))
 }
 
-/// Claudine's compiled registration as a registered host profile
+/// Claudine's compiled format 4 registration as a registered host profile
 /// ([`claudine_hosts`]'s one profile).
 ///
 /// ## Panics
@@ -186,6 +254,7 @@ pub fn is_claudine_owned(effective: &EffectiveSchema, property: &str) -> bool {
     else {
         return false;
     };
-    // The registered host's triggers layer first, in its own order.
-    layers.triggers.iter().take(registered.triggers.len()).any(|layered| *layered == source)
+    // The registered host's triggers layer after the additive ones, in its
+    // own order; an additive layer types a key without owning it.
+    layers.triggers.iter().skip(layers.additive).take(registered.triggers.len()).any(|layered| *layered == source)
 }

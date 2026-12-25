@@ -1902,7 +1902,9 @@ impl TreeFile {
                 let is_test = has_test_attribute(&attributes, self.language)
                     || (self.language == ProgrammingLanguage::Rust
                         && is_in_rust_cfg_test(declaration, &self.source, &mut inner_cfg_test));
-                (is_test, is_deprecated)
+                let is_runnable_test = self.language == ProgrammingLanguage::Rust
+                    && rust_test_marker(declaration, &self.source).is_some();
+                (is_test, is_deprecated, is_runnable_test)
             });
             let symbol_kind = symbol.kind;
             let name_span = text_span_from_code_range(&symbol.range);
@@ -1922,9 +1924,10 @@ impl TreeFile {
             record.source.name_span = Some(name_span);
             record.source.body_span = body_span;
             record.visibility.is_exported = is_exported;
-            if let Some((is_test, is_deprecated)) = flags {
+            if let Some((is_test, is_deprecated, is_runnable_test)) = flags {
                 record.visibility.is_test = is_test;
                 record.visibility.is_deprecated = is_deprecated;
+                record.visibility.is_runnable_test = is_runnable_test;
             }
             record.metrics = metrics;
 

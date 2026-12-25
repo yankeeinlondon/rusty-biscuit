@@ -104,8 +104,8 @@ fn sequence_forwards_the_headline_tail_to_each_step_and_applies_no_setter() {
     doc(&fixture, "b.md", SETTER_PROBE);
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--codex", HEADLINE[0], HEADLINE[1]]);
@@ -198,10 +198,9 @@ fn a_resume_carries_the_tail_exactly_once() {
 }
 
 /// Each step of a sequence whose steps launch different providers gets the
-/// same tail, and each provider gets its own notice. Sequence steps share the
-/// sequence's `agent`, so step `b` reaches Claude by handing off to a document
-/// that names it. `--add-dir` takes one value for Codex and a list for Claude,
-/// so the one value it was given is right for both.
+/// same tail, and each provider gets its own notice. The sequence fallback
+/// selects Codex for step `a`, and the proxy target's authored Claude wins
+/// for step `b`. Both accept one `--add-dir` value.
 #[test]
 fn each_step_of_a_multi_provider_sequence_carries_the_tail_once() {
     let fixture = CliProcessFixture::named("tail-launch-multi");
@@ -216,8 +215,8 @@ fn each_step_of_a_multi_provider_sequence_carries_the_tail_once() {
     doc(&fixture, "b-claude.md", "---\nagent: claude\n---\nTask B on Claude\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\ndefault-values: {agent: codex}\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "--add-dir", "x"]);
@@ -250,8 +249,8 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     doc(&fixture, "b-claude.md", "---\nagent: claude\n---\nTask B on Claude\n");
     let seq = doc(
         &fixture,
-        "seq.md",
-        "---\nagent: codex\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n---\nBody\n",
+        "seq.yaml",
+        "kind: sequence\ndefault-values: {agent: codex}\nsequence:\n  - name: a\n    prompt: a.md\n  - name: b\n    prompt: b.md\n",
     );
 
     let (code, _, stderr) = run(&fixture, &["sequence", &seq, "-c", "x=y"]);
@@ -261,8 +260,8 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     assert_eq!(launches.len(), 1, "Claude must never be spawned: {launches:?}");
     assert_eq!(launches[0][0], "codex");
     let flat = flat(&stderr);
-    assert!(flat.contains("`-c` takes no further value for Claude"), "{stderr}");
-    assert!(!flat.contains("likely caused by the forwarded arguments"), "not a native exit: {stderr}");
+    assert!(flat.replace("┃ ", "").contains("does not fit claude: the switch takes no value"), "{stderr}");
+    assert!(!flat.contains(CORRELATED), "not a native exit: {stderr}");
 }
 
 // ── Secrets (criteria 9, 28) ──
@@ -316,7 +315,7 @@ fn secrets_reach_the_child_and_no_display_surface() {
     let output = fixture.command().args(with(&[])).output().unwrap();
     let rejected = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(2), "stderr:\n{rejected}");
-    assert_eq!(count(&rejected, "likely caused by the forwarded arguments"), 1, "{rejected}");
+    assert_eq!(count(&rejected, CORRELATED), 1, "{rejected}");
     assert!(rejected.contains("unexpected argument '****' found"), "masked, not dropped: {rejected}");
     // The dry-run check: its report (stderr) and its preview (stdout).
     let output = fixture.command().args(with(&["--dry-run"])).output().unwrap();
@@ -416,7 +415,7 @@ mod embedded_credentials_reach_the_child_and_no_display_surface {
             "inline-compose" => doc(&fixture, "inline.md", "---\ntitle: plan\nprompt: Write the plan.\n---\nOld body\n"),
             "sequence" => {
                 doc(&fixture, "plan.md", "---\ntitle: plan\n---\nPlan body\n");
-                doc(&fixture, "seq.md", "---\nsequence:\n  - name: plan\n    prompt: plan.md\n---\nBody\n")
+                doc(&fixture, "seq.yaml", "kind: sequence\nsequence:\n  - name: plan\n    prompt: plan.md\n")
             }
             _ => "do the thing".to_string(),
         };
@@ -509,7 +508,7 @@ fn count(haystack: &str, needle: &str) -> usize {
     flat(haystack).matches(needle).count()
 }
 
-const CORRELATED: &str = "likely caused by the forwarded arguments";
+const CORRELATED: &str = "It was among the arguments passed through to the provider.";
 
 #[test]
 fn a_captured_stderr_rejection_is_reported_once_with_its_excerpt() {
@@ -521,8 +520,8 @@ fn a_captured_stderr_rejection_is_reported_once_with_its_excerpt() {
 
     assert_eq!(code, 2, "the provider's exit code is preserved:\n{stderr}");
     assert_eq!(count(&stderr, CORRELATED), 1, "{stderr}");
-    assert_eq!(count(&stderr, "Goose rejected its arguments"), 1, "{stderr}");
-    assert_eq!(count(&stderr, "forwarded arguments: --bogus."), 1, "{stderr}");
+    assert_eq!(count(&stderr, "Provider: Goose; exit code: 2"), 1, "{stderr}");
+    assert_eq!(count(&stderr, "goose rejected the option --bogus (exit code 2)."), 1, "{stderr}");
     assert!(!stderr.contains("recogni"), "{stderr}");
     assert_eq!(
         count(&format!("{stdout}\n{stderr}"), "error: unexpected argument '--bogus' found"),
@@ -566,8 +565,8 @@ fn a_streamed_stderr_rejection_is_correlated_without_repeating_it() {
 
     assert_eq!(code, 2, "stderr:\n{stderr}");
     assert_eq!(count(&stderr, CORRELATED), 1, "{stderr}");
-    assert_eq!(count(&stderr, "Its own message is shown above."), 1, "{stderr}");
-    let report = &stderr[stderr.find("Agent Error").expect("a report")..];
+    assert_eq!(count(&stderr, "The provider's own message is shown above."), 1, "{stderr}");
+    let report = &stderr[stderr.find("■ Error:").expect("a report")..];
     assert!(!report.contains("unexpected argument"), "the report repeats the line:\n{report}");
 }
 
@@ -581,7 +580,7 @@ fn an_operand_only_explicit_tail_rejection_is_reported_once() {
 
     assert_eq!(code, 2, "stderr:\n{stderr}");
     assert_eq!(count(&stderr, CORRELATED), 1, "{stderr}");
-    assert_eq!(count(&stderr, "an opaque argument tail (passed after --)."), 1, "{stderr}");
+    assert_eq!(count(&stderr, "goose rejected an argument (exit code 2)."), 1, "{stderr}");
     assert!(!stderr.contains("stray"), "{stderr}");
 }
 

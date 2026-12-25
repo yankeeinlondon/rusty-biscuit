@@ -29,10 +29,14 @@ impl Run {
     }
 }
 
+/// The user's rules for the tasks' commands, which `--yolo` does not approve.
+const SHELL_RULES: &str = "exact until [ -f second.done ]; do sleep 0.02; done\nexact exit 3\n";
+
 /// Run `claudine <command> --claude --yolo <entry>` with `files` written
 /// into the fixture.
 fn run(command: &str, files: &[(&str, &str)], entry: &str) -> Run {
     let fixture = CliProcessFixture::named("loop-break");
+    crate::common::write_shell_permissions(fixture.home(), SHELL_RULES);
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -71,7 +75,7 @@ finalize:
 ---
 Leg pass {{ loop.count }}
 "#;
-    let seq = r#"---
+    let seq = r#"kind: sequence
 sequence:
   - name: fan
     group:
@@ -85,9 +89,8 @@ sequence:
           prompt: "@leg.md"
   - name: after
     side_effect: { append_line: [trace.log, "after"] }
----
 "#;
-    let run = run("sequence", &[("leg.md", leg), ("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("leg.md", leg), ("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(run.prompts, ["Leg pass 1", "Leg pass 2"]);
     assert_trace(&run, &["leg finalize 1", "group finalize 1", "leg finalize 2", "group finalize 2", "after"]);
@@ -99,7 +102,7 @@ sequence:
 /// once, and the root loop's `code` is the process exit status.
 #[test]
 fn a_group_breaks_a_looping_sequence_and_its_code_is_the_exit_status() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "false"
   max: 5
@@ -120,9 +123,8 @@ sequence:
             - break: { reason: "done at two", code: 3 }
   - name: c
     side_effect: { append_line: [trace.log, "c {{ loop.count }}"] }
----
 "#;
-    let run = run("sequence", &[("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(3), "stderr:\n{}", run.stderr);
     assert_trace(
         &run,
@@ -135,7 +137,7 @@ sequence:
 /// condition, and the inner `code` stays in the summary.
 #[test]
 fn nested_loops_end_only_the_innermost_and_its_code_stays_in_the_summary() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "loop.count >= 2"
   max: 3
@@ -153,9 +155,8 @@ sequence:
         side_effect: { append_line: [trace.log, "inner {{ loop.count }}"] }
   - name: outer
     side_effect: { append_line: [trace.log, "outer {{ loop.count }}"] }
----
 "#;
-    let run = run("sequence", &[("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(0), "an inner break's code is not the exit status; stderr:\n{}", run.stderr);
     assert_trace(&run, &["inner 1", "inner 2", "outer 1", "inner 1", "inner 2", "outer 2"]);
     assert_eq!(run.broken_summaries(), ["ℹ loop broken (code 7)", "ℹ loop broken (code 7)"]);
@@ -167,7 +168,7 @@ sequence:
 #[test]
 fn a_break_from_initialize_launches_nothing_appends_nothing_and_finalizes() {
     let doc = "---\ninitialize:\n  - break\nfinalize:\n  - append_line: [trace.log, \"doc finalize\"]\n---\nNever sent\n";
-    let seq = r#"---
+    let seq = r#"kind: sequence
 sequence:
   - name: nested
     loop:
@@ -180,9 +181,8 @@ sequence:
         side_effect: { append_line: [trace.log, "never"] }
   - name: after
     side_effect: { append_line: [trace.log, "outputs {{ length(seq.outputs) }} {{ length(last(seq.outputs)) }}"] }
----
 "#;
-    let run = run("sequence", &[("doc.md", doc), ("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("doc.md", doc), ("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(0), "stderr:\n{}", run.stderr);
     assert!(run.prompts.is_empty(), "nothing launches: {:?}", run.prompts);
     assert_trace(&run, &["doc finalize", "outputs 1 0"]);
@@ -196,7 +196,9 @@ fn a_break_with_no_enclosing_loop_is_a_typed_runtime_error() {
     assert_eq!(run.code(), Some(1), "stderr:\n{}", run.stderr);
     assert!(run.prompts.is_empty());
     let prose: String = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(prose.contains("lifecycle `break` at `start[0].break` fired outside any loop"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("(lifecycle/not-allowed)"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("`break` stops a `loop`, but this document is not running inside one"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("in `start[0].break` (start event)"), "stderr:\n{}", run.stderr);
 }
 
 /// A document's own loop is the nearest one: a `break` in a pass ends it, and
@@ -225,11 +227,11 @@ Iteration {{ n }}
     assert_eq!(run.broken_summaries(), ["ℹ loop broken: second (code 9)"]);
 }
 
-/// A break from `finalize`, or from the loop gate, never runs cleanup again
-/// and ends the loop before its condition.
+/// A break from `finalize` never runs cleanup again and ends the loop before
+/// its condition.
 #[test]
-fn breaks_from_finalize_and_the_gate_clean_up_exactly_once() {
-    let from_finalize = r#"---
+fn a_break_from_finalize_cleans_up_exactly_once() {
+    let from_finalize = r#"kind: sequence
 loop:
   until: "false"
   max: 3
@@ -240,13 +242,16 @@ finalize:
 sequence:
   - name: a
     side_effect: { append_line: [trace.log, "a {{ loop.count }}"] }
----
 "#;
-    let run_finalize = run("sequence", &[("seq.md", from_finalize)], "seq.md");
+    let run_finalize = run("sequence", &[("seq.yaml", from_finalize)], "seq.yaml");
     assert_eq!(run_finalize.code(), Some(0), "stderr:\n{}", run_finalize.stderr);
     assert_trace(&run_finalize, &["a 1", "finalize 1"]);
+}
 
-    let from_gate = r#"---
+/// As a break from `finalize`, for one from the loop gate.
+#[test]
+fn a_break_from_the_gate_cleans_up_exactly_once() {
+    let from_gate = r#"kind: sequence
 loop:
   until: "false"
   max: 3
@@ -259,9 +264,8 @@ finalize:
 sequence:
   - name: a
     side_effect: { append_line: [trace.log, "a {{ loop.count }}"] }
----
 "#;
-    let run_gate = run("sequence", &[("seq.md", from_gate)], "seq.md");
+    let run_gate = run("sequence", &[("seq.yaml", from_gate)], "seq.yaml");
     assert_eq!(run_gate.code(), Some(0), "stderr:\n{}", run_gate.stderr);
     assert_trace(&run_gate, &["a 1", "finalize 1", "gate 1", "a 2", "finalize 2", "gate 2"]);
 }
@@ -271,7 +275,7 @@ sequence:
 /// child that never ran and no synthetic break result.
 #[test]
 fn a_broken_pass_publishes_its_completed_partial_results() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 sequence:
   - name: nested
     loop:
@@ -290,9 +294,8 @@ sequence:
         side_effect: { append_line: [trace.log, "c"] }
   - name: after
     side_effect: { append_line: [trace.log, "nested {{ length(last(seq.outputs)) }} inner {{ length(last(last(seq.outputs))) }}"] }
----
 "#;
-    let run = run("sequence", &[("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(0), "stderr:\n{}", run.stderr);
     assert_trace(&run, &["a", "b", "nested 2 inner 1"]);
 }
@@ -300,7 +303,7 @@ sequence:
 /// The concurrent-group cases: a root loop around a group whose legs break.
 fn group_seq(group_head: &str, legs: &str) -> String {
     format!(
-        "---\nloop:\n  until: \"false\"\n  max: 3\nfinalize:\n  - append_line: [trace.log, \"root finalize {{{{ loop.count }}}}\"]\nsequence:\n  - name: fan\n    group:\n{group_head}      tasks:\n{legs}---\n"
+        "kind: sequence\nloop:\n  until: \"false\"\n  max: 3\nfinalize:\n  - append_line: [trace.log, \"root finalize {{{{ loop.count }}}}\"]\nsequence:\n  - name: fan\n    group:\n{group_head}      tasks:\n{legs}"
     )
 }
 
@@ -323,7 +326,7 @@ fn a_pending_break_waits_for_every_leg_and_takes_the_first_in_declaration_order(
         "        - name: third\n          side_effect: { append_line: [trace.log, third] }\n".to_string(),
     ]
     .concat();
-    let run = run("sequence", &[("seq.md", &group_seq("", &legs))], "seq.md");
+    let run = run("sequence", &[("seq.yaml", &group_seq("", &legs))], "seq.yaml");
     assert_eq!(run.code(), Some(4), "stderr:\n{}", run.stderr);
     let mut trace = run.trace.clone();
     trace.sort();
@@ -342,7 +345,7 @@ fn queued_legs_still_run_after_a_pending_break() {
         "        - name: third\n          side_effect: { append_line: [trace.log, third] }\n".to_string(),
     ]
     .concat();
-    let run = run("sequence", &[("seq.md", &group_seq("      max_parallel: 1\n", &legs))], "seq.md");
+    let run = run("sequence", &[("seq.yaml", &group_seq("      max_parallel: 1\n", &legs))], "seq.yaml");
     assert_eq!(run.code(), Some(6), "stderr:\n{}", run.stderr);
     assert_trace(&run, &["first", "first finalize", "second", "third", "root finalize 1"]);
 }
@@ -356,7 +359,7 @@ fn an_unhandled_sibling_failure_beats_a_pending_break() {
         "        - name: bad\n          shell: \"exit 3\"\n".to_string(),
     ]
     .concat();
-    let run = run("sequence", &[("seq.md", &group_seq("", &legs))], "seq.md");
+    let run = run("sequence", &[("seq.yaml", &group_seq("", &legs))], "seq.yaml");
     assert_eq!(run.code(), Some(1), "stderr:\n{}", run.stderr);
     assert!(run.broken_summaries().is_empty(), "stderr:\n{}", run.stderr);
     assert!(run.trace.contains(&"root finalize 1".to_string()), "{:?}", run.trace);
@@ -371,7 +374,7 @@ fn a_handled_leg_failure_keeps_the_pending_break() {
         "        - name: bad\n          shell: \"exit 3\"\n".to_string(),
     ]
     .concat();
-    let run = run("sequence", &[("seq.md", &group_seq("      fail_fast: false\n", &legs))], "seq.md");
+    let run = run("sequence", &[("seq.yaml", &group_seq("      fail_fast: false\n", &legs))], "seq.yaml");
     assert_eq!(run.code(), Some(4), "stderr:\n{}", run.stderr);
     assert_eq!(run.broken_summaries(), ["ℹ loop broken: first (code 4)"]);
 }
@@ -379,7 +382,7 @@ fn a_handled_leg_failure_keeps_the_pending_break() {
 /// A failure in the cleanup a `break` runs beats the break.
 #[test]
 fn a_failed_finalize_during_a_break_beats_it() {
-    let seq = r#"---
+    let seq = r#"kind: sequence
 loop:
   until: "false"
   max: 3
@@ -393,9 +396,8 @@ sequence:
     sequence:
       - name: never
         side_effect: { append_line: [trace.log, "never"] }
----
 "#;
-    let run = run("sequence", &[("seq.md", seq)], "seq.md");
+    let run = run("sequence", &[("seq.yaml", seq)], "seq.yaml");
     assert_eq!(run.code(), Some(1), "stderr:\n{}", run.stderr);
     assert!(run.broken_summaries().is_empty(), "stderr:\n{}", run.stderr);
     assert_trace(&run, &["root finalize"]);
@@ -406,14 +408,15 @@ sequence:
 #[test]
 fn ctrl_c_overrides_a_pending_break() {
     let fixture = CliProcessFixture::named("loop-break-interrupt");
+    crate::common::write_shell_permissions(fixture.home(), "exact until [ -f never.done ]; do sleep 0.05; done\n");
     let legs = [
         breaking_leg("first", 4, "            - name: mark\n              side_effect: { append_line: [first.done, x] }\n"),
         "        - name: waiter\n          shell: \"until [ -f never.done ]; do sleep 0.05; done\"\n".to_string(),
     ]
     .concat();
-    fs::write(fixture.cwd().join("seq.md"), group_seq("", &legs)).unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), group_seq("", &legs)).unwrap();
     let mut command = fixture.command_std();
-    command.args(["sequence", "--claude", "--yolo"]).arg(fixture.cwd().join("seq.md"));
+    command.args(["sequence", "--claude", "--yolo"]).arg(fixture.cwd().join("seq.yaml"));
     let mut run = SignalledRun::spawn(command, fixture.workspace_path());
     // The breaking leg has settled, so its break is pending while the
     // waiter still runs.

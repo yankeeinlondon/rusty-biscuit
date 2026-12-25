@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions, ComposeRequest};
+use darkmatter::markdown::compose::passive::DeferralScope;
 use darkmatter::markdown::hash::MdHashKind;
 use darkmatter::markdown::{Markdown, MarkdownError};
 
@@ -89,21 +90,40 @@ pub struct PrepareOptions {
     /// are data, never templates. Set both through
     /// [`set_layered_overrides`](Self::set_layered_overrides).
     pub data_override_keys: std::collections::BTreeSet<String>,
+    /// Who supplied keys of [`set_overrides`](Self::set_overrides), where a
+    /// layer named them; set through
+    /// [`set_layered_overrides`](Self::set_layered_overrides).
+    pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
-    /// The immediate `proxy.with:` overlay of a document entered through a
-    /// hand-off, with a pending `retry.with:` layered on top (empty
-    /// otherwise).
+    /// The files values of [`set_overrides`](Self::set_overrides) copied
+    /// whole (a runtime write of a selected file), keyed from the frontmatter
+    /// root; set through [`set_layered_overrides`](Self::set_layered_overrides).
+    pub override_files: darkmatter::markdown::compose::FileValueBindings,
+    /// A pending `retry.with:` overlay of the attempt this preparation
+    /// composes for (empty otherwise).
     ///
-    /// Its values were evaluated in the authoring document, so compose
-    /// receives them as the lowest **data** layer, beneath every override
-    /// above, and a schema-selected file value resolves from the file that
-    /// authored it ([`compose_caller_records`](Self::compose_caller_records)).
-    /// It belongs to this document alone and is never part of the
-    /// invocation's [`CallerInputLayers`](super::CallerInputLayers).
-    pub proxy_overlay: super::AnchoredOverlay,
+    /// Its values were evaluated in the document that authored the `retry`,
+    /// so compose receives them as **data**: above the inputs the document
+    /// was called with and below an invocation setter or a runtime write
+    /// ([`overrides_with_retry`](Self::overrides_with_retry)), a
+    /// schema-selected file value resolving from the file that authored it
+    /// ([`compose_caller_records`](Self::compose_caller_records)). It belongs
+    /// to one attempt and is never part of [`CallerInputLayers`](super::CallerInputLayers).
+    pub retry_overlay: super::RetryOverlay,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// The sender's live state this document inherits beneath its own
+    /// frontmatter, as [`build_child_inputs`](super::build_child_inputs)
+    /// captured it.
+    pub inherited: Option<super::InheritedInputs>,
+    /// The tier of each key of [`set_overrides`](Self::set_overrides) a layer
+    /// named: an immediate `with:` input, an invocation setter, a runtime
+    /// write. An unnamed authored key is the invocation's and an unnamed data
+    /// key is an input of this call.
+    pub value_tiers: std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
+    /// Fallback data paired with the files that supplied it.
+    pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Commands pre-approved during pre-flight shell discovery: resolved
     /// bytes and template shapes.
     pub pre_approved_commands:
@@ -116,6 +136,10 @@ pub struct PrepareOptions {
     pub validate_deferred_shell_values: bool,
     /// The current task's validated document late inputs.
     pub document_shell_values: Option<darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues>,
+    /// The bytes sequence approval resolved for this occurrence's lifecycle
+    /// `shell` calls, as `(bytes, property)`; `None` outside a sequence's
+    /// approved graph, where each call resolves when the document prepares.
+    pub shell_call_stamps: Option<Vec<(String, String)>>,
     /// Extra environment variables to inject into the composition context.
     pub env_overrides: BTreeMap<String, String>,
     /// Enable Darkmatter composition performance collection.
@@ -224,9 +248,66 @@ pub struct PrepareOptions {
     /// snapshot (and the approvals) that check pinned instead of fetching
     /// again. `None` builds one for this preparation's request.
     pub slot_session: Option<std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    /// The provider attempt this preparation composes for: where
+    /// `current.agent_pid` reads the attempt's child. A preparation always
+    /// runs before its attempt spawns, so the composition itself reads
+    /// `null`; the cell travels on so the attempt's events read the same
+    /// one. `None` (a dry run, a provider-free scope) reads `null` too.
+    pub attempt_pid: Option<crate::invocation_context::AttemptPid>,
 }
 
 impl PrepareOptions {
+    /// The refresh authority for the lazy `current` root of this
+    /// preparation's document and attempt: its epoch's invocation, else its
+    /// invocation, with `current.agent_pid` read from
+    /// [`Self::attempt_pid`]. The composition and the events of the same
+    /// attempt read through it.
+    pub fn current_authority(&self) -> darkmatter::markdown::compose::CurrentAuthority {
+        crate::invocation_context::claudine_current_authority(self.current_invocation(), self.attempt_pid.as_ref())
+    }
+
+    /// The invocation `current` refreshes against: the epoch's, else the
+    /// options'.
+    fn current_invocation(&self) -> Option<&crate::invocation_context::InvocationContext> {
+        self.document_epoch
+            .as_ref()
+            .map(crate::invocation_context::DocumentEpoch::invocation)
+            .or(self.invocation_context.as_ref())
+    }
+
+    /// The top-level keys these options layer over the document (caller
+    /// overrides and a pending `retry.with` overlay), whose values the
+    /// document did not write.
+    pub fn supplied_keys(&self) -> std::collections::BTreeSet<String> {
+        let layered = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        layered
+            .into_iter()
+            .flat_map(|layered| layered.keys().cloned())
+            .chain(self.retry_overlay.values().keys().cloned())
+            .collect()
+    }
+
+    /// Whether a pending `retry.with` supplies `key` for this attempt: it
+    /// does unless an override other than an input of the call that reached
+    /// this document (an invocation setter, a runtime write) names the key.
+    fn retry_supplies(&self, key: &str) -> bool {
+        let named = self.set_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|above| above.contains_key(key));
+        !named || self.value_tiers.get(key) == Some(&darkmatter::markdown::compose::SourceTier::Input)
+    }
+
+    /// The overrides composition applies: the layered ones, with a pending
+    /// `retry.with` replacing each key it [supplies](Self::retry_supplies). A
+    /// `null` retry value clears the key for the attempt.
+    pub(crate) fn overrides_with_retry(&self) -> super::runtime_state::LayeredOverrides {
+        let mut overrides = self.layered_overrides();
+        for (key, value) in self.retry_overlay.values() {
+            if let Some(supplier) = self.retry_overlay.supplier(key).filter(|_| self.retry_supplies(key)) {
+                overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone(), supplier);
+            }
+        }
+        overrides
+    }
+
     /// Where this preparation records the schema triggers discovery skipped:
     /// the invocation's record, or a record of this call alone without one.
     pub(crate) fn trigger_findings(&self) -> super::TriggerFindings {
@@ -240,8 +321,9 @@ impl PrepareOptions {
     /// captured records, else every override supplied in the launch area,
     /// as composition derives them.
     ///
-    /// The overlay's records join below them: an overlay key no override
-    /// above it supplies resolves from the file that authored it.
+    /// A pending `retry.with` replaces the record of each key it supplies
+    /// with its own: the value resolves from the file that authored the
+    /// `retry`.
     pub(crate) fn schema_caller_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
         let mut records = if self.caller_input_records.is_empty() {
             darkmatter::markdown::compose::caller_input_records_for_overrides(
@@ -252,24 +334,37 @@ impl PrepareOptions {
         } else {
             self.caller_input_records.clone()
         };
-        let above = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
-        for (key, record) in self.proxy_overlay.input_records() {
-            if !records.contains_key(&key) && !above.is_some_and(|above| above.contains_key(&key)) {
-                records.insert(key, record);
+        // A value that copied a selected file whole (a runtime write of one)
+        // is that entry, whatever its text would select from any origin.
+        let overrides = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        for (key, value) in overrides.into_iter().flatten() {
+            let bound = self.override_files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            if !bound.is_empty() {
+                records.insert(
+                    key.clone(),
+                    darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), self.file_resolution_context.clone())
+                        .with_file_values(bound),
+                );
             }
+        }
+        for key in self.retry_overlay.values().keys().filter(|key| self.retry_supplies(key)) {
+            match self.retry_overlay.input_record(key) {
+                Some(record) => records.insert(key.clone(), record),
+                None => records.remove(key),
+            };
         }
         records
     }
 
     /// The caller records composition receives.
     ///
-    /// With no anchored overlay these are exactly the captured records, and
+    /// With no retry overlay these are exactly the captured records, and
     /// Darkmatter derives its own launch-area records when there are none.
-    /// An anchored overlay needs explicit records so its values keep their
-    /// authoring origin, which are then the
-    /// [`schema_caller_records`](Self::schema_caller_records).
+    /// A retry overlay needs explicit records so its values keep their
+    /// authoring origin, and a bound override so it keeps its file; both are
+    /// then the [`schema_caller_records`](Self::schema_caller_records).
     pub(crate) fn compose_caller_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
-        if self.proxy_overlay.input_records().is_empty() {
+        if self.retry_overlay.is_empty() && self.override_files.is_empty() {
             return self.caller_input_records.clone();
         }
         self.schema_caller_records()
@@ -283,7 +378,7 @@ impl PrepareOptions {
     /// context these options held until now, so it is fixed here, before
     /// that context is replaced.
     #[must_use]
-    pub(crate) fn resolving_document_from(mut self, document: biscuit_file::FileResolutionContext) -> Self {
+    pub fn resolving_document_from(mut self, document: biscuit_file::FileResolutionContext) -> Self {
         if self.caller_input_records.is_empty() {
             self.caller_input_records = darkmatter::markdown::compose::caller_input_records_for_overrides(
                 self.set_overrides.as_ref(),
@@ -303,14 +398,20 @@ impl PrepareOptions {
             document_epoch: None,
             set_overrides: None,
             data_override_keys: Default::default(),
+            value_suppliers: Default::default(),
             sequence_binding: None,
-            proxy_overlay: Default::default(),
+            override_files: Default::default(),
+            retry_overlay: Default::default(),
             caller_input_records: Default::default(),
+            inherited: None,
+            value_tiers: Default::default(),
+            data_defaults: Default::default(),
             pre_approved_commands: None,
             lifecycle_group: None,
             deferred_shell_roots: Default::default(),
             validate_deferred_shell_values: false,
             document_shell_values: None,
+            shell_call_stamps: None,
             env_overrides: BTreeMap::new(),
             perf_enabled: false,
             source_repo_root: None,
@@ -326,6 +427,7 @@ impl PrepareOptions {
             defer_schema_verdict: false,
             loop_values: None,
             slot_session: None,
+            attempt_pid: None,
         }
     }
 
@@ -344,13 +446,18 @@ impl PrepareOptions {
         super::runtime_state::LayeredOverrides::from_parts(
             self.set_overrides.as_ref(),
             &self.data_override_keys,
-        ).with_sequence_value(self.sequence_binding.clone())
+        )
+        .with_suppliers(&self.value_suppliers)
+        .with_sequence_value(self.sequence_binding.clone())
+        .with_files(self.override_files.clone())
     }
 
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::runtime_state::LayeredOverrides) {
+        self.override_files = overrides.files().clone();
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
+        self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
     }
 
@@ -414,21 +521,6 @@ fn observe_prepared_context(
     }
 }
 
-/// The refresh capability a preparation with no invocation context installs.
-///
-/// Answering nothing is the point: a caller that supplied no launch evidence
-/// gets `null` plus a `PartialRuntimeCapture` diagnostic for every
-/// `current.<key>`, rather than an ambient observation of whatever host and
-/// directory the process happens to be in.
-#[derive(Debug)]
-struct UnsuppliedRefresh;
-
-impl darkmatter::markdown::compose::CurrentProvider for UnsuppliedRefresh {
-    fn refresh(&self, _key: &str) -> darkmatter::markdown::compose::CurrentRefresh {
-        darkmatter::markdown::compose::CurrentRefresh::Unsupported
-    }
-}
-
 /// Whether `source` authors a `loop:` block.
 fn is_loop_document(source: &ResolvedCompositionSource) -> bool {
     source
@@ -447,12 +539,19 @@ fn is_loop_document(source: &ResolvedCompositionSource) -> bool {
 /// iteration) all build their options here. They used to build them
 /// separately, and the copies disagreed — the audit discovered commands
 /// against one option set while the compose that executed them used another.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceDefaultValuesInvalid`] when the document's own
+/// `default-values` is not a mapping or names a reserved key: every
+/// preparation stage refuses it before anything composes.
 fn canonical_compose_options(
     source: &ResolvedCompositionSource,
     ctx: &ComposeContext,
     options: &PrepareOptions,
-    schema_phase: Option<SchemaPhase>,
-) -> ComposeOptions {
+    schema_use: SchemaUse,
+) -> Result<ComposeOptions, CompositionError> {
+    let local = admitted_default_values(source)?;
     // A transcluded source may name a group the root did not. The snapshot
     // grows from the evidence that produced it: the invocation's launch
     // evidence for a prepared snapshot, host discovery for the ambient fallback
@@ -466,19 +565,6 @@ fn canonical_compose_options(
         (true, Some(epoch), _) => epoch.compose_context_authority(),
         (true, None, Some(invocation)) => invocation.compose_context_authority(),
         (true, None, None) => darkmatter::markdown::compose::ContextAuthority::CallerSupplied,
-    };
-    // Claudine never takes Darkmatter's ambient anchored refresh for the lazy
-    // `current` root: an invocation owns its launch evidence, and rediscovering
-    // the host from the process CWD is exactly what the launch anchor forbids.
-    // Without an invocation there is no evidence at all, so every `current.*`
-    // read fails closed rather than probing (spec R30–R33, decision D5).
-    let current_provider = match (
-        options.document_epoch.as_ref(),
-        options.invocation_context.as_ref(),
-    ) {
-        (Some(epoch), _) => epoch.current_provider(),
-        (None, Some(invocation)) => invocation.current_provider(),
-        (None, None) => std::sync::Arc::new(UnsuppliedRefresh) as _,
     };
     // A shell child of this document starts from the document's environment,
     // not from whatever this process holds now: two documents of one
@@ -494,9 +580,19 @@ fn canonical_compose_options(
     let source_path = source.resolved_path.as_path();
     let loop_document = is_loop_document(source);
     let mut compose_opts = bind_agent_workspace(
-        super::compose_options_with_context(ctx.clone())
+        // Claudine never takes Darkmatter's ambient anchored refresh for the
+        // lazy `current` root: an invocation owns its launch evidence, and
+        // rediscovering the host from the process CWD is exactly what the
+        // launch anchor forbids. Without an invocation there is no evidence at
+        // all, so every built-in `current.*` read fails closed rather than
+        // probing (spec R30–R33, decision D5); Claudine's own members still
+        // answer.
+        super::with_claudine_current(
+            super::compose_options_with_context(ctx.clone()),
+            options.current_invocation(),
+            options.attempt_pid.as_ref(),
+        )
             .with_context_authority(authority)
-            .with_current_provider(current_provider)
             .with_host_globals(super::lifecycle::bindings::composition_host_globals(
                 options.enclosing_loop(loop_document),
                 options.sequence_binding.clone().unwrap_or_else(||
@@ -524,11 +620,21 @@ fn canonical_compose_options(
         // altering the delivered text and defeating line-count-based report
         // truncation. Preserve the source line breaks for prompt delivery.
         .with_incidental_newline_mode(darkmatter::markdown::cleanup::IncidentalNewlineMode::Preserve);
-    let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
-    overrides.extend(&options.layered_overrides());
+    let mut overrides = options.overrides_with_retry();
     overrides.initialize_outputs();
-    compose_opts = overrides.apply_to(compose_opts);
-    compose_opts = compose_opts.with_caller_input_records(options.compose_caller_records());
+    compose_opts = overrides.apply_to(compose_opts).with_value_tiers(options.value_tiers.clone());
+    if let Some(inherited) = &options.inherited {
+        compose_opts = compose_opts.with_inherited_frontmatter(
+            std::sync::Arc::clone(&inherited.values), std::sync::Arc::clone(&inherited.sources),
+        ).with_inherited_file_values(inherited.files.as_ref().clone());
+    }
+    let mut defaults = options.data_defaults.clone();
+    for (key, value) in local.iter().flat_map(|local| local.iter()).filter(|(_, value)| !value.is_null()) {
+        defaults.entry(key.clone()).or_insert_with(|| darkmatter::markdown::compose::CallerInputRecord::new(
+            value.clone(), options.file_resolution_context.for_source(&source.resolved_path),
+        ));
+    }
+    compose_opts = compose_opts.with_caller_input_records(options.compose_caller_records()).with_data_defaults(defaults);
     let mut coercion_keys = options.name_coercion_keys.clone();
     coercion_keys.extend(super::sequence::reserved::NAME_COERCION_KEYS.iter().map(|key| key.to_string()));
     compose_opts = compose_opts.with_name_coercion_keys(coercion_keys);
@@ -549,14 +655,52 @@ fn canonical_compose_options(
     if options.allow_missing_transclusions {
         compose_opts = compose_opts.with_allow_missing_transclusions(true);
     }
-    compose_opts
+    Ok(compose_opts
         .with_deferred_shell_roots(options.deferred_shell_roots.clone())
         .with_deferred_shell_value_validation(options.validate_deferred_shell_values)
         .with_deferred_schema_verdict(options.defer_schema_verdict)
-        .with_schema_phase(schema_phase)
+        .with_schema_phase(schema_use.phase())
+        // A prompt's compose-time verdict treats the document's own `null`
+        // for a required property as a placeholder, as its launch verdict
+        // does; a container's keeps the authored contract.
+        .with_prompt_launch_validation(schema_use == SchemaUse::Prompt)
         // `prepare_*_with_schema` re-validates the post-shell frontmatter and
         // drops invalid optional values rather than failing on them.
-        .with_caller_owned_post_shell_verdict(true)
+        .with_caller_owned_post_shell_verdict(true))
+}
+
+/// The document's own `default-values` as admitted by the shared declaration
+/// check ([`super::sequence::grammar::validate_default_values`]): `None` when
+/// absent, else the mapping.
+///
+/// A sequence document's declaration is the sequence grammar's to refuse,
+/// which every sequence route runs before this preparation (and a dry run
+/// reports once, as the root's or the referencing task's failure); here it
+/// is only read.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceDefaultValuesInvalid`] at `default-values`,
+/// or at the reserved key inside it.
+fn admitted_default_values(
+    source: &ResolvedCompositionSource,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, CompositionError> {
+    use super::DocumentClass;
+    let declared = source.markdown.frontmatter().as_map().get("default-values").cloned();
+    let sequence = matches!(
+        super::classify_document(&source.resolved_path, Some(source.markdown.frontmatter())),
+        Some(DocumentClass::ComposeSequence | DocumentClass::InlineSequence | DocumentClass::DataSequence),
+    );
+    if !sequence {
+        super::sequence::grammar::validate_default_values(declared.as_ref(), &source.resolved_path, "default-values")
+            // The entry places the site itself; the TTY-gated appendix is
+            // never drawn for it.
+            .map_err(|error| error.locate_sequence_refusal(source, &std::collections::BTreeSet::new(), false))?;
+    }
+    Ok(declared.and_then(|declared| match declared {
+        serde_json::Value::Object(map) => Some(map),
+        _ => None,
+    }))
 }
 
 /// `compose_opts` prepared against the options' file-resolution context.
@@ -603,12 +747,16 @@ fn prepared_request(
 /// A deferred-verdict read tolerates a schema that cannot be prepared (the
 /// stabilized reread reports it); every other read surfaces the typed
 /// [`CompositionError::SchemaLoad`] / [`CompositionError::SchemaParse`].
+///
+/// `recording` is the dry run's record of this preparation's deferrals
+/// ([`preparation_record`]).
 fn resolve_launch_schema(
     source: &ResolvedCompositionSource,
     effective_frontmatter: &serde_json::Value,
     options: &PrepareOptions,
-    phase: Option<SchemaPhase>,
+    schema_use: SchemaUse,
     request: &ComposeRequest,
+    recording: Option<&DeferralScope>,
 ) -> Result<Option<LaunchSchema>, CompositionError> {
     match super::schema::load_effective_schema(
         source,
@@ -621,25 +769,35 @@ fn resolve_launch_schema(
     ) {
         Ok(effective) => Ok(effective.map(|effective| LaunchSchema {
             effective,
-            phase,
+            schema_use,
             report: None,
+            placeholders: Default::default(),
         })),
         Err(_) if options.defer_schema_verdict => Ok(None),
         // A dry run left a template it could not resolve without asking
-        // unchecked, and its session says so; judging it again here would
-        // report the same deferral as an unresolved-schema error.
-        Err(_) if dry_run_deferred_schema(request) => Ok(None),
+        // unchecked, and this preparation's record says so; judging it again
+        // here would report the same deferral as an unresolved-schema error.
+        Err(_) if dry_run_deferred_schema(recording) => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-/// Whether `request` is a dry run whose composition left its `$schema`
-/// template unchecked (a slot read it would have had to ask for).
-fn dry_run_deferred_schema(request: &ComposeRequest) -> bool {
+/// Whether a dry run's preparation, whose deferrals `recording` holds, left
+/// its `$schema` template unchecked (a slot read it would have had to ask
+/// for).
+fn dry_run_deferred_schema(recording: Option<&DeferralScope>) -> bool {
     use darkmatter::markdown::compose::passive::DeferredConstruct;
-    request.options().passive_session().is_some_and(|session| {
-        session.deferrals().iter().any(|deferral| deferral.construct == DeferredConstruct::SchemaTemplate)
+    recording.is_some_and(|recording| {
+        recording.deferrals().iter().any(|deferral| deferral.construct == DeferredConstruct::SchemaTemplate)
     })
+}
+
+/// The record of the deferrals one preparation under `request` makes, for
+/// a dry run. The session can be shared with other preparations (a
+/// sequence check's walk holds one for every owner), so what it holds
+/// already says nothing about this one.
+fn preparation_record(request: &ComposeRequest) -> Option<DeferralScope> {
+    request.options().passive_session().map(darkmatter::markdown::compose::passive::PassiveSession::recording_scope)
 }
 
 /// The `prompt` an inline run delivers.
@@ -652,11 +810,7 @@ fn inline_prompt_text(
     fm: &darkmatter::markdown::Frontmatter,
     set_overrides: Option<&serde_json::Value>,
 ) -> Result<String, CompositionError> {
-    let overlay = set_overrides
-        .and_then(serde_json::Value::as_object)
-        .and_then(|overrides| overrides.get("prompt"))
-        .filter(|value| !value.is_null());
-    let value = overlay
+    let value = inline_prompt_override(set_overrides)
         .or_else(|| fm.as_map().get("prompt"))
         .ok_or(CompositionError::PromptPropertyMissing)?;
     match value {
@@ -665,6 +819,26 @@ fn inline_prompt_text(
             json_type_name(other).to_string(),
         )),
     }
+}
+
+fn inline_prompt_override(set_overrides: Option<&serde_json::Value>) -> Option<&serde_json::Value> {
+    set_overrides?.as_object()?.get("prompt").filter(|value| !value.is_null())
+}
+
+/// Why the `prompt` an inline run of the document at `path` delivers is
+/// known only at launch: a dry run's `passive` session declares that
+/// field of the document rewritten before it composes
+/// ([`PassiveSession::rewritten_field`](darkmatter::markdown::compose::passive::PassiveSession::rewritten_field)),
+/// and no caller's `prompt` (which wins over the file's) replaces it.
+pub(super) fn rewritten_prompt(
+    passive: Option<&darkmatter::markdown::compose::passive::PassiveSession>,
+    path: &Path,
+    set_overrides: Option<&serde_json::Value>,
+) -> Option<darkmatter::markdown::compose::passive::DeferralReason> {
+    if inline_prompt_override(set_overrides).is_some() {
+        return None;
+    }
+    passive?.rewritten_field(path, "prompt")
 }
 
 /// Discover and approve one document's own compose-time shell surfaces, ahead
@@ -738,12 +912,12 @@ pub fn approve_document_shell(
     reject_removed_sequence_reads_in_source(source, options, None)?;
     // An inline document without a string `prompt` composes nothing; its
     // preparation reports the typed error.
-    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref()) else {
+    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref()) else {
         return super::resolve_shell_approvals(None, None, approval_options, None, None);
     };
     let ctx = derive_compose_context(source, options);
     let compose_request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode)),
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?,
         options,
     )?;
     super::preflight::resolve_document_shell_approvals(
@@ -751,7 +925,15 @@ pub fn approve_document_shell(
         &compose_request,
         approval_options,
         PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text).as_ref(),
+        options.invocation_context.as_ref().map(|invocation| super::preflight::PerSourcePolicy {
+            invocation,
+            owner: &source.resolved_path,
+        }),
     )
+    .map_err(|error| {
+        let supplied = options.overrides_with_retry();
+        error.locate_refused_command(source, &supplied.values().keys().cloned().collect())
+    })
 }
 
 /// The approval discovery [`approve_document_shell`] makes of the document a
@@ -771,28 +953,43 @@ pub fn discover_document_shell(
     options: &PrepareOptions,
     mode: CompositionMode,
 ) -> Result<(), CompositionError> {
-    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref()) else {
-        return Ok(());
+    document_shell_blacklist(source, options, mode).map(drop)
+}
+
+/// [`discover_document_shell`], and the refusals the built-in blacklist
+/// makes of the commands it found (a body `::shell`, a `::shell-block`
+/// command), which no approval can grant: a real run stops at the first.
+/// A frontmatter `$(…)` value is left to the composition, which refuses it
+/// itself. Nothing runs.
+///
+/// ## Errors
+///
+/// As [`discover_document_shell`].
+pub fn document_shell_blacklist(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    mode: CompositionMode,
+) -> Result<Vec<CompositionError>, CompositionError> {
+    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref()) else {
+        return Ok(Vec::new());
     };
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode)).with_deferred_schema_verdict(true),
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?.with_deferred_schema_verdict(true),
         options,
     )?;
-    super::preflight::discover_document_surface(
-        &document,
-        &request,
-        Some(&source.resolved_path),
-        PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text).as_ref(),
-    )
-    .map(drop)
+    let prompt = PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text);
+    let report = super::preflight::discover_document_surface(&document, &request, Some(&source.resolved_path), prompt.as_ref())?;
+    Ok(super::preflight::report_blacklist_refusals(report, prompt.as_ref()))
 }
 
 /// The inclusion references of the document a preparation in `mode` composes
 /// (body `::file`/`::code`, `prologue:`/`epilogue:`, and every child they
-/// reach) that fail to resolve, found condition-blind as the pre-flight walk
-/// a real run makes finds them: a reference inside a `::block` whose
-/// condition is false is still reported.
+/// reach) that fail to resolve. The walk follows the guards composition
+/// follows, as `md validate refs` does: an inclusion a false `when=` (its own
+/// or an enclosing `::block`/`::map`/`::filter`'s) leaves out is not read, so
+/// it is not reported, and one whose guard the dry run cannot decide is left
+/// to that guard's `not checked` row.
 ///
 /// The walk never runs a command and never judges what the preparation
 /// judges (calls, the schema verdict, an expression it cannot finish), so
@@ -800,7 +997,8 @@ pub fn discover_document_shell(
 /// inclusion is left out when the document that writes it tolerates invalid
 /// references (its own `ignore_invalid`, its parent's passed down, or
 /// `IGNORE_INVALID` in its environment), as composition decides for that
-/// document.
+/// document. A passive pass whose policy is being rewritten keeps those
+/// issues so the host can report the verdict as unchecked.
 ///
 /// ## Errors
 ///
@@ -811,13 +1009,18 @@ pub fn unresolved_inclusions(
     options: &PrepareOptions,
     mode: CompositionMode,
 ) -> Result<Vec<darkmatter::markdown::reference::validate::ReferenceIssue>, CompositionError> {
-    use darkmatter::markdown::compose::ComposeOperation;
     use darkmatter::markdown::reference::ReferenceGraphOptions;
     use darkmatter::markdown::reference::types::ReferenceKind;
     use darkmatter::markdown::reference::validate::{ReferenceSeverity, ReferenceValidationOptions};
 
-    let Ok(document) = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref()) else {
-        return Ok(Vec::new());
+    let document = match document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref()) {
+        Ok(document) => document,
+        // An unusable inline prompt supplies no body references. Its own
+        // prologue and epilogue still have independently authored targets.
+        Err(CompositionError::PromptPropertyMissing | CompositionError::PromptPropertyWrongType(_)) => {
+            std::borrow::Cow::Owned(inline_document(&source.markdown, &source.resolved_path, String::new()))
+        }
+        Err(error) => return Err(error),
     };
     // An inline run's generated body has no file; its references resolve
     // from the source's folder, as its composition resolves them, and carry
@@ -831,19 +1034,18 @@ pub fn unresolved_inclusions(
         ),
     };
     let ctx = derive_compose_context(source, options);
-    let request = prepared_request(canonical_compose_options(source, &ctx, options, schema_phase_for(mode)), options)?
+    let request = prepared_request(canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?, options)?
         .map_options(|compose_opts| {
             compose_opts
                 .for_reference_check()
                 .without_call_check()
                 .with_deferred_schema_verdict(true)
-                // Page blocks stay in place, so an inclusion is found
-                // whatever its block's condition.
-                .disable(ComposeOperation::PageBlocks)
         });
     let report = document
         .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)))
         .map_err(CompositionError::ComposeFailed)?;
+    let policy_rewritten = options.passive.as_ref()
+        .is_some_and(|session| session.rewritten_field(&source.resolved_path, "ignore_invalid").is_some());
     // Composition asks the document that writes an inclusion whether a
     // failing target is removed, so a child's own `ignore_invalid` decides
     // for its inclusions as the prompt's decides for the prompt's.
@@ -858,7 +1060,8 @@ pub fn unresolved_inclusions(
         .issues
         .iter()
         .filter(|issue| {
-            issue.kind == ReferenceKind::Transclusion && issue.severity == ReferenceSeverity::Error && !tolerated(issue)
+            issue.kind == ReferenceKind::Transclusion && issue.severity == ReferenceSeverity::Error
+                && (policy_rewritten || !tolerated(issue))
         })
         .cloned()
         .collect())
@@ -876,6 +1079,11 @@ pub fn unresolved_inclusions(
 /// and names `path`'s text as its frontmatter's, so a `prologue:`/`epilogue:`
 /// failure is the section's, at its authored value.
 ///
+/// In a dry run whose session declares the document's own `prompt`
+/// rewritten before it composes ([`rewritten_prompt`]), the prompt the run
+/// delivers is known only at launch: the body is empty, so no pass walks
+/// or judges the stale text, and the preparation does not call it empty.
+///
 /// ## Errors
 ///
 /// `PromptPropertyMissing` or `PromptPropertyWrongType` for an inline run
@@ -885,21 +1093,29 @@ pub(super) fn document_for_mode<'a>(
     path: &Path,
     mode: CompositionMode,
     set_overrides: Option<&serde_json::Value>,
+    passive: Option<&darkmatter::markdown::compose::passive::PassiveSession>,
 ) -> Result<std::borrow::Cow<'a, Markdown>, CompositionError> {
     match mode {
         CompositionMode::ChainedDocument => Ok(std::borrow::Cow::Borrowed(markdown)),
         CompositionMode::InlineFrontmatterPrompt => {
             let frontmatter = markdown.frontmatter();
-            let prompt = inline_prompt_text(frontmatter, set_overrides)?;
-            let generated = Markdown::with_frontmatter(frontmatter.clone(), prompt)
-                .with_context_identity(PromptOrigin::context_identity(path));
-            // The frontmatter is still the file's: a `prologue:`/`epilogue:`
-            // failure names its key at the value the file wrote.
-            Ok(std::borrow::Cow::Owned(match markdown.source_text() {
-                Some(text) => generated.with_frontmatter_authored_in(path, text),
-                None => generated,
-            }))
+            let prompt = if rewritten_prompt(passive, path, set_overrides).is_some() {
+                String::new()
+            } else {
+                inline_prompt_text(frontmatter, set_overrides)?
+            };
+            Ok(std::borrow::Cow::Owned(inline_document(markdown, path, prompt)))
         }
+    }
+}
+
+fn inline_document(markdown: &Markdown, path: &Path, prompt: String) -> Markdown {
+    let generated = Markdown::with_frontmatter(markdown.frontmatter().clone(), prompt)
+        .with_context_identity(PromptOrigin::context_identity(path));
+    // Sections retain their authored value positions in the original file.
+    match markdown.source_text() {
+        Some(text) => generated.with_frontmatter_authored_in(path, text),
+        None => generated,
     }
 }
 
@@ -1039,6 +1255,11 @@ impl<'a> PromptOrigin<'a> {
     /// only in that body, the [`CompositionError::InlinePromptDirectiveFailed`]
     /// it is published as.
     fn translate(&self, error: MarkdownError) -> Result<MarkdownError, CompositionError> {
+        let facts = directive_facts(&error);
+        self.translate_located(error).map_err(|directive| directive.with_directive_facts(facts))
+    }
+
+    fn translate_located(&self, error: MarkdownError) -> Result<MarkdownError, CompositionError> {
         match error {
             MarkdownError::ShellExpansion(mut shell) => {
                 self.shell_error(&mut shell);
@@ -1046,15 +1267,19 @@ impl<'a> PromptOrigin<'a> {
             }
             MarkdownError::ShellBlock(block) if self.owns_block(&block) => {
                 use darkmatter::markdown::compose::ShellBlockError;
-                let (message, command) = match *block {
-                    ShellBlockError::Parse { message, .. } => (message, None),
-                    ShellBlockError::Unterminated { opening_text, .. } => (unclosed(&opening_text), None),
+                let (message, remedy, command) = match *block {
+                    ShellBlockError::Parse { message, .. } => {
+                        (message, "write the block's parameters as `key=\"value\"`, not `--flag`".to_string(), None)
+                    }
+                    ShellBlockError::Unterminated { opening_text, .. } => {
+                        (unclosed(&opening_text), "close the block with `::end-block`".to_string(), None)
+                    }
                     ShellBlockError::Command { mut source, .. } => {
                         self.shell_error(&mut source);
-                        (source.to_string(), Some(source))
+                        (source.to_string(), "correct the block's command".to_string(), Some(source))
                     }
                 };
-                Err(self.directive_error(message, command))
+                Err(self.directive_error(message, remedy, command))
             }
             MarkdownError::Collection(collection)
                 if collection.site().is_some_and(|site| self.is_generated_source(&site.source)) =>
@@ -1066,13 +1291,33 @@ impl<'a> PromptOrigin<'a> {
                     }
                     other => other.to_string(),
                 };
-                Err(self.directive_error(with_iteration(reason, &path), None))
+                Err(self.directive_error(
+                    with_iteration(reason, &path),
+                    "correct the `::map`/`::filter` block".to_string(),
+                    None,
+                ))
             }
             MarkdownError::TocLinking(toc) if toc.document().is_some_and(|document| self.is_identity(document)) => {
-                Err(self.directive_error(toc.reason(), None))
+                use darkmatter::markdown::compose::TocLinkingError;
+                let error = self.directive_error(toc.reason(), toc.remedy(), None);
+                // The generated body's line and identity stay out of the
+                // kept cause, as they stay out of `message`.
+                Err(match toc {
+                    TocLinkingError::Unresolved { targets, failure, glob_hint, .. } => {
+                        error.with_directive_cause(MarkdownError::TocLinking(TocLinkingError::Unresolved {
+                            targets,
+                            line: 0,
+                            failure,
+                            glob_hint,
+                            document: None,
+                            authored: None,
+                        }))
+                    }
+                    _ => error,
+                })
             }
             MarkdownError::FileLinks(links) if links.document().is_some_and(|document| self.is_identity(document)) => {
-                Err(self.directive_error(links.reason(), None))
+                Err(self.directive_error(links.reason(), links.remedy(), None))
             }
             MarkdownError::InIteration(mut failure) => {
                 if failure.location.as_deref().is_some_and(|location| self.is_generated_source(location)) {
@@ -1083,19 +1328,22 @@ impl<'a> PromptOrigin<'a> {
                         failure.error = Box::new(inner);
                         Ok(MarkdownError::InIteration(failure))
                     }
-                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, command }) => {
+                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, remedy, command, cause, facts }) => {
                         Err(CompositionError::InlinePromptDirectiveFailed {
                             source_path,
                             property,
                             message: with_iteration(message, &failure.iteration_path),
+                            remedy,
                             command,
+                            cause,
+                            facts,
                         })
                     }
                     Err(other) => Err(other),
                 }
             }
             error => match self.directive_reason(&error) {
-                Some(message) => Err(self.directive_error(message, None)),
+                Some(message) => Err(self.directive_error(message, directive_remedy(&error), None)),
                 None => Ok(error),
             },
         }
@@ -1113,13 +1361,17 @@ impl<'a> PromptOrigin<'a> {
     fn directive_error(
         &self,
         message: String,
+        remedy: String,
         command: Option<Box<darkmatter::markdown::compose::ShellExpansionError>>,
     ) -> CompositionError {
         CompositionError::InlinePromptDirectiveFailed {
             source_path: self.path.to_path_buf(),
             property: Self::PROPERTY.to_string(),
             message,
+            remedy,
             command,
+            cause: None,
+            facts: None,
         }
     }
 
@@ -1185,6 +1437,29 @@ impl<'a> PromptOrigin<'a> {
     }
 }
 
+/// The grammar rule and operands of Darkmatter's own `directive/malformed`
+/// event for `error`, without its reason, position, or parser words; `None`
+/// when Darkmatter classifies the failure in another family.
+fn directive_facts(error: &MarkdownError) -> Option<Box<serde_json::Map<String, serde_json::Value>>> {
+    let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error);
+    let occurrence = records.iter().find_map(|record| record.event.occurrence())?;
+    if occurrence.facts().classification.as_str() != "directive/malformed" {
+        return None;
+    }
+    let kept: serde_json::Map<String, serde_json::Value> = occurrence.facts().detail().as_object()?.iter()
+        .filter(|(field, _)| matches!(field.as_str(), "directive" | "failure" | "option" | "other_option" | "expected" | "found" | "syntax" | "text"))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    (!kept.is_empty()).then(|| Box::new(kept))
+}
+
+/// The remedy of a page-block or transclusion directive failure
+/// [`PromptOrigin::directive_reason`] reads: Darkmatter's own, the one its
+/// block and record show, so the inline prompt's report keeps the fix.
+fn directive_remedy(error: &MarkdownError) -> String {
+    error.remedy().into_fix().unwrap_or_else(|| "correct the directive".to_string())
+}
+
 /// The reason an unclosed block reports, without its line.
 fn unclosed(opener: &str) -> String {
     format!("`{opener}` is never closed with `::end-block`")
@@ -1196,15 +1471,7 @@ fn with_iteration(message: String, path: &darkmatter::markdown::compose::express
     if path.is_empty() { message } else { format!("{message} at {path}") }
 }
 
-/// The schema phase a preparation in `mode` composes at.
-fn schema_phase_for(mode: CompositionMode) -> Option<SchemaPhase> {
-    match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    }
-}
-
-use super::error::CompositionError;
+use super::error::{CompositionError, InlinePromptInput};
 use super::guardrails::{load_or_create_guardrails, retired_custom_guardrails_path};
 use super::lifecycle::{
     claudine_registry, validate_no_err_in_no_error_events,
@@ -1216,31 +1483,65 @@ use super::types::{
     CompositionClosurePlan, CompositionMode, EffectiveSelectionHints, InlineClosurePlan,
     LaunchSchema, PreparedComposition, ResolvedCompositionSource,
 };
-use simplified_schema::SchemaPhase;
+use super::schema::SchemaUse;
 
-/// Whether a dry run left a `prologue:` or `epilogue:` unread because its
-/// target reads a value it could not produce. The section adds nothing to
+/// Whether a dry run's preparation (`options.passive`), whose deferrals
+/// `recording` holds, left a `prologue:` or `epilogue:` unread because the
+/// field or its target is unavailable. The section adds nothing to
 /// the passive composition, though the real run includes whatever it
 /// names, so an empty result there proves no empty prompt.
-fn section_deferred(options: &PrepareOptions) -> bool {
+fn section_deferred(options: &PrepareOptions, recording: Option<&DeferralScope>) -> bool {
     use darkmatter::markdown::compose::passive::DeferredConstruct;
-    options.passive.as_ref().is_some_and(|session| {
-        session.deferrals().iter().any(|deferral| {
+    options.passive.is_some() && recording.is_some_and(|recording| {
+        recording.deferrals().iter().any(|deferral| {
             deferral.construct == DeferredConstruct::Transclusion
                 && matches!(deferral.key.as_deref(), Some("prologue" | "epilogue"))
         })
     })
 }
 
-/// Why a composed prompt is empty, from its `authored` text, the `rendered`
-/// result, and the blocks the composition left out.
+/// Why a composed prompt is empty, using the composer's evidence.
 fn empty_body_cause(
     authored: &str,
     rendered: &str,
     report: &darkmatter::markdown::compose::ComposeReport,
 ) -> darkmatter::findings::EmptyBodyCause {
-    darkmatter::findings::EmptyBodyCause::classify_composed(authored, rendered, &report.excluded_blocks)
+    darkmatter::findings::EmptyBodyCause::classify_composed(authored, rendered, report)
         .unwrap_or(darkmatter::findings::EmptyBodyCause::EmptyRendered)
+}
+
+fn empty_inline_input(source: &ResolvedCompositionSource, options: &PrepareOptions) -> InlinePromptInput {
+    if inline_prompt_override(options.set_overrides.as_ref()).is_some() {
+        let lifecycle = options.value_suppliers.get("prompt")
+            .is_some_and(|supplier| supplier.site() == darkmatter::markdown::compose::SupplySite::LifecycleAction);
+        return if lifecycle {
+            InlinePromptInput::LifecycleOverlay
+        } else if options.data_override_keys.contains("prompt") {
+            InlinePromptInput::Overlay
+        } else {
+            InlinePromptInput::Caller
+        };
+    }
+    if options.retry_overlay.values().get("prompt").is_some_and(serde_json::Value::is_string) {
+        return InlinePromptInput::LifecycleOverlay;
+    }
+    InlinePromptInput::Frontmatter { position: authored_prompt_position(source) }
+}
+
+fn authored_prompt_position(source: &ResolvedCompositionSource) -> Option<(usize, usize)> {
+    use biscuit_file::yaml::{YamlPathSegment, locate_yaml_key, locate_yaml_value};
+
+    let text = source.original_text.strip_prefix('\u{feff}').unwrap_or(&source.original_text);
+    let (yaml, first_line) = if super::is_yaml_source(&source.resolved_path) {
+        (text, 1)
+    } else {
+        let frontmatter = biscuit_file::frontmatter::extract_frontmatter_block(text).ok()??;
+        (frontmatter.yaml, frontmatter.yaml_base_line)
+    };
+    let key = [YamlPathSegment::Key("prompt".into())];
+    let offset = locate_yaml_value(yaml, &key).map(|value| value.span.start)
+        .or_else(|| locate_yaml_key(yaml, &key).map(|span| span.start))?;
+    biscuit_file::source_position(yaml, offset).map(|(line, column)| (line + first_line - 1, column))
 }
 
 /// Prepare a direct (chained) composition with effective frontmatter.
@@ -1284,16 +1585,34 @@ pub(super) fn prepare_direct_with_prompt_selecting(
 ///
 /// Called once per compose, after every frontmatter value is resolved (a
 /// frontmatter `$( … )` included) and before the body renders. It returns the
-/// composition environment overrides that replace
-/// [`PrepareOptions::env_overrides`] for the body (`env.*`, and the
-/// `AGENT`/`MODEL` behind `ctx.agent`/`ctx.model`) and for every later
-/// re-preparation of the document (a retry, a resume, a loop refresh); see
-/// [`replace_env_overrides`]. Frontmatter values that read
+/// context identity and environment overrides for the body and later
+/// re-preparations. The model identity supplies `ctx.model` without
+/// modifying the captured model environment. Frontmatter values that read
 /// `env.AGENT`/`env.MODEL` have already resolved. Hints the frontmatter cannot
 /// parse skip the call; the preparation then reports them. An error ends the
 /// preparation before the body renders.
-pub type ResolvedIdentitySelector<'s> = dyn Fn(&EffectiveSelectionHints) -> Result<BTreeMap<String, String>, CompositionError>
+pub type ResolvedIdentitySelector<'s> = dyn Fn(&EffectiveSelectionHints) -> Result<ResolvedIdentity, CompositionError>
     + 's;
+
+/// The context identity and environment overrides selected for a document.
+pub struct ResolvedIdentity {
+    /// Values exposed through the composition environment.
+    pub env: BTreeMap<String, String>,
+    /// The display identity of the resolved model.
+    pub model: Option<String>,
+}
+
+impl ResolvedIdentity {
+    /// Install only this identity's overrides, restoring removed environment
+    /// keys from the document's capture.
+    pub fn install(
+        &self, context: &mut ComposeContext, prior: &BTreeMap<String, String>,
+        captured: Option<&crate::invocation_context::DocumentEnvironment>,
+    ) {
+        replace_env_overrides(context.env_mut(), prior, &self.env, captured);
+        context.set_model_identity(self.model.clone());
+    }
+}
 
 /// Replace the `installed` composition overrides in `env` with `overrides`: a
 /// key only `installed` set returns to its `captured` value, or is unset.
@@ -1319,7 +1638,7 @@ pub fn replace_env_overrides(
 /// What [`ResolvedIdentitySelector`] chose inside one compose: the
 /// environment the body rendered with and the overrides that produced it.
 struct SelectedIdentity {
-    env: std::collections::HashMap<String, String>,
+    context: ComposeContext,
     overrides: BTreeMap<String, String>,
 }
 
@@ -1342,14 +1661,18 @@ fn compose_selecting(
         .map(crate::invocation_context::InvocationContext::document_environment);
     let mut failure = None;
     let mut selected = None;
-    let result = markdown.compose_with_frontmatter_hook(request, &mut |frontmatter, env| {
-        let Ok(hints) = super::parse_selection_hints_from_frontmatter(frontmatter) else {
+    let result = markdown.compose_with_context_hook(request, &mut |frontmatter, context| {
+        let Ok(mut hints) = super::parse_selection_hints_from_frontmatter(frontmatter) else {
             return Ok(());
         };
+        if let Err(error) = apply_model_input(&mut hints, markdown.frontmatter(), options) {
+            failure = Some(error);
+            return Err(MarkdownError::Transform("launch model selection failed".to_string()));
+        }
         match select(&hints) {
-            Ok(overrides) => {
-                replace_env_overrides(env, &options.env_overrides, &overrides, captured);
-                selected = Some(SelectedIdentity { env: env.clone(), overrides });
+            Ok(identity) => {
+                identity.install(context, &options.env_overrides, captured);
+                selected = Some(SelectedIdentity { context: context.clone(), overrides: identity.env });
                 Ok(())
             }
             Err(error) => {
@@ -1472,17 +1795,12 @@ pub fn prepare_sequence_probe(
 pub fn read_selection_hints(
     source: &ResolvedCompositionSource,
     options: &PrepareOptions,
-    mode: CompositionMode,
 ) -> Option<EffectiveSelectionHints> {
     let mut ctx = derive_compose_context(source, options);
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
-    let compose_opts = canonical_compose_options(source, &ctx, options, schema_phase)
+    let compose_opts = canonical_compose_options(source, &ctx, options, SchemaUse::Prompt).ok()?
         .with_deferred_schema_verdict(true)
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
@@ -1501,7 +1819,9 @@ pub fn read_selection_hints(
     if shell_dependent {
         return None;
     }
-    super::parse_selection_hints_from_frontmatter(frontmatter).ok()
+    let mut hints = super::parse_selection_hints_from_frontmatter(frontmatter).ok()?;
+    apply_model_input(&mut hints, source.markdown.frontmatter(), options).ok()?;
+    Some(hints)
 }
 
 /// Compose `source`'s document values alone, for a sequence document's
@@ -1518,6 +1838,7 @@ pub(super) fn prepare_values_on(
     source: &ResolvedCompositionSource,
     options: PrepareOptions,
     mode: CompositionMode,
+    schema_use: SchemaUse,
 ) -> Result<PreparedComposition, CompositionError> {
     observe_prepared_context(
         &options,
@@ -1527,22 +1848,21 @@ pub(super) fn prepare_values_on(
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
-    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_phase)
+    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_use)?
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
         .with_pre_approved_commands(
             darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals::new(),
         );
     let request = prepared_request(compose_opts, &options)?;
+    let recording = preparation_record(&request);
     let input_layers = super::CallerInputLayers::from_options(&options);
     let (composed, report) =
         recording_triggers(source.markdown.compose_with_warnings(&request), &source.resolved_path, &options)?;
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
-    let launch_schema = resolve_launch_schema(source, &effective_frontmatter, &options, schema_phase, &request)?;
+    let launch_schema =
+        resolve_launch_schema(source, &effective_frontmatter, &options, schema_use, &request, recording.as_ref())?;
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode,
         entry: DocumentEntryReason::Direct,
@@ -1557,9 +1877,13 @@ pub(super) fn prepare_values_on(
         lifecycle: super::lifecycle::LifecycleConfig::default(),
         compose_perf: report.perf,
         dropped_optionals: Vec::new(),
-        warnings: report.warnings.clone(),
+        warnings: crate::diagnostics::user_events::attributed_warnings(report.warnings.clone()),
         input_layers,
         compose_context: ctx,
+        file_values: report.file_values,
+        value_winners,
+        isolated_keys,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -1640,12 +1964,13 @@ fn prepare_direct_on(
     }
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, None))
+            .apply(canonical_compose_options(source, &ctx, &options, SchemaUse::Prompt)?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
     // Retain the caller's inputs so a later canonical preparation of this or a
     // proxied document re-applies exactly them.
+    let recording = preparation_record(&compose_request);
     let mut input_layers = super::CallerInputLayers::from_options(&options);
     if let Some(invocation) = options.invocation_context.as_ref() {
         invocation.record_compose_operation();
@@ -1653,7 +1978,7 @@ fn prepare_direct_on(
     let (composed, report, selected) =
         compose_selecting(&source.markdown, &compose_request, &source.resolved_path, &options, select)?;
     if let Some(selected) = selected {
-        *ctx.env_mut() = selected.env;
+        ctx = selected.context;
         input_layers.env_overrides = selected.overrides;
     }
 
@@ -1662,10 +1987,11 @@ fn prepare_direct_on(
             let prompt = darkmatter::markdown::render_tree::embedded::without_embedded_metadata(
                 composed.content(),
             );
-            if prompt.trim().is_empty() && !options.allow_empty_body && !section_deferred(&options) {
+            if prompt.trim().is_empty() && !options.allow_empty_body && !section_deferred(&options, recording.as_ref()) {
                 return Err(CompositionError::ComposedBodyEmpty {
                     source_path: source.resolved_path.clone(),
                     mode: CompositionMode::ChainedDocument,
+                    inline_input: None,
                     provided_overrides: override_keys,
                     cause: empty_body_cause(source.markdown.content(), &prompt, &report),
                 });
@@ -1679,11 +2005,12 @@ fn prepare_direct_on(
 
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
 
     // Resolved after a successful compose so a schema that cannot be prepared
     // keeps surfacing through the composer's own typed failure.
-    let launch_schema = resolve_launch_schema(source, &effective_frontmatter, &options, None, &compose_request)?;
+    let launch_schema =
+        resolve_launch_schema(source, &effective_frontmatter, &options, SchemaUse::Prompt, &compose_request, recording.as_ref())?;
     let lifecycle_warnings = super::lifecycle::reject_incompatible_calls(
         &effective_frontmatter,
         &lifecycle,
@@ -1693,6 +2020,7 @@ fn prepare_direct_on(
     )?;
     let source_repo_root = options.source_repo_root.clone();
 
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode: CompositionMode::ChainedDocument,
         entry: DocumentEntryReason::Direct,
@@ -1707,9 +2035,13 @@ fn prepare_direct_on(
         lifecycle,
         compose_perf: report.perf,
         dropped_optionals: Vec::new(),
-        warnings: lifecycle_warnings.into_iter().chain(report.warnings.iter().cloned()).collect(),
+        warnings: crate::diagnostics::user_events::attributed_warnings(lifecycle_warnings.into_iter().chain(report.warnings.iter().cloned()).collect()),
         input_layers,
         compose_context: ctx,
+        file_values: report.file_values,
+        value_winners,
+        isolated_keys,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -1721,7 +2053,8 @@ fn prepare_direct_on(
 /// document so it interpolates against the same frontmatter, and wrapped in
 /// the file-aware header and guardrails. Component fallbacks are exported as
 /// plain Markdown without internal render metadata. The schema verdict is judged
-/// at [`SchemaPhase::Launch`]: a `required; eager` property must be present and
+/// at [`simplified_schema::SchemaPhase::Launch`], as for every agent prompt
+/// ([`SchemaUse::Prompt`]): a `required; eager` property must be present and
 /// valid, while an eager-only or required-but-not-eager property may stay
 /// absent for the agent to supply.
 pub fn prepare_inline(
@@ -1781,6 +2114,7 @@ fn prepare_inline_on(
         &source.resolved_path,
         CompositionMode::InlineFrontmatterPrompt,
         options.set_overrides.as_ref(),
+        options.passive.as_ref(),
     )?;
 
     observe_prepared_context(
@@ -1801,10 +2135,11 @@ fn prepare_inline_on(
     // an early-binding lookup over the same `ctx.*`/`env.*` state main compose saw.
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, Some(SchemaPhase::Launch)))
+            .apply(canonical_compose_options(source, &ctx, &options, SchemaUse::Prompt)?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
+    let recording = preparation_record(&compose_request);
     let mut input_layers = super::CallerInputLayers::from_options(&options);
     if let Some(invocation) = options.invocation_context.as_ref() {
         invocation.record_compose_operation();
@@ -1814,29 +2149,56 @@ fn prepare_inline_on(
         compose_selecting(&temp_md, &compose_request, &source.resolved_path, &options, select)
             .map_err(|error| prompt_origin.composition_error(error))?;
     if let Some(selected) = selected {
-        *ctx.env_mut() = selected.env;
+        ctx = selected.context;
         input_layers.env_overrides = selected.overrides;
     }
 
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
 
     let body = darkmatter::markdown::render_tree::embedded::without_embedded_metadata(
         composed.content(),
     );
-    if body.trim().is_empty() && !options.allow_empty_body && !section_deferred(&options) {
+    // A prompt the document's own `initialize` rewrites is the run's to
+    // know: its stale text is not composed, and nothing proves it empty.
+    let prompt_rewritten = rewritten_prompt(options.passive.as_ref(), &source.resolved_path, options.set_overrides.as_ref());
+    if let (Some(reason), Some(session)) = (&prompt_rewritten, options.passive.as_ref()) {
+        session.record(darkmatter::markdown::compose::passive::Deferral {
+            construct: darkmatter::markdown::compose::passive::DeferredConstruct::FrontmatterValue,
+            reason: reason.clone(),
+            authored: match source.markdown.frontmatter().as_map().get("prompt") {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                _ => String::new(),
+            },
+            key: Some("prompt".to_string()),
+            line: None,
+        });
+    }
+    if body.trim().is_empty()
+        && !options.allow_empty_body
+        && prompt_rewritten.is_none()
+        && !section_deferred(&options, recording.as_ref())
+    {
         // The prompt is the body here: its own text is what was authored.
         return Err(CompositionError::ComposedBodyEmpty {
             source_path: source.resolved_path.clone(),
             mode: CompositionMode::InlineFrontmatterPrompt,
+            inline_input: Some(empty_inline_input(source, &options)),
             provided_overrides: override_keys,
             cause: empty_body_cause(temp_md.content(), &body, &report),
         });
     }
 
     let launch_schema =
-        resolve_launch_schema(source, &effective_frontmatter, &options, Some(SchemaPhase::Launch), &compose_request)?;
+        resolve_launch_schema(
+            source,
+            &effective_frontmatter,
+            &options,
+            SchemaUse::Prompt,
+            &compose_request,
+            recording.as_ref(),
+        )?;
     let lifecycle_warnings = super::lifecycle::reject_incompatible_calls(
         &effective_frontmatter,
         &lifecycle,
@@ -1877,19 +2239,10 @@ fn prepare_inline_on(
         warning
     }));
     if let Some(path) = retired_guardrails {
-        let mut warning = darkmatter::markdown::compose::ComposeWarning::new(
-            super::guardrails::RETIRED_GUARDRAILS_STAGE,
-            format!(
-                "{} still contains retired response-harvesting instructions. Migrate it to tell the agent to edit {{document_path}} directly; Claudine preserved the customization and continued this run.",
-                biscuit_file::to_forward_slash_string(&path)
-            ),
-        );
-        // The repository's guardrails file, not the prompt, is what the
-        // warning is about: every inline prompt there meets it.
-        warning.path = Some(path);
-        warnings.push(warning);
+        warnings.push(super::guardrails::retired_guardrails_warning(path));
     }
 
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode: CompositionMode::InlineFrontmatterPrompt,
         entry: DocumentEntryReason::Direct,
@@ -1908,11 +2261,50 @@ fn prepare_inline_on(
         lifecycle,
         compose_perf: report.perf,
         dropped_optionals: Vec::new(),
-        warnings,
+        warnings: crate::diagnostics::user_events::attributed_warnings(warnings),
         input_layers,
         compose_context: ctx,
+        file_values: report.file_values,
+        value_winners,
+        isolated_keys,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
+}
+
+fn apply_model_input(
+    hints: &mut EffectiveSelectionHints,
+    authored: &darkmatter::markdown::Frontmatter,
+    options: &PrepareOptions,
+) -> Result<(), CompositionError> {
+    use super::ModelInput;
+    let overrides = options.overrides_with_retry();
+    let defined = overrides.values().get("model");
+    if let Some(record) = options.caller_input_records.get("model")
+        .filter(|record| record.is_explicit() && !record.raw().is_null())
+    {
+        if defined != Some(record.raw()) {
+            hints.model = parse_model_hint(record.raw())?;
+        }
+        if hints.model.is_some() {
+            hints.model_input = if record.origin().source_path().is_some() { ModelInput::With } else { ModelInput::Caller };
+            return Ok(());
+        }
+    }
+    // An explicit `null` clears the key, leaving only a fallback. Otherwise
+    // the document's own value, or the live value it inherits, is defined.
+    let set = |value: &&serde_json::Value| !value.is_null();
+    let cleared = defined.is_some_and(serde_json::Value::is_null);
+    let live = defined.filter(set)
+        .or_else(|| authored.as_map().get("model").filter(set))
+        .or_else(|| options.inherited.as_ref().and_then(|inherited| inherited.values.get("model")).filter(set));
+    if cleared || live.is_none() {
+        hints.model_input = ModelInput::Default;
+        return Ok(());
+    }
+    // A defined but empty winner (`''`, `[]`) names no model; it still
+    // replaced the inherited one, so the ordinary fallback tiers decide.
+    Ok(())
 }
 
 /// The selection hints and C3-resolved lifecycle surface of one composed
@@ -1921,6 +2313,7 @@ fn prepare_inline_on(
 fn effective_surface(
     composed: &Markdown,
     effective_frontmatter: &serde_json::Value,
+    file_values: &darkmatter::markdown::compose::FileValueBindings,
     ctx: &ComposeContext,
     source: &ResolvedCompositionSource,
     options: &PrepareOptions,
@@ -1950,14 +2343,16 @@ fn effective_surface(
         .as_map()
         .get("interactive")
         .map_or(Ok(None), parse_interactive_hint)?;
-    let selection_hints = EffectiveSelectionHints {
+    let mut selection_hints = EffectiveSelectionHints {
         agent: agent_hint,
         model: model_hint,
+        model_input: super::ModelInput::Defined,
         interactive: interactive_hint,
         yolo: composed.frontmatter().as_map().get("yolo").map_or(Ok(None), parse_yolo_hint)?,
         agent_invalid: agent_full.invalid,
         agent_was_list: agent_full.is_list,
     };
+    apply_model_input(&mut selection_hints, source.markdown.frontmatter(), options)?;
     // The schema completed `effective_frontmatter` (a `loop:` block's
     // `no_error` defaults); its authored values tell the parser which flags
     // were written.
@@ -2010,6 +2405,7 @@ fn effective_surface(
         options.enclosing_loop(is_loop_document(source)),
         owner_schema.as_ref(),
         Some(&lifecycle_options),
+        file_values,
     )?;
     // Lifecycle communication/action strings are deferred by design (C1): they
     // keep their `{{ }}` spans through prepare and resolve at event time, where
@@ -2026,19 +2422,15 @@ fn effective_surface(
 /// Shell expansion is forbidden even when the caller supplied approvals.
 fn bootstrap_compose_options(
     source: &ResolvedCompositionSource,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     options: &PrepareOptions,
 ) -> Result<(ComposeContext, ComposeRequest), CompositionError> {
     let mut ctx = derive_compose_context(source, options);
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
     let compose_opts =
-        canonical_compose_options(source, &ctx, options, schema_phase)
+        canonical_compose_options(source, &ctx, options, schema_use)?
             .with_deferred_schema_verdict(true)
             .only_frontmatter_surface()
             .with_pre_approved_commands(
@@ -2060,7 +2452,6 @@ fn bootstrap_compose_options(
 /// Collection failures are diagnosed by the bootstrap composer.
 pub fn preflight_bootstrap_shell(
     source: &ResolvedCompositionSource,
-    mode: CompositionMode,
     options: &PrepareOptions,
     _approval_options: &crate::harness::ShellApprovalOptions,
 ) -> Result<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals, CompositionError> {
@@ -2068,7 +2459,7 @@ pub fn preflight_bootstrap_shell(
         options,
         crate::invocation_context::PreparedContextConsumer::Preflight,
     );
-    let (_ctx, compose_opts) = bootstrap_compose_options(source, mode, options)?;
+    let (_ctx, compose_opts) = bootstrap_compose_options(source, SchemaUse::Prompt, options)?;
     let Ok(entries) = darkmatter::markdown::compose::collect_frontmatter_shell_commands(
         &source.markdown,
         &compose_opts,
@@ -2082,6 +2473,7 @@ pub fn preflight_bootstrap_shell(
             source_file: source.resolved_path.clone(),
             unknown_field: None,
             expected_fields: Vec::new(),
+            fault: super::error::ShapeFault::of(super::error::ShapeRule::BootstrapShell).value(entry.normalized.clone()),
         });
     }
     Ok(Default::default())
@@ -2112,18 +2504,22 @@ pub(super) fn compose_bootstrap(
         &options,
         crate::invocation_context::PreparedContextConsumer::EffectiveFrontmatter,
     );
-    let (ctx, compose_request) = bootstrap_compose_options(source, mode, &options)?;
+    let (ctx, compose_request) = bootstrap_compose_options(source, SchemaUse::Prompt, &options)?;
     let input_layers = super::CallerInputLayers::from_options(&options);
     if let Some(invocation) = options.invocation_context.as_ref() {
         invocation.record_compose_operation();
     }
-    let (composed, _report) =
+    let (composed, report) =
         recording_triggers(source.markdown.compose_with_warnings(&compose_request), &source.resolved_path, &options)?;
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
     let source_repo_root = options.source_repo_root.clone();
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(BootstrapPreparation {
+        file_values: report.file_values,
+        value_winners,
+        isolated_keys,
         mode,
         entry,
         resolved_path: source.resolved_path.clone(),
@@ -2133,6 +2529,7 @@ pub(super) fn compose_bootstrap(
         selection_hints,
         lifecycle,
         compose_context: ctx,
+        attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
 }
@@ -2157,8 +2554,7 @@ fn reject_removed_sequence_reads_in_source(
     options: &PrepareOptions,
     lifecycle: Option<&super::lifecycle::LifecycleConfig>,
 ) -> Result<(), CompositionError> {
-    let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
-    supplied.extend(&options.layered_overrides());
+    let supplied = options.overrides_with_retry();
     let mut authored = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored {
         for (key, value) in supplied.values() {
@@ -2176,12 +2572,13 @@ fn reject_removed_sequence_reads_in_source(
             body_line_offset: source.markdown.frontmatter_line_count(),
         }, Some(&supplied.to_value()), lifecycle,
     )
+    .map_err(|error| error.locate_removed_read(source, &supplied.values().keys().cloned().collect()))
 }
 
 /// Convert a `Frontmatter` to a `serde_json::Value::Object`.
 /// The values a composition's lifecycle was written with: the source
-/// document's frontmatter with the caller's proxy overlay and layered
-/// overrides applied, as they stand before the schema completes them. It is
+/// document's frontmatter with the retry overlay and layered overrides
+/// applied, as they stand before the schema completes them. It is
 /// the authored source of every lifecycle parse of the completed frontmatter
 /// ([`darkmatter::lifecycle::LifecycleParseOptions::authored_values`]): a
 /// `no_error` the completion filled is not in it.
@@ -2191,8 +2588,7 @@ pub(super) fn authored_lifecycle_values(
 ) -> serde_json::Value {
     let mut authored_values = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored_values {
-        let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(options.proxy_overlay.values());
-        overrides.extend(&options.layered_overrides());
+        let overrides = options.overrides_with_retry();
         values.extend(overrides.values().clone());
     }
     authored_values
@@ -2239,11 +2635,11 @@ pub fn validate_document_shell_late_values(
     observe_prepared_context(options, crate::invocation_context::PreparedContextConsumer::Preflight);
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?
             .with_deferred_shell_value_validation(true),
         options,
     )?;
-    let document = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref())?;
+    let document = document_for_mode(&source.markdown, &source.resolved_path, mode, options.set_overrides.as_ref(), options.passive.as_ref())?;
     document
         .compose_preflight(&request)
         .map_err(|error| {

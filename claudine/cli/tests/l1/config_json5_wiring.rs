@@ -67,5 +67,6 @@ fn a_malformed_legacy_file_stops_before_any_launch() {
 fn a_field_the_schema_refuses_stops_before_any_launch() {
     let run = refused("config-json5-field", SOURCE);
     assert!(run.stderr.contains("config.json") && run.stderr.contains("/logging"), "{}", run.stderr);
+    assert!(run.stderr.contains("(config/invalid-value)"), "{}", run.stderr);
     assert_nothing_published(&run, SOURCE);
 }

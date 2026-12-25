@@ -45,6 +45,8 @@ pub enum ControlDispatch {
     Resume {
         /// The follow-up prompt to deliver on resume.
         message: String,
+        /// How long to wait before resuming (post-backoff).
+        delay: Duration,
     },
 
     /// The control requested resume but no session is available — a hard
@@ -84,6 +86,10 @@ pub enum ControlDispatch {
 /// `attempt` has reached the budget the dispatch is
 /// [`ControlDispatch::Exhausted`].
 ///
+/// `resumes` is how many resume transitions this live session has already
+/// completed (zero-based); it selects the exponential step of a `Resume`
+/// delay and never changes the attempt budget.
+///
 /// `has_session` reports whether a provider session is available (only
 /// matters for `Resume`). `provider_launched` reports whether the provider
 /// child had launched this iteration; it decides whether a `Retry` re-enters
@@ -101,6 +107,7 @@ pub fn decide_control(
     control: &StackControl,
     attempt: u32,
     control_budget: u32,
+    resumes: u32,
     has_session: bool,
     provider_launched: bool,
 ) -> ControlDispatch {
@@ -117,6 +124,7 @@ pub fn decide_control(
             // The overlay is not a dispatch decision; the host reads it from
             // the control when it applies the re-entry.
             overlay: _,
+            overlay_files: _,
         } => {
             // `control_budget` carries the absolute attempt ceiling derived
             // from `max_attempts` when the control first fired. When this is
@@ -129,13 +137,12 @@ pub fn decide_control(
             if attempt >= budget {
                 return ControlDispatch::Exhausted;
             }
-            let base = parse_delay(delay);
             // `retry_index` is how many retries this control has already
             // consumed: the first retry (attempt == budget - max_attempts)
             // applies the base delay, each subsequent one doubles under
             // exponential backoff.
             let consumed = attempt.saturating_sub(budget.saturating_sub(*max_attempts));
-            let adjusted = compute_backoff_delay(base, *backoff, consumed);
+            let adjusted = compute_backoff_delay(*delay, *backoff, consumed);
             ControlDispatch::Retry {
                 delay: adjusted,
                 reenter_preflight: !provider_launched,
@@ -144,6 +151,8 @@ pub fn decide_control(
         StackControl::Resume {
             message,
             max_attempts,
+            delay,
+            backoff,
         } => {
             let budget = if control_budget == 0 {
                 attempt.saturating_add(*max_attempts)
@@ -158,6 +167,7 @@ pub fn decide_control(
             }
             ControlDispatch::Resume {
                 message: message.clone(),
+                delay: compute_backoff_delay(*delay, *backoff, resumes),
             }
         }
         StackControl::Proxy { target, .. } => ControlDispatch::Proxy {
@@ -193,8 +203,11 @@ pub fn compute_backoff_delay(
     match backoff {
         RetryBackoff::Fixed => base,
         RetryBackoff::Exponential => {
-            let factor = 2u64.checked_pow(retry_index).unwrap_or(u64::MAX);
-            base.checked_mul(u32::try_from(factor).unwrap_or(u32::MAX))
+            if base.is_zero() {
+                return base;
+            }
+            2u32.checked_pow(retry_index)
+                .and_then(|factor| base.checked_mul(factor))
                 .unwrap_or(Duration::MAX)
         }
     }
@@ -265,24 +278,6 @@ pub fn proxy_handoff_allowed(chain: &[std::path::PathBuf], target: &std::path::P
                 .as_ref()
                 .is_some_and(|physical| std::fs::canonicalize(path).ok().as_ref() == Some(physical))
     })
-}
-
-/// Parse a lifecycle delay string (e.g. `"5m"`, `"30 sec"`) into a
-/// [`Duration`].
-///
-/// Uses the [`super::duration`] grammar, where a delay must be greater than
-/// zero. An unparseable, zero, or empty value yields [`Duration::ZERO`] — a
-/// delay is advisory pacing, not a correctness gate, so a malformed value
-/// degrades to "no wait" rather than aborting the run.
-pub fn parse_delay(raw: &str) -> Duration {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Duration::ZERO;
-    }
-    match super::duration::parse_duration_secs(trimmed) {
-        Ok(secs) if secs > 0.0 => Duration::from_secs_f64(secs),
-        _ => Duration::ZERO,
-    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
 //! Type predicates and math: pure handlers over bound arguments.
 
+use crate::markdown::compose::expression::fault::FunctionFailure;
 use serde_json::Value;
 
-use super::{FunctionBinding, bound, json_number, numberlike_value};
+use super::{FunctionBinding, bound, finite, numberlike_value};
 use crate::markdown::compose::expression::call_binding::BoundCall;
 
 pub(super) const BINDINGS: &[FunctionBinding] = &[
@@ -23,82 +24,82 @@ pub(super) const BINDINGS: &[FunctionBinding] = &[
 ];
 
 /// The one `unknown | null` argument every type predicate inspects as sent.
-fn inspected<'a>(call: &'a BoundCall<'_>, name: &str) -> Result<&'a Value, String> {
+fn inspected<'a>(call: &'a BoundCall<'_>, name: &str) -> Result<&'a Value, FunctionFailure> {
     bound(call.args().get(0), name, 0)
 }
 
-fn is_null(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_null(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call, "is_null")?.is_null()))
 }
 
-fn is_empty(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_empty(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(super::is_empty(inspected(call, "is_empty")?)))
 }
 
-fn is_string(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_string(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call, "is_string")?.is_string()))
 }
 
-fn is_number(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_number(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call, "is_number")?.is_number()))
 }
 
-fn is_file_type(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_file_type(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let value = inspected(call, "is_file_type")?;
     Ok(Value::Bool(value.as_str().is_some_and(super::is_well_formed_reference)))
 }
 
-fn is_array(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_array(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call, "is_array")?.is_array()))
 }
 
-fn is_object(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_object(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call, "is_object")?.is_object()))
 }
 
 /// `is_positive(val: number | null)`: null is `false` (predicate family).
-fn is_positive(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_positive(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(call.args().number(0).is_some_and(|number| number > 0.0)))
 }
 
 /// `is_negative(val: number | null)`: null is `false` (predicate family).
-fn is_negative(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_negative(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(call.args().number(0).is_some_and(|number| number < 0.0)))
 }
 
 /// `is_integer(val: unknown | null)`: `true` only for a number with no
 /// fractional part; numeric text is not an integer.
-fn is_integer(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_integer(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let whole = inspected(call, "is_integer")?
         .as_f64()
         .is_some_and(|number| number.is_finite() && number.fract() == 0.0);
     Ok(Value::Bool(whole))
 }
 
-fn two_numbers(call: &BoundCall<'_>, name: &str) -> Result<(f64, f64), String> {
+fn two_numbers(call: &BoundCall<'_>, name: &str) -> Result<(f64, f64), FunctionFailure> {
     let args = call.args();
     Ok((bound(args.number(0), name, 0)?, bound(args.number(1), name, 1)?))
 }
 
-fn min(call: &BoundCall<'_>) -> Result<Value, String> {
+fn min(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let (a, b) = two_numbers(call, "min")?;
-    json_number(a.min(b))
+    finite(a.min(b))
 }
 
-fn max(call: &BoundCall<'_>) -> Result<Value, String> {
+fn max(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let (a, b) = two_numbers(call, "max")?;
-    json_number(a.max(b))
+    finite(a.max(b))
 }
 
-fn abs(call: &BoundCall<'_>) -> Result<Value, String> {
-    json_number(bound(call.args().number(0), "abs", 0)?.abs())
+fn abs(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
+    finite(bound(call.args().number(0), "abs", 0)?.abs())
 }
 
 /// `round(x: numberlike, fallback?: number)`: the selected value (`x`, or
 /// the fallback when `x` did not bind) rounded half away from zero.
-fn round(call: &BoundCall<'_>) -> Result<Value, String> {
+fn round(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let selected = bound(call.args().selected(0), "round", 0)?;
-    json_number(numberlike_value(selected, "round")?.round())
+    finite(numberlike_value(selected, "round")?.round())
 }
 
 #[cfg(test)]

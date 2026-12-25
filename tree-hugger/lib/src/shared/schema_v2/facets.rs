@@ -100,6 +100,12 @@ pub struct VisibilityFacet {
     /// Test-only code: a declaration in a recognized test file, with a test
     /// attribute, or inside a Rust `#[cfg(test)]` item.
     pub is_test: bool,
+    /// A test entry point: a declaration its language's test runner calls
+    /// as a test (Rust: a module-level function marked `#[test]`,
+    /// `#[tokio::test]`, `#[rstest]` or `#[rstest::rstest]`). Independent of
+    /// `is_test`: a helper in test-only code is not runnable, and a marked
+    /// function outside test-only code can be.
+    pub is_runnable_test: bool,
 }
 
 impl Default for VisibilityFacet {
@@ -116,6 +122,7 @@ impl Default for VisibilityFacet {
             is_deprecated: false,
             is_experimental: false,
             is_test: false,
+            is_runnable_test: false,
         }
     }
 }

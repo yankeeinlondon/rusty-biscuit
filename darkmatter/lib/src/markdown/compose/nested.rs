@@ -87,17 +87,21 @@ impl NestedComposeSlot {
         }
     }
 
-    /// Evaluates `as_markdown(content)` on this surface.
-    pub(crate) fn evaluate(&self, content: &str) -> Result<String, ExpressionError> {
+    /// Evaluates `as_markdown(content)` on this surface. `files` are the
+    /// files bound where the call is evaluated, which content composed
+    /// before the calling document's state is built inherits with the
+    /// values it receives.
+    pub(crate) fn evaluate(&self, content: &str, files: &super::FileValueBindings) -> Result<String, ExpressionError> {
         match self {
             Self::Unavailable => Err(violation(
                 "is only available while a document is being composed".to_string(),
+                None,
             )),
             Self::Discover(sink) => {
                 lock(sink).push(content.to_string());
                 Ok(String::new())
             }
-            Self::Active(nested) => nested.compose(content),
+            Self::Active(nested) => nested.compose(content, files),
         }
     }
 }
@@ -117,13 +121,21 @@ struct Scope {
     /// ([`NestedCompose::align_state`]). Content composed after that inherits
     /// it as a `::file` child of the document would; a call made while the
     /// frontmatter is still resolving finds `None` and inherits only what the
-    /// document itself inherited.
-    caller_state: Mutex<Option<super::SharedFrontmatter>>,
+    /// document itself inherited, with the files bound to the caller's
+    /// inputs where the call is evaluated.
+    caller_state: Mutex<Option<CallerState>>,
     /// The root document as it entered the pipeline, when this document owns
     /// the pre-approved gate. Frontmatter interpolation runs before that gate,
     /// so a nested call there validates the whole request first.
     root_gate: Option<Markdown>,
     outcome: Mutex<Outcome>,
+}
+
+/// The calling document's effective state and the keys of it a child never
+/// inherits ([`transclusion::inherited_child_options`]).
+struct CallerState {
+    data: super::SharedFrontmatter,
+    isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -169,16 +181,26 @@ impl NestedCompose {
         Some(nested)
     }
 
-    /// Makes `env` the environment content composed through this handle
-    /// sees from now on, as the calling document's body does.
-    pub(crate) fn align_environment(&self, env: &std::collections::HashMap<String, String>) {
-        *lock(&self.scope.options).context_mut().env_mut() = env.clone();
+    /// Nested composition sees the same launch identity as the document body.
+    pub(crate) fn align_launch_identity(&self, source: &super::ComposeContext) {
+        let mut options = lock(&self.scope.options);
+        let context = options.context_mut();
+        *context.env_mut() = source.env().clone();
+        context.set_model_identity(source.model_identity().map(str::to_owned));
     }
 
-    /// Makes `state`, the calling document's effective state, the state
-    /// content composed through this handle inherits from now on.
-    pub(crate) fn align_state(&self, state: &super::SharedFrontmatter) {
-        *lock(&self.scope.caller_state) = Some(state.clone());
+    /// Makes `state`, the calling document's effective state, and `files`,
+    /// the files its values bound, what content composed through this handle
+    /// inherits from now on, without the keys in `isolated_keys`.
+    pub(crate) fn align_state(
+        &self,
+        state: &super::SharedFrontmatter,
+        isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
+        files: &super::FileValueBindings,
+    ) {
+        // The snapshot was taken before the document bound its files.
+        lock(&self.scope.options).file_values = files.clone();
+        *lock(&self.scope.caller_state) = Some(CallerState { data: state.clone(), isolated_keys });
     }
 
     /// Folds every nested child's report, depth, and context groups into the
@@ -224,11 +246,11 @@ impl NestedCompose {
         }
     }
 
-    fn compose(&self, content: &str) -> Result<String, ExpressionError> {
+    fn compose(&self, content: &str, files: &super::FileValueBindings) -> Result<String, ExpressionError> {
         // The setup and the fold run out of line, and the child travels
         // boxed: this frame recurs once per nested composition, so only what
         // the recursive call needs is live in it.
-        let mut child = self.prepare_child(content)?;
+        let mut child = self.prepare_child(content, files)?;
         let NestedChild { markdown, runtime, options, node, .. } = &mut *child;
         let options = options.take().expect("a prepared child holds its request");
         let mut result = markdown.run_compose_pipeline_node(options, runtime, node.take(), None);
@@ -239,14 +261,14 @@ impl NestedCompose {
     /// Parses `content` and derives the request and runtime its nested
     /// pipeline runs with.
     #[inline(never)]
-    fn prepare_child(&self, content: &str) -> Result<Box<NestedChild>, ExpressionError> {
+    fn prepare_child(&self, content: &str, files: &super::FileValueBindings) -> Result<Box<NestedChild>, ExpressionError> {
         let source_context = biscuit_terminal::errors::SourceContext::new(
             PathBuf::from("as_markdown()"),
             PathBuf::from("as_markdown()"),
             content,
         );
         let (frontmatter, body) = crate::markdown::frontmatter::parse_frontmatter(content, source_context)
-            .map_err(|error| violation(format!("content has invalid frontmatter: {error}")))?;
+            .map_err(|error| violation(format!("content has invalid frontmatter: {error}"), Some("frontmatter")))?;
         let authored_keys: Option<HashSet<String>> = (frontmatter.raw_source().is_some()
             || !frontmatter.is_empty())
         .then(|| frontmatter.as_map().keys().cloned().collect());
@@ -258,10 +280,24 @@ impl NestedCompose {
         let mut options = match lock(&self.scope.caller_state).as_ref() {
             Some(state) => transclusion::inherited_child_options(
                 &lock(&self.scope.options),
-                state,
+                &state.data,
+                &state.isolated_keys,
                 &transclusion::BlockOptions::default(),
             ),
-            None => lock(&self.scope.options).clone(),
+            // Before the state is built, the content receives only what the
+            // document itself received: its inherited state, with the files
+            // it inherited, and the request's inputs. The snapshot was taken
+            // before the document bound a caller's file, so those come from
+            // where the call is evaluated.
+            None => {
+                let mut options = lock(&self.scope.options).clone();
+                for (path, file) in files.iter().filter(|(_, file)| file.supplier().is_some()) {
+                    if options.inherited_file_values.get(path).is_none() {
+                        options.inherited_file_values.insert(path.to_vec(), file.clone());
+                    }
+                }
+                options
+            }
         };
         if let Some(root) = &self.scope.root_gate
             && !runtime.preflight_validated().load(Ordering::Acquire)
@@ -276,7 +312,7 @@ impl NestedCompose {
             if let Err(error) = gate {
                 let message = format!("the pre-approved command gate failed: {error}");
                 outcome.restored.get_or_insert(error);
-                return Err(violation(message));
+                return Err(violation(message, Some("command_gate")));
             }
             drop(outcome);
             runtime.preflight_validated().store(true, Ordering::Release);
@@ -290,6 +326,8 @@ impl NestedCompose {
         }
         // The preflight graph's edges belong to the caller, not this content.
         options.preflight_graph = None;
+        // Nested content is not the prompt being launched.
+        options.prompt_launch_validation = false;
         let context = runtime.context_epoch.context_for_source(
             options.context(),
             &ContextRequirements::for_document_with(&child, options.prose_enabled()),
@@ -338,7 +376,7 @@ impl NestedCompose {
                 if structural && outcome.restored.is_none() {
                     outcome.restored = Some(error);
                 }
-                return Err(violation(message));
+                return Err(violation(message, Some("composition")));
             }
         };
         for warning in &mut report.warnings {
@@ -404,11 +442,15 @@ fn data_failure(error: &MarkdownError) -> Option<Arc<super::expression::data::Da
     None
 }
 
-fn violation(message: String) -> ExpressionError {
-    ExpressionError::ContractViolation {
-        function: FUNCTION.to_string(),
-        message,
-    }
+/// `stage` is where the nested composition stopped, or `None` on a surface
+/// that composes nothing.
+fn violation(message: String, stage: Option<&'static str>) -> ExpressionError {
+    use super::expression::{FunctionFault, FunctionRule};
+    let fault = match stage {
+        Some(stage) => FunctionFault::new(FunctionRule::NestedFailed).with("stage", stage),
+        None => FunctionFault::new(FunctionRule::ComposeOnly),
+    };
+    ExpressionError::violated(FUNCTION, message, fault)
 }
 
 /// The guarded data is plain accumulation, so a panic elsewhere cannot leave

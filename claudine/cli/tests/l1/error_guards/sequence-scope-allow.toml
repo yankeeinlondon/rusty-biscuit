@@ -55,12 +55,6 @@ reason = "renders through the generic composition-failed block; not a sequence e
 
 [[allow]]
 guard = "catch_all"
-variant = "InlineInteractiveUnsupported"
-tag = "outside-scope"
-reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
-
-[[allow]]
-guard = "catch_all"
 variant = "InlineRollbackFailed"
 tag = "outside-scope"
 reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
@@ -112,6 +106,12 @@ guard = "catch_all"
 variant = "LaunchRepositoryUnreadable"
 tag = "outside-scope"
 reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
+
+[[allow]]
+guard = "catch_all"
+variant = "LifecycleActionFailed"
+tag = "outside-scope"
+reason = "retains a lifecycle action's typed occurrence rather than declaring a sequence error; classified public rendering selects that occurrence, while the native renderer may use the generic fallback"
 
 [[allow]]
 guard = "catch_all"
@@ -356,12 +356,6 @@ reason = "renders through the generic composition-failed block; not a sequence e
 [[allow]]
 guard = "catch_all"
 variant = "ShellCommandDenied"
-tag = "outside-scope"
-reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
-
-[[allow]]
-guard = "catch_all"
-variant = "TaskLoopMisplaced"
 tag = "outside-scope"
 reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"
 

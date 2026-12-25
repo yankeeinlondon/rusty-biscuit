@@ -191,6 +191,39 @@ composed:
   - |      # offers `info`, `warn`, `shell`, `set`, `stop`, ...; not `say`
 ```
 
+#### Actions written as calls
+
+An item or a stack root written as one call (`- info('done')`,
+`finalize: info('done')`, a `loop:` block's `gate: say('again')`) completes
+in two parts:
+
+- **On the name**, the verbs the host runs in that event, each with its
+  positional signatures as the detail (`set_frontmatter` shows
+  `set_frontmatter(file, prop, value)`). The same policy as above applies:
+  `md` does not offer `say` or `proxy`, and `shell` is not offered in
+  `initialize`. A pure expression function (`length`, `snake_case`) is a
+  valid action but changes nothing, so it is not offered. Accepting an item
+  inserts the name only; type `(` yourself.
+- **After `(`**, the operands complete like any expression of that event:
+  document properties, namespaces, functions, and the event's globals
+  (`err` in `failed`, not in `composed`).
+
+```yaml
+initialize:
+  - set_fr|                     # offers set_frontmatter
+  - set_frontmatter(sp|         # offers spec, a document property
+finalize:
+  - info(er|                    # offers err
+```
+
+A value still being typed completes the same way: a double-quoted value
+whose closing quote is not there yet (`- "info('a' + len|`), and a literal
+block (`- |-` followed by `info(sp|`). No verb is offered where a call cannot
+stand: as a whole `then:` or `else:` value, as a key beside `when:`, in a
+mapping item's key (`- wa|rn: …` completes the key), or in a sequence's
+`side_effect:` task, which keeps its one-verb mapping. Hovering a call's
+name shows the verb, the event, and its signatures.
+
 Inside a `{{ … }}` span or a `when` condition in such a stack, the
 interpolation candidates (described below) also include the globals that
 event may read: `err` and its members in `failed`, but not in `composed`.
@@ -198,6 +231,45 @@ Under a host with a
 [lifecycle artifact](../../docs/topics/lifecycle/host-artifact.md), the
 host's events are stacks for this purpose too: under Claudine, `err` is
 offered in `blocked` and `failure` and not in `start` or `success`.
+
+Built-in `md` and Claudine complete the active classifications available on
+that host. A string compared with `err.code` completes exact codes. Once a
+condition proves a code, `err.detail.` offers the fields declared by its
+embedded message template:
+
+```yaml
+failure:
+  - when: "err.code == 'interpolate/undefined-untyped'"
+    then:
+      - append_line: [events.log, "{{ err.detail.name }}"]
+```
+
+While typing the code, `interpolate/und|` offers
+`interpolate/undefined-untyped`; after `err.detail.|`, `name` is among the
+available fields. Use `failed:` for the same handler in `md`.
+
+A partial classification narrows to the fields shared by every reachable
+code. In a Claudine handler, `err.type == 'agent'` offers the intersection of
+all active agent templates. Adding `err.subtype == 'plan-capped'` narrows to
+plan-limit events, including the five-hour and weekly windows. An exact
+`err.code == 'agent/plan-capped/weekly'` can expose fields exclusive to that
+child template. The editor also completes the values of `type`, `subtype`,
+and `kind` on the selected host's surface.
+
+The same rules apply in an action operand's ternary then branch and to
+literal bracket selectors such as `err['code']`. A condition on
+`err.cause.code` narrows `err.cause.detail` independently: proving the outer
+error's code says nothing about the cause's fields. Inequality and an else
+branch establish no positive classification proof.
+
+Claudine also completes its retained routine context code
+`composition.cancelled`. An exact guard exposes `group`, `leg`, and `cause` in
+its detail. This routine context has no derived `type`, `subtype`, or `kind`.
+
+Without a proof, built-in `err.detail` is open and offers no class-specific
+fields. External hosts retain their published code/detail metadata, including
+the open fallback for hosts that publish none. See
+[Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
 
 ### Schema definitions
 
@@ -363,8 +435,9 @@ On an opener line:
   `sort-order` is offered once `sort` is written. `sort-order=` completes
   `asc` / `desc`.
 - **Callbacks and `when`** — the expression after `=>` / `->` completes with
-  the callback's own parameters (a `when` sees the enclosing scope). Member
-  names of a local (`person.na`) are not completed.
+  the callback's own parameters (a `when` sees the enclosing scope). After
+  `person.`, the local's members complete as they do in a body (see
+  [Inline collection callbacks](#inline-collection-callbacks)).
 
 ## Completion item metadata
 
@@ -444,8 +517,66 @@ binding is not offered after the callback ends. Incomplete callback bodies use
 the same cursor scope without executing the expression.
 
 After `person.`, completion offers the members of the local's object type,
-`person.name` and so on, with each member's type as `detail`. A local typed
-by a literal `load_data` contract gets its members from the contract:
+`person.name` and so on, with each member's type as `detail`.
+
+A local typed by a named schema type completes exactly as the same object
+written inline: every member its definition declares, in declaration order,
+even when the schema constrains the whole value at that use. The details read
+as hover shows them: a type the schema uses at one place shows its fields, and
+a type used at two or more places shows its name.
+
+```yaml
+# types.yaml
+kind: schema
+types:
+  Contact: "{ zip: string(required), city: string, places: string[] }"
+  Person: "{ name: string(required), home: Contact(min-keys(1); required) }"
+```
+
+```markdown
+---
+$schema:
+  team: Person[](required)@./types.yaml
+---
+
+::map team "p => p"
+{{ p.home.| }}    offers `p.home.zip`, `p.home.city`, `p.home.places`
+{{ p| }}          detail spells out `Person`'s fields when the schema uses
+                  `Person` once, and reads `local: Person` when it uses it twice
+::end-map
+```
+
+When a local can be one of several objects, its members are listed once each,
+in the order the objects would show if every type the schema uses only once
+were written inline. Moving a type into a named definition therefore never
+reorders the list. In this example both kinds of `team` member declare
+`home`, `lead`, and `deputy`, but in different orders:
+
+```yaml
+# types.yaml
+kind: schema
+types:
+  AlphaContact: "{ zip: string }"
+  ZuluContact: "{ city: string }"
+  First: "{ home: AlphaContact(required), lead: string[](required), deputy: string[](required) }"
+  Second: "{ home: ZuluContact(required), deputy: string[](required), lead: string[](required) }"
+  Member:
+    - First
+    - Second
+```
+
+With `team: Member[](required)@./types.yaml`, completing `p.` offers
+`p.home`, `p.deputy`, `p.lead`, the same list and order as the same two
+objects written inline in the document. The rule holds for every expression
+completion: `{{ }}` bodies (with `local.` too), `::map` and `::filter`
+headers and their callback options, a nested `::map p.` source (which offers
+only the members it can iterate), and inline callbacks in the body,
+frontmatter values, and lifecycle expressions. In `{{ }}` bodies and
+frontmatter values each item's `sortText` follows that order, so an editor
+that sorts by `sortText` keeps it.
+
+A local typed by a literal `load_data` contract gets its members from the
+contract:
 
 ```markdown
 {{ map(load_data("hosts.yaml", "{ name: string, port: number }[]"), h => h.| }}

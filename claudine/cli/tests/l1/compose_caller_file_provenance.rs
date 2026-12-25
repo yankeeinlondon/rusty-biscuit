@@ -42,7 +42,8 @@ esac
 }
 
 // `CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT` is compiled into the binary only by
-// `test-fixtures` builds, so this helper and its callers are too.
+// `test-fixtures` builds, so this helper and its callers are too. It retains
+// the native snapshot's persistence format; human entries use event codes.
 #[cfg(feature = "test-fixtures")]
 fn run_compose_failure(
     fixture: &CliProcessFixture,
@@ -68,6 +69,7 @@ fn run_compose_failure(
     let assertion = command.assert().failure();
     assert!(!audio_spool.exists(), "provenance tests must not publish audio");
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    let stderr = crate::common::report_words(&stderr);
     let diagnostic =
         serde_json::from_str(&std::fs::read_to_string(&snapshot).unwrap_or_else(|error| {
             panic!(
@@ -125,10 +127,8 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
     let _ = run_compose(&fixture, &package, &router, &["spec=fixes/case/spec.md"]);
     let absent_design_prompt =
         std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
-    let portable_package =
-        biscuit_file::to_forward_slash_string(&std::fs::canonicalize(&package).unwrap());
-    // A caller file renders its native semantic path; compare its spelling
-    // portably so Windows and POSIX agree on the identity.
+    // A caller file renders its repository-relative spelling, with `/`
+    // separators on every OS.
     let specification = absent_design_prompt
         .lines()
         .find_map(|line| line.trim().strip_prefix("- **Specification:** @"))
@@ -136,30 +136,30 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
             panic!("the target omitted the specification mention; prompt:\n{absent_design_prompt}")
         });
     assert_eq!(
-        canonical_portable(std::path::Path::new(specification.trim())),
-        format!("{portable_package}/fixes/case/spec.md"),
+        specification.trim(),
+        "packages/example/fixes/case/spec.md",
         "the specification mention must identify the caller's spec; prompt:\n{absent_design_prompt}"
     );
     assert!(
         absent_design_prompt.contains("**Iteration:** 4"),
         "the target omitted the iteration; prompt:\n{absent_design_prompt}"
     );
-    // `dirname` of the absolute caller file keeps its absolute anchor, so the
-    // derived siblings are absolute paths beside the caller's spec.
+    // `dirname` of the caller file's spelling keeps its repository-relative
+    // anchor, so the derived siblings are spelled beside the caller's spec.
     let derived = |prompt: &str, label: &str| -> String {
         let line = prompt
             .lines()
             .find_map(|line| line.trim().strip_prefix(label))
             .unwrap_or_else(|| panic!("the target omitted {label:?}; prompt:\n{prompt}"));
-        canonical_portable(std::path::Path::new(line.trim()))
+        line.trim().to_string()
     };
     assert_eq!(
         derived(&absent_design_prompt, "- **Review:** @"),
-        format!("{portable_package}/fixes/case/review-4.md"),
+        "packages/example/fixes/case/review-4.md",
     );
     assert_eq!(
         derived(&absent_design_prompt, "- **Log File:** "),
-        format!("{portable_package}/fixes/case/log.md"),
+        "packages/example/fixes/case/log.md",
     );
     assert!(
         !absent_design_prompt.contains("**Design:**"),
@@ -172,7 +172,7 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
         std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
     assert_eq!(
         derived(&present_design_prompt, "- **Design:** @"),
-        format!("{portable_package}/fixes/case/design.md"),
+        "packages/example/fixes/case/design.md",
         "the target must derive a present design beside the caller's spec",
     );
 }
@@ -256,8 +256,11 @@ fn setters_after_a_provider_switch_keep_caller_file_provenance() {
     }
 }
 
+/// A value the first hop handed the middle document is part of that
+/// document's state, so the final target inherits it where it authors none;
+/// the caller's setters still win at every hop, from the launch directory.
 #[test]
-fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
+fn a_second_proxy_hop_inherits_the_first_hops_input_and_keeps_caller_records() {
     let fixture = CliProcessFixture::named("caller-file-multi-hop");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -282,7 +285,7 @@ fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
     );
     write(
         &fixture.cwd().join("prompts/final.md"),
-        "---\n$schema:\n  spec: 'file(required)'\n  stable: 'string(required)'\n  ephemeral: 'string(default(dropped))'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\n---\nMULTIHOP={{ marker }}/{{ stable }}/{{ ephemeral }}\n",
+        "---\n$schema:\n  spec: 'file(required)'\n  stable: 'string(required)'\n  ephemeral: 'string(default(unset))'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\n---\nMULTIHOP={{ marker }}/{{ stable }}/{{ ephemeral }}\n",
     );
 
     let output = run_compose(
@@ -293,10 +296,9 @@ fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
     );
 
     assert!(
-        output.contains("MULTIHOP=original/caller/"),
-        "the first overlay must be gone while immutable caller records reach the final target; stderr:\n{output}"
+        output.contains("MULTIHOP=original/caller/first-hop"),
+        "the caller's records and the first hop's input both reach the final target; stderr:\n{output}"
     );
-    assert!(!output.contains("first-hop"), "{output}");
 }
 
 #[cfg(unix)]
@@ -391,6 +393,41 @@ fn a_proxied_resume_rematerializes_from_the_original_caller_record() {
     );
 }
 
+/// A resumed attempt reads the file the caller selected, not a lookup of its
+/// spelling from the receiving document's folder, where a shadow waits.
+#[cfg(unix)]
+#[test]
+fn file_value_a_resume_keeps_the_identity() {
+    let fixture = CliProcessFixture::named("file-value-resume-shadow");
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_resumable_claude(&fixture);
+
+    write(&fixture.cwd().join("cases/original/spec.md"), "---\nmarker: original\n---\n");
+    write(&fixture.cwd().join("prompts/cases/original/spec.md"), "---\nmarker: shadow\n---\n");
+    let document = fixture.cwd().join("prompts/resume.md");
+    write(
+        &document,
+        "---\n$schema:\n  spec: 'file(required)'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\nstart:\n    - {append_line: ['events.log', 'resume={{ marker }} spec={{ spec }}']}\nfailure:\n    - {resume: 'continue'}\n---\nRESUME={{ marker }}\n",
+    );
+
+    let assertion = fixture
+        .command()
+        .args(["compose", "--claude", document.to_str().unwrap(), "spec=cases/original/spec.md"])
+        .assert()
+        .success();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    let events = std::fs::read_to_string(fixture.cwd().join("prompts/events.log")).unwrap();
+    let provider_events = std::fs::read_to_string(fixture.home().join("provider-events")).unwrap();
+
+    assert_eq!(
+        events.lines().filter(|line| *line == "resume=original spec=cases/original/spec.md").count(),
+        2,
+        "events:\n{events}\nstderr:\n{stderr}"
+    );
+    assert!(provider_events.contains("resume-session-ok"), "{provider_events}");
+}
+
 #[test]
 fn a_proxied_loop_reuses_the_same_materialized_caller_identity() {
     let fixture = CliProcessFixture::named("caller-file-proxy-loop");
@@ -442,10 +479,10 @@ fn a_sequence_prompt_task_proxy_reads_the_invocation_wide_caller_file() {
         &package.join("cases/original/spec.md"),
         "---\nmarker: caller\n---\n",
     );
-    let sequence = package.join("sequence.md");
+    let sequence = package.join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: routed\n    prompt: task-router.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: routed\n    prompt: task-router.md\n",
     );
     write(
         &package.join("task-router.md"),
@@ -491,10 +528,10 @@ fn sequence_task_with_and_cli_file_inputs_keep_distinct_authoring_origins() {
         "---\nmarker: caller\n---\n",
     );
     write(&package.join("task/spec.md"), "---\nmarker: task\n---\n");
-    let sequence = package.join("sequence.md");
+    let sequence = package.join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: mixed\n    prompt: prompts/router.md\n    with:\n      task_spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: mixed\n    prompt: prompts/router.md\n    with:\n      task_spec: task/spec.md\n",
     );
     write(
         &package.join("prompts/router.md"),
@@ -528,7 +565,7 @@ fn sequence_task_with_and_cli_file_inputs_keep_distinct_authoring_origins() {
 }
 
 #[test]
-fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
+fn a_sequence_cli_setter_outranks_the_same_named_task_file_input() {
     let fixture = CliProcessFixture::named("caller-file-sequence-cli-winner");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -542,10 +579,10 @@ fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
         &fixture.cwd().join("cli/spec.md"),
         "---\nmarker: cli\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n",
     );
     write(
         &fixture.cwd().join("router.md"),
@@ -569,13 +606,13 @@ fn a_sequence_cli_setter_shadows_the_same_named_task_file_param() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
     let events = std::fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert!(
-        events.contains("winner=cli"),
+        events.contains("winner=cli") && !events.contains("winner=task"),
         "events:\n{events}\nstderr:\n{stderr}"
     );
 }
 
 #[test]
-fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
+fn a_task_file_input_shadows_the_same_named_runtime_write() {
     let fixture = CliProcessFixture::named("caller-file-sequence-runtime-winner");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -589,10 +626,10 @@ fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
         &fixture.cwd().join("runtime/spec.md"),
         "---\nmarker: runtime\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: mutate\n    prompt: mutator.md\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: mutate\n    prompt: mutator.md\n  - name: consume\n    prompt: router.md\n    with:\n      spec: task/spec.md\n",
     );
     write(
         &fixture.cwd().join("mutator.md"),
@@ -615,7 +652,7 @@ fn a_sequence_runtime_mutation_shadows_the_same_named_task_file_param() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
     let events = std::fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert!(
-        events.contains("winner=runtime"),
+        events.contains("winner=task"),
         "events:\n{events}\nstderr:\n{stderr}"
     );
 }
@@ -631,10 +668,10 @@ fn a_sequence_reserved_overlay_shadows_a_same_named_caller_file_input() {
         &fixture.cwd().join("task/spec.md"),
         "---\nmarker: task\n---\n",
     );
-    let sequence = fixture.cwd().join("sequence.md");
+    let sequence = fixture.cwd().join("sequence.yaml");
     write(
         &sequence,
-        "---\nsequence:\n  - name: consume\n    prompt: router.md\n---\nSequence.\n",
+        "kind: sequence\nsequence:\n  - name: consume\n    prompt: router.md\n",
     );
     write(
         &fixture.cwd().join("router.md"),
@@ -717,6 +754,91 @@ fn inline_compose_proxy_uses_the_caller_origin_and_closes_over_the_target() {
     );
 }
 
+/// A router in `folder` that hands its target a plain `brief` string. The
+/// target leaves the value untyped and includes a leaf, the first document
+/// whose schema reads it as a file. Every folder holds its own `brief.md`.
+fn router_passing_a_plain_file_string(fixture: &CliProcessFixture, folder: &str, brief: &str, leaf_type: &str) -> std::path::PathBuf {
+    for holder in ["one", "two", "tasks", "leaf"] {
+        write(&fixture.cwd().join(holder).join("brief.md"), &format!("BRIEF-FROM-{holder}\n"));
+    }
+    write(
+        &fixture.cwd().join("leaf/leaf.md"),
+        &format!("---\n$schema:\n  brief: '{leaf_type}'\n  own: file\nown: ./brief.md\n---\n::file {{{{ brief }}}}\n\n::file {{{{ own }}}}\n"),
+    );
+    write(&fixture.cwd().join("tasks/target.md"), "TARGET={{ brief }}\n\n::file ../leaf/leaf.md\n");
+    let router = fixture.cwd().join(folder).join("router.md");
+    write(&router, &format!("---\nbrief: {brief}\ninitialize:\n    - {{proxy: '../tasks/target.md'}}\n---\nRouter.\n"));
+    router
+}
+
+/// The same string from two routers selects each router's own file, one call
+/// and one local inclusion later.
+fn assert_an_included_leaf_reads_the_routers_file(folder: &str) {
+    let fixture = CliProcessFixture::named(&format!("inherited-file-through-inclusion-{folder}"));
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_goose(&fixture);
+    let router = router_passing_a_plain_file_string(&fixture, folder, "./brief.md", "file");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    let prompt = std::fs::read_to_string(fixture.home().join("provider-prompt"))
+        .unwrap_or_else(|error| panic!("no provider launch ({error}); stderr:\n{output}"));
+    assert!(prompt.contains("TARGET=./brief.md"), "untyped in the target, the string is carried as written:\n{prompt}");
+    assert!(prompt.contains(&format!("BRIEF-FROM-{folder}")), "the leaf reads the router's file:\n{prompt}");
+    assert!(prompt.contains("BRIEF-FROM-leaf"), "the leaf's own value resolves beside the leaf:\n{prompt}");
+    let other = if folder == "one" { "two" } else { "one" };
+    for stranger in [other, "tasks"] {
+        assert!(!prompt.contains(&format!("BRIEF-FROM-{stranger}")), "{stranger}:\n{prompt}");
+    }
+}
+
+#[test]
+fn an_included_leaf_reads_an_inherited_file_beside_the_router_in_one() {
+    assert_an_included_leaf_reads_the_routers_file("one");
+}
+
+#[test]
+fn an_included_leaf_reads_an_inherited_file_beside_the_router_in_two() {
+    assert_an_included_leaf_reads_the_routers_file("two");
+}
+
+/// The target's own schema is the first to read the router's string as a
+/// file, and the router's folder has none: the refusal keeps the registered
+/// file-reference code and names that folder, not the target's, which holds
+/// a decoy of the same name.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_missing_inherited_file_is_refused_with_the_routers_folder_as_its_base() {
+    let fixture = CliProcessFixture::named("inherited-file-missing");
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_goose(&fixture);
+    let router = router_passing_a_plain_file_string(&fixture, "one", "./absent.md", "file");
+    write(&fixture.cwd().join("tasks/absent.md"), "a decoy beside the target\n");
+    write(
+        &fixture.cwd().join("tasks/target.md"),
+        "---\n$schema:\n  brief: 'file(eager; required)'\n---\nTARGET={{ brief }}\n",
+    );
+
+    let (stderr, diagnostic) = run_compose_failure(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(!fixture.home().join("provider-prompt").exists(), "no provider launches: {stderr}");
+    assert!(stderr.contains("(parameters/missing-file)"), "{stderr}");
+    assert_eq!(diagnostic["code"], serde_json::json!("composition.invalid_file_reference"), "{diagnostic}");
+    let detail = &diagnostic["detail"];
+    assert_eq!(detail["reference"], "./absent.md", "{diagnostic}");
+    assert_eq!(detail["property"], "brief", "{diagnostic}");
+    assert_eq!(detail["failure"], "no_match", "{diagnostic}");
+    let canonical = |path: &std::path::Path| biscuit_file::canonicalize_simplified(path).unwrap();
+    let named = |field: &str| {
+        let path = detail[field].as_str().unwrap_or_else(|| panic!("`{field}`: {diagnostic}"));
+        canonical(std::path::Path::new(path))
+    };
+    assert_eq!(named("base_dir"), canonical(&fixture.cwd().join("one")), "{diagnostic}");
+    assert_eq!(named("source_path"), canonical(&router), "{diagnostic}");
+}
+
 #[cfg(feature = "test-fixtures")]
 fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expression: &str, raw: &str) {
     let fixture = CliProcessFixture::named(&format!("caller-file-{case}"));
@@ -740,15 +862,17 @@ fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expressi
         run_compose_failure(&fixture, fixture.cwd(), &target, &[&setter]);
     let (proxied, proxied_diagnostic) =
         run_compose_failure(&fixture, fixture.cwd(), &router, &[&setter]);
-    let diagnostic_headline = if case == "lazy-read-missing" {
-        "invalid file path"
-    } else {
-        "schema validation"
+    let diagnostic_code = match case {
+        "lazy-read-missing" => "transclude/missing-file",
+        "eager-missing" => "parameters/missing-file",
+        "malformed" => "parameters/malformed-path",
+        other => panic!("no public file-failure classification for {other}"),
     };
+    let diagnostic_headline = format!("({diagnostic_code})");
 
     for (route, output) in [("direct", &direct), ("proxy", &proxied)] {
         assert!(
-            output.contains(diagnostic_headline),
+            output.contains(&diagnostic_headline),
             "{case} {route} lost the expected typed diagnostic: {output}"
         );
         assert!(
@@ -809,7 +933,7 @@ fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expressi
         let projected = fixture.cwd().join(raw).to_string_lossy().into_owned();
         for output in [&direct, &proxied] {
             assert!(
-                !output.contains(&format!("invalid file path: {projected}")),
+                !output.contains(&format!("{projected} Check the reference and inclusion options")),
                 "lazy diagnostic exposed only the projected candidate instead of caller evidence: {output}"
             );
         }
@@ -885,7 +1009,7 @@ fn dynamic_array_selection_keeps_complete_direct_and_proxy_diagnostics() {
             ("proxy", &proxied, &proxied_diagnostic),
         ] {
             assert!(
-                stderr.contains("invalid file path"),
+                stderr.contains("(transclude/missing-file)"),
                 "{index} {route}: {stderr}"
             );
             assert!(stderr.contains(raw), "{index} {route}: {stderr}");
@@ -946,6 +1070,7 @@ fn dynamic_array_selection_keeps_complete_direct_and_proxy_diagnostics() {
 /// Portable spelling of a path after canonicalizing its longest existing
 /// ancestor, so a GitHub Windows runner's 8.3 `RUNNER~1` temp spelling and the
 /// long `runneradmin` spelling compare equal without requiring the leaf to exist.
+#[cfg(feature = "test-fixtures")]
 fn canonical_portable(path: &std::path::Path) -> String {
     let mut existing = path;
     let mut tail = Vec::new();
@@ -993,8 +1118,8 @@ fn shipped_review_router_non_tty_partial_fails_before_initialize() {
         .get_output()
         .stderr
         .clone();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output));
-    assert!(stderr.contains("no existing file matched reference"), "{stderr}");
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
+    assert!(stderr.contains("(parameters/missing-file)") && stderr.contains("no file exists there"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");
     assert!(!fixture.home().join("provider-prompt").exists(), "{stderr}");
@@ -1036,8 +1161,8 @@ fn proxy_target_partial_is_resolved_before_the_target_initialize() {
         .get_output()
         .stderr
         .clone();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output));
-    assert!(stderr.contains("no existing file matched reference"), "{stderr}");
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output));
+    assert!(stderr.contains("(parameters/missing-file)") && stderr.contains("no file exists there"), "{stderr}");
     assert!(stderr.contains("fixes/2026-09-10-local"), "{stderr}");
     assert!(!stderr.contains("lifecycle evaluation error"), "{stderr}");
     assert!(!fixture.home().join("provider-prompt").exists(), "{stderr}");
@@ -1154,11 +1279,10 @@ mod nested_supplied_file {
                 .and_then(|(_, rest)| rest.split_once(" --system"))
                 .map(|(value, _)| value)
                 .unwrap_or_else(|| panic!("no avatar rendered; prompt:\n{prompt}"));
-            assert_eq!(
-                canonical_portable(std::path::Path::new(rendered)),
-                canonical_portable(&self.directory.join("assets/avatar.png")),
-                "prompt:\n{prompt}"
-            );
+            // A selected file renders its repository-relative spelling.
+            let expected = self.directory.join("assets/avatar.png");
+            let expected = expected.strip_prefix(self.fixture.cwd()).unwrap();
+            assert_eq!(rendered, biscuit_file::to_forward_slash_string(expected), "prompt:\n{prompt}");
         }
 
         fn refusal(&self, setter: &str) -> String {
@@ -1272,8 +1396,8 @@ mod nested_supplied_file {
             "launch",
             &format!("---\n$schema:\n  author:\n    avatar: file(eager)\n---\n{BODY}"),
         );
-        let sequence = launch.directory.join("sub/sequence.md");
-        write(&sequence, "---\nsequence:\n  - name: step\n    prompt: doc.md\n---\nSequence.\n");
+        let sequence = launch.directory.join("sub/sequence.yaml");
+        write(&sequence, "kind: sequence\nsequence:\n  - name: step\n    prompt: doc.md\n");
         // Escape: a caller's relative file resolves from this launch directory.
         launch
             .fixture

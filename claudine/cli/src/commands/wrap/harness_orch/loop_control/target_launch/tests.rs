@@ -78,8 +78,6 @@ fn plan_inputs() -> launch_plan::LaunchPlanInputs {
         system_prompt_cwd: PathBuf::new(),
         system_prompt_scoped_tmp: PathBuf::new(),
         sandbox_requested: false,
-        has_model_env: false,
-        environment: claudine::invocation_context::DocumentEnvironment::default(),
         mcp: None,
         opencode_config_base: None,
         kilo_config_base: None,
@@ -114,6 +112,7 @@ fn plan_inputs() -> launch_plan::LaunchPlanInputs {
                 yolo_requested: false,
                 is_inline: false,
                 model: None,
+                configured_model_source: None,
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
@@ -159,6 +158,41 @@ fn installed_without(absent: &[Provider]) -> InstalledProviderSnapshot {
     snapshot
 }
 
+#[test]
+fn rebuilt_missing_binary_shares_provider_evidence_with_the_lifecycle_handler() {
+    use claudine::composition::LifecycleErrorInfoExt;
+
+    struct MissingBinary;
+    impl WrapperProfile for MissingBinary {
+        fn provider(&self) -> Provider { Provider::Codex }
+        fn binary(&self) -> &'static str { "biscuit-test-provider-binary-unavailable-4981" }
+        fn resume_settings(&self) -> crate::commands::wrap::profile::ResumeSettings {
+            crate::commands::wrap::profile::ResumeSettings::NONE
+        }
+        fn prompt_delivery(&self, _: &[String], _: &str, _: bool) -> color_eyre::eyre::Result<crate::commands::wrap::profile::PromptDelivery> {
+            unreachable!("binary resolution cannot deliver a prompt")
+        }
+    }
+    let mut intent = intent();
+    intent.installed_snapshot = Some(installed_without(&[Provider::Codex]));
+    let error = resolve_binary_for(Provider::Codex, &MissingBinary, &intent).unwrap_err();
+    assert!(error.to_string().starts_with("rebuilt provider binary resolution failed"));
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "agent/not-installed");
+    assert_eq!(event.facts().detail()["provider"], "codex");
+    assert!(event.message().contains(MissingBinary.binary()));
+    assert!(event.message().contains(Provider::Codex.docs_url()));
+    let handler = claudine::composition::LifecycleErrorInfo::from_error_or_action("harness_launch", &error);
+    assert!(std::sync::Arc::ptr_eq(&handler.event.finished().unwrap(), &event));
+    let seeded_handler = super::super::launch_plan_err_info(&error);
+    assert!(std::sync::Arc::ptr_eq(&seeded_handler.event.finished().unwrap(), &event));
+    let report = super::super::launch_plan_report(error);
+    let fresh_handler = super::super::materialization_err_info(&report);
+    assert!(std::sync::Arc::ptr_eq(&fresh_handler.event.finished().unwrap(), &event));
+    let terminal = crate::output::error_walker::selected_occurrence(report.as_ref()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&terminal.finished(), &event));
+}
+
 /// An environment carrying none of the variables model precedence consults.
 ///
 /// Every fixture below uses it, so a `MODEL` the host shell exports (a
@@ -172,7 +206,8 @@ fn no_ambient_env() -> claudine::invocation_context::DocumentEnvironment {
 /// non-interactive, nothing explicit, MCP in play so a body tag counts.
 pub(in crate::commands::wrap::harness_orch) fn intent() -> LaunchRebuildIntent {
     LaunchRebuildIntent {
-        explicit_provider: None,
+        fixed_provider: None,
+        invocation: None,
         fallback_provider: Provider::Goose,
         fallback_binary: PathBuf::from("/usr/bin/goose"),
         installed_snapshot: Some(all_installed()),
@@ -252,8 +287,9 @@ fn document_with_tags(
     mcp_body_tags: Vec<String>,
 ) -> MaterializedHarnessPrompt {
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter_view: frontmatter.as_object().cloned().unwrap_or_default().into(),
-        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter),
+        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default()),
         frontmatter,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),
@@ -267,6 +303,7 @@ fn document_with_tags(
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         loop_values: None,
         mcp_body_tags,
+        attempt_pid: Default::default(),
     }
 }
 
@@ -780,7 +817,7 @@ fn frontmatter_agent_moves_the_provider_and_its_binary() {
 #[test]
 fn an_explicit_cli_provider_pins_the_rebuilt_provider() {
     let pinned = LaunchRebuildIntent {
-        explicit_provider: Some(Provider::Goose),
+        fixed_provider: Some(Provider::Goose),
         ..intent()
     };
     let rebuilt = rebuild_launch_identity(&pinned, None, None, &with_hints(
@@ -900,8 +937,14 @@ fn assert_matches_direct_refusal(
     let source = Path::new("/fixture/doc.md");
     let direct = direct_selection_error(&hints, &snapshot, source);
     let rebuilt = rebuild_selection_error(hints, snapshot, source);
+    let handler = super::super::launch_plan_err_info(&rebuilt).user_event().unwrap();
+    let terminal = crate::output::error_walker::selected_occurrence(&rebuilt).unwrap().finished();
+    let direct_event = direct.user_event_occurrence().unwrap().finished();
+    assert_eq!(terminal.facts().classification, direct_event.facts().classification);
+    assert_eq!(terminal.facts().detail(), direct_event.facts().detail());
+    assert!(std::sync::Arc::ptr_eq(&handler, &terminal));
 
-    let launch_plan::LaunchPlanError::ProviderUnavailable(refusal) = rebuilt else {
+    let launch_plan::LaunchPlanError::ProviderUnavailable(refusal) = &rebuilt else {
         panic!("the refusal must keep its selection identity, got: {rebuilt:?}");
     };
     let (
@@ -915,13 +958,16 @@ fn assert_matches_direct_refusal(
             state: want_state,
             installed: want_installed,
         },
-    ) = (&*refusal, &direct)
+    ) = (refusal.presented(), &direct)
     else {
         panic!("both routes must raise AgentResolutionFailed; got {refusal:?} vs {direct:?}");
     };
     assert_eq!(got_state, want_state, "the classified state must match direct selection");
     assert_eq!(got_path, want_path);
     assert_eq!(got_installed, want_installed);
+    let report = super::super::launch_plan_report(rebuilt);
+    let terminal_report = crate::output::error_walker::selected_occurrence(report.as_ref()).unwrap().finished();
+    assert!(std::sync::Arc::ptr_eq(&handler, &terminal_report));
 }
 
 /// A refreshed `agent:` scalar naming a provider the invocation's snapshot does
@@ -1562,6 +1608,14 @@ fn a_document_without_a_model_launches_the_planned_model() {
 
     let rebuilt =
         rebuild_launch_identity(&intent, None, None, &target_with_model(None), None).unwrap();
+    assert_eq!(value_of(&rebuilt.env_overrides, "MODEL"), Some("planned-model"));
+}
+
+#[test]
+fn an_empty_cli_model_does_not_replace_the_planned_model() {
+    let intent = intent_with_planned_model("planned-model");
+    let rebuilt =
+        rebuild_launch_identity(&intent, Some(""), None, &target_with_model(None), None).unwrap();
     assert_eq!(value_of(&rebuilt.env_overrides, "MODEL"), Some("planned-model"));
 }
 

@@ -25,7 +25,7 @@ use claudine::composition::{
 };
 use claudine::provider::Provider;
 use claudine::system_prompt::SystemPromptArgs;
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::Result;
 
 use crate::provider_values::provider_value_parser;
 
@@ -38,8 +38,33 @@ pub(crate) mod ownership;
 pub(crate) mod prep;
 mod setters;
 
-pub(crate) use setters::{json_type_name, merge_set_overrides, parse_composition_positionals};
-pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
+#[cfg(test)]
+pub(crate) use setters::merge_set_overrides;
+pub(crate) use setters::{CallerSetterError, InvocationProjection, has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
+pub(crate) use loop_run::{TriggerWarningDrain, emit_compose_warnings, emit_trigger_warnings};
+
+/// The invocation document's declaration, before optional schema cleanup or
+/// caller overlays. An omitted value is available to a later input layer.
+#[allow(clippy::result_large_err)]
+pub(crate) fn authored_prompt(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
+    match source.markdown.frontmatter().as_map().get("prompt") {
+        None => Ok(None),
+        Some(serde_json::Value::Null) if source.markdown.frontmatter().as_map().contains_key("sequence") => Ok(None),
+        Some(serde_json::Value::String(prompt)) => Ok(Some(prompt)),
+        Some(value) => Err(CompositionError::PromptPropertyWrongType(json_type_name(value).to_owned())),
+    }
+}
+
+/// `inline-compose` refuses a sequence document before judging its prompt.
+#[allow(clippy::result_large_err)]
+pub(crate) fn inline_prompt_declaration(source: &ResolvedCompositionSource) -> Result<Option<&str>, CompositionError> {
+    if claudine::composition::classify_document(&source.resolved_path, Some(source.markdown.frontmatter()))
+        == Some(claudine::composition::DocumentClass::InlineSequence)
+    {
+        return Err(CompositionError::InlineComposeSequenceMismatch { source_path: source.resolved_path.clone() });
+    }
+    authored_prompt(source)
+}
 
 /// The help footer shared by the composition commands: one command-specific
 /// example of the positional syntax and the `--` forwarding boundary.
@@ -67,8 +92,7 @@ pub(crate) use composition_help_footer;
 /// provider catalog and rewrites each `--<provider>` token to the canonical
 /// `--provider <slug>` pair before clap ever sees it. The struct fields and
 /// clap `#[arg(...)]` declarations are retained as user-facing help entries
-/// only — their parsed boolean values are never read at runtime (see
-/// [`Self::explicit_provider`]).
+/// only. Runtime argument ownership reads the canonical `provider` field.
 ///
 /// Retiring these fields is tracked in the
 /// `2026-04-17-cli-pre-processing` spec follow-ups.
@@ -127,7 +151,7 @@ pub struct SharedComposeArgs {
     pub yolo: bool,
 
     /// Run the provider session in interactive mode.
-    #[arg(short = 'i', long)]
+    #[arg(short = 'i', long, conflicts_with_all = ["timeout", "step_timeout"])]
     pub interactive: bool,
 
     /// Run the provider session in non-interactive mode.
@@ -197,9 +221,10 @@ pub struct SharedComposeArgs {
 
     /// Check the document and preview what composes, without running
     /// anything: no provider, command, lifecycle event, prompt, or write.
+    /// Exits 0 for a clean or informational report, 1 for warnings only,
+    /// and 2 for errors or invalid CLI usage.
     ///
-    /// Every problem found is reported (stderr), then each preview that
-    /// composed (stdout). Exits 2 when any error or warning is found, else 0.
+    /// Reports findings on stderr and previews on stdout.
     #[arg(long)]
     pub dry_run: bool,
 
@@ -225,13 +250,12 @@ pub struct SharedComposeArgs {
     #[arg(long, value_name = "JSON")]
     pub set: Option<String>,
 
-    /// Caller-input records for values in [`Self::set`] that were authored
-    /// somewhere other than the launch directory. A lifecycle `prep` hands
-    /// its target the `with:` overlay as caller values; a relative file value
-    /// in it resolves from the document that authored the `prep`. Applied by
-    /// [`caller_input_records`]. Not parsed by clap.
+    /// The inputs a lifecycle `prep` captured for this command's document,
+    /// which runs as that call's child: its override values replace the
+    /// command's own setters, and the caller's state and fallbacks sit
+    /// beneath the document's frontmatter. Not parsed by clap.
     #[arg(skip)]
-    pub set_records: darkmatter::markdown::compose::CallerInputRecords,
+    pub handed: Option<std::sync::Arc<claudine::composition::CallerInputLayers>>,
 
     /// Enable Claudine-managed MCP session composition.
     #[arg(long)]
@@ -308,18 +332,44 @@ impl From<OnRateLimitArg> for claudine::composition::OnRateLimit {
     }
 }
 
-impl SharedComposeArgs {
-    /// Explicit provider selected on the command line.
-    ///
-    /// After [`crate::argv::normalize`], provider boolean flags (`--claude`,
-    /// `--gemini`, …) have already been rewritten to `--provider <slug>`,
-    /// so runtime selection only needs to read the canonical `provider`
-    /// field. The boolean fields remain on the struct as user-facing help
-    /// entries but are never set in practice.
-    pub(crate) fn explicit_provider(&self) -> Option<Provider> {
-        self.provider
-    }
+/// A caller's duration has no authored file position, unlike harness frontmatter.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid {option} value: {source}")]
+pub(crate) struct DurationFlagError {
+    pub(crate) option: &'static str,
+    pub(crate) value: String,
+    #[source]
+    source: claudine::harness::HarnessError,
+}
 
+impl DurationFlagError {
+    /// The refusal's typed facts: a zero duration, or the duration grammar
+    /// rule the value breaks (with the unit as written). The value is masked.
+    pub(crate) fn event_detail(&self) -> serde_json::Value {
+        let value = claudine::secrets::mask_secrets(&self.value).into_owned();
+        match darkmatter::lifecycle::duration::parse_duration_secs(&self.value) {
+            Ok(_) => serde_json::json!({"reason":"zero_duration", "option":self.option, "value":value}),
+            Err(error) => {
+                let mut detail = serde_json::json!({"reason":"invalid_duration", "option":self.option, "value":value,
+                    "duration_fault":error.rule.token()});
+                if let Some(unit) = &error.unit {
+                    detail["unit"] = claudine::secrets::mask_secrets(unit).into_owned().into();
+                }
+                detail
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_duration_flag(raw: &str, option: &'static str, allow_zero: bool) -> std::result::Result<std::time::Duration, DurationFlagError> {
+    let synthetic = format!("<{option}>");
+    let path = std::path::Path::new(&synthetic);
+    let parsed = if allow_zero { claudine::harness::parse_timeout_allow_zero(raw, path) }
+        else { claudine::harness::parse_timeout(raw, path) };
+    parsed.map_err(|source| DurationFlagError { option, value: raw.to_string(), source })
+}
+
+impl SharedComposeArgs {
     pub(crate) fn excluded(&self) -> BTreeSet<Provider> {
         self.exclude.iter().copied().collect()
     }
@@ -338,9 +388,7 @@ impl SharedComposeArgs {
     pub(crate) fn step_timeout_secs(&self) -> Result<Option<u64>> {
         match self.step_timeout.as_deref() {
             Some(raw) => {
-                let duration =
-                    claudine::harness::parse_timeout(raw, std::path::Path::new("<--step-timeout>"))
-                        .wrap_err("invalid --step-timeout value")?;
+                let duration = parse_duration_flag(raw, "--step-timeout", false)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
@@ -357,15 +405,24 @@ impl SharedComposeArgs {
     pub(crate) fn stall_timeout_secs(&self) -> Result<Option<u64>> {
         match self.stall_timeout.as_deref() {
             Some(raw) => {
-                let duration = claudine::harness::parse_timeout_allow_zero(
-                    raw,
-                    std::path::Path::new("<--stall-timeout>"),
-                )
-                .wrap_err("invalid --stall-timeout value")?;
+                let duration = parse_duration_flag(raw, "--stall-timeout", true)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
         }
+    }
+
+    /// The refusal of the first of `--timeout`, `--step-timeout`, and
+    /// `--stall-timeout` whose value the duration grammar rejects, in the
+    /// order `compose`, `inline-compose`, and `sequence` check them before
+    /// they start. The dry run reports it.
+    pub(crate) fn invalid_duration_flag(&self) -> Option<DurationFlagError> {
+        let flag = |raw: Option<&str>, option: &'static str, allow_zero: bool| {
+            parse_duration_flag(raw?, option, allow_zero).err()
+        };
+        flag(self.timeout.as_deref(), "--timeout", false)
+            .or_else(|| flag(self.step_timeout.as_deref(), "--step-timeout", false))
+            .or_else(|| flag(self.stall_timeout.as_deref(), "--stall-timeout", true))
     }
 
     /// Resolve the session interactivity from CLI flags and frontmatter.
@@ -491,38 +548,14 @@ impl CompositionKind {
                 let stderr_is_tty = std::io::stderr().is_terminal()
                     || std::env::var_os("FORCE_COLOR").is_some();
 
-                // -- Fail-fast: inline-compose / sequence mismatch ------------------
-                //
-                // A document authoring both a non-null `prompt` and a non-null
-                // `sequence` defines an inline sequence and must run under
-                // `claudine sequence`. Reject it here — after load/parse (so
-                // `FrontmatterParse` keeps precedence) but before the
-                // prompt-property pre-validation, schema scrubbing, overrides,
-                // composition, provider selection, and execution.
-                if claudine::composition::is_inline_sequence_mismatch(&source) {
-                    return Err(CompositionError::InlineComposeSequenceMismatch {
-                        source_path: source.resolved_path.clone(),
-                    }
-                    .enrich_frontmatter(&source, stderr_is_tty));
+                let declared = inline_prompt_declaration(&source);
+                if let Err(error @ CompositionError::InlineComposeSequenceMismatch { .. }) = declared {
+                    return Err(error.enrich_frontmatter(&source, stderr_is_tty));
                 }
+                let has_prompt = !matches!(&declared, Ok(None));
+                let is_non_empty = matches!(&declared, Ok(Some(prompt)) if !prompt.trim().is_empty());
 
-                // -- Pre-validation: prompt frontmatter property --------------------
-                //
-                // This MUST run before the schema-aware pre-validation.
-                // Otherwise a schema like `$schema: { prompt: string }` with
-                // `prompt: 123` would be dropped by the invalid-optional scrub,
-                // and inline-compose would then incorrectly report
-                // `PromptPropertyMissing` instead of `PromptPropertyWrongType`
-                // — masking the real problem.
-                let prompt_value =
-                    source.markdown.frontmatter().as_map().get("prompt").cloned();
-                let has_prompt = prompt_value.is_some();
-                let is_non_empty = prompt_value
-                    .as_ref()
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty());
-
-                // A present-but-empty prompt is reported fail-fast before the
+                // A present value with no prompt text is reported before the
                 // header; the success line is deferred to the reporting block
                 // after the early header so nothing precedes the execution line.
                 // A *missing* prompt is not judged here: the schema-aware
@@ -537,16 +570,7 @@ impl CompositionKind {
                     );
                 }
 
-                // A wrong-type `prompt` is a contract error before any schema
-                // scrubbing can drop it as an invalid optional.
-                if let Some(ref value) = prompt_value
-                    && !matches!(value, serde_json::Value::String(_))
-                {
-                    return Err(CompositionError::PromptPropertyWrongType(
-                        json_type_name(value).to_string(),
-                    )
-                    .enrich_frontmatter(&source, stderr_is_tty));
-                }
+                declared.map_err(|error| error.enrich_frontmatter(&source, stderr_is_tty))?;
 
                 Ok((
                     source,
@@ -598,8 +622,9 @@ impl CompositionKind {
                 let term = crate::log::terminal();
                 claudine::harness::report::report_prompt_property(false, false, &term);
             }
+            let supplied = prep::layered_keys(set_overrides);
             return Err(CompositionError::PromptPropertyMissing
-                .enrich_frontmatter(source, stderr_is_tty));
+                .enrich_supplied_frontmatter_from_source(source, &supplied, stderr_is_tty));
         }
         Ok(Some(state))
     }
@@ -723,9 +748,9 @@ pub fn run_inline_compose(
 mod tests;
 
 /// The caller-input records of `set_overrides`: each value's record from the
-/// launch context `launch`, unless `shared` carries the record it was authored
-/// with ([`SharedComposeArgs::set_records`]) and the value is still the one
-/// that record holds.
+/// launch context `launch`, unless `shared` was handed inputs
+/// ([`SharedComposeArgs::handed`]), whose overrides `set_overrides` then
+/// holds: a handed value keeps the record it was authored with.
 pub(crate) fn caller_input_records(
     shared: &SharedComposeArgs,
     set_overrides: Option<serde_json::Value>,
@@ -733,11 +758,33 @@ pub(crate) fn caller_input_records(
 ) -> darkmatter::markdown::compose::CallerInputRecords {
     let mut records =
         claudine::composition::CallerInputLayers::from_caller_overrides(set_overrides, launch).caller_input_records;
-    for (key, record) in &mut records {
-        if let Some(authored) = shared.set_records.get(key)
-            && authored.raw() == record.raw()
-        {
-            *record = authored.clone();
+    if let Some(handed) = shared.handed.as_ref() {
+        for (key, record) in &mut records {
+            if let Some(authored) = handed.caller_input_records.get(key) {
+                *record = authored.clone();
+            }
+        }
+    }
+    records
+}
+
+/// `records` after pre-validation turned `before` into `after`: a dropped
+/// value loses its record, and a value collection supplied (absent or `null`
+/// before) is recorded from `launch`, where it was typed, even when it
+/// repeats a handed value's text. A value pre-validation left as it was keeps
+/// its record.
+pub(crate) fn records_after_collection(
+    mut records: darkmatter::markdown::compose::CallerInputRecords,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+    launch: &biscuit_file::FileResolutionContext,
+) -> darkmatter::markdown::compose::CallerInputRecords {
+    let after = after.and_then(serde_json::Value::as_object);
+    records.retain(|key, _| after.is_some_and(|after| after.contains_key(key)));
+    for (key, value) in after.into_iter().flatten() {
+        let supplied = before.and_then(|before| before.get(key)).is_none_or(serde_json::Value::is_null);
+        if supplied || records.get(key).is_none_or(|record| record.raw() != value) {
+            records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), launch.clone()).explicit());
         }
     }
     records

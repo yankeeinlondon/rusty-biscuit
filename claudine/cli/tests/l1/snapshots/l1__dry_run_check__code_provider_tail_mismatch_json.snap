@@ -1,0 +1,45 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: envelope
+---
+{
+  "file": "/work/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "agent/unsupported",
+      "type": "agent",
+      "subtype": "unsupported",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "provider_tail_mismatch",
+        "provider": "claude",
+        "option": "-c",
+        "failure": "extra_value",
+        "argument": "-c x=y",
+        "certain": true
+      },
+      "title": "Agent Does Not Support This Request",
+      "message": "The forwarded argument `-c x=y`, supplied on the command line before `--`, does not fit claude: the switch takes no value, but one was forwarded with it. Pass the provider arguments after `--` to forward them as written."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

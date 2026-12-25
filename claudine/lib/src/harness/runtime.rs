@@ -109,7 +109,7 @@ pub fn build_attempt_outcome(
 /// 5. a termination label, falling back to the generic exit-code message so
 ///    the operator is never left without any signal.
 ///
-/// The message becomes the lifecycle `err.msg`: the complete selected
+/// The message becomes the lifecycle `err.message`: the complete selected
 /// explanation, escape-free and folded onto one line, never shortened. An
 /// explicit `error_message` is kept whole (every line), while stderr
 /// contributes only its last useful line; the stderr log itself is never

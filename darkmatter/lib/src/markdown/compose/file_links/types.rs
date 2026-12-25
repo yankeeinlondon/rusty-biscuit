@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::markdown::compose::directive_failure::DirectiveFailure;
 use crate::markdown::compose::parse_utils::CursorError;
 use crate::markdown::compose::transclusion::at_line;
 use crate::markdown::types::AuthoredSpan;
@@ -115,7 +116,15 @@ pub struct FileLinksResult {
 pub enum FileLinksError {
     /// Failed to parse a `::file-links` directive line.
     #[error("Failed to parse file-links directive{}: {message}", at_line(*.line))]
-    ParseDirective { line: usize, message: String, document: Option<PathBuf>, authored: Option<AuthoredSpan> },
+    ParseDirective {
+        line: usize,
+        message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: DirectiveFailure,
+        document: Option<PathBuf>,
+        authored: Option<AuthoredSpan>,
+    },
 
     /// A `--depth` value is not a non-negative integer.
     #[error("Failed to parse file-links directive{}: '--depth' expects a non-negative integer, got '{value}'", at_line(*.line))]
@@ -274,8 +283,40 @@ impl From<CursorError> for FileLinksError {
         FileLinksError::ParseDirective {
             line: e.line,
             message: e.message,
+            failure: e.failure,
             document: None,
             authored: None,
+        }
+    }
+}
+
+impl FileLinksError {
+    /// The one next step for this failure: its status block's hint and its
+    /// diagnostic's.
+    pub fn remedy(&self) -> String {
+        match self {
+            Self::ParseDirective { .. } => {
+                "write the directive as `::file-links \"docs/**/*.md\"` or `::file-links --dir docs --depth 2`".to_string()
+            }
+            Self::InvalidDepth { .. } => {
+                "give `--depth` a non-negative integer, such as `::file-links --dir docs --depth 2`".to_string()
+            }
+            Self::MissingSourceContext { .. } => {
+                "compose from a file (for example, `md compose doc.md`), or pass `ComposeOptions::with_source_file`".to_string()
+            }
+            Self::TargetNotFound { .. } => "correct the `::file-links` directory, relative to the document".to_string(),
+            Self::TargetNotDirectory { .. } => {
+                "give `--dir` a directory, or use a glob (for example, `::file-links \"docs/*.md\"`) to match a file".to_string()
+            }
+            Self::GlobReference { source, .. } if matches!(source.as_ref(), biscuit_file::GlobReferenceError::Io { .. }) => {
+                "make the directory readable, or narrow the glob so its search does not enter it".to_string()
+            }
+            Self::GlobReference { .. } => {
+                "start the glob with a file-reference prefix (`&`, `^`, `@`, `~/`, `./`); it stays inside the file tree unless it names its root"
+                    .to_string()
+            }
+            Self::Unreadable { .. } => "make the directory readable, or lower `--depth` so the scan does not enter it".to_string(),
+            Self::Io(_) => "check that the `::file-links` paths can be read".to_string(),
         }
     }
 }
@@ -291,15 +332,15 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
         use biscuit_terminal::errors::{ErrorHeader, StatusBlockExt};
         use crate::markdown::compose::site_scope::{line_row, status_rows};
 
-        match self {
+        let hint = crate::markdown::errors::remedy_hint(&self.remedy());
+        let block = match self {
             FileLinksError::ParseDirective { line, message, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "FileLinksError",
                     "directive parse failed",
                 ))
                 .body(Prose::new(status_rows([line_row(*line), Some(format!("<dim>Message:</dim> {message}"))]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("Syntax: <cyan>::file-links \"docs/**/*.md\"</cyan> or <cyan>::file-links --dir docs --depth 2</cyan>."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::InvalidDepth { value, line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -310,8 +351,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     line_row(*line),
                     Some(format!("<dim>Depth:</dim> <cyan>{}</cyan>", Prose::escape_text(value))),
                 ]))
-                .with_line_breaks(LineBreaks::Hard))
-                .hint("<cyan>--depth</cyan> takes a non-negative integer, such as <cyan>::file-links --dir docs --depth 2</cyan>."),
+                .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::MissingSourceContext { line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -322,8 +362,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     line_row(*line),
                     Some("Paths resolve relative to the containing document, but no source file was provided.".to_string()),
                 ]))
-                .with_line_breaks(LineBreaks::Hard))
-                .hint("Compose from a file (e.g. <cyan>md compose doc.md</cyan>) or pass <cyan>ComposeOptions::with_source_file</cyan>."),
+                .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::TargetNotFound { path, line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -331,8 +370,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     "target directory not found",
                 ))
                 .body(Prose::new(status_rows([Some(format!("<dim>Path:</dim> <cyan>{path}</cyan>")), line_row(*line)]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("Confirm the directory exists relative to the document."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::TargetNotDirectory { path, line, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -340,8 +378,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     "target is not a directory",
                 ))
                 .body(Prose::new(status_rows([Some(format!("<dim>Path:</dim> <cyan>{path}</cyan>")), line_row(*line)]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("<cyan>--dir</cyan> requires a directory; use a glob (e.g. <cyan>::file-links \"docs/*.md\"</cyan>) to match a file."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::GlobReference { line, source, .. } if let biscuit_file::GlobReferenceError::Io { path, .. } = source.as_ref() => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -353,8 +390,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     Some(format!("<dim>Path:</dim> <cyan>{}</cyan>", path.display())),
                     Some(format!("<dim>Message:</dim> {source}")),
                 ]))
-                .with_line_breaks(LineBreaks::Hard))
-                .hint("Make the directory readable, or narrow the glob so its search does not enter it."),
+                .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::GlobReference { line, source, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
@@ -362,8 +398,7 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     "invalid glob reference",
                 ))
                 .body(Prose::new(status_rows([line_row(*line), Some(format!("<dim>Message:</dim> {source}"))]))
-                    .with_line_breaks(LineBreaks::Hard))
-                .hint("A glob takes a file-reference prefix (<cyan>&</cyan>, <cyan>^</cyan>, <cyan>@</cyan>, <cyan>~/</cyan>, <cyan>./</cyan>) and stays inside the file tree unless it names its root."),
+                    .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::Unreadable { path, line, source, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("FileLinksError", "directory unreadable"))
@@ -372,13 +407,12 @@ impl biscuit_terminal::errors::BlockError for FileLinksError {
                     line_row(*line),
                     Some(format!("<dim>Message:</dim> {source}")),
                 ]))
-                .with_line_breaks(LineBreaks::Hard))
-                .hint("Make the directory readable, or lower <cyan>--depth</cyan> so the scan does not enter it."),
+                .with_line_breaks(LineBreaks::Hard)),
 
             FileLinksError::Io(source) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("FileLinksError", "I/O error"))
-                .body(Prose::new(format!("<dim>Kind:</dim> {:?}\n{source}", source.kind())).with_line_breaks(LineBreaks::Hard))
-                .hint("Confirm the referenced paths are readable."),
-        }
+                .body(Prose::new(format!("<dim>Kind:</dim> {:?}\n{source}", source.kind())).with_line_breaks(LineBreaks::Hard)),
+        };
+        block.hint(hint)
     }
 }

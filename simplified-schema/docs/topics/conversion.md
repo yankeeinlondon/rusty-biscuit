@@ -331,6 +331,16 @@ assertion accepts it, including keywords that drive no conversion (`allOf`,
 fails. A key matching both `properties` and `patternProperties` must satisfy
 both. Remote references are never fetched.
 
+A local `$ref` to a type that is not recursive converts exactly as the type
+written in place would, wherever it is used. Every structured named type a
+SimplifiedSchema reaches lowers to such a reference, so a large schema can
+expand thousands of them; the translation reuses a referenced type it has
+already translated, and a schema converts in full up to 131,072 reference
+expansions (`REFERENCE_BUDGET`, counting each reuse as the expansions it
+stands for). Only a schema whose references branch beyond that, such as a
+chain of types that each refer to the next twice, 17 levels deep, leaves the
+rest of its parts validation-only: they are judged, never converted.
+
 ### Recursive Types
 
 A [recursive named type](language/objects-and-named-types.md#recursive-named-types), or a raw

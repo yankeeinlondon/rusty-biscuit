@@ -65,7 +65,72 @@
       "message": "`i` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
     }
   ],
-  "_docs.md": [],
+  "_docs.md": [
+    {
+      "range": {
+        "start": {
+          "line": 44,
+          "character": 31
+        },
+        "end": {
+          "line": 44,
+          "character": 40
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`CLAUDE` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 44,
+          "character": 58
+        },
+        "end": {
+          "line": 44,
+          "character": 67
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`AGENTS` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 45,
+          "character": 36
+        },
+        "end": {
+          "line": 45,
+          "character": 45
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`CLAUDE` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 45,
+          "character": 68
+        },
+        "end": {
+          "line": 45,
+          "character": 77
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`AGENTS` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    }
+  ],
   "_implement___fm.md": [
     {
       "range": {
@@ -82,6 +147,70 @@
       "code": "dm.schema.prepare",
       "source": "darkmatter.schema",
       "message": "could not resolve $schema reference `./implement.yaml`"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 11,
+          "character": 14
+        },
+        "end": {
+          "line": 11,
+          "character": 18
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`spec` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 14,
+          "character": 14
+        },
+        "end": {
+          "line": 14,
+          "character": 20
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`design` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 17,
+          "character": 14
+        },
+        "end": {
+          "line": 17,
+          "character": 20
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`review` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 21,
+          "character": 14
+        },
+        "end": {
+          "line": 21,
+          "character": 18
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`kind` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
     },
     {
       "range": {
@@ -227,6 +356,54 @@
       "data": {
         "resolution_failure": "NoMatch"
       }
+    },
+    {
+      "range": {
+        "start": {
+          "line": 45,
+          "character": 14
+        },
+        "end": {
+          "line": 45,
+          "character": 20
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`parent` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 48,
+          "character": 14
+        },
+        "end": {
+          "line": 48,
+          "character": 19
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`peers` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+    },
+    {
+      "range": {
+        "start": {
+          "line": 51,
+          "character": 14
+        },
+        "end": {
+          "line": 51,
+          "character": 24
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_property",
+      "source": "darkmatter.compose",
+      "message": "`depends-on` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
     }
   ],
   "_reviews__suggestion-review.md": [],

@@ -130,7 +130,7 @@ impl Trail {
         self.0
             .iter()
             .filter_map(|frame| match frame {
-                TrailFrame::Included { file, line } => Some(ReferenceTrailStep { file: file.clone(), line: *line }),
+                TrailFrame::Included { file, line } => Some(ReferenceTrailStep { file: file.clone(), line: *line, authored_offset: None, section: None }),
                 _ => None,
             })
             .collect()

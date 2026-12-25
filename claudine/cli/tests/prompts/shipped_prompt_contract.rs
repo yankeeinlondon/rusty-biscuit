@@ -231,7 +231,9 @@ fn shipped_prompt_schemas_project_at_both_phases() {
 ///
 /// `--dry-run` stops after provider resolution, so the shipped document's
 /// `say:`/`effect:`/`shell:` lifecycle effects never run. The completion half
-/// of the same document is covered by `implementation_phase`.
+/// of the same document is covered end-to-end by
+/// `level2_shipped_implement_plan_*`, whose fixture also stages no sibling
+/// spec.
 #[cfg(unix)]
 #[test]
 fn shipped_implement_plan_launches_without_a_sibling_spec() {
@@ -539,7 +541,7 @@ fn compose_shipped_review_spec_inline(exit_code: i32) -> (bool, String, String) 
 fn assert_clean_lifecycle(rendered: &str) {
     for marker in [
         "lifecycle evaluation error",
-        "nested interpolation inside a string literal",
+        "where it is literal text and is never interpolated",
         "after every interpolation pass",
     ] {
         assert!(
@@ -702,7 +704,7 @@ fn shipped_commit_prompt_with_nothing_staged_launches_no_agent() {
 /// the prompt the provider received.
 ///
 /// This exercises the body of the routing fixture, which stages an empty log
-/// during initialize. The phase-driver process tests exercise live log writes.
+/// during initialize.
 #[cfg(unix)]
 fn deliver_implement_plan_prompt(
     fixture: &common::CliProcessFixture,

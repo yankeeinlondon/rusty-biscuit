@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use common::{LspFixture, LspWorkspace};
 use darkmatter::markdown::compose::RequestSnapshot;
 use dmls::context::context_build_count;
+use dmls::work_counters::work_counts;
 use serde_json::{Value, json};
 
 /// A client that watches files, with work-done progress so a test can wait
@@ -224,10 +225,15 @@ fn a_document_in_no_repository_resolves_against_its_own_folder() {
     let diagnostics = current_diagnostics(&mut fixture, &uri(&document));
     let broken: Vec<&Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.transclusion.broken_path"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "transclude/not-ready"))
         .collect();
     assert_eq!(broken.len(), 1, "{diagnostics:#?}");
-    assert_eq!(broken[0]["data"], json!({ "resolution_failure": "MissingContext" }));
+    let mut data = broken[0]["data"].clone();
+    let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
+    assert_eq!(event["code"], "transclude/not-ready");
+    assert_eq!(broken[0]["code"], event["code"]);
+    assert_eq!(event["detail"]["failure"], "missing-context");
+    assert_eq!(data, json!({ "resolution_failure": "MissingContext" }));
     assert!(!codes(&diagnostics).contains(&"dm.context.build_failure".to_string()));
     fixture.shutdown();
 }
@@ -273,7 +279,8 @@ fn a_literal_glob_miss_diagnostic_hints_at_glob_forms() {
     let message_of = |code: &str, needle: &str| -> String {
         diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
+            .inspect(|diagnostic| assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}"))
             .filter_map(|diagnostic| diagnostic["message"].as_str())
             .find(|message| message.contains(needle))
             .unwrap_or_else(|| panic!("no {code} diagnostic names {needle}: {diagnostics:#?}"))
@@ -281,11 +288,11 @@ fn a_literal_glob_miss_diagnostic_hints_at_glob_forms() {
     };
     let hinted = |message: &str| message.contains("::file-links");
 
-    assert!(hinted(&message_of("dm.transclusion.broken_path", "`docs/*.md`")));
-    assert!(!hinted(&message_of("dm.transclusion.broken_path", "docs/missing.md")));
-    assert!(!hinted(&message_of("dm.transclusion.broken_path", "&docs/*.md")), "a missing-context failure");
-    assert!(hinted(&message_of("dm.links.broken_path", "`docs/*.md`")));
-    assert!(!hinted(&message_of("dm.links.broken_path", "docs/missing.md")));
+    assert!(hinted(&message_of("transclude/missing-file", "`docs/*.md`")));
+    assert!(!hinted(&message_of("transclude/missing-file", "docs/missing.md")));
+    assert!(!hinted(&message_of("transclude/not-ready", "&docs/*.md")), "a missing-context failure");
+    assert!(hinted(&message_of("link/missing-file", "`docs/*.md`")));
+    assert!(!hinted(&message_of("link/missing-file", "docs/missing.md")));
     assert!(
         !diagnostics.iter().any(|diagnostic| diagnostic["message"].as_str().is_some_and(|m| m.contains("docs/a.md"))),
         "the control resolves: {diagnostics:#?}"
@@ -328,8 +335,12 @@ fn repository_sigils_resolve_in_every_feature() {
     // left to the value hover, never `dm.schema.invalid_file_reference`);
     // only `&missing.md`, a link, is broken.
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
-    assert_eq!(codes(&diagnostics), vec!["dm.links.broken_path".to_string()], "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["data"], json!({ "resolution_failure": "NoMatch" }));
+    assert_eq!(codes(&diagnostics), vec!["link/missing-file".to_string()], "{diagnostics:#?}");
+    let mut data = diagnostics[0]["data"].clone();
+    let event = data.as_object_mut().unwrap().remove("user_event").unwrap();
+    assert_eq!(event["code"], "link/missing-file");
+    assert_eq!(event["detail"]["reference"], "&missing.md");
+    assert_eq!(data, json!({ "resolution_failure": "NoMatch" }));
 
     // Document links: three frontmatter values, three transclusions, and the
     // two resolved Markdown links (the link graph).
@@ -394,7 +405,7 @@ fn package_scope_fixture(workspace: &LspWorkspace) -> (PathBuf, PathBuf, &'stati
 }
 
 fn transclusion_broken(diagnostics: &[Value]) -> bool {
-    codes(diagnostics).contains(&"dm.transclusion.broken_path".to_string())
+    codes(diagnostics).contains(&"transclude/missing-file".to_string())
 }
 
 #[test]
@@ -422,8 +433,8 @@ fn a_watched_manifest_change_rebuilds_the_repository_context() {
     assert!(!transclusion_broken(&diagnostics), "{diagnostics:#?}");
     assert_eq!(link_targets(&mut fixture, &doc_uri), vec![canonical(&repo.join("pkg/pkg-only.md"))]);
     // The workspace folder, above the repository, has its own context, which
-    // the refresh rebuilds to prepare the folder's trigger registry.
-    assert_eq!(context_build_count() - before, 2, "one rebuild for the repository and one for the folder");
+    // no package of the repository shapes.
+    assert_eq!(context_build_count() - before, 1, "the repository's one rebuild");
     fixture.shutdown();
 }
 
@@ -446,6 +457,300 @@ fn a_rescan_detected_manifest_change_rebuilds_the_repository_context() {
     assert!(!transclusion_broken(&diagnostics), "{diagnostics:#?}");
     assert_eq!(link_targets(&mut fixture, &doc_uri), vec![canonical(&repo.join("pkg/pkg-only.md"))]);
     fixture.shutdown();
+}
+
+/// A changed document or schema drops no context.
+#[test]
+fn watched_ordinary_changes_keep_every_context() {
+    let workspace = LspWorkspace::new();
+    let repo = workspace.path().join("repo");
+    init_repository(&repo);
+    let document = repo.join("doc.md");
+    let schema = repo.join("doc.schema.yaml");
+    let text = "---\n$schema: ./doc.schema.yaml\nwidth: 1\n---\n\n[other](other.md#here)\n";
+    write(&document, text);
+    write(&schema, "kind: schema\n$schema:\n  width: number\n");
+    write(&repo.join("other.md"), "# Here\n");
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(watched_params(&[workspace.path()]));
+    fixture.wait_for_startup_complete();
+    let doc_uri = uri(&document);
+    open(&fixture, &doc_uri, text);
+    assert_eq!(codes(&current_diagnostics(&mut fixture, &doc_uri)), Vec::<String>::new());
+    let before = context_build_count();
+
+    write(&repo.join("other.md"), "# There\n");
+    notify_watched(&fixture, &repo.join("other.md"), 2);
+    assert_eq!(codes(&current_diagnostics(&mut fixture, &doc_uri)), vec!["link/missing-anchor".to_string()]);
+    write(&schema, "kind: schema\n$schema:\n  width: boolean\n");
+    notify_watched(&fixture, &schema, 2);
+    let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
+    assert_eq!(diagnostics.len(), 2, "the schema's new type is judged too: {diagnostics:#?}");
+
+    assert_eq!(context_build_count() - before, 0);
+    fixture.shutdown();
+}
+
+#[test]
+fn an_unrelated_watched_change_does_no_work_for_an_open_document() {
+    let workspace = LspWorkspace::new();
+    let repo = workspace.path().join("repo");
+    init_repository(&repo);
+    let document = repo.join("doc.md");
+    let unrelated = repo.join("unrelated.md");
+    let text = "# Doc\n\n[gone](gone.md)\n";
+    write(&document, text);
+    write(&unrelated, "# Unrelated\n");
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(watched_params(&[workspace.path()]));
+    fixture.wait_for_startup_complete();
+    open(&fixture, &uri(&document), text);
+    fixture.wait_for_registry_jobs();
+    let (contexts, work) = (context_build_count(), work_counts());
+
+    write(&unrelated, "# Changed\n");
+    notify_watched(&fixture, &unrelated, 2);
+    // Waits without a document request, which would rebuild the overlay.
+    fixture.barrier();
+    fixture.wait_for_registry_jobs();
+
+    let work = work_counts().since(work);
+    assert_eq!(context_build_count() - contexts, 0, "contexts");
+    assert_eq!(work.overlay_builds, 0, "overlays");
+    assert_eq!(work.publishes, 0, "publishes");
+    fixture.shutdown();
+}
+
+/// No context drops for such a file, so nothing else re-resolves the link.
+#[test]
+fn a_created_then_deleted_unlisted_file_refreshes_the_document_linking_it() {
+    let workspace = LspWorkspace::new();
+    let repo = workspace.path().join("repo");
+    init_repository(&repo);
+    let document = repo.join("doc.md");
+    let image = repo.join("shot.png");
+    let text = "# Doc\n\n[shot](shot.png)\n";
+    write(&document, text);
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(watched_params(&[workspace.path()]));
+    fixture.wait_for_startup_complete();
+    let doc_uri = uri(&document);
+    open(&fixture, &doc_uri, text);
+    let missing = vec!["link/missing-file".to_string()];
+    assert_eq!(codes(&current_diagnostics(&mut fixture, &doc_uri)), missing);
+    let before = context_build_count();
+
+    write(&image, "png");
+    notify_watched(&fixture, &image, 1);
+    assert_eq!(codes(&current_diagnostics(&mut fixture, &doc_uri)), Vec::<String>::new());
+    std::fs::remove_file(&image).unwrap();
+    notify_watched(&fixture, &image, 3);
+    assert_eq!(codes(&current_diagnostics(&mut fixture, &doc_uri)), missing);
+
+    assert_eq!(context_build_count() - before, 0);
+    fixture.shutdown();
+}
+
+/// Reports a change to `git_path` and counts the contexts the next request
+/// for a document in the repository builds.
+fn rebuilds_after_git_change(git_path: &str) -> usize {
+    let workspace = LspWorkspace::new();
+    let (repo, document, text) = package_scope_fixture(&workspace);
+    let mut fixture = LspFixture::start(&workspace);
+    // The repository is the folder, so there is no context above it.
+    fixture.initialize(watched_params(&[&repo]));
+    fixture.wait_for_startup_complete();
+    let doc_uri = uri(&document);
+    open(&fixture, &doc_uri, text);
+    current_diagnostics(&mut fixture, &doc_uri);
+    let before = context_build_count();
+    notify_watched(&fixture, &repo.join(git_path), 2);
+    current_diagnostics(&mut fixture, &doc_uri);
+    fixture.wait_for_registry_jobs();
+    let builds = context_build_count() - before;
+    fixture.shutdown();
+    builds
+}
+
+#[test]
+fn a_watched_git_head_change_rebuilds_the_repository_context() {
+    assert_eq!(rebuilds_after_git_change(".git/HEAD"), 1);
+}
+
+#[test]
+fn a_watched_git_entry_change_rebuilds_the_repository_context() {
+    assert_eq!(rebuilds_after_git_change(".git"), 1);
+}
+
+/// A repository whose `pkg/` package a pnpm workspace does not list yet.
+fn pnpm_fixture(workspace: &LspWorkspace) -> (PathBuf, PathBuf, &'static str) {
+    let (repo, document, text) = package_scope_fixture(workspace);
+    write(&repo.join("package.json"), "{ \"name\": \"root\", \"private\": true }\n");
+    write(&repo.join("other/package.json"), "{ \"name\": \"other\" }\n");
+    write(&repo.join("pkg/package.json"), "{ \"name\": \"pkg\" }\n");
+    let manifest = repo.join("pnpm-workspace.yaml");
+    write(&manifest, "packages:\n  - other\n");
+    (manifest, document, text)
+}
+
+const PNPM_WITH_PKG: &str = "packages:\n  - other\n  - pkg\n";
+
+/// A repository whose `pkg/` module `go.work` does not use yet.
+fn go_fixture(workspace: &LspWorkspace) -> (PathBuf, PathBuf, &'static str) {
+    let (repo, document, text) = package_scope_fixture(workspace);
+    write(&repo.join("other/go.mod"), "module example.test/other\n\ngo 1.22\n");
+    write(&repo.join("pkg/go.mod"), "module example.test/pkg\n\ngo 1.22\n");
+    let manifest = repo.join("go.work");
+    write(&manifest, "go 1.22\n\nuse ./other\n");
+    (manifest, document, text)
+}
+
+const GO_WITH_PKG: &str = "go 1.22\n\nuse (\n\t./other\n\t./pkg\n)\n";
+
+/// A session with `document` open, its `^` reference not yet resolving.
+struct Membership<'w> {
+    fixture: LspFixture<'w>,
+    document: PathBuf,
+}
+
+impl<'w> Membership<'w> {
+    fn open(workspace: &'w LspWorkspace, params: Value, document: PathBuf, text: &str) -> Self {
+        let mut fixture = LspFixture::start(workspace);
+        fixture.initialize(params);
+        fixture.wait_for_startup_complete();
+        open(&fixture, &uri(&document), text);
+        assert!(transclusion_broken(&current_diagnostics(&mut fixture, &uri(&document))));
+        Self { fixture, document }
+    }
+
+    fn save(&self) {
+        self.fixture.notify("textDocument/didSave", json!({ "textDocument": { "uri": uri(&self.document) } }));
+    }
+
+    /// Asserts the messages sent so far made `^` name the package.
+    fn assert_package_found(mut self) {
+        let diagnostics = current_diagnostics(&mut self.fixture, &uri(&self.document));
+        assert!(!transclusion_broken(&diagnostics), "{diagnostics:#?}");
+        let expected = canonical(&self.document.parent().unwrap().join("pkg-only.md"));
+        assert_eq!(link_targets(&mut self.fixture, &uri(&self.document)), vec![expected]);
+        self.fixture.shutdown();
+    }
+}
+
+#[test]
+fn a_watched_pnpm_membership_change_moves_the_package_scope() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = pnpm_fixture(&workspace);
+    let session = Membership::open(&workspace, watched_params(&[workspace.path()]), document, text);
+    write(&manifest, PNPM_WITH_PKG);
+    notify_watched(&session.fixture, &manifest, 2);
+    session.assert_package_found();
+}
+
+#[test]
+fn a_rescanned_pnpm_membership_change_moves_the_package_scope() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = pnpm_fixture(&workspace);
+    let session = Membership::open(&workspace, rescan_params(workspace.path()), document, text);
+    write(&manifest, PNPM_WITH_PKG);
+    session.save();
+    session.assert_package_found();
+}
+
+/// [`watched_params`] for a client that can root a watch at any folder.
+fn relative_params(folder: &Path) -> Value {
+    let mut params = watched_params(&[folder]);
+    params["capabilities"]["workspace"]["didChangeWatchedFiles"]["relativePatternSupport"] = json!(true);
+    params
+}
+
+/// The registration watching repositories no workspace folder holds, when
+/// the server sent one, with the request that carried it.
+fn outside_registration(fixture: &mut LspFixture<'_>) -> Option<(lsp_server::RequestId, Value)> {
+    while let Some(request) = fixture.take_server_request("client/registerCapability") {
+        for registration in request.params["registrations"].as_array().unwrap() {
+            if registration["id"] == json!("dmls-repository-discovery-watchers") {
+                return Some((request.id, registration.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// The workspace folder is one module, so its repository's `go.work` is
+/// outside every folder.
+#[test]
+fn a_watched_go_work_above_the_workspace_moves_the_package_scope() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = go_fixture(&workspace);
+    let params = relative_params(document.parent().unwrap());
+    let mut session = Membership::open(&workspace, params, document, text);
+
+    let (_, registration) = outside_registration(&mut session.fixture).expect("the repository is watched");
+    let watchers = registration["registerOptions"]["watchers"].as_array().unwrap();
+    assert_eq!(watchers.len(), 1, "{watchers:#?}");
+    let base = url::Url::parse(watchers[0]["globPattern"]["baseUri"].as_str().unwrap()).unwrap();
+    assert_eq!(canonical(&base.to_file_path().unwrap()), canonical(manifest.parent().unwrap()));
+    let pattern = watchers[0]["globPattern"]["pattern"].as_str().unwrap();
+    assert!(pattern.contains("go.work") && pattern.contains("pnpm-workspace.yaml"), "{pattern}");
+
+    write(&manifest, GO_WITH_PKG);
+    notify_watched(&session.fixture, &manifest, 2);
+    session.assert_package_found();
+}
+
+#[test]
+fn a_rescanned_go_work_above_the_workspace_moves_the_package_scope() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = go_fixture(&workspace);
+    let params = rescan_params(document.parent().unwrap());
+    let session = Membership::open(&workspace, params, document, text);
+    write(&manifest, GO_WITH_PKG);
+    session.save();
+    session.assert_package_found();
+}
+
+#[test]
+fn a_client_that_rejects_the_outside_watch_has_go_work_compared_on_save() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = go_fixture(&workspace);
+    let params = relative_params(document.parent().unwrap());
+    let mut session = Membership::open(&workspace, params, document, text);
+    let (id, _) = outside_registration(&mut session.fixture).expect("the repository is watched");
+    session.fixture.respond(lsp_server::Response::new_err(id, -32603, "no".to_string()));
+    // The first scan is the baseline, so it must precede the change.
+    session.fixture.barrier();
+
+    write(&manifest, GO_WITH_PKG);
+    session.save();
+    session.assert_package_found();
+}
+
+/// This client gets no outside watch at all. A save that finds nothing
+/// changed, the first comparison included, drops no context.
+#[test]
+fn a_client_without_relative_patterns_has_go_work_compared_on_save() {
+    let workspace = LspWorkspace::new();
+    let (manifest, document, text) = go_fixture(&workspace);
+    let params = watched_params(&[document.parent().unwrap()]);
+    let mut session = Membership::open(&workspace, params, document, text);
+    session.fixture.barrier();
+    let outside = session.fixture.buffered_server_requests().iter().any(|request| {
+        request.method == "client/registerCapability"
+            && request.params["registrations"][0]["id"] == json!("dmls-repository-discovery-watchers")
+    });
+    assert!(!outside, "the client cannot root a watch there");
+
+    let before = context_build_count();
+    session.save();
+    session.fixture.barrier();
+    session.fixture.wait_for_registry_jobs();
+    link_targets(&mut session.fixture, &uri(&session.document));
+    assert_eq!(context_build_count() - before, 0, "nothing changed yet");
+
+    write(&manifest, GO_WITH_PKG);
+    session.save();
+    session.assert_package_found();
 }
 
 #[test]
@@ -554,7 +859,7 @@ fn a_failed_context_is_one_diagnostic_and_no_resolution_until_repaired() {
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
     assert_eq!(diagnostics.len(), 1, "exactly the failure, no reference diagnostics: {diagnostics:#?}");
     let failure = &diagnostics[0];
-    assert_eq!(failure["code"], json!("dm.context.build_failure"));
+    assert!(crate::common::matches_event_code(failure, "dm.context.build_failure"));
     assert_eq!(failure["source"], json!("darkmatter.context"));
     assert_eq!(failure["severity"], json!(1));
     assert_eq!(failure["range"]["start"], json!({ "line": 0, "character": 0 }));
@@ -574,7 +879,7 @@ fn a_failed_context_is_one_diagnostic_and_no_resolution_until_repaired() {
     let diagnostics = current_diagnostics(&mut fixture, &doc_uri);
     let codes = codes(&diagnostics);
     assert!(!codes.contains(&"dm.context.build_failure".to_string()), "{diagnostics:#?}");
-    assert!(codes.contains(&"dm.transclusion.broken_path".to_string()), "{diagnostics:#?}");
+    assert!(codes.contains(&"transclude/missing-file".to_string()), "{diagnostics:#?}");
     // A missing `file(eager)` target is the value hover's to explain, never
     // an editor diagnostic.
     assert!(!codes.contains(&"dm.schema.invalid_file_reference".to_string()), "{diagnostics:#?}");

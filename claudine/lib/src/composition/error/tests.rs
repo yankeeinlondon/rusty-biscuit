@@ -15,6 +15,7 @@ fn source_from(text: &str) -> ResolvedCompositionSource {
 #[test]
 fn visible_error_paths_use_portable_spelling() {
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from(r"C:\repo\prompts\review.md"),
         message: "did not resolve".to_string(),
     };
@@ -163,7 +164,7 @@ fn enrich_omits_the_excerpt_when_nothing_is_locatable() {
             origin_key: None,
         }),
         cause: Box::new(darkmatter::markdown::compose::expression::ExpressionError::Parse(
-            "boom".to_string(),
+            "boom".into(),
         )),
     })
     .enrich_frontmatter(&source, true);
@@ -174,6 +175,7 @@ fn enrich_omits_the_excerpt_when_nothing_is_locatable() {
         source_path: PathBuf::from("review.md"),
         message: "invalid".to_string(),
         problems: vec!["/nope".to_string()],
+        violations: Vec::new(),
         failures: Vec::new(),
     }
     .enrich_frontmatter(&source, true);
@@ -244,6 +246,7 @@ fn enrich_frontmatter_parse_error_windows_the_reported_line() {
     let md_err = MarkdownError::FrontmatterParse {
         ctx,
         source: yaml_err,
+        fault: None,
     };
     let err = CompositionError::FrontmatterParse(md_err).enrich_frontmatter(&source, true);
 
@@ -269,7 +272,7 @@ fn enrich_frontmatter_interpolation_focuses_on_receiving_key() {
             rendered: "frontmatter(spec, 'x')".to_string(),
             origin_key: Some("iteration".to_string()),
         }),
-        cause: Box::new(ExpressionError::Parse("boom".to_string())),
+        cause: Box::new(ExpressionError::Parse("boom".into())),
     };
     let err = CompositionError::ComposeFailed(md_err);
     assert!(
@@ -296,6 +299,7 @@ fn enrich_schema_parse_highlights_offending_property_line() {
         "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: \"x\"\n---\nbody\n",
     );
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("review.md"),
         property: Some("spec".to_string()),
         message: "expected `;` between constraints".to_string(),
@@ -322,6 +326,7 @@ fn enrich_schema_parse_shape_falls_back_to_schema_parent_line() {
     // parent line (line 2).
     let source = source_from("---\n$schema: 42\n---\nbody\n");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("review.md"),
         property: None,
         message: "expected mapping, got integer".to_string(),
@@ -339,6 +344,7 @@ fn schema_parse_block_links_prompt_file_and_strips_when_no_color() {
     // and strips all escapes (no raw OSC8) at `ColorDepth::None`.
     let source_path = std::env::temp_dir().join("review.md");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path,
         property: Some("spec".to_string()),
         message: "expected `;` between constraints".to_string(),
@@ -370,6 +376,7 @@ fn schema_parse_block_links_prompt_file_and_strips_when_no_color() {
 #[test]
 fn loop_iteration_failed_display_surfaces_reason_and_iteration() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -437,6 +444,7 @@ fn loop_rate_limited_display_omits_optional_fields_when_absent() {
 #[test]
 fn loop_iteration_failed_falls_back_when_no_exit_reason() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 4,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -455,7 +463,7 @@ fn loop_iteration_failed_falls_back_when_no_exit_reason() {
 fn loop_invalid_names_its_file_and_key() {
     // A loop configuration error names the file and the offending key, and
     // renders distinctly from the runtime-fault variants above.
-    let err = CompositionError::LoopInvalid {
+    let err = CompositionError::LoopInvalid { fault: crate::composition::Fault::of(crate::composition::LoopRule::ConditionMissing),
         source_path: PathBuf::from("prompts/count.md"),
         property: "loop.max".to_string(),
         message: "`loop.max` must be greater than zero".to_string(),
@@ -473,6 +481,7 @@ fn loop_invalid_names_its_file_and_key() {
 #[test]
 fn schema_load_display_includes_path_and_message() {
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/plan.md"),
         message: "unsupported `http://` schema reference".to_string(),
     };
@@ -493,6 +502,7 @@ fn schema_validation_display_includes_message() {
         source_path: PathBuf::from("prompts/plan.md"),
         message: "expected number, got string".to_string(),
         problems: vec!["/properties/count".to_string()],
+        violations: Vec::new(),
         failures: Vec::new(),
     };
     let rendered = err.to_string();
@@ -754,9 +764,9 @@ fn mismatch_err() -> CompositionError {
 
 #[test]
 fn mismatch_render_includes_diagnostic() {
-    // The diagnostic names the document, both properties, the `claudine
-    // sequence` directive, and the `sections` note. The authored YAML
-    // block is appended separately by the CLI walker (tested there).
+    // The diagnostic names the document, both properties, and the `claudine
+    // sequence` directive, without the retired `sections` advice. The
+    // authored YAML block is appended separately by the CLI walker.
     let err = mismatch_err();
     let rendered = strip_escape_codes(err.report_block_error_optimistic(Some(80)));
     assert!(rendered.contains("greeting.md"), "document name: {rendered}");
@@ -766,7 +776,7 @@ fn mismatch_render_includes_diagnostic() {
         rendered.contains("claudine sequence"),
         "sequence directive: {rendered}"
     );
-    assert!(rendered.contains("sections"), "sections note: {rendered}");
+    assert!(!rendered.contains("sections"), "no sections advice: {rendered}");
 }
 
 #[test]
@@ -879,9 +889,22 @@ fn missing_properties_hint_appears_inside_block_quote_border() {
 fn resume_incompatible_status_block_names_each_changed_facet() {
     use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 
+    use crate::composition::{SessionCompatibilityChange, SessionCompatibilityProperty};
+
     let err = CompositionError::LifecycleResumeIncompatible {
         source_path: PathBuf::from("prompts/deploy.md"),
-        facets: vec!["model".to_string(), "workspace CWD".to_string()],
+        changed: vec![
+            SessionCompatibilityChange {
+                property: SessionCompatibilityProperty::Model,
+                before: Some(serde_json::json!("opus")),
+                after: None,
+            },
+            SessionCompatibilityChange {
+                property: SessionCompatibilityProperty::WorkspaceCwd,
+                before: Some(serde_json::json!("/repo")),
+                after: Some(serde_json::json!("/elsewhere")),
+            },
+        ],
     };
     let term = Terminal::new_optimistic(80);
     let rendered = strip_escape_codes(err.report_block_error(&term));
@@ -894,8 +917,11 @@ fn resume_incompatible_status_block_names_each_changed_facet() {
         rendered.to_lowercase().contains("retry"),
         "the diagnostic must recommend retry: {rendered}"
     );
-    // `Display` (the log/JSON surface) must also carry the facets.
-    assert!(err.to_string().contains("model"));
+    // `Display` (the log/JSON surface) names the properties by token.
+    assert!(
+        err.to_string().contains("(model, workspace_cwd)"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -903,6 +929,7 @@ fn schema_load_hint_appears_inside_block_quote_border() {
     use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/deploy.md"),
         message: "unsupported protocol".to_string(),
     };
@@ -1054,13 +1081,19 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         defer_schema_verdict: false,
         set_overrides: None,
         data_override_keys: Default::default(),
+        value_suppliers: Default::default(),
         sequence_binding: None,
-        proxy_overlay: Default::default(),
+        override_files: Default::default(),
+        retry_overlay: Default::default(),
+        data_defaults: Default::default(),
         caller_input_records: Default::default(),
+        inherited: None,
+        value_tiers: Default::default(),
         pre_approved_commands: Some(approved.into()),
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,
         document_shell_values: None,
+        shell_call_stamps: None,
         env_overrides: BTreeMap::new(),
         perf_enabled: false,
         source_repo_root: None,
@@ -1080,6 +1113,7 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         allow_missing_transclusions: false,
         invocation_context: None,
         document_epoch: None,
+        attempt_pid: None,
         loop_values: None,
         slot_session: None,
     };
@@ -1137,6 +1171,7 @@ fn shell_expansion_detail_command_is_null_for_command_less_variant() {
             ctx: Box::new(ctx),
             origin: ShellCommandOrigin::Body { line: 1 },
             message: "bad directive".to_string(),
+            syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
         }),
     };
     let detail = err.detail();
@@ -1151,47 +1186,39 @@ fn shell_expansion_detail_command_is_null_for_command_less_variant() {
 // New lifecycle action form errors (Phase 2)
 // -------------------------------------------------------------------------
 
-#[test]
-fn lifecycle_short_form_removed_display_includes_rewrite() {
-    let err = CompositionError::LifecycleShortFormRemoved {
+/// A lifecycle call failure whose scalar is a valid expression but not one call.
+fn call_shape_failure(authored: &str) -> CompositionError {
+    CompositionError::LifecycleCall(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
         source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    };
-    let rendered = err.to_string();
-    assert!(rendered.contains("short-form lifecycle action"), "got: {rendered}");
-    assert!(rendered.contains("success(\"x\")"), "got: {rendered}");
-    assert!(rendered.contains("success: \"x\""), "got: {rendered}");
+        property: "start[0]".to_string(),
+        event: "start".to_string(),
+        authored: authored.to_string(),
+        kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+        span: None,
+    }))
+}
+
+#[test]
+fn lifecycle_call_display_names_the_scalar_property_and_file() {
+    let rendered = call_shape_failure("info('a') + 1").to_string();
+    assert!(rendered.contains("`info('a') + 1`"), "got: {rendered}");
+    assert!(rendered.contains("`start[0]`"), "got: {rendered}");
+    assert!(rendered.contains("is not a single call"), "got: {rendered}");
     assert!(rendered.contains("prompts/plan.md"), "got: {rendered}");
 }
 
 #[test]
-fn lifecycle_short_form_removed_status_block_is_escape_free_at_none() {
+fn lifecycle_call_status_block_is_escape_free_at_none() {
     use biscuit_terminal::discovery::detection::ColorDepth;
     use biscuit_terminal::terminal::Terminal;
-    let err = CompositionError::LifecycleShortFormRemoved {
-        source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    };
     let term = Terminal {
         color_depth: ColorDepth::None,
         ..Terminal::new_optimistic(80)
     };
-    let rendered = err.report_block_error(&term);
-    assert!(
-        !rendered.contains('\x1b'),
-        "expected no escape codes at ColorDepth::None: {rendered}"
-    );
-    assert!(rendered.contains("short-form action removed"), "got: {rendered}");
-    assert!(
-        rendered.contains("Rewrite to positional form:"),
-        "got: {rendered}"
-    );
-    assert!(rendered.contains("success:"), "got: {rendered}");
-    assert!(rendered.contains("success: \"x\""), "got: {rendered}");
+    let rendered = call_shape_failure("info('a') + 1").report_block_error(&term);
+    assert!(!rendered.contains('\x1b'), "expected no escape codes at ColorDepth::None: {rendered}");
+    assert!(rendered.contains("invalid lifecycle call"), "got: {rendered}");
+    assert!(rendered.contains("`info('a') + 1`"), "got: {rendered}");
     assert!(!rendered.contains('\\'), "no escape backslash may leak: {rendered}");
 }
 
@@ -1203,26 +1230,15 @@ fn phase_1_plain_composition_error_block_snapshots() {
         color_depth: ColorDepth::None,
         ..Terminal::new_optimistic(80)
     };
-    let short_form = CompositionError::LifecycleShortFormRemoved {
-        source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    }
-    .report_block_error(&term);
+    let call = call_shape_failure("info('a') + 1").report_block_error(&term);
     let selection = CompositionError::NoRunnableProviders.report_block_error(&term);
 
     assert_eq!(
-        short_form,
-        "⤫ CompositionError: short-form action removed\n\
+        call,
+        "⤫ CompositionError: invalid lifecycle call\n\
 ┃ \n\
-┃ Short-form lifecycle action `success(\"x\")` in `success` in\n\
-┃ prompts/plan.md has been removed.\n\
-┃ \n\
-┃ Rewrite to positional form: `success: \"x\"`\n\
-┃ \n\
-┃ Use short form (`verb: value`) or long form (`verb: { param: value }`).\n\
-┃ `verb(args)` is no longer accepted."
+┃ Lifecycle action `info('a') + 1` in `start[0]` in prompts/plan.md is not\n\
+┃ a single call; an action is one call such as `info('done')`."
     );
     assert_eq!(
         selection,
@@ -1248,7 +1264,7 @@ fn lifecycle_unknown_verb_display_includes_rewrite() {
 
 #[test]
 fn lifecycle_wrong_arity_display_includes_message() {
-    let err = CompositionError::LifecycleWrongArity {
+    let err = CompositionError::LifecycleWrongArity { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::Arity),
         source_path: PathBuf::from("prompts/plan.md"),
         property: "success".to_string(),
         verb: "set_frontmatter".to_string(),
@@ -1333,11 +1349,12 @@ fn lifecycle_object_data_parameter_display_mentions_param() {
 
 #[test]
 fn removed_grammar_names_the_path_spelling_and_replacement() {
-    let err = CompositionError::RemovedGrammar {
+    let err = CompositionError::RemovedGrammar { spelling: Box::new(crate::composition::RemovedSpelling::LoopFailFast),
         source_path: PathBuf::from("prompts/plan.md"),
         path: "start.stack".to_string(),
         removed: "stack".to_string(),
         replacement: "write the event as an ordered action list".to_string(),
+        site: None,
     };
     assert_eq!(err.code(), "composition.lifecycle_invalid");
     assert!(matches!(
@@ -1855,6 +1872,7 @@ fn phase_11_family_dispatch_routes_to_family_renderers() {
         (
             // schema / frontmatter family
             CompositionError::SchemaLoad {
+                diagnostics: Vec::new(),
                 source_path: PathBuf::from("prompts/plan.md"),
                 message: "no such file".to_string(),
             },
@@ -2107,7 +2125,9 @@ fn pre_flight_shell_audit_failed_publishes_its_harness_error() {
 /// `PreFlightStateBuildFailed` replaced a `PreFlightFailed(format!(…))`. Both
 /// duplicate the prose their prose twin rendered in order to hold a `#[source]`,
 /// so lock the twins against drift: every observable projection must agree for
-/// the same underlying failure.
+/// the same underlying failure. The shell audit's typed cause is the exception
+/// to that: its registered identity is the cause's, which the prose twin
+/// cannot know, so only its message must agree.
 #[test]
 fn pre_flight_twins_agree() {
     let audit_cause = crate::harness::HarnessError::ShellCommandDenied {
@@ -2120,11 +2140,11 @@ fn pre_flight_twins_agree() {
         },
     };
     assert_eq!(plain.to_string(), sourced.to_string());
-    assert_eq!(plain.code(), sourced.code());
-    assert_eq!(plain.category(), sourced.category());
-    assert_eq!(plain.disposition(), sourced.disposition());
-    assert_eq!(plain.origin(), sourced.origin());
-    assert_eq!(plain.detail(), sourced.detail());
+    assert_eq!(sourced.code(), audit_cause.code());
+    assert_eq!(sourced.category(), audit_cause.category());
+    assert_eq!(sourced.disposition(), audit_cause.disposition());
+    assert_eq!(sourced.origin(), audit_cause.origin());
+    assert_eq!(sourced.detail(), audit_cause.detail());
 
     let merge_cause = CtxMergeError::InvalidUserCtx {
         kind: "array".to_string(),
@@ -2166,14 +2186,14 @@ fn lifecycle_shell_resolution_source_is_optional_and_leaves_display_unmoved() {
     let untyped = CompositionError::LifecycleShellResolution {
         source_path: PathBuf::from("run.md"),
         property: "start[0].shell.command".to_string(),
-        raw: "echo {{ err.msg }}".to_string(),
+        raw: "echo {{ err.message }}".to_string(),
         message: "late-binding reference `err`".to_string(),
         source: None,
     };
     let typed = CompositionError::LifecycleShellResolution {
         source_path: PathBuf::from("run.md"),
         property: "start[0].shell.command".to_string(),
-        raw: "echo {{ err.msg }}".to_string(),
+        raw: "echo {{ err.message }}".to_string(),
         message: "late-binding reference `err`".to_string(),
         source: Some(Box::new(markdown_error())),
     };
@@ -2236,6 +2256,7 @@ fn indented_root_refusal() -> MarkdownError {
         reason: "frontmatter root mapping is indented by 4 spaces; text-preserving edits require \
                  top-level keys at column 0 (run `md clean --save <file>` to fix)"
             .to_string(),
+        refusal: Some(darkmatter::markdown::TextEditRefusal::IndentedRoot { indent: 4 }),
     }
 }
 
@@ -2286,7 +2307,7 @@ fn inline_baseline_unstampable_retains_the_typed_markdown_cause() {
         .source()
         .and_then(|c| c.downcast_ref::<Box<MarkdownError>>())
         .expect("the chain carries the boxed Darkmatter cause");
-    assert!(matches!(cause.as_ref(), MarkdownError::FrontmatterTextEdit { reason } if reason.contains("indented")));
+    assert!(matches!(cause.as_ref(), MarkdownError::FrontmatterTextEdit { reason, .. } if reason.contains("indented")));
 }
 
 // -- Staged for batches 4 and 5 ---------------------------------------------
@@ -2306,7 +2327,7 @@ fn parse_error() -> ParseError {
 #[test]
 fn lifecycle_when_expression_invalid_twins_with_the_shape_variant() {
     let message = format!("`when` is not a valid expression: {}", parse_error());
-    let plain = CompositionError::LifecycleStackInvalidShape {
+    let plain = CompositionError::LifecycleStackInvalidShape { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::ItemType),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         message: message.clone(),
@@ -2348,14 +2369,14 @@ fn lifecycle_when_expression_invalid_twins_with_the_shape_variant() {
 fn lifecycle_action_invalid_long_form_source_twins_with_the_sourceless_shape() {
     let cause = ActionExprError::Parse(Box::new(parse_error()));
     let message = format!("`x` is not a valid value: {cause}");
-    let plain = CompositionError::LifecycleActionInvalidLongForm {
+    let plain = CompositionError::LifecycleActionInvalidLongForm { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::InvalidValue),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         action: "set".to_string(),
         message: message.clone(),
         source: None,
     };
-    let sourced = CompositionError::LifecycleActionInvalidLongForm {
+    let sourced = CompositionError::LifecycleActionInvalidLongForm { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::InvalidValue),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         action: "set".to_string(),
@@ -2419,7 +2440,7 @@ fn loop_expression_invalid_names_its_stage() {
 /// messages from the cause's stage, so batch 5 can drop it in per stage.
 #[test]
 fn loop_action_expression_invalid_twins_with_invalid_action_at_both_stages() {
-    let parse_twin = CompositionError::InvalidAction {
+    let parse_twin = CompositionError::InvalidAction { fault: crate::composition::Fault::of(crate::composition::LoopActionRule::ReservedProperty),
         iteration: 2,
         action_index: 1,
         total_actions: 3,
@@ -2442,7 +2463,7 @@ fn loop_action_expression_invalid_twins_with_invalid_action_at_both_stages() {
     let eval_cause = ExpressionError::UnknownFunction {
         name: "nope".to_string(),
     };
-    let eval_twin = CompositionError::InvalidAction {
+    let eval_twin = CompositionError::InvalidAction { fault: crate::composition::Fault::of(crate::composition::LoopActionRule::ReservedProperty),
         iteration: 2,
         action_index: 1,
         total_actions: 3,
@@ -2501,6 +2522,9 @@ fn every_batch_3_variant_projects_a_catalog_shaped_detail() {
                 property: "products".to_string(),
                 message: "required property is missing".to_string(),
                 kind: crate::composition::CompletionProblemKind::Missing,
+                code: simplified_schema::ValidationProblemCode::MissingRequired,
+                evidence: None,
+                replacement: None,
             }],
             status: crate::composition::SchemaStatusReport {
                 source_path: PathBuf::from("/repo/run.md"),
@@ -2562,6 +2586,7 @@ fn carried_snapshot() -> DiagnosticSnapshot {
 #[test]
 fn loop_iteration_failed_carries_the_wiring_diagnostic_facets() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 1,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -2582,6 +2607,7 @@ fn loop_iteration_failed_carries_the_wiring_diagnostic_facets() {
 #[test]
 fn sequence_task_prompt_launch_carries_the_wrapper_diagnostic_facets() {
     let err = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "could not resolve provider binary".to_string(),
@@ -2603,6 +2629,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
     // and therefore the summary text and status-block body built from it —
     // must read byte-for-byte the same with and without it.
     let without = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -2611,6 +2638,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
         snapshot: None,
     };
     let with = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("fixes/plan.md"),
         exit_code: 1,
@@ -2621,6 +2649,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
     assert_eq!(with.to_string(), without.to_string());
 
     let launch_without = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "boom".to_string(),
@@ -2628,6 +2657,7 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
         site: Box::new(crate::composition::SequenceSite::unlocated()),
     };
     let launch_with = CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
         task: "review".to_string(),
         path: PathBuf::from("tasks/review.md"),
         message: "boom".to_string(),
@@ -2637,27 +2667,184 @@ fn carrying_a_snapshot_does_not_change_the_rendered_prose() {
     assert_eq!(launch_with.to_string(), launch_without.to_string());
 }
 
+/// A loop pass whose pre-spawn wiring failed speaks with the carried
+/// diagnostic's identity, as a task that could not launch does, while its
+/// message still names the pass. A snapshot whose code is the catch-all, or
+/// none at all, leaves the wrapper `composition.failed`.
 #[test]
-fn carrying_a_snapshot_does_not_move_the_variants_own_identity() {
-    // The carried snapshot is data on the record, not a `#[source]`. Selection
-    // must still stop at the variant itself, so `err.code` — an authored
-    // matching surface — cannot shift under a `when:` clause (spec §D10).
-    let with = CompositionError::LoopIterationFailed {
-        iteration: 1,
+fn a_loop_iteration_failure_speaks_with_the_carried_identity() {
+    let cause = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: vec!["OPENCODE_MODEL".to_string()], provider_origin: None };
+    let pass = |snapshot: Option<DiagnosticSnapshot>| CompositionError::LoopIterationFailed {
+        event: Default::default(),
+        iteration: 2,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
-        reason: "boom".to_string(),
+        reason: cause.to_string(),
         exit_reason: None,
-        snapshot: Some(Box::new(carried_snapshot())),
+        snapshot: snapshot.map(Box::new),
     };
 
-    assert_eq!(with.code(), "composition.failed");
+    let with = pass(Some(DiagnosticSnapshot::from_diagnostic(&cause)));
+    let selected = crate::diagnostics::DiagnosticSnapshot::select(&with).expect("a registered diagnostic");
     assert_eq!(
-        crate::diagnostics::DiagnosticSnapshot::select(&with)
-            .map(|selected| selected.code)
-            .as_deref(),
-        Some("composition.failed"),
+        (selected.code.as_str(), selected.category.as_str(), selected.disposition.as_str(), selected.origin.as_str()),
+        ("composition.model_required", "composition", "correctable", "author"),
     );
+    assert_eq!(selected.detail, json!({ "provider": "OpenCode" }));
+    assert!(selected.message.starts_with("loop iteration 2 of plan.md"), "{}", selected.message);
+
+    assert_eq!(pass(None).code(), "composition.failed");
+    let catch_all = DiagnosticSnapshot::from_diagnostic(&CompositionError::PreFlightFailed("boom".to_string()));
+    assert_eq!(catch_all.code, "composition.failed");
+    assert_eq!(pass(Some(catch_all)).code(), "composition.failed");
+}
+
+/// Every wrapper that adds only where its cause failed takes the cause's
+/// registered code and detail, whether the cause crossed an erased boundary
+/// as a snapshot or is held typed; its message keeps naming the wrapper's
+/// site, and a typed cause is not reported again as its own `err.cause`.
+#[test]
+fn every_location_wrapper_speaks_with_its_cause() {
+    use crate::harness::HarnessError;
+    let timeout = || HarnessError::InvalidTimeout {
+        source_path: PathBuf::from("seq.md"),
+        raw: "soon".to_string(),
+        detail: "`soon` is not a duration".to_string(),
+        site: None,
+    };
+    let model = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: Vec::new(), provider_origin: None };
+    let invalid_key = || CompositionError::LifecycleSetInvalidKey {
+        source_path: PathBuf::from("doc.md"),
+        property: "loop.action".to_string(),
+        path: "a..b".to_string(),
+        key: "a..b".to_string(),
+        message: "an empty segment".to_string(),
+    };
+    let blacklisted = || CompositionError::ShellApprovalUnavailable {
+        command: "dd if=a of=b".to_string(),
+        source_file: PathBuf::from("seq.md"),
+        line: 0,
+        property: Some("sequence".to_string()),
+        failure: ShellApprovalFailure::Blacklisted("dangerous".to_string()),
+        authored: None,
+    };
+    let cases: Vec<(CompositionError, &str, Value, &str)> = vec![
+        (
+            CompositionError::LifecyclePrepFailed {
+                event: Default::default(),
+                source_path: PathBuf::from("doc.md"),
+                property: "initialize[0].prep".to_string(),
+                target: "helper.md".to_string(),
+                message: model.to_string(),
+                exit_code: None,
+                snapshot: Some(Box::new(DiagnosticSnapshot::from_diagnostic(&model))),
+            },
+            "composition.model_required",
+            json!({ "provider": "OpenCode" }),
+            "`prep` of `helper.md` failed",
+        ),
+        (
+            CompositionError::PreFlightShellAuditFailed { source: HarnessError::RepoRootRequired { path: "/tmp/x".to_string() } },
+            "io.read_failed",
+            HarnessError::RepoRootRequired { path: "/tmp/x".to_string() }.detail(),
+            "pre-flight shell approval failed",
+        ),
+        (
+            CompositionError::SequenceTaskTimeoutInvalid {
+                context: Box::new(TaskTimeoutContext { task: "task `build`".to_string(), raw: "soon".to_string() }),
+                source: timeout(),
+                site: Box::new(crate::composition::SequenceSite::unlocated()),
+            },
+            "composition.lifecycle_invalid",
+            json!({ "property": "timeout", "message": "`soon` is not a duration" }),
+            "`timeout` in task `build`",
+        ),
+        (
+            CompositionError::LoopEvaluationFailed {
+                source_path: PathBuf::from("doc.md"),
+                property: "loop.action".to_string(),
+                iteration: 1,
+                source: Box::new(invalid_key()),
+            },
+            "composition.lifecycle_invalid",
+            invalid_key().detail(),
+            "`loop.action` failed after pass 1",
+        ),
+        (
+            CompositionError::SequenceShellFailed {
+                command: "dd if=a of=b".to_string(),
+                source: SequenceShellCause::Refused {
+                    refusal: Box::new(blacklisted()),
+                    harness: HarnessError::ShellCommandBlacklisted {
+                        command: "dd if=a of=b".to_string(),
+                        reason: "dangerous".to_string(),
+                    },
+                },
+                site: Box::new(crate::composition::SequenceSite::at(std::path::Path::new("seq.md"), "sequence")),
+            },
+            "composition.shell_approval",
+            blacklisted().detail(),
+            "sequence shell source `$(dd if=a of=b)` failed: shell command blacklisted",
+        ),
+    ];
+    for (wrapper, code, detail, message) in cases {
+        let selected = crate::diagnostics::DiagnosticSnapshot::select(&wrapper).expect("a registered diagnostic");
+        let spec = code_spec(code).expect("a registered code");
+        assert_eq!(
+            (selected.code.as_str(), selected.category.as_str(), selected.disposition.as_str(), selected.origin.as_str()),
+            (code, spec.category.as_str(), spec.disposition.as_str(), spec.origin.as_str()),
+            "{wrapper:?}",
+        );
+        assert_eq!(selected.detail, detail, "{wrapper:?}");
+        assert!(selected.message.starts_with(message), "{}", selected.message);
+        assert_ne!(selected.cause.as_ref().map(|cause| cause.code.as_str()), Some(code), "{wrapper:?}");
+    }
+
+    // A cause that is itself the catch-all leaves the wrapper's own code.
+    let catch_all = CompositionError::LoopEvaluationFailed {
+        source_path: PathBuf::from("doc.md"),
+        property: "loop.until".to_string(),
+        iteration: 1,
+        source: Box::new(CompositionError::PreFlightFailed("boom".to_string())),
+    };
+    assert_eq!(catch_all.code(), "composition.failed");
+
+    // A gate error outside the approval family leaves a shell source's own code.
+    let unapproved = CompositionError::SequenceShellFailed {
+        command: "ls".to_string(),
+        source: SequenceShellCause::Approval(HarnessError::RepoRootRequired { path: "/tmp/x".to_string() }),
+        site: Box::new(crate::composition::SequenceSite::unlocated()),
+    };
+    assert_eq!(unapproved.code(), "composition.failed");
+}
+
+/// A task whose prompt never launched speaks with the identity of the
+/// failure its wrapper raised, so a sequence's `failure` handler matches
+/// `(err.code == 'agent/missing')` as a direct run's would; the
+/// message keeps naming the task. Without a registered diagnostic the
+/// wrapper keeps the catch-all.
+#[test]
+fn a_task_launch_failure_speaks_with_the_carried_identity() {
+    let cause = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: vec!["OPENCODE_MODEL".to_string()], provider_origin: None };
+    let launch = |snapshot: Option<DiagnosticSnapshot>| CompositionError::SequenceTaskPromptLaunch {
+        event: Default::default(),
+        task: "review".to_string(),
+        path: PathBuf::from("tasks/review.md"),
+        message: cause.to_string(),
+        snapshot: snapshot.map(Box::new),
+        site: Box::new(crate::composition::SequenceSite::unlocated()),
+    };
+
+    let with = launch(Some(DiagnosticSnapshot::from_diagnostic(&cause)));
+    let selected = crate::diagnostics::DiagnosticSnapshot::select(&with).expect("a registered diagnostic");
+    assert_eq!(
+        (selected.code.as_str(), selected.category.as_str(), selected.disposition.as_str(), selected.origin.as_str()),
+        ("composition.model_required", "composition", "correctable", "author"),
+    );
+    assert_eq!(selected.detail, json!({ "provider": "OpenCode" }));
+    assert!(selected.message.starts_with("task `review` could not run prompt"), "{}", selected.message);
+
+    assert_eq!(launch(None).code(), "composition.failed");
 }
 // ---------------------------------------------------------------------------
 // `proxy.with` diagnostics
@@ -2951,6 +3138,7 @@ fn caller_input_schema_problem_in_clarify_highlights_the_arm_declaration() {
             source_path: PathBuf::from("prompts/clarify.md"),
             message: "no existing file matched reference `fix`".to_string(),
             problems: vec!["/spec".to_string()],
+            violations: Vec::new(),
             failures: Vec::new(),
         },
         CompositionError::UnresolvedFileReference {
@@ -2960,6 +3148,13 @@ fn caller_input_schema_problem_in_clarify_highlights_the_arm_declaration() {
             alternatives: vec![vec![vec!["**/*spec*.md".to_string()]]],
             is_array: false,
             reason: "no existing file matched reference `fix`".to_string(),
+            problem: Box::new({
+                let mut problem = simplified_schema::yaml_documents::locating_problem(&["spec".to_string()]);
+                problem.code = simplified_schema::ValidationProblemCode::InvalidFileReference;
+                problem.file_reference = Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: "fix".into(), resolved_from: None });
+                problem.message = "no existing file matched reference `fix`".into();
+                problem
+            }),
         },
         CompositionError::MissingProperties {
             source_path: PathBuf::from("prompts/clarify.md"),
@@ -2989,6 +3184,7 @@ fn several_schema_problems_show_the_union_of_their_regions() {
         source_path: PathBuf::from("review.md"),
         message: "invalid".to_string(),
         problems: vec!["/alpha".to_string(), "/omega".to_string()],
+        violations: Vec::new(),
         failures: Vec::new(),
     }
     .enrich_frontmatter(&source, true);
@@ -3225,13 +3421,15 @@ fn lifecycle_diagnostics_show_code_span_values_literally() {
             vec![v("target"), v("first"), v("second")],
         ),
         (
-            CompositionError::LifecycleShortFormRemoved {
+            CompositionError::LifecycleCall(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
                 source_path: source_path(),
-                property: "start".into(),
-                raw: v("raw"),
-                rewrite: v("rewrite"),
-            },
-            vec![v("raw"), v("rewrite")],
+                property: "start[0]".into(),
+                event: "start".into(),
+                authored: v("authored"),
+                kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+                span: None,
+            })),
+            vec![v("authored")],
         ),
         (
             CompositionError::InvalidFileReference {
@@ -3302,6 +3500,7 @@ fn selection_query_holding_a_backtick_stays_one_code_span() {
 fn schema_parse_diagnostic_shows_the_property_literally() {
     let property = code_value("property");
     let err = CompositionError::SchemaParse {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/review.md"),
         property: Some(property.clone()),
         message: "bad type".into(),
@@ -3357,7 +3556,7 @@ fn assert_rows_follow(rows: &[String], heading: &str, items: &[&str]) {
 
 #[test]
 fn lifecycle_invalid_property_lists_each_expected_field_on_its_own_row() {
-    let err = CompositionError::LifecycleInvalid {
+    let err = CompositionError::LifecycleInvalid { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::LoopType),
         property: "success".into(),
         message: "unknown field `speek`".into(),
         source_file: PathBuf::from("prompts/run.md"),
@@ -3386,11 +3585,29 @@ fn composed_body_empty_lists_each_override_on_its_own_row() {
     let err = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: vec!["topic".into(), "tone".into()],
         cause: darkmatter::findings::EmptyBodyCause::EmptyRendered,
     };
     let rows = display_rows(&err);
     assert_rows_follow(&rows, "Provided overrides:", &["- `topic`", "- `tone`"]);
+}
+
+#[test]
+fn composed_body_empty_inline_edits_the_value_that_supplied_the_prompt() {
+    use darkmatter::findings::EmptyBodyCause;
+
+    for (input, edit) in [
+        (InlinePromptInput::Frontmatter { position: None }, "frontmatter `prompt:`"),
+        (InlinePromptInput::Caller, "the supplied `prompt=` or `--set` value"),
+        (InlinePromptInput::Overlay, "the supplying overlay's `prompt` value"),
+        (InlinePromptInput::LifecycleOverlay, "the lifecycle overlay's `prompt` value"),
+        (InlinePromptInput::TaskWith, "the task's `with.prompt` value"),
+    ] {
+        let (message, hint) = input.finding_text(&EmptyBodyCause::EmptyRendered);
+        assert!(message.ends_with("rendered to nothing."), "{message}");
+        assert_eq!(hint, format!("write prompt text in {edit}"), "{input:?}");
+    }
 }
 
 /// The block names what the composition proved, never a guess: each excluded
@@ -3400,20 +3617,22 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
     let err = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
-            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, condition: "review".into() }],
+            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "review".into(), excerpt: None }],
         },
     };
     let rows = display_rows(&err);
     assert_rows_follow(
         &rows,
-        "Every block of the body was left out because its condition was false:",
+        "Every block was left out because its condition was false:",
         &["- line 4: `review`"],
     );
     let whitespace = CompositionError::ComposedBodyEmpty {
         source_path: PathBuf::from("prompts/run.md"),
         mode: super::super::types::CompositionMode::ChainedDocument,
+        inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::Whitespace,
     };
@@ -3428,6 +3647,7 @@ fn schema_validation_lists_each_problem_on_its_own_row() {
         source_path: PathBuf::from("prompts/run.md"),
         message: "two problems".into(),
         problems: vec!["/topic".into(), "/tone".into()],
+        violations: Vec::new(),
         failures: Vec::new(),
     };
     let rows = display_rows(&err);
@@ -3614,6 +3834,7 @@ fn agent_resolution_breakdown_keeps_each_bullet_on_its_own_row() {
 #[test]
 fn loop_iteration_failure_keeps_the_watchdog_detail_row() {
     let err = CompositionError::LoopIterationFailed {
+        event: Default::default(),
         iteration: 2,
         prompt_path: PathBuf::from("plan.md"),
         exit_code: 1,
@@ -3654,6 +3875,7 @@ fn a_message_hint_row_stays_its_own_row() {
     assert_rows_follow(&rows, first, &[hint]);
 
     let err = CompositionError::SchemaLoad {
+        diagnostics: Vec::new(),
         source_path: PathBuf::from("prompts/run.md"),
         message: message.clone(),
     };
@@ -3667,6 +3889,7 @@ fn a_blank_line_in_a_row_paragraph_still_separates_paragraphs() {
         source_path: PathBuf::from("prompts/run.md"),
         message: "First\n\nSecond".into(),
         problems: Vec::new(),
+        violations: Vec::new(),
         failures: Vec::new(),
     };
     let rows = display_rows(&err);
@@ -3805,4 +4028,429 @@ fn referenced_as_names_an_unknown_construct_only() {
 
     // Control: unnamed, the noun is the plain "file".
     assert!(read().to_string().starts_with("could not read file `t.yaml`"), "{}", read());
+}
+
+#[test]
+fn write_back_collision_block_uses_the_sequence_hint() {
+    let error = CompositionError::SequenceWriteBackCollision {
+        group: "drafts".into(),
+        target: "draft.md".into(),
+        first: "draft".into(),
+        second: "revise".into(),
+        site: Box::new(crate::composition::SequenceSite::at(std::path::Path::new("seq.md"), "sequence[0].group")),
+    };
+    let hint = error.sequence_hint().unwrap();
+    assert!(hint.contains("distinct inline-compose targets"), "{hint}");
+    assert!(hint.contains("put the writers in one nested `sequence:`"), "{hint}");
+    let terminal = Terminal::builder()
+        .width(80)
+        .color_depth(biscuit_terminal::discovery::detection::ColorDepth::None)
+        .build();
+    let block = error.report_block_error(&terminal);
+    let text = block.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
+    assert!(text.contains(&hint), "{block}");
+}
+
+/// A blacklisted `$( … )` source's hint never offers approval, which cannot
+/// admit it; a source that only lacked an approval handler still can be approved.
+#[test]
+fn a_refused_shell_sources_hint_follows_its_reason() {
+    use crate::harness::HarnessError;
+    let refused = |failure: ShellApprovalFailure| CompositionError::SequenceShellFailed {
+        command: "dd if=a of=b".to_string(),
+        source: SequenceShellCause::Refused {
+            refusal: Box::new(CompositionError::ShellApprovalUnavailable {
+                command: "dd if=a of=b".to_string(),
+                source_file: PathBuf::from("seq.md"),
+                line: 0,
+                property: Some("sequence".to_string()),
+                failure,
+                authored: None,
+            }),
+            harness: HarnessError::ShellCommandBlacklisted {
+                command: "dd if=a of=b".to_string(),
+                reason: "dangerous".to_string(),
+            },
+        },
+        site: Box::new(crate::composition::SequenceSite::at(std::path::Path::new("seq.md"), "sequence")),
+    };
+    let blacklisted = refused(ShellApprovalFailure::Blacklisted("dangerous".to_string())).sequence_hint().unwrap();
+    assert!(!blacklisted.contains("Approve"), "{blacklisted}");
+    assert!(blacklisted.contains("blacklisted"), "{blacklisted}");
+    let no_handler = refused(ShellApprovalFailure::NoHandler).sequence_hint().unwrap();
+    assert!(no_handler.contains("Approve"), "{no_handler}");
+}
+
+/// The refusals a launch makes before it spawns the provider each render a
+/// block of their own: a heading naming the refusal, who supplied the
+/// setting it names, and the remedy the dry run's row gives too; never the
+/// generic "composition failed" block.
+mod launch_refusals {
+    use super::*;
+    use crate::composition::ownership::{MismatchKind, TailMismatch};
+
+    fn plain(err: &CompositionError) -> String {
+        let term = Terminal::builder()
+            .width(80)
+            .color_depth(biscuit_terminal::discovery::detection::ColorDepth::None)
+            .is_nerd_font(Some(false))
+            .build();
+        err.report_block_error(&term)
+    }
+
+    fn at_key(key: &str, line: usize) -> Option<Box<SettingOrigin>> {
+        Some(Box::new(SettingOrigin::Document {
+            file: PathBuf::from("prompts/review.md"),
+            key: key.to_string(),
+            line,
+            column: 1,
+        }))
+    }
+
+    /// The block, after checking what every launch block must hold.
+    fn checked(err: &CompositionError, code: &str) -> String {
+        let block = plain(err);
+        assert!(!block.contains("composition failed"), "{block}");
+        assert_eq!(err.code(), code);
+        let hint = err.launch_remedy().expect("a launch refusal has a remedy");
+        let flat = block.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(&hint), "the block's hint is the shared remedy `{hint}`:\n{block}");
+        block
+    }
+
+    #[test]
+    fn an_interactive_inline_refusal_names_the_document_key() {
+        let err = CompositionError::InlineInteractiveUnsupported {
+            provider: "Goose".to_string(),
+            source_kind: SessionInteractivitySource::Frontmatter,
+            origin: at_key("interactive", 3),
+        };
+        let block = checked(&err, "composition.inline_interactive_unsupported");
+        assert!(block.contains("prompts/review.md:3:1"), "{block}");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn an_interactive_inline_refusal_from_the_flag_is_the_callers() {
+        let err = CompositionError::InlineInteractiveUnsupported {
+            provider: "Goose".to_string(),
+            source_kind: SessionInteractivitySource::InteractiveFlag,
+            origin: Some(Box::new(SettingOrigin::supplied("the command line (`-i`/`--interactive`)"))),
+        };
+        let block = checked(&err, "composition.inline_interactive_unsupported");
+        assert!(block.contains("run it without `--interactive`"), "{block}");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn an_interactive_timeout_names_both_settings() {
+        let err = CompositionError::InteractiveTimeoutConflict {
+            source_kind: SessionInteractivitySource::Frontmatter,
+            flag: "--timeout",
+            interactive_origin: at_key("interactive", 2),
+            timeout_origin: at_key("timeout", 3),
+        };
+        let block = checked(&err, "composition.interactive_timeout_conflict");
+        assert!(block.contains("from `timeout` at prompts/review.md:3:1"), "{block}");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn an_interactive_timeout_from_the_environment_names_the_variable() {
+        let err = CompositionError::InteractiveTimeoutConflict {
+            source_kind: SessionInteractivitySource::Frontmatter,
+            flag: "--step-timeout",
+            interactive_origin: at_key("interactive", 2),
+            timeout_origin: Some(Box::new(SettingOrigin::supplied("the environment variable `CLAUDINE_STEP_TIMEOUT`"))),
+        };
+        let block = checked(&err, "composition.interactive_timeout_conflict");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn a_provider_tail_mismatch_names_the_forwarded_argument() {
+        let err = CompositionError::ProviderTailMismatch(TailMismatch {
+            provider: Provider::Claude,
+            command_path: Vec::new(),
+            switch: "-c".to_string(),
+            kind: MismatchKind::ExtraValue,
+            value: Some("x=y".to_string()),
+            declared_setter: None,
+        });
+        let block = checked(&err, "composition.provider_tail_mismatch");
+        assert!(block.contains("provider argument does not fit Claude"), "{block}");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn a_required_model_names_the_document_agent() {
+        let err = CompositionError::model_required(
+            Provider::OpenCode,
+            Some(SettingOrigin::Document {
+                file: PathBuf::from("prompts/review.md"),
+                key: "agent".to_string(),
+                line: 2,
+                column: 1,
+            }),
+        );
+        let block = checked(&err, "composition.model_required");
+        assert!(block.contains("No model specified!"), "the model methods are kept:\n{block}");
+        insta::assert_snapshot!(block);
+    }
+
+    #[test]
+    fn a_document_key_is_located_where_the_file_writes_it() {
+        let dir = std::env::temp_dir().join(format!("claudine-setting-origin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("review.md");
+        std::fs::write(&file, "---\nagent: goose\n  # a comment\ninteractive: true\n---\nbody\n").unwrap();
+        let origin = SettingOrigin::document_key(&file, "interactive");
+        let missing = SettingOrigin::document_key(&file, "timeout");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            origin,
+            Some(SettingOrigin::Document { file, key: "interactive".to_string(), line: 4, column: 1 })
+        );
+        // A key the document does not write is nobody's to name.
+        assert_eq!(missing, None);
+    }
+}
+
+/// The unknown-member identity is one lookup over the cause chain, so every
+/// wrapper that only adds where the read failed reports
+/// `composition.unknown_current_member` and the authored path: loop
+/// controls (after a pass and as a templated cap), a terminal event's
+/// action, a task value, a `with:` value, a `prep` target's pre-flight
+/// discovery, a directive condition, and a collection callback. A bare
+/// lifecycle evaluation error, which no Claudine diagnostic wraps yet,
+/// projects the same snapshot at the lifecycle envelope. The same wrappers
+/// around any other cause keep their old code.
+#[test]
+fn every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path() {
+    use crate::composition::lifecycle_context::LifecycleCause;
+    use darkmatter::lifecycle::LifecycleExprError;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+
+    const PATH: &str = "current.claudine_pidd";
+    let unknown = || ExpressionError::ReservedRootPathUnknown { root: "current", path: PATH.to_string() };
+    let other = || ExpressionError::Parse("boom".into());
+    let loop_until = |cause: ExpressionError| CompositionError::LoopEvaluationFailed {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.until".to_string(),
+        iteration: 1,
+        source: Box::new(CompositionError::LoopExpressionInvalid {
+            kind: "until".to_string(),
+            condition: "x".to_string(),
+            source: LoopExpressionCause::Evaluate(Box::new(cause)),
+        }),
+    };
+    let loop_action = |cause: ExpressionError| CompositionError::LoopEvaluationFailed {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.action".to_string(),
+        iteration: 1,
+        source: Box::new(CompositionError::LoopActionExpressionInvalid {
+            iteration: 1,
+            action_index: 1,
+            total_actions: 1,
+            expression: "x".to_string(),
+            source: LoopExpressionCause::Evaluate(Box::new(cause)),
+        }),
+    };
+    let loop_max = |cause: ExpressionError| CompositionError::LoopMaxTemplateInvalid {
+        source_path: PathBuf::from("flow.md"),
+        property: "loop.max".to_string(),
+        template: "{{ x }}".to_string(),
+        source: LoopExpressionCause::Evaluate(Box::new(cause)),
+    };
+    let lifecycle_cause = |cause: ExpressionError| LifecycleCause::new(LifecycleExprError::Evaluate(Box::new(cause)));
+    let task_value = |cause: ExpressionError| CompositionError::SequenceTaskValueResolution {
+        task: "step 1 (`legs`)".to_string(),
+        field: "variables.tag".to_string(),
+        message: cause.to_string(),
+        cause: lifecycle_cause(cause),
+        site: Box::new(crate::composition::SequenceSite::unlocated()),
+    };
+    let with_value = |cause: ExpressionError| CompositionError::LifecycleWithEvaluationFailed {
+        source_path: PathBuf::from("caller.md"),
+        property: "start[0].prep".to_string(),
+        path: "with.tag".to_string(),
+        target: "helper.md".to_string(),
+        message: cause.to_string(),
+        cause: Some(lifecycle_cause(cause)),
+    };
+    let interpolation = |cause: ExpressionError| MarkdownError::Interpolation {
+        key: None,
+        expression: "x".to_string(),
+        source: Box::new(darkmatter::markdown::SourceRef::Effective { rendered: "x".to_string(), origin_key: None }),
+        cause: Box::new(cause),
+    };
+    let discovery = |cause: ExpressionError| CompositionError::PreFlightDiscoveryFailed(interpolation(cause));
+    let prep_target = |cause: ExpressionError| {
+        let target = discovery(cause);
+        CompositionError::LifecyclePrepFailed {
+            event: Default::default(),
+            source_path: PathBuf::from("caller.md"),
+            property: "start[0].prep".to_string(),
+            target: "@helper.md".to_string(),
+            message: target.to_string(),
+            exit_code: None,
+            snapshot: Some(Box::new(DiagnosticSnapshot::from_diagnostic(&target))),
+        }
+    };
+
+    type Wrap<'a> = Box<dyn Fn(ExpressionError) -> CompositionError + 'a>;
+    let cases: Vec<(&str, Wrap<'_>, &str)> = vec![
+        ("loop condition", Box::new(loop_until), "composition.failed"),
+        ("loop action", Box::new(loop_action), "composition.failed"),
+        ("templated loop cap", Box::new(loop_max), "composition.failed"),
+        ("task value", Box::new(task_value), "composition.failed"),
+        ("with value", Box::new(with_value), "composition.lifecycle_invalid"),
+        ("pre-flight discovery", Box::new(discovery), "composition.expression_invalid"),
+        ("prep target", Box::new(prep_target), "composition.expression_invalid"),
+    ];
+    for (site, build, control) in cases {
+        let err = build(unknown());
+        assert_eq!(err.code(), "composition.unknown_current_member", "{site}");
+        assert_eq!(err.detail()["path"], PATH, "{site}");
+        let snapshot = DiagnosticSnapshot::from_diagnostic(&err);
+        assert_eq!((snapshot.code.as_str(), &snapshot.detail["path"]), ("composition.unknown_current_member", &json!(PATH)), "{site}");
+        assert_eq!(build(other()).code(), control, "{site} control");
+    }
+
+    // The lifecycle envelope meets a bare evaluation error first.
+    let bare = LifecycleExprError::Evaluate(Box::new(unknown()));
+    let snapshot = DiagnosticSnapshot::select(&bare).expect("the unknown member is registered");
+    assert_eq!((snapshot.code.as_str(), &snapshot.detail["path"]), ("composition.unknown_current_member", &json!(PATH)));
+    assert!(DiagnosticSnapshot::select(&LifecycleExprError::Evaluate(Box::new(other()))).is_none());
+}
+
+/// A `current` read naming no member keeps its own code wherever Claudine
+/// meets it, with the authored path in `err.detail.path`: a body or
+/// frontmatter interpolation, a task guard, and a lifecycle expression. Any
+/// other evaluation failure at those sites keeps its old code.
+#[test]
+fn an_unknown_current_member_has_its_own_code_at_every_site() {
+    use crate::composition::lifecycle_context::LifecycleCause;
+    use darkmatter::lifecycle::LifecycleExprError;
+    use darkmatter::markdown::SourceRef;
+    use darkmatter::markdown::compose::expression::ExpressionError;
+
+    let unknown =
+        || ExpressionError::ReservedRootPathUnknown { root: "current", path: "current.claudine_pidd".to_string() };
+    let other = || ExpressionError::Parse("boom".into());
+    let compose = |cause: ExpressionError| {
+        CompositionError::ComposeFailed(MarkdownError::Interpolation {
+            key: None,
+            expression: "current.claudine_pidd".to_string(),
+            source: Box::new(SourceRef::Effective { rendered: "x".to_string(), origin_key: None }),
+            cause: Box::new(cause),
+        })
+    };
+    let lifecycle_cause = |cause: ExpressionError| LifecycleCause::new(LifecycleExprError::Evaluate(Box::new(cause)));
+    let guard = |cause: ExpressionError| CompositionError::TaskWhenEvaluationFailed {
+        source_path: PathBuf::from("seq.md"),
+        property: "sequence[0].when".to_string(),
+        cause: TaskGuardFailure::Evaluate(lifecycle_cause(cause)),
+    };
+    let event = |cause: ExpressionError| CompositionError::LifecycleEvaluationError {
+        source_path: PathBuf::from("doc.md"),
+        event: "success".to_string(),
+        surface: "when".to_string(),
+        message: cause.to_string(),
+        property: Some("success[0].when".to_string()),
+        reason: LifecycleEvaluationReason::Expression,
+        cause: Some(lifecycle_cause(cause)),
+    };
+
+    for (site, err, control) in [
+        ("interpolation", compose(unknown()), "composition.expression_invalid"),
+        ("task guard", guard(unknown()), "composition.failed"),
+        ("lifecycle", event(unknown()), "composition.lifecycle_invalid"),
+    ] {
+        assert_eq!(err.code(), "composition.unknown_current_member", "{site}");
+        assert_eq!(err.detail()["path"], "current.claudine_pidd", "{site}");
+        assert!(crate::diagnostics::code_spec(err.code()).is_some(), "{site}");
+        let control_err = match site {
+            "interpolation" => compose(other()),
+            "task guard" => guard(other()),
+            _ => event(other()),
+        };
+        assert_eq!(control_err.code(), control, "{site} control");
+    }
+}
+
+mod refused_command_sites {
+    use super::*;
+
+    const DOCUMENT: &str = "---\nagent: goose\nfirst: 1\nvalue: \"$(echo hi)\"\nother: neighbor\n---\nBody.\n";
+
+    fn declined(property: Option<&str>) -> CompositionError {
+        CompositionError::ShellCommandDenied {
+            command: "echo hi".to_string(),
+            source_file: PathBuf::from("review.md"),
+            line: 4,
+            property: property.map(str::to_string),
+            authored: None,
+        }
+    }
+
+    /// The line of the site selection reports for `error`, when it holds one.
+    fn selected_site(error: &CompositionError) -> Option<usize> {
+        let occurrence = crate::diagnostics::user_events::selected(error).expect("a classified refusal");
+        assert_eq!(occurrence.facts().classification.as_str(), "shell/not-approved/rejected");
+        occurrence.evidence().captured.as_ref().map(|site| site.line())
+    }
+
+    #[test]
+    fn a_declined_frontmatter_command_is_located_at_the_property_the_document_wrote() {
+        let located = declined(Some("value")).locate_refused_command(&source_from(DOCUMENT), &Default::default());
+        assert_eq!(selected_site(&located), Some(4));
+        assert!(matches!(located.presented(), CompositionError::ShellCommandDenied { .. }));
+    }
+
+    #[test]
+    fn a_declined_command_the_document_did_not_write_has_no_site() {
+        let source = source_from(DOCUMENT);
+        let supplied = ["value".to_string()].into();
+        assert_eq!(selected_site(&declined(Some("value")).locate_refused_command(&source, &supplied)), None, "a supplied key");
+        assert_eq!(selected_site(&declined(None).locate_refused_command(&source, &Default::default())), None, "no property identity");
+        assert_eq!(selected_site(&declined(Some("absent")).locate_refused_command(&source, &Default::default())), None, "a key the text lacks");
+        let elsewhere = ResolvedCompositionSource { resolved_path: PathBuf::from("other.md"), ..source_from(DOCUMENT) };
+        assert_eq!(selected_site(&declined(Some("value")).locate_refused_command(&elsewhere, &Default::default())), None, "another file");
+    }
+}
+
+mod task_timeout_sites {
+    use super::*;
+
+    fn refused(raw: &str, file: &str) -> CompositionError {
+        CompositionError::SequenceTaskTimeoutInvalid {
+            context: Box::new(TaskTimeoutContext { task: "one".to_string(), raw: raw.to_string() }),
+            source: crate::harness::parse_timeout(raw, std::path::Path::new(file)).unwrap_err(),
+            site: Box::new(SequenceSite::at(std::path::Path::new(file), "sequence[0]").in_task("one".to_string())),
+        }
+    }
+
+    fn position(error: &CompositionError) -> Option<(usize, usize)> {
+        let site = error.sequence_site().expect("a sequence site");
+        assert_eq!(site.property.as_deref(), Some("sequence[0]"), "the task's own property is kept");
+        assert_eq!(site.position.is_some(), site.captured.is_some());
+        site.position
+    }
+
+    #[test]
+    fn a_refused_task_duration_is_located_at_the_value_its_file_wrote() {
+        let yaml = "sequence:\n  - name: one\n    shell: echo hi\n    timeout: \"nope\"\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(yaml, "sequence[0].timeout")), Some((4, 14)));
+        let markdown = "---\nsequence:\n  - name: one\n    shell: echo hi\n    timeout: nope\n---\nBody.\n";
+        assert_eq!(position(&refused("nope", "seq.md").locate_task_timeout(markdown, "sequence[0].timeout")), Some((5, 14)));
+    }
+
+    #[test]
+    fn a_task_duration_its_file_did_not_write_has_no_site() {
+        let templated = "sequence:\n  - name: one\n    shell: echo hi\n    timeout: \"{{ budget }}\"\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(templated, "sequence[0].timeout")), None, "an expression");
+        let absent = "sequence:\n  - name: one\n    shell: echo hi\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(absent, "sequence[0].timeout")), None, "no such key");
+    }
 }

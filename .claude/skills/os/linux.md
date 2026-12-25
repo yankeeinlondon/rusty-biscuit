@@ -176,3 +176,15 @@ foreground child exits: `sh -c 'sleep 30'` keeps running for the whole
 `SIGINT`-then-grace stop of an `sh -c` command therefore takes the full grace
 period on Linux and WSL2; shorten the grace in tests rather than relying on
 the shell to exit.
+
+## A sink that opens but refuses writes: `/dev/full`, and a closed pipe elsewhere
+
+`/dev/full` opens for writing and fails every write with `ENOSPC`, which
+reproduces a full log volume without filling one (used by
+`scripts/test-sweep.py`'s `RunnerOutputTests`). Never read it: it returns NUL
+bytes forever, so `wc -l < /dev/full` or `tail /dev/full` never ends, and a
+runner that tails or trims its log must check `[[ -f ]]` first. macOS has no
+`/dev/full`; a pipe whose read end is closed is the portable failing sink, and
+a child started by Python's `subprocess` (default SIGPIPE restored) is killed
+by the signal rather than seeing `EPIPE`, so its error text is empty
+(measured 2026-12-02 on Linux and `bolt`).

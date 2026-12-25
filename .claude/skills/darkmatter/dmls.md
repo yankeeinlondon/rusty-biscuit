@@ -11,6 +11,7 @@ workspace, completion, hover, and diagnostic work.
 - [Features](#features)
 - [Schema slots](#schema-slots)
 - [Whole YAML documents](#whole-yaml-documents)
+- [Registered Markdown data kinds](#registered-markdown-data-kinds)
 - [Undeclared properties and unknown functions](#undeclared-properties-and-unknown-functions)
 - [Call diagnostics](#call-diagnostics)
 - [Rollout chronology](#rollout-chronology)
@@ -153,10 +154,12 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   index build, then the registry), `refresh_diagnostics` holds the
   document's publish until it installs, and refreshes schedule a workspace
   pass (`ServerState::prepare_workspace_registries`). `RegistryQueue` has a
-  document lane, a startup-phase lane, and one workspace slot
-  (`Idle`/`Queued`/`Running`/`RequestedAgain`, changed under one lock by both
+  document lane, a startup-phase lane, a presentation lane, and one workspace
+  slot (`Idle`/`Queued`/`Running`/`RequestedAgain`, changed under one lock by both
   threads): documents always go first, then startup phases, then the
-  workspace pass; schedules merge into one queued pass or one follow-up, and
+  workspace pass, then host presentations (below; one per `HostsKey`, newest
+  wins, never counted in `outstanding`, nothing waits; none is queued until
+  startup is done, or it could hold up startup's second phase); schedules merge into one queued pass or one follow-up, and
   a running pass (`RegistryWorker::run_pass`, for both kinds) runs waiting
   document jobs before each probe. `outstanding` counts each queued document
   job, the queued/running pass and its follow-up, and startup (one). No two
@@ -186,6 +189,77 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   stale). `OverlayState::for_document` (no server) prepares inline; the
   router uses `for_document_timed`, lookup only. Cancelling a registry
   waiter keeps the job; shutdown answers waiters `ServerCancelled`.
+- Read-ahead (`inbox.rs`): the `dmls-inbox` pump thread feeds a bounded
+  channel and `Router::run` drains it into the admitted queue (32 each);
+  nothing reads `connection.receiver` after the handshake. Each loop turn
+  handles one message, then `service_ready_work` (one ready `Internal`, due
+  timers). `Router::proceed` handles every admitted `$/cancelRequest` for its
+  request first, so a request cancelled before dispatch or resumption starts
+  nothing. `shutdown` waits for its `exit` on the inbox, through
+  `lsp-server`'s own `handle_shutdown`. Dropping `Inbox` joins the pump. Test
+  seams: `LspFixture::barrier()` (`dmls/test/barrier`, honored only with an
+  observer) waits for its own `StartupEvent::Barrier(token)`;
+  `start_with_inbox_gate` + `hold_inbox` (waits until dispatch is blocked,
+  `InboxHeld`) / `queue_inbox_hold` / `wait_for_admitted(method)` /
+  `release_inbox_hold` stage messages behind a held dispatch. An admitted
+  hold is not yet a blocked dispatch: wait for `InboxHeld` before asserting
+  what happens behind it. `StartupEvent` is not `Copy`. Tests:
+  `tests/l1/inbox.rs`, `stdio_subprocess.rs`.
+- Coalescing (`router/pending_refresh.rs`): handlers never publish open
+  documents; they call `ServerState::request_refresh`/`request_refresh_all`,
+  and `Router::flush_if_due` (last in each loop turn) flushes when the inbox
+  is empty or the oldest request waited 500 ms on `ServerState::clock`. Two
+  direct exceptions: `didClose` publishes the closed file's diagnostics, and
+  the startup file list flushes before it ends its progress. `didChange` only
+  stores text; `ServerState::commit_edits` indexes it before any other
+  message (`commit_edits_between_messages` for internals, timers, and
+  responses). A new entry point into dispatch must commit first. Flush =
+  `refresh_batches` counter + one `BatchEvent` log line.
+- Affected documents: `didOpen`, `didClose`, `didSave`, `commit_edits`, and
+  `apply_watched_changes` collect an `overlay::InputOwners` (URIs, paths,
+  `registries_stale`) and end with `ServerState::request_affected(&owners)`,
+  once the change is applied everywhere; `registries_stale` refreshes all.
+  It adds every document whose `graph::GraphFacts` differ from
+  `ServerState::graph_facts`, the facts its last refresh read. A path that
+  can leave a referenced document unparsed or stale (close, watched change)
+  calls `prepare_open_documents` first, or the facts compare against an
+  unread target. A new graph-derived finding must be covered by
+  `GraphFacts`; a new schema read outside `schema_for` is caught by the
+  `observed::collect` around the provider chain (`record_schema_reads`); a
+  new **existence probe** is covered only by the refresh-all for creations
+  and deletions (`changes_existence`, `is_unsaved_file`). A stale schema
+  entry is dropped and the document's `input_epoch` moves, which changes
+  `schema_for`'s `base_key` and so every cache (and slot demand) keyed on it.
+  Tests: `tests/l1/affected_refresh.rs` (write every document to disk before
+  opening it, or the open refreshes everything).
+- Analysis reuse (`router/analysis_memo.rs`, tests
+  `tests/l1/analysis_reuse.rs`): one entry per open document holds its
+  overlay and the provider diagnostics run over it.
+  `ServerState::with_document_over` reuses the overlay while
+  `AnalysisInputs` match: `state_epoch`, `OverlayState::installed_stamp`, and
+  the context generation. `ServerState::provider_diagnostics(ctx)` (never
+  `registry.diagnostics` from the router) also needs the same graph `Arc`,
+  and keeps nothing for a request graph. A new way into dispatch that can
+  change state must call `state_changed()` after committing edits; a new
+  kind of worker install that an overlay reads must join `InstalledStamp`.
+  One exception: `Internal::PresentationPrepared` does not advance
+  `state_epoch`, because a host presentation changes hover text alone. It
+  moves only `InstalledStamp::presentations`; a stamp equal but for that
+  (`analyzes_like`) keeps the provider diagnostics and goes through
+  `OverlayState::present_again`, which swaps `DocumentOverlay::{projection,
+  host}` and keeps the same `FrontmatterAnalysis`, whose event occurrences
+  the kept findings still look up.
+  The slot part of the stamp is taken after the build
+  (`OverlayState::after_build`), because the build's own slot demand
+  advances it. Only a refresh stores `graph_facts`: a request must not, or
+  its document would look already published.
+- Tests: **a response does not prove a publication or a slot/registry job
+  demand.** Use `barrier()` (commits, flushes, acknowledges);
+  `flush_server`, `wait_for_registry_jobs`, and `registry_jobs_until_idle`
+  include one. `barrier()` discards the startup events before its own, so
+  wait for an expected worker event first. Behind `hold_inbox`, a ready
+  background result is handled right after the hold ends, before the next
+  queued message. Model: `tests/l1/coalescing.rs`.
 - L1 sessions: `LspFixture::initialize` waits for the list
   (`StartupEvent::FileListInstalled`, which now **precedes** `RegistryReady`)
   and for the startup `RegistryPrepared` (`wait_for_startup_events`),
@@ -199,6 +273,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   `wait_for_registry_prepared`/`next_registry_prepared` return the thread a
   job ran on. `flush_server` is a `workspace/symbol` round trip that also
   waits for every queued registry job (`RegistryJobsOutstanding` events) and
+  host presentation (`PresentationJobsOutstanding`; `initialize` waits for
+  those too, so a later hover is the projected one) and
   buffers what they published; `round_trip` does not wait for jobs. Since
   `workspace/symbol` runs the index build, a parse-counting test must not
   use either as a barrier, and its response lists a `File` symbol per
@@ -319,19 +395,45 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   two-root, nested-root sessions: `index_store_sessions.rs`; spawned binary:
   `index_store_stdio.rs`. A `../` link out of a workspace folder resolves only
   inside a repository (no store involved); give a cross-root fixture a `.git`.
-- Invalidation: every watched path calls `invalidate_contexts`, which drops
-  ancestor-keyed entries (plus folder keys inside the repository for a
-  `.git/` path), then `relink`s the graph. Package manifests and `.git/config`
-  are watched (`watch::context_input_globs`, from sniff's
-  `PACKAGE_MANIFEST_FILE_NAMES`) but never indexed (`is_context_input`).
-  Rescan mode diffs `scan_manifests` fingerprints; config reload clears all.
-  The workspace registration also watches `**/*.yaml|yml` and the discovery
-  inputs (`.gitignore`, `.ignore`, `.dmls.toml`: re-list). Schema-location
+- Invalidation: every watched path calls `invalidate_contexts`, which
+  `relink`s the graph only when an entry dropped. An ordinary path drops
+  none. A `.git` path drops ancestor-keyed entries and folder keys inside the
+  repository; a sniff discovery input (`sniff::filesystem::repo::is_discovery_input`)
+  drops the entry of every repository around it (an entry of a folder in no
+  repository has only the `.git` rule). `apply_watched_changes` refreshes all
+  when an entry dropped, and passes `apply_disk_changes` a `reresolve` flag
+  when a change created or deleted a file but dropped nothing (an unlisted
+  link target such as an image has no other trigger).
+  The workspace registration watches `**/*.yaml|yml`,
+  `watch::FILE_LIST_INPUT_NAMES` (`.gitignore`, `.ignore`, `.dmls.toml`:
+  re-list), sniff's `discovery_input_globs()`, and `**/.git/config`. Only
+  `is_git_metadata` paths are never indexed: `pnpm-workspace.yaml` is both a
+  discovery input and listed YAML. Repositories rooted outside every workspace
+  folder get `dmls-repository-discovery-watchers`
+  (`Router::sync_discovery_watches`, after every message); a client without
+  `relativePatternSupport`, or one that rejects it
+  (`discovery_watch_fallback`), gets `rescan_discovery_inputs` on `didSave`.
+  Rescan mode diffs `scan_discovery_inputs` per root in
+  `compared_discovery_roots`; a root's first scan is its baseline and reports
+  nothing. Config reload clears all.
+- A context generation is mixed into the schema and YAML contract keys, so a
+  broad context drop hides a missing dependency. A recursive (`%`) reference
+  probes no file by name; its folders are recorded as `search_roots`
+  (`simplified_schema::resolve::observed`), and `overlay::found_by_search`
+  decides whether a reported file or folder may now change the selection.
+  Every cache consults it (schema, standalone, contract, registry, host, slot
+  reads, including work in flight); path-less invalidations drop schemas with
+  roots (`invalidate_searched_schemas`). Work that finds a `%` file outside an
+  `observed::collect` frame is invisible to it. A registry install re-versions
+  every document it serves, which hides a missing drop: test with a document
+  outside the workspace folder (`generation_reads::outside_session`).
+- Schema-location
   watches (`schema_watch_registration` over `watch::WatchedFolder`s from
   `OverlayState::trigger_watch_folders` and `host_watch_folders`: `<parent>` + `<folder>/*` for a
   present folder; nearest existing ancestor + `<rel>` and `<rel>/*` for one
   absent at preparation, its `absent_base` recorded then so syncing reads
-  nothing and a folder appearing changes the set) are re-synced after every
+  nothing and a folder appearing changes the set; plus `**/*.yaml|yml|json`
+  below each outermost `OverlayState::watched_search_roots`) are re-synced after every
   message when the client has `relativePatternSupport`; without it, or on a
   rejected registration, `schema_watch_fallback` makes every save mark the
   registries stale. A rejected workspace registration switches to
@@ -347,6 +449,135 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   trigger registry enters the key as its install `version`, and the
   registry's envelopes and payload files are left out of the cache's
   re-hashed dependencies (the registry cache tracks them).
+- Hover and the type details of expression completion read a
+  **presentation view**, everything else the ordinary one.
+  Ordinary preparation stores every value-reachable structured named type
+  (even one used once); hover keeps the pre-change display, where a type
+  used at one authored site shows inline, through
+  `simplified_schema::resolve::presentation::with_legacy_sharing`. Each
+  preparation seam but the registered hosts' builds the projection beside
+  the ordinary result from the same inputs: `InstalledRegistry::presentation` (a second
+  `scan_with_source` over the filled root contents, only when a payload
+  stores a definition) and `DocumentOverlay::projection` (a second
+  `schema::assemble` with those, in the same open-buffer scope and cache
+  entry, only when the bundle `stores_definitions`). It is not a field of
+  `SchemaBundle`: replacing that `Arc` would replace the analysis.
+  `InstalledHosts::presentation` (`HostPresentation::{Pending, Ready,
+  Failed}`) is prepared **after** the load installs, by a `PresentationJob`
+  over the load's verified snapshots (`LoadedRegistrations::reprepared`) in
+  the worker's last lane. `after_message` queues one per installed, nonempty,
+  pending version (`take_presentation_jobs`); a same-effect reload keeps it,
+  a replaced version refuses it, and `Failed` is not retried. A cache built
+  while it was pending holds what its projection was assembled from
+  (`CachedSchema::awaited`, the YAML contract entry's `awaited`) and the
+  first read after the install assembles it again over those retained texts
+  (`over_retained_reads`, whose guard refuses any other file). A document
+  without frontmatter never has a registered host (a trigger must require a
+  key), so its cache needs none of this. Test with
+  `start_with_presentation_gate` (`release_presentation`,
+  `open_presentation_gate`); the one worker blocks at that gate, so queue a
+  document's own job before it. Model: `tests/l1/host_presentations.rs`.
+  `FrontmatterAnalysis::presentation` is the analysis over it, sharing the scalar typing store and inventory;
+  `DocumentOverlay::presentation` swaps both in, with the host view's
+  projection (`HostView::presentation`: the selected profile's catalog
+  from `InstalledHosts::presentation`, matched by manifest path), and
+  `ProviderRegistry::hover` hands every provider that overlay. Host-global
+  and `current` member completion (`host_global_candidates`, whose
+  `member_summary` shows a single-use stored member as `object` and a
+  shared one by name) reads `dsl.rs::presented_host_catalogs`; call checks,
+  member diagnostics, and typing keep `host_catalogs`. Tests:
+  `host_globals::a_single_use_named_*`. A failed projection leaves hover on
+  the ordinary view. Expression completion
+  (`{{ }}` bodies, `local.`, `::map`/`::filter` headers and options,
+  nested sources, inline callbacks, frontmatter and lifecycle values)
+  builds both site scopes through `dsl.rs::with_site_scopes`: the ordinary
+  scope decides which labels are legal and which sources iterate, and
+  `expressions::scoped_completion_candidates` formats each local's
+  `local: <type>` detail from the presentation scope, so a single-use
+  stored local reads inline and a shared one keeps its name. A local's
+  members are enumerated with `Shape::with_member_references_opened`,
+  which opens a stored type even when its use is constrained
+  (`Contact(min-keys(1))`); never enumerate through the guard-oriented
+  `with_references_opened`, which keeps such a use closed. Member order
+  comes from the presentation scope too: Darkmatter's type scope sorts a
+  union's alternatives by their serialized shapes, so a stored nested type
+  (spelled by name) can reorder them, and
+  `expressions::rank_by_presentation` reorders the ordinary keys the
+  presentation scope also lists into its order, in the slots they hold
+  (a key it lacks keeps its place). Callers filter that list (a nested
+  source's iterable check) and `retain_completion_order` derives
+  `sortText` from it; never order members from the ordinary scope alone
+  or add a normalization rule to the type scope for display. Tests:
+  `collection_editor::{a_constrained_stored_use_completes_the_members_its_inline_form_does,
+  a_single_use_stored_local_keeps_its_inline_completion_detail,
+  stored_nested_types_keep_the_inline_member_order_of_two_alternatives}`.
+  Whole YAML documents get theirs from the contract job
+  (`yaml_contract.rs::prepare`): the entry's `presentation` is a second
+  `prepare_yaml_contract` under the projection, in the same
+  `buffers::with_reads_retained` scope and observation, with
+  `InstalledKinds::presentation` (a second `KindRegistry::build` in the
+  registry job's retained-read scope, only when a schema-root definition
+  stores one) and `InstalledHosts::presentation`; a configuration file uses
+  `ConfigurationFile::presented`. `yaml_document.rs` makes it
+  `YamlState::projection`. Shipped kind definitions come from the artifact
+  and are not projected. A resolved template is projected without
+  evaluating: `SlotSession` pins the slot values
+  (`PendingSchema::resolve_recording`), and a resolution asked under the
+  mode replays them (`PendingSchema::replay`) instead of evaluating or
+  caching, so the request path's pinned assembly serves the projection.
+  The pinned values also carry the reads the slot host admitted for a
+  template type's returned definition (`box@./types.yaml` from a slot),
+  with the exact texts read (a verified bundle's member bytes inside an
+  installed host) and the file each reference selected
+  (`buffers::Selections`). The replay selects those files again without
+  probing (a closer `%` match, a deleted match, or a file replaced by a
+  folder changes nothing), makes exactly those reads, from memory, and
+  refuses any other, so a returned import projects inline too; a replay
+  that still fails (a read nothing recorded) leaves hover on the pinned
+  ordinary resolution. Tests:
+  `schema_slots_editor::{an_inline_template_returning_an_import_hovers_the_single_use_inline,
+  an_installed_hosts_template_returning_a_member_import_hovers_inline_from_the_release,
+  a_save_of_a_returned_import_advances_both_views,
+  an_inline_templates_recursive_import_replays_its_recorded_selection}`.
+  Both views of one generation read each schema source once, from the file
+  the first selection chose: the
+  document's two `schema::assemble` calls (`overlay/mod.rs`), the trigger
+  registry's two `scan_with_source` calls (`registry.rs::Preparation::run`,
+  imports outside every root included), the kind registry's two builds, and
+  the two YAML contracts each run in one `buffers::with_reads_retained`
+  scope, which also keeps each reference's selection (a file appearing
+  closer between the passes never reaches the projection), and the cache
+  dependencies are hashed from the texts that scope read
+  (`buffers::recording`), never from a second read a save could have
+  changed; the selection's probes stay recorded, so a later save starts a
+  fresh selection. The authoring facts built beside the schema use the same
+  selections and texts: a Markdown document's passive template assembly,
+  `SchemaReferenceFacts` (`$schema` preview, hover, Go to Definition, and
+  document links), named-type catalog (definition, hover, completion,
+  `$extends`, spreads, alias targets, related diagnostic locations), and
+  suggestion lint run under a snapshot of the assembly's recorded texts and
+  `Selections` (`buffers::recording_with_selections`, `insert_selections`);
+  a whole YAML document's contract job runs all of `prepare` in one
+  `with_reads_retained` scope (`ContractJob::run`); and a standalone schema
+  document's catalog, check, and lint share one scope
+  (`OverlayCache::resolve_standalone`). Tests: the R4-F1 group of
+  `generation_reads`, each with a `*_when_files_are_stable` control.
+  Installed hosts are never loaded twice: the projection is
+  `LoadedRegistrations::reprepared` over the ordinary load's verified
+  snapshots (`hosts.rs::HostPreparation::run`), so it has the same release
+  and dependencies. Tests: `generation_reads::*` (a save lands at a
+  source's second open, `generation_reads::save_at_open`, or a closer `%`
+  match appears at its first, `generation_reads::create_at_open`, over
+  `simplified_schema::resolve::buffers::observe_opens`),
+  `schema_slots_editor::a_resolved_local_slots_two_views_read_its_import_once`.
+  The library's trigger-payload memo keys on the mode. Tests:
+  `recursive_schema_editor::a_single_use_type_hovers_inline_while_completion_opens_its_stored_body`,
+  `frontmatter_response_contracts::a3_loop_hovers_are_unchanged`,
+  `yaml_document_editor::*_single_use_object_hovers_inline`,
+  `registered_yaml_kinds::a_registered_kinds_single_use_object_hovers_inline`,
+  `config_contracts::a_claudine_single_use_settings_object_hovers_inline`,
+  `schema_slots_editor::a_resolved_local_slot_keeps_the_single_use_object_inline_on_hover`,
+  `schema_slots_editor::a_selected_trigger_slots_single_use_object_hovers_inline_from_the_pins`.
 - `$schema` navigation never resolves on its own: `overlay/references.rs`
   (`DocumentOverlay::schema_references`) selects each `$schema` string (the
   scalar, or each string item of a root union; `null`/numbers/aliases/inline
@@ -387,7 +618,9 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   does the same for DMLS file reads, content hashes, Markdown document
   parses, schema-root enumerations, trigger-registry scans, and live-graph
   path work (`wiki_universes`, `wiki_path_facts`, `wiki_portability_keys`,
-  `document_tables`; a content edit adds 0 to each); route every
+  `document_tables`; a content edit adds 0 to each), and for the editor work
+  a message causes (`overlay_builds`, `provider_diagnostic_runs`,
+  `refresh_batches`, `publishes`); route every
   new DMLS read/hash through its `read`/`read_to_string`/`hash_bytes`
   helpers. Timing that decides behavior reads a `clock::Clock`
   (`ManualClock` in tests). `log_capture::CapturedLogs` captures formatted
@@ -401,7 +634,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   xxHash, classification) are shared across documents and fed to the
   library through `triggers::scan_with_source`, so a registry always equals
   `triggers::scan`. Invalidation enters only through
-  `OverlayState::invalidate_trigger_inputs` (watched events, any YAML
+  `OverlayState::invalidate_trigger_inputs` (watched events, any YAML or JSON
   `didSave`, including an open buffer) and
   `invalidate_all_trigger_registries` (rescan, config reload, manifest
   change). A test that edits a schema file on disk must send one of those,
@@ -409,7 +642,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   normalized `TriggerRegistry::searched_locations()`; an event at a
   candidate, or at a folder above one (`candidate.starts_with(event)`),
   affects the scope. A failed preparation carries the replaced scope's
-  `searched` and `folders` (`Preparation::carried`) so the broken file's
+  `searched`, `folders`, and `search_roots` (`Preparation::carried`) so the broken file's
   folder stays watched. A directory event for `schemas/shared` is already
   covered by the folder rule (its parent holds the payload), so a test of the
   folder-above-a-candidate rule needs a nested absent folder
@@ -430,7 +663,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   (warning, line of a YAML error, related information = `cause_path`); an
   open trigger whose buffer envelope parses gets
   `SuggestionState::TriggerWarning` from `finding_for`, while a malformed
-  buffer keeps the strict `TriggerError` (`dm.schema.prepare`) and wins,
+  buffer keeps the strict `TriggerError` (the typed cause classification) and wins,
   unless its YAML document report already owns the problem (see
   [Whole YAML documents](#whole-yaml-documents));
   `didClose` republishes the warning (`closed_file_diagnostics`). Triggered
@@ -447,7 +680,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
 - Request timing (`request_timing`): the router starts a `RequestTimings` on
   `ServerState` at each dequeue and emits exactly one `CompletionEvent` per
   request or notification (`slow request`/`slow notification` at `warn` from
-  500 ms, else `request complete`/`notification complete` at `debug`). Wrap
+  500 ms, else `request complete`/`notification complete` at `debug`); a
+  flush emits one `BatchEvent` (`diagnostics batch`) instead. Wrap
   new measured work in `timings.time(Stage::…, ..)`, call
   `record_wait(Wait::…)` when a request blocks on the file list or the
   index build (`Wait::Index`), and call `OverlayState::for_document_timed` from dispatch paths.
@@ -462,8 +696,10 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   `schema::assemble` (DMLS extension merge and baseline setup timed as
   `Resolve`), and the diagnostics `validate_with_options`. `schema_for`
   calls `note_assembly`; a ready bundle served from the overlay cache is
-  reported as compile `hit`. One event per refresh that reached
-  `schema_for` (`slow schema validation` at `warn` when total >=
+  reported as compile `hit`. Work a request does is recorded by
+  `validation_timing::carry`, kept in the analysis memo, and absorbed by the
+  refresh that publishes it. One event per refresh that reached `schema_for`
+  or published such work (`slow schema validation` at `warn` when total >=
   `schema.slow_validation_ms`, default 200, else `schema validation
   complete` at `debug`). `schema_cache_key` excludes the threshold. Tests:
   `tests/l1/validation_timing_log.rs`.
@@ -521,7 +757,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `providers/frontmatter/named_references.rs`, `diagnostics/named_types.rs`):
   hover and go-to-definition on bare, `@this`, and cross-file spellings;
   `UnknownNamedType`/`ConstraintConflict`/`NonDescendingCycle`/`ImportCycle`
-  publish as `dm.schema.invalid_type_definition` on the reference's
+  publish as `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` on the reference's
   `ImportName` span with each conflict participant as `relatedInformation`
   carrying its value (`` `max(5)` is declared here ``; see
   [schema.md](schema.md) for the scheme wording and located grammar
@@ -551,9 +787,12 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   no `Name@this`) and `meta_schema_definition_hover_body`. It is found with
   `expression_region_at`'s `string_start`, then the shared parser (a
   recovered prefix when the text does not parse); positions map through the
-  lexer's escapes and `ScalarProjection`. `frontmatter.rs` and `dsl.rs`
-  dispatch to it first for their `Site`; the DSL completion declines a
-  frontmatter-claimed cursor so items are not duplicated. Callback members
+  lexer's escapes and `ScalarProjection` (`cursor_offset`/`locate` for the
+  cursor and hover range, so a folded or literal block argument hovers;
+  `project`/`encode`, exact only, for edits). `frontmatter.rs` and `dsl.rs`
+  dispatch to it first for their `Site`; the DSL completion declines every
+  frontmatter offset (`offset < body_base`), so frontmatter expression items
+  come from the frontmatter provider alone and are never duplicated. Callback members
   after `h.` come from `scoped_completion_candidates`' local-member step,
   typed only by `TypeScope`.
 - Declared-shape object arguments (`providers/option_argument.rs`):
@@ -569,7 +808,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   (`type_definition_argument::expression_text`, which carries the
   Expression-typed value's synthetic-opener `shift`). Dispatched right after
   the type-definition check at both sites. Option diagnostics need no DMLS
-  code: the library ranges `dm.data.invalid_options` and a binder refusal on
+  code: the library ranges `data/invalid-option` and a binder refusal on
   argument 2.
 - Hover/documentation from typed descriptor catalogs.
 - Hover shows the local narrowed type ("Type here") at body sites and
@@ -628,7 +867,21 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   schema key (so `AnalysisIdentity::schema_key`), passes the hosts to
   `schema::assemble` (`with_registered_hosts`), and computes
   `HostView::select` once, cached on `CachedSchema` and carried as
-  `DocumentOverlay::host`. Every provider reads `DocumentContext::host_view()`
+  `DocumentOverlay::host`. `select` keeps
+  `prompt_completion::registered_prompt_mode(&Selected)` as
+  `HostView::prompt_mode` before the matched triggers are dropped; for a
+  `Some` mode the Markdown frontmatter pass replaces the generic verdict
+  with `validate_passive_prompt`'s launch report
+  (`diagnostics/required_property.rs`, `ProblemGrading::Prompt`: a root
+  missing key, always an eager input there, is a warning in either mode) and
+  publishes each completion finding as `output/required-property` through
+  `document_events::project` + `RequiredPropertyFinding::classify`, at the
+  `$schema` key (`required_property::declaration_site`: a referenced file's
+  declaration as related information on the `$schema` reference; a baseline
+  or trigger declaration on the frontmatter mapping; nothing published while
+  the overlay is stale);
+  tests `claudine_schema_discovery::required_property::*`,
+  `registered_error_codes::required_property::*`. Every provider reads `DocumentContext::host_view()`
   (`LifecycleHost::for_document`, `dsl::host_catalogs`,
   `dsl::enter_host_functions`); a document without an overlay view gets
   `DocumentContext::host`, which the router fills from
@@ -636,7 +889,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   frontmatter under the installed hosts, cached per path; `md` while none
   are installed and for YAML). A `DocumentContext` built outside a server
   (`host: None`) gets the `md` view. Selection
-  warnings and `dm.lifecycle.unknown_host` are published on the document by
+  warnings and `lifecycle/unknown` are published on the document by
   `diagnostics/frontmatter.rs::host_diagnostics`; configuration-level ones
   (`HostRegistrations::diagnostics`) on the file each names by
   `router.rs::publish_registration_files` (merged into an open file's
@@ -662,7 +915,14 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `BindingView`; `diagnostics/frontmatter.rs::GuardedStackCalls` parses with
   the host's parse options and calls the library's one walk,
   `lifecycle_call_checks`, with the host's registry, for stack spans and
-  expression-typed stack values alike. An unusable artifact refuses the
+  expression-typed stack values alike. `LifecycleHost::nested` adds the
+  stacks of nested sequence/group containers: an event-named key deeper in the
+  document counts only when its schema type holds lifecycle actions
+  (`ShapeMemo::holds_lifecycle_actions`), so a user key named `failure` is
+  data; `stack_site` gives a path's event and stack depth, and no
+  consumer matches a root key itself. `refused_shell_reads` reports a read the
+  runtime refuses in preflight shell text (`preflight_shell_locations`) as
+  `expression/not-allowed` instead of call-checking it. An unusable artifact refuses the
   registration, so the stacks are md's. A combined diagnostics pass
   (`ProviderRegistry::diagnostics`) reads the host once, in its own panic
   boundary, for the frontmatter provider (the DSL provider no longer reads
@@ -670,11 +930,109 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   Standalone `diagnostics(ctx)`, hover, and completion read the same view. DMLS never depends on a host crate; `md_host::` appears only in
   `event_views.rs` (the fallback and its tests). Completion offers only the
   globals the event may read; `err` where the event has none is
-  `dm.expression.unavailable_global` (the view's reason, never `fm.err`).
+  `interpolate/not-allowed` (the view's reason, never `fm.err`).
   Registered host globals (`seq`, `loop`, `group`) are `ExecutionDependent` in
-  every view (`validation_view`). A schema problem's diagnostic carries the
+  every view (`validation_view`). `current.<member>` completion and hover
+  read the selected host's catalog (`overlay/expressions.rs::
+  current_member_candidates`/`current_member_hover`, `call_check::host_catalog`,
+  else `GlobalCatalog::darkmatter()`); go-to-definition
+  (`providers/dsl.rs::expression_member_definition`: `current_member_definition`
+  or `host_global_definition`) lands an extension or host-global member on
+  its key via `RegisteredHostProfile::namespace` (`NamespaceMember::members`,
+  key positions from the parsed YAML, block or flow). A member of any of the
+  six built-in globals (`built_in_global_definition`) lands where
+  `GlobalDeclaration::provenance` says it is authored, only when the
+  document's repository holds that file and its LF-normalized bytes equal the
+  compiled source.
+  Body interpolations and every frontmatter expression site
+  (`providers/frontmatter.rs::cursor_expression`: expression-typed values,
+  lifecycle stack spans and `when` guards, any string `{{ … }}`) share it.
+  Passive: no refresh, no provider. A schema problem's diagnostic carries the
   library's message without the declared description; guidance such as
   "use `start`" on Claudine's `composed` shows in hover only.
+- Lifecycle actions written as calls (`- info('x')`, `finalize: stop()`):
+  `StackSite::action_slot` marks a stack root or list item (never a whole
+  `then:`/`else:`, a key beside `when:`, or `side_effect`) as an
+  `ActionSlot`; `scalar_stack_expressions` yields its whole decoded scalar
+  (an alias as its target's text, ranged on the alias via
+  `ScalarProjection::for_alias`). `diagnostics/frontmatter/action_calls.rs`
+  admits each slot with `LifecycleHost::admit_scalar` (the library's
+  `scalar_action`, the parser's own verdict under the host's unknown-verb
+  policy) and reports `LifecycleError::Call`/`LifecycleUnknownVerb` through
+  `document_events::lifecycle` at the failure span projected through the
+  scalar; a `shell(…)` operand reading `MdShellAuditBindings` late roots is
+  `LateBoundShell`. The resulting `Verdict` gates the expression checks:
+  only an admitted call's operands are checked (the outer verb never as a
+  function); the surface's outer check is tagged `CallDiagnostic::of_action`
+  and classified with `classify_outer_verb_rejection`. Every classified
+  call finding withdraws the schema's generic problem at the same
+  `instance_path` (`withdraw_schema_problems`). Completion and hover:
+  `providers/frontmatter/action_call.rs` (`region` splits name and operands
+  by `lex_spanned`; `LifecycleHost::call_verbs` lists verbs; unfinished
+  quoted/block values via `unplaced_completion` and
+  `decode_scalar_node_prefix`). Tests: `lifecycle_call_form_tests` in both
+  modules, `registered_error_codes::lifecycle_call_form`,
+  `registered_host_views::lifecycle_call_form`.
+- Classified diagnostics and handler authoring: built-in `md` and Claudine
+  hosts have closed active inventories from
+  `lifecycle::host_profile::builtin_error_codes`; the existing lifecycle
+  metadata envelope publishes code and detail names, including Claudine's
+  retained `composition.cancelled` context (`group`, `leg`, `cause`). Routine
+  context codes narrow exactly and never acquire derived classification fields.
+  `overlay/error_codes.rs::KnownCodes` holds the host's
+  `user_events::inspection::EventTypeCatalog` (the index preflight uses too)
+  and derives no field types of its own: completion, hover, and diagnostics
+  for `err`, `err.cause`, and everything below them are
+  `KnownCodes::members`/`values` over `record_members`. A code's contract is
+  read when a proof first selects it.
+  `builtin_error_codes` lends a process-lifetime map per built-in host, and
+  `KnownCodes` keeps one `Arc` per host. A manifest's sequence-state `errors`
+  type an external host's codes only. Opening, editing, and completing without publishing an event prepare
+  no template, and neither does preparing a host's presentation
+  (`registered_error_codes::cold_sessions` counts it; take the work snapshot
+  before building the fixture, and wait for the presentation before the
+  final one). External hosts keep their
+  published codes with detail names only (`TypedEventField::is_typed` is
+  false: listed, hover says the type is unknown, never diagnosed); a host
+  publishing none retains the open list fallback. Never infer shared classification semantics for a foreign code.
+  A `Proof` concerns one record: the error, its immediate cause, or a
+  cancellation's `detail.cause` (a `Subject` is that record's path). Equality on `code` selects
+  precisely that code; equality on `type`, `subtype`, and `kind` intersects
+  reachable active codes. Only true conjunctions, ternary then branches, and
+  enclosing `when` guards establish proofs; a fact is retyped when a later
+  conjunct proves its record, so conjunct order does not matter in the then
+  branch. A shared member keeps only the rules every definition states
+  (`inspection.rs::shared_definition`). A partial guard offers the
+  compatible fields common to every reachable template; each record narrows
+  independently. Bracket keys and parenthesized chains select like dotted
+  members. `event_value_completions` offers the values of any compared member
+  that lists them; `detail_field_completions` uses the proofs. With no proof, built-in
+  `err.detail` remains open without class-specific suggestions. Invalid code
+  literals, values a member cannot have, and guarded detail members publish
+  `expression/unknown`, whose `detail.reason` is `unknown_error_code`,
+  `unknown_event_value`, or `undeclared_event_member`.
+  An event template types `err.cause` by a guard from Claudine's index
+  (`dsl.rs::with_site_scope`, `DeclaredTypes::with_template_causes`).
+  Internal checker identities continue selecting typed quick fixes. The LSP
+  publisher replaces their public code with the retained occurrence's active
+  classification and keeps `data.user_event` as the finished record. The
+  diagnostic's compact message, severity, ranges, related positions, and action
+  payloads remain intact. Hover reuses the snapshot's occurrence through
+  `LogEntry` and `ClientProfile::user_event_hover`, honoring Markdown/plain
+  negotiation without evaluating the document or recapturing time. Code-action
+  requests match the current typed diagnostic by range, active code, and supplied
+  data before invoking the existing adapter. Pending schema resolution and
+  incomplete host analysis metadata remain routine notices. Frontmatter shell
+  ternaries retain `ShellPiece::Condition` when projecting member findings;
+  their predicate uses `condition/undefined-untyped`, while value branches use
+  `interpolate/undefined-untyped`, regardless of YAML scalar quoting. Collection
+  findings use the shared `ExpressionSite::is_predicate()` and its typed
+  `CollectionKind`; a positional filter callback is a predicate, a map callback
+  is a value. Do not rescan directive headers to recover that distinction.
+  Tests: `registered_error_codes`, `lifecycle_list_errors`,
+  `user_event_occurrences`, and `document_user_events` in `tests/l1/`;
+  prefix/child intersection and foreign-code guards in `overlay::error_codes`.
+  Public guide: `darkmatter/docs/topics/lifecycle/host-artifact.md`.
 - Matching trigger payloads feed completion and hover as well as
   diagnostics. The editor's property shape is
   `EffectiveSchema::property_shape` (base → extensions → matching trigger
@@ -707,9 +1065,20 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `FrontmatterAnalysis::scalar`) types one entry and never starts the walk;
   `scalar_inventory` / `expression_values` / `nav_targets` read
   `FrontmatterAnalysis::inventory`, built once per snapshot (one
-  `typing_walks`) reusing point results. Hover and definition locate the
-  cursor scalar (`cursor_scalar`) and use point typing plus
-  `event_views::scalar_stack_expressions` for that one scalar; only
+  `typing_walks`) reusing point results. Completion, hover, and definition
+  choose the expression under the cursor through one selection,
+  `providers/frontmatter/cursor_expression.rs::select`: the cursor scalar
+  (`cursor_scalar`), then point typing (an expression-typed value), else
+  `event_views::scalar_stack_expressions` inside a lifecycle stack (loop
+  `while`/`until`/`gate[].when` included, `nested_span::is_loop_predicate`),
+  else `expressions::scalar_interpolations` for any other string value; a
+  fixed `file` value's `{{NAME}}` selects nothing. Each candidate matches the
+  cursor through `ScalarProjection::cursor_offset`: the exact map, else the
+  `cursor_map` that `decode_scalar_node` gives a folded, literal, or continued
+  scalar (kept only when its decoded text equals the parser's). The cursor map
+  serves `cursor_offset`/`locate` (cursor matches, hover and semantic-token
+  ranges) only; `project`/`encode`, edits, and diagnostics stay exact-only.
+  A new cursor request over frontmatter expressions goes through `select`. Only
   diagnostics calls the whole-document `stack_expressions` (which delegates
   per scalar to the same extractor). Never call `expression_values`,
   `nav_targets`, or `stack_expressions` from a cursor request.
@@ -754,7 +1123,7 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   unknown-option warning); `directive_hover` returns
   `INTERPOLATE_OPTION_HOVER` (the author-ruled sentence, keep it verbatim)
   before the directive hover when the cursor is on the option; and
-  `invalid_interpolate_options` reports `dm.directive.invalid_option_value`
+  `invalid_interpolate_options` reports `directive/invalid-option`
   through the library's `parse_interpolate_value` (quoting read from the
   raw value span; a missing value at the key; a value holding an
   expression, found by `ExpressionFinder::find_all_plain` as for directive
@@ -777,7 +1146,7 @@ Completion and validation must call the same schema-arm selection and parser
 authorities. A completion-only reconstruction is drift.
 
 Frontmatter `$( … )` suffixes follow the same rule: completion, hover, and the
-`dm.shell.invalid_suffix` diagnostic (`providers/dsl.rs`) read the library's
+`shell/malformed` diagnostic (`providers/dsl.rs`) read the library's
 `FRONTMATTER_SHELL_SUFFIXES`, `describe_suffix`, and
 `parse_frontmatter_shell_suffixes`, the grammar `md compose` parses with.
 `frontmatter_shell_values` strips a quoted scalar's quotes before parsing,
@@ -785,7 +1154,7 @@ because the YAML span includes them.
 
 A shell command's policy verdict (`overlay/shell.rs`) is passive: the built-in
 blacklist denies (`builtin_refusal`, the only input of the
-`dm.security.disallowed_command` diagnostic); otherwise `verdict` reads the
+`shell/not-approved/rejected` diagnostic); otherwise `verdict` reads the
 document's `permissions.shell-commands`, loaded with
 `slots::session::load_passively` (user file, plus the repository's HEAD and
 working copy, committed tree discovered), and approves only when every segment
@@ -825,7 +1194,10 @@ Code: `dmls/src/slot_jobs.rs`, `overlay/mod.rs::schema_for`,
 - Invalidation: `note_schema_buffer` (open/change/close of any path),
   watched changes, saves (`recheck_stats` in `ServerRescan` or the schema
   watch fallback), grants, `dmls.refreshSchemaSlots`, and
-  `didChangeConfiguration` (`invalidate_all`). Watches: one `RelativePattern`
+  `didChangeConfiguration` (`invalidate_all`). Every on-disk change goes
+  through `ServerState::slot_inputs_changed`, which also invalidates every
+  entry for a `.darkmatter.yaml` (no resolution records having read its
+  permissions) and feeds the symbol scopes below. Watches: one `RelativePattern`
   per recorded path (`slot_watch_registration`, id
   `dmls-schema-slot-watchers`), plus `.git/index` and `HEAD` whenever the
   document is in a repository (`slot_jobs::slot_reads`): a refused read is
@@ -866,6 +1238,51 @@ Code: `dmls/src/slot_jobs.rs`, `overlay/mod.rs::schema_for`,
   `release_slot_job`, `wait_for_slot_prepared`, and the
   `StartupEvent::{SlotJobQueued, SlotPreparing, SlotPrepared}` events. Tests:
   `tests/l1/schema_slots_editor.rs`, `slot_jobs::tests`.
+- Symbol queries (`get_symbols`/`find_symbol`/`get_public_symbols`): a job
+  runs its session `with_symbol_reading(SymbolReading::stored_only(generation))`,
+  so a slot answers from its scope's last publication and never lists,
+  reads, or analyzes; the
+  generation is `SlotSnapshots`' symbol generation captured at `demand_with`
+  and is part of `slots/cache.rs::resolution_key` and the `SymbolMemo` key.
+  Every such answer (unless no root of the scope may be listed) leaves a
+  `SymbolRefresh` on the job's
+  `DataRuntime` (`take_symbol_refreshes` → `SlotResult::slot_symbols` after
+  the slots, `property_symbols` after the observation).
+  `symbol_jobs::SymbolRefreshes` decides which run, per `SymbolRefreshKey`
+  (checkout, selection, database): a scope is `Unverified`, `Running`, or
+  `Verified`, and a request for a verified one queues nothing. Each
+  document's latest refresh is kept as its claim (per `Part`), so
+  `source_changed` (watched changes and saves; source files, `Cargo.toml`,
+  `.gitignore`, directories below the scope's roots) reruns the scope without
+  a slot job; a change while running reruns it once at `finish`. A failed,
+  canceled, or `RefreshOutcome::unstored` refresh waits for the next request
+  or change. Files one claim's refresh was refused are captured by another
+  claim that admits them (`SymbolRefresh::admits_any`, judged once per
+  claim). `documents_stale` withdraws the refreshes of documents whose inputs
+  changed, `clear` drops everything (a grant, the refresh command, the
+  configuration, a `.darkmatter.yaml`), `forget` a closed document's claims;
+  a scope with no claim goes. `sync_slot_watches` registers one recursive
+  source pattern per outermost scope root (`symbol_inputs`) in the slot
+  registration; a client without watches gets `saved_unwatched` on each save.
+  An open buffer's unsaved text is not a source change: a capture reads disk.
+  Jobs run on the `dmls-symbols` worker (`spawn_symbol_worker`, cancel flag
+  per job). A
+  refresh whose `RefreshOutcome::published` is true is announced
+  (`Internal::SymbolsRefreshed` →
+  `SlotSnapshots::publish_symbols`: bump the generation, then
+  `invalidate_paths` over its `roots`, so only documents whose slots recorded
+  a listing of one go stale and are re-demanded through `request_affected`);
+  one that confirmed the scope unchanged, failed, or was canceled announces
+  nothing. The source files behind an answer are `ObservationKind::Indexed`
+  observations, which get no file watch of their own. An additive registered
+  layer that degraded to no suggestions (`SchemaLayers::withheld`) demands a
+  job by itself in `schema_for`; without that a document whose only template
+  is Claudine's `blast-radius` member would never be resolved. Seams:
+  `StartupHooks::symbol_gate`, `LspFixture::{start_with_symbol_gate,
+  release_symbol_refresh, wait_for_symbols_refreshed}`,
+  `StartupEvent::{SymbolRefreshQueued, SymbolRefreshing, SymbolsRefreshed}`.
+  Tests: `tests/l1/symbol_suggestions.rs`, `symbol_jobs::tests` (the
+  state machine over a fake `Refresh`), `slot_jobs::tests::a_published_symbol_refresh_*`.
 
 ### Property observation (uncontracted `load_data`)
 
@@ -912,10 +1329,21 @@ User-facing behavior is in `darkmatter/docs/topics/schemas/schema-slots.md`
   router deadline (`Clock::pair`, waited as `after(deadline − now)` so a
   `ManualClock` drives it) and is checked on access. A stale or refreshing
   entry withholds its `PropertyView` and every diagnostic projected from it.
+- Sequence predictions capture `sequence_states::Finding.event` at their
+  typed verdict. `observed::sequence_diagnostic` reuses that occurrence on the
+  primary and referring buffers; authored-only findings reuse the versioned
+  analysis cache. `sequence/missing` sends `detail.reason: markdown_sequence_without_action`,
+  and `sequence/not-allowed` sends `markdown_row_action`,
+  `markdown_row_option`, or `list_not_runnable` (with the `document`,
+  `source`, `property`, `row`, and `name` facts the
+  `dmls.sequence_states` producer contract claims). Passive certainty is false; unknown row/name facts are
+  omitted while the native `data.detail` payload remains unchanged.
 - Projection: `diagnostics/observed.rs::property_diagnostics` (destination
-  verdicts with `relatedInformation` and `data.data_location` through
-  `report_diagnostics::data_locations`; `Missing` as a
-  `dm.expression.evaluation_failure` warning; `Failed` deduplicated against
+  verdicts with `relatedInformation` and
+  `data.user_event.detail.data_location` through
+  `report_diagnostics::data_locations`. `data.data_location` remains
+  editor protocol metadata. The projection reports `Missing` as a
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown` warning; `Failed` deduplicated against
   passive call diagnostics). Observed shapes (`Shape::observed`,
   `DeclaredTypes::{with_observed, with_observed_calls}`; per-call facts are
   `PropertyObservation.calls`, matched by the span-free call) feed completion
@@ -999,7 +1427,7 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   related file (relative → captured repository root) and captures its text
   (open buffer first) so the dispatch thread reads nothing, and the overlay
   keeps the kind claim (no root `$schema` fallback, no import resolution).
-  `diagnostics/yaml_document.rs` publishes one `dm.schema.callable_catalog`
+  `diagnostics/yaml_document.rs` publishes one `schema/malformed`
   per failure with `relatedInformation`; `overlay/mod.rs` suppresses the
   envelope's coarser `document_malformed` beside it; `overlay/registry.rs`
   never classifies a catalog in a schema root as a named schema. Tests:
@@ -1023,6 +1451,22 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   The tree is `FrontmatterAst::parse_yaml_document(text, kind_route)`:
   on the kind route `schema_entry()` is `None` (data), and
   `whole_document` makes `contains_offset(len)` true.
+- A registered YAML kind carries its owning host view on `YamlState.host`,
+  selected from `YamlContract::registered()` by the exact definition source,
+  never by re-matching Markdown triggers. Local or shipped kind overrides
+  carry no registered view. Schema-typed expression completion, hover, and
+  definition share the frontmatter provider; registered YAML diagnostics use
+  `typed_expression_diagnostics` with the existing YAML validation report.
+  The selected schema remains the sole shape judge, and the DSL body provider
+  still declines YAML. Tests: `claudine_task_guards`,
+  `current_member_diagnostics::sequence_task_guard`.
+- `overlay/schema.rs::with_def_at_path` lends `frontmatter_authoring` the
+  definition at a key path through a callback, because the definition may
+  live in a temporary merge of several inline-object alternatives that lasts
+  only as long as the walk: return facts from `read`, never the reference. A
+  root or single inline object is borrowed. `providers/frontmatter.rs::def_at_path`
+  is a separate lookup that follows only the first inline alternative; do not
+  merge the two.
 - `for_document_timed` routes YAML first, then attaches the state to the
   envelope overlay (`DocumentOverlay::with_yaml`) or builds `yaml_only`
   (`frontmatter_authoring` from the definition, plus a root-`$schema`
@@ -1051,8 +1495,8 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   `$schema` declaration, or the `$schema` value, through
   `diagnostics/frontmatter.rs::refused_default_range`; baseline/trigger
   origins keep ordinary ranging. Tests: `tests/l1/required_defaults.rs`.
-- Diagnostics (`diagnostics/yaml_document.rs`) replace every Markdown
-  frontmatter pass when `overlay.yaml_document` is set.
+- Schema diagnostics (`diagnostics/yaml_document.rs`) use the selected YAML
+  contract; registered kinds also share the typed-expression passes above.
   `ProblemGrading::YamlDocument` makes `missing_required` and `unknown_key`
   errors in either mode and ranges `KindCheck` by `YamlValidation::byte_range`.
   One publication per problem: `reports_definition_problems` (kind route,
@@ -1067,6 +1511,33 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   `located_inline_failure`, shape errors included). A load failure under a
   claiming envelope keeps the envelope's code.
   `DslProvider` returns nothing for a YAML path.
+- Namespace category failures (`yaml_document.rs::category_diagnostic`): a
+  `KindCheck` carrying `ValidationEvidence::NamespaceCategory` publishes under
+  its registered event (`schema/unknown` `undeclared_category`,
+  `schema/conflict` `duplicate_category`, `schema/malformed`
+  `blank_category_*`). An entry or annotation this document wrote is ranged
+  on its token, with the error's related sites (the `categories:` list, the
+  first entry) as related information; an annotation an imported library
+  wrote is ranged on this document's `categories:` list, with the library
+  annotation as a navigable related location (`category_related` computes the
+  other file's range in the client encoding). A shipped source's site (its
+  repository-relative virtual path) links only to a checkout copy with the
+  compiled text (`workspace::shipped_checkout_copy`, shared with
+  `providers/dsl.rs::built_in_location` through
+  `DocumentContext::shipped_checkout_copy`), else gets no related entry. A
+  host registration refusal whose file is such a path is published by
+  `frontmatter::registration_publication` on that copy (searched under
+  `RepositoryContexts::repository_roots` and the workspace folders), else on
+  its first on-disk related site with the textual location in the message;
+  `registration_related` maps related sites the same way. The event itself
+  stays at the annotation's site whichever file wrote it (`category_source`,
+  the checkout copy when one matches), and its
+  excerpt is dropped when that file is another. `reported_problems` never
+  lets an envelope error suppress an undeclared category. Lifecycle guards
+  get `err.detail.reason`/`category`/`namespace_file` completion and checking
+  from the event templates through the generic proof machinery, with no
+  category-specific code. An unknown `ctx` member (`ctx.claudine_pid`) has no
+  DMLS diagnostic; do not document one.
 - Tests: `tests/l1/yaml_document_editor.rs` (in-process `Probe`, one
   `OverlayState` so texts of one URI replace each other),
   `tests/l1/yaml_document_session.rs` (`LspFixture`), and
@@ -1077,10 +1548,10 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
 
 ## Undeclared properties and unknown functions
 
-`dm.expression.undeclared_property` is an advisory **Warning** on body
+`interpolate/undefined-untyped` or `condition/undefined-untyped` is an advisory **Warning** on body
 `{{ … }}` and on Expression-typed frontmatter values, with the same code,
 severity, and wording `md compose` uses: the property is valid, of unknown
-type, and `null` unless supplied at runtime. `dm.expression.unknown_function`
+type, and `null` unless supplied at runtime. `expression/unknown`
 is an **Error** at both sites, ranged on the name and reported in every
 branch, even without frontmatter. It comes from the library's passive
 `expression::validate_expression` against `BindingView::baseline()`
@@ -1161,8 +1632,8 @@ branch, even without frontmatter. It comes from the library's passive
 
 ## Call diagnostics
 
-`dm.expression.incompatible_call` (**Error**) and
-`dm.expression.uncertain_call` (**Warning**) show Darkmatter's design-time
+`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` (**Error**) and
+`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` (**Warning**) show Darkmatter's design-time
 argument categories. Darkmatter's library owns every rule, code, severity,
 and message: DMLS calls `expression::expression_call_diagnostics(expr,
 &TypeScope, strict)` (or `CallCheck::diagnostics` for lifecycle surfaces) and
@@ -1203,6 +1674,16 @@ keep agreeing. User docs:
   library's `FrontmatterShellTernary::member_pieces` (the precheck uses the
   same list, so both skip a piece whose placeholder is outside a string);
   both value branches are checked. Tests: `tests/l1/undeclared_member.rs`.
+- **Unknown `current` members.** `call_check::current_member_diagnostics`
+  (Darkmatter's `unknown_current_member_diagnostics`, Error,
+  `expression/unknown`) is appended by `call_diagnostics`,
+  `member_diagnostics`, and `stack_call_diagnostics`, and called by
+  `FrontmatterCalls::check_current` on the guarded lifecycle surfaces (whose
+  calls `check_diagnostics` reports), so every expression site checks it,
+  lifecycle stacks included. The catalog is the site's
+  `DeclaredTypes::global_catalog()` (`with_host_catalog`). Tests:
+  `tests/l1/current_member_diagnostics.rs` (installed Claudine bundle,
+  default Darkmatter, host without the extension).
 - **Setting.** `ExpressionsConfig { strict }` in `config/mod.rs`:
   `[expressions] strict` in `.dmls.toml`, `dmls.expressions.strict` from
   `didChangeConfiguration` (DMLS never pulls `workspace/configuration`).
@@ -1247,6 +1728,10 @@ Darkmatter library, so editor tests are not the only proof of grammar behavior.
   diagnostic, untitled buffers). `LspFixture::start_with_snapshot` supplies
   a test's own `HOME`/environment/`@` roots; the default fixture snapshot uses
   a `HOME` inside the workspace.
+- `tests/l1/work_amount.rs` is the performance contract: what one edit, five
+  requests, a staged burst, and an unrelated watched change each cost, as
+  `work_counters` deltas. A change that makes one fail has brought back
+  repeated work; never raise a count to pass.
 - `just check-zed` compiles `zed-dmls` for Zed's `wasm32-wasip2` target and
   requires that target to have been provisioned explicitly.
 - `just zed-verify` adds Zed's pinned official packager and artifact contract;
@@ -1262,8 +1747,18 @@ Darkmatter library, so editor tests are not the only proof of grammar behavior.
 DMLS consumes `collection_blocks::analyze_collection_blocks` and `BodyScopes`
 (no second grammar): `providers/collections.rs` and `overlay/collections.rs`
 supply semantic tokens (callback, options), hover, completion of locals, and
-the `dm.collection.*` / `dm.expression.invalid_callback` diagnostics. Untyped
+collection, directive, and expression diagnostics (such as
+`collection/untyped-source`, `expression/malformed`, or
+`expression/not-allowed`). Untyped
 sources are always errors: the editor has no request policy, so the overlay
 never waives one and never produces a recovery warning. Not provided: member completion on `person.<field>` of a
-local. Diagnostics carry `span` and `iteration_path` (static findings have
-none).
+local. Editor ranges come from internal spans. Classified events carry
+their authored `location` and any iteration frames in `trail`.
+## Registered Markdown data kinds
+
+`DarkmatterSchemas::prepare_registered_frontmatter_kind` selects the host's
+YAML kind contract when the host also provides a trigger with a sole
+required literal match on that kind and the same literal in its payload.
+`overlay/schema.rs::assemble` then supplies the complete frontmatter mapping
+to `EffectiveSchema::validate_data`, including `$schema`. Other Markdown
+documents continue through the baseline, trigger, and document layers.

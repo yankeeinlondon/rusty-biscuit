@@ -10,10 +10,7 @@ fn assert_lifecycle_eval_error(
     event: &str,
 ) -> CompositionError {
     let err = result.expect("helper must return Some on a lifecycle evaluation raise");
-    let inner = match &err {
-        CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.as_ref(),
-        other => other,
-    };
+    let inner = err.presented();
     match inner {
         CompositionError::LifecycleEvaluationError { event: got, .. } => {
             assert_eq!(
@@ -520,7 +517,7 @@ fn setup_raise_then_failure_raise_surfaces_failure_and_threads_into_finalize() {
         "finalize": [
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "finalize-saw-{{err.variant}}"]}]
+                "then": [{"append_line": ["events.log", "finalize-saw-{{err.code}}"]}]
             }
         ]
     }));
@@ -582,12 +579,12 @@ fn setup_raise_then_failure_raise_surfaces_failure_and_threads_into_finalize() {
     );
 
     // `finalize` ran with the FAILURE evaluation error as `err` — its
-    // appended marker interpolates `err.variant`, which the failure raise
+    // appended marker interpolates `err.code`, which the failure raise
     // fills with `when` (the variant of the failure `when:` raise), not
     // the original `missing_root` text.
     let lines = std::fs::read_to_string(&fx.log_path).unwrap();
     assert!(
-        lines.contains("finalize-saw-when"),
+        lines.contains("finalize-saw-expression/unknown"),
         "finalize must have observed the failure evaluation error (variant=when); got: {lines}"
     );
 }
@@ -820,7 +817,7 @@ fn start_routes_to_failure_with_raise_surfaces_failure_and_threads_into_finalize
             {"stderr": "final"},
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "finalize-saw-{{err.variant}}"]}]
+                "then": [{"append_line": ["events.log", "finalize-saw-{{err.code}}"]}]
             }
         ]
     }));
@@ -876,12 +873,12 @@ fn start_routes_to_failure_with_raise_surfaces_failure_and_threads_into_finalize
     );
 
     // finalize ran with the FAILURE evaluation error as `err` — its
-    // appended marker interpolates `err.variant`, which the failure raise
+    // appended marker interpolates `err.code`, which the failure raise
     // fills with `when` (the variant of the failure `when:` raise), not
     // the original `shell` action_error variant.
     let lines = std::fs::read_to_string(&fx.log_path).unwrap();
     assert!(
-        lines.contains("finalize-saw-when"),
+        lines.contains("finalize-saw-expression/unknown"),
         "finalize must have observed the failure evaluation error (variant=when); got: {lines}"
     );
 }

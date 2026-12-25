@@ -12,26 +12,26 @@ use crate::common;
 use common::{LspFixture, LspWorkspace};
 use serde_json::{Value, json};
 
-const DOCUMENT: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/sequence.md");
+const DOCUMENT: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/sequence.yaml");
 const EXPECTED: &str = include_str!("../../../../claudine/lib/tests/fixtures/schema_keys/expected.json");
 
 /// The schema diagnostics DMLS publishes for `text`, negotiating `encoding`.
 fn published(text: &str, encoding: &str) -> Vec<Value> {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(json!({
         "processId": null,
         "capabilities": { "general": { "positionEncodings": [encoding] }, "textDocument": {} },
         "workspaceFolders": [ { "uri": url::Url::from_directory_path(fixture.repo()).unwrap().as_str(), "name": "repo" } ]
     }));
-    let uri = uri_of(&fixture.document("sequence.md", text));
-    open(&session, &uri, text);
+    let uri = uri_of(&fixture.document("sequence.yaml", text));
+    crate::yaml_document_session::open(&session, &uri, text);
     let diagnostics = session.wait_for_diagnostics(&uri);
     session.shutdown();
     diagnostics
         .into_iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
         .collect()
 }
 
@@ -57,14 +57,12 @@ fn assert_parity(encoding: &str, line_ending: &str) {
         let diagnostic = published
             .iter()
             .find(|diagnostic| {
-                diagnostic["code"] == finding["code"]
+                common::matches_event_code(diagnostic, finding["code"].as_str().unwrap())
                     && diagnostic["data"]["hint"] == finding["hint"]
                     && diagnostic["data"]["instance_path"] == finding["instance_path"]
             })
             .unwrap_or_else(|| panic!("{encoding} {line_ending:?}: {finding:#} in {published:#?}"));
-        // The editor keeps its own grade for an unknown frontmatter key (a
-        // warning outside strict mode); every other finding has the runtime's.
-        let severity = if finding["severity"] == "warning" || finding["code"] == "dm.schema.unknown_key" { 2 } else { 1 };
+        let severity = if finding["severity"] == "warning" { 2 } else { 1 };
         assert_eq!(diagnostic["severity"], severity, "{diagnostic:#}");
         let message = format!("{}; {}", finding["message"].as_str().unwrap(), finding["hint"].as_str().unwrap());
         assert_eq!(diagnostic["message"], message.as_str(), "{diagnostic:#}");
@@ -90,4 +88,90 @@ fn utf16_lf_publishes_the_runtime_findings() {
 #[test]
 fn utf16_crlf_publishes_the_runtime_findings() {
     assert_parity("utf-16", "\r\n");
+}
+
+fn assert_referenced_role_parity(
+    yaml: &str,
+    expected: &[(&str, u64, u64, &str)],
+) {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::new(workspace.path());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
+    session.initialize(crate::claudine_schema_discovery::initialize_params(&fixture.repo()));
+    let markdown = format!("---\n{yaml}---\nDocumentation.\n");
+    for (file, text, extra_line) in [("role.md", markdown.as_str(), 1), ("role.yaml", yaml, 0)] {
+        let uri = uri_of(&fixture.document(file, text));
+        if extra_line == 1 {
+            open(&session, &uri, text);
+        } else {
+            crate::yaml_document_session::open(&session, &uri, text);
+        }
+        let diagnostics = session.wait_for_diagnostics(&uri);
+        let schema: Vec<_> = diagnostics.iter()
+            .filter(|row| row["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
+            .collect();
+        assert_eq!(schema.len(), expected.len(), "{file}: {schema:#?}");
+        for &(code, line, column, message) in expected {
+            assert!(schema.iter().any(|row| {
+                crate::common::matches_event_code(row, code) && row["message"].as_str().is_some_and(|found| found.contains(message))
+                    && row["range"]["start"] == json!({"line": line + extra_line, "character": column})
+            }), "{file}: {code} at {line}:{column} with {message:?} in {schema:#?}");
+        }
+    }
+    session.shutdown();
+}
+
+#[test]
+fn referenced_markdown_task_and_yaml_use_the_same_closed_role() {
+    assert_referenced_role_parity(
+        "kind: task\nname: leg\nprompt: ./x.md\nwhem: 'true'\nwth: {}\n",
+        &[("parameters/unknown", 3, 0, "'whem', 'wth'")],
+    );
+}
+
+#[test]
+fn a_task_containers_schema_does_not_declare_task_file_keys() {
+    assert_referenced_role_parity(
+        "kind: task\nname: child\n$schema:\n  wth: object\nsequence: [{name: ask, prompt: ./x.md}]\nwth: {}\n",
+        &[("parameters/unknown", 5, 0, "wth")],
+    );
+}
+
+#[test]
+fn a_group_schema_cannot_declare_closed_group_keys() {
+    assert_referenced_role_parity(
+        "kind: group\nmax_paralel: 2\n$schema: {max_paralel: number}\ntasks: [{name: leg, prompt: ./x.md}]\n",
+        &[("parameters/unknown", 1, 0, "'max_paralel', '$schema'")],
+    );
+}
+
+#[test]
+fn a_catalog_root_keeps_its_open_data() {
+    assert_referenced_role_parity(
+        "kind: group-catalog\nowner: docs\n$schema: {owner: number}\ngroups: [{name: picked, tasks: [{name: leg, prompt: ./x.md}]}]\n",
+        &[],
+    );
+}
+
+#[test]
+fn referenced_markdown_group_and_yaml_publish_group_and_leg_keys() {
+    assert_referenced_role_parity(
+        "kind: group\nmax_paralel: 2\ntasks:\n  - name: leg\n    prompt: ./x.md\n    whem: 'true'\n    wth: {}\n",
+        &[
+            ("parameters/unknown", 1, 0, "max_paralel"),
+            ("parameters/unknown", 5, 4, "'whem', 'wth'"),
+        ],
+    );
+}
+
+#[test]
+fn referenced_markdown_catalog_and_yaml_publish_keys_from_each_entry() {
+    assert_referenced_role_parity(
+        "kind: group-catalog\ngroups:\n  - name: unused\n    execution: null\n    tasks: [{name: other, prompt: ./x.md}]\n  - name: picked\n    max_paralel: 2\n    tasks: [{name: leg, prompt: ./x.md, whem: 'true', wth: {}}]\n",
+        &[
+            ("parameters/removed", 3, 4, "execution"),
+            ("parameters/unknown", 6, 4, "max_paralel"),
+            ("parameters/unknown", 7, 40, "'whem', 'wth'"),
+        ],
+    );
 }

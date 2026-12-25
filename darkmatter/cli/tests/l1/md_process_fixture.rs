@@ -429,6 +429,35 @@ fn a_declared_behavior_input_out_ranks_the_inherited_value_and_the_scrub() {
     );
 }
 
+/// `md` asks the login shell about a command name `PATH` does not carry
+/// before it decides the command's approval. An inherited `SHELL` must not
+/// be that shell: one that never answers holds every such run for the
+/// two-second lookup bound.
+#[cfg(unix)]
+#[test]
+fn an_inherited_login_shell_is_never_started() {
+    let fixture = CliProcessFixture::named("fixture-inherited-login-shell");
+    let launched = fixture.tmp_dir().join("login-shell-launched");
+    let shell = fixture.tmp_dir().join("shells").join("bash");
+    write_executable(&shell, &format!("#!/bin/sh\necho launched >> '{}'\nexit 1\n", launched.display()));
+    let document = fixture.write_file("cwd/doc.md", "::shell dm-fixture-absent-tool run\n");
+    let compose = |command: assert_cmd::Command| {
+        let mut command = command;
+        command.arg("compose").arg(&document).assert().failure();
+    };
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+    }
+
+    compose(fixture.command());
+    assert!(!launched.exists(), "the inherited login shell was started");
+
+    // The control: the same run does start a shell it is given, so the
+    // absence above is the scrub and not a document that never asks.
+    compose(fixture.command_builder().application_input("SHELL", &shell).build());
+    assert!(launched.exists(), "a declared login shell was not asked about the missing command");
+}
+
 /// Every variable the spawn contract pins or scrubs must be classified, or the
 /// isolation gate has a blind spot exactly where the fixture has a default.
 #[test]

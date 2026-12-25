@@ -40,11 +40,12 @@ the selected fallback roots participate in the compose fingerprint.
 Before the numbered stages, a schema-aware input prelude applies the effective
 schema to immutable caller records containing each property's raw value and
 captured file-resolution origin. An exactly selected eager or non-recursive
-lazy `file` arm installs a native semantic identity; eager requires an existing
-file, while lazy binds the first ordered candidate without probing it. Portable
-Markdown presentation is retained separately and the raw record remains
-available for fresh preparation. Ordinary strings and document-authored file
-references keep their existing source-relative and repository-aware rules.
+lazy `file` arm binds a `FileValue` (the selected file's identity) and writes
+its launch-checkout spelling into the frontmatter; eager requires an existing
+file, while lazy binds the first ordered candidate without probing it. The raw
+record remains available for fresh preparation. Ordinary strings and
+document-authored file references keep their existing source-relative and
+repository-aware rules. See [File values](#file-values-spelling-and-identity).
 
 Command-line setters (`md compose doc.md author.name=Alice`) apply here too, per
 document, in `compose/setters.rs`. `classify_token` is the one setter grammar;
@@ -58,15 +59,23 @@ schema, then each value is read once through its declared type. A setter is not 
 `NestedSetterRecord`, so an authored sibling keeps its own origin. The schema stage
 walks both into `SuppliedLeaf`s (`schema_validation::CallerInput`, every string below
 a top-level property), which arm selection, classification, and projection share;
+`SuppliedLeaf::selection` follows a union above the leaf only into the arms that
+accept the value the instance holds there, judged from the leaf's origin (every
+arm when none does), so a discriminator that rules out a file arm leaves the
+leaf a string;
 `PreparedSchemas::adopt_supplied_values` carries their origins to later validation,
 and `reported_from_caller_origin` rewrites a no-match verdict on a value no union arm
 projected, which the validator looked for in the document's folder.
 Failures are
-`MarkdownError::Setter` (`dm.setter.invalid`, `source: null`); a schema problem on a
-setter's value keeps `dm.schema.*`, names the setter, and has no position.
+`MarkdownError::Setter` (`command/malformed`, `parameters/ambiguous`,
+`parameters/invalid-type`, `parameters/invalid-value`). A supplied value
+that fails schema validation reports the parameter classification, with
+`origin: caller`, `detail.via: setter`, and its pointer in `detail.property`.
+The receiving document supplies the file when known. The displaced value
+supplies no coordinates.
 
-1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their origin-resolved native values, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
-2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
+1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their spelling and bound identity, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
+2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional, that `DocumentFiles` has not already filled before pass 1 or as its container resolved (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
 3. **Frontmatter Shell Expansion** - top-level frontmatter values whose *authored source* is a whole-value `$(cmd)` execute after interpolation and write trimmed `stdout` back into frontmatter. Tokens in executed position follow the `$()` token-resolution ladder (literal → `name(...)` safe function → executable → frontmatter property → null); an all-expression `$()` is rejected with a `{{ }}` suggestion
 4. **Frontmatter Interpolation (pass 2)** - resolves the keys deferred in pass 1 against the now-concrete shell-expanded values
 5. **Text Replacement** - `replace:` frontmatter replaces literal strings
@@ -76,8 +85,9 @@ setter's value keeps `dm.schema.*`, names the setter, and has no position.
 9. **Link Resolve** - Resolve all local link targets (Markdown hyperlinks/images and supported HTML embeds) to absolute paths
 
 Schema-selected `file` caller overrides are materialized during this stage.
-Lazy local values become the first unprobed absolute candidate; eager values
-become the first existing regular file. `ComposeOptions` retains the raw
+Lazy local values bind the first unprobed candidate; eager values bind the
+first existing regular file. Either way the frontmatter holds the spelling and
+`ComposeReport::file_values` the identity. `ComposeOptions` retains the raw
 override and accepts per-property file-reference origins so independently
 authored layers—CLI setters, proxy inputs, and sequence task parameters—can be
 folded without re-anchoring. `materialize_caller_overrides` exposes that same
@@ -391,11 +401,26 @@ the document lookup first, and refuses to register a global under one
   through the provider.
 - A key the provider does not hold is `null` plus one `PartialRuntimeCapture`
   diagnostic — never the stale `ctx` value and never ambient discovery.
-- Bare `current` enumerates the descriptor names with null values.
+- A key no `ContextGroup` owns is admitted only when the authority's catalog
+  (`CurrentAuthority::with_catalog`, set by
+  `ComposeOptions::with_global_catalog` or, winning, the
+  `with_selected_host` profile's globals) lists it as an extension member
+  (`CurrentScope::extends`); it always goes to the provider, and
+  `AnchoredRefresh` answers it `Unsupported`. Without that catalog it is
+  `ReservedRootPathUnknown`. The call checker types it from the same catalog
+  (`DeclaredTypes::with_global_catalog`, declared nullability, no guard
+  refinement of `current` paths).
+- Bare `current` enumerates the descriptor names, then the catalog's
+  extension members (`current_enumeration`), with null values. A member or
+  bracket step on it (`current['x']`, `(current).x`) selects from that
+  listing, so it is `null`: only a dotted `Variable` path reaches
+  `CurrentScope`. The checker agrees through `scope/projection.rs::listing_step`
+  (`BindingId::CurrentListing`, always typed `null`); keep the two in step if
+  `current` ever gains a `resolve_index` answer.
 - Any other path (`current.ctx.x`, `current.env.x`, `current.<typo>`) raises
   the authoring-fatal `ExpressionError::ReservedRootPathUnknown`.
 - `current_env` is not reserved: it is an ordinary frontmatter property
-  (absent → `null` plus `dm.expression.undeclared_property`). No expression
+  (absent → `null` plus `interpolate/undefined-untyped` or `condition/undefined-untyped`). No expression
   reads the live process environment; `env` is the request's one captured map,
   and a request composes one document (see [requests.md](requests.md)).
 
@@ -591,13 +616,168 @@ So `dirname(absolute(spec)) + '/review-1.md'` stays beside the caller's spec
 whether the prompt lives in the repository or outside it.
 `darkmatter/lib/tests/l1/path_function_contracts.rs` is the contract table.
 
+### File values: spelling and identity
+
+A resolved local `file` value has two channels (`compose/file_values.rs`):
+
+- **Spelling**: the string in the ordinary `serde_json::Value`. Text,
+  comparisons, string functions, serialization, `--frontmatter`, and shell
+  placeholders read it. It is the launch checkout's Git-style relative path
+  (`sub/mod.md`), else faithful absolute text, computed in one place:
+  `ComposeRequest::spell_selected_path` → `context/launch_spelling.rs`
+  (`SelectedSpelling::{CheckoutRelative, Absolute}`;
+  `LaunchRootAliases::Discover` only for an eager value outside a dry run, so a
+  lazy or passive projection never touches the entry). Called from
+  `schema_validation.rs::spell_file_value`.
+- **Identity**: a `FileValue` (`SelectedLocalTarget`, the selecting
+  `FileResolutionContext`, the property it was selected at, the supplier,
+  `FileValueMode::{Eager, PlannedLazy}`), bound to the leaf's position by
+  `FileValueBindings` (sparse map keyed by `ValuePathSegment` path; JSON
+  Pointer through `pointers()`). `EvaluatedValue` pairs the two.
+
+Where bindings live: `ComposeReport::file_values` (the document's effective
+frontmatter; never merged from a child), `ComposeOptions::file_values` /
+`inherited_file_values` (`adopt_caller_file_values`,
+`adopt_inherited_file_values`; the transclusion engine's `passed_file_values`
+drops `isolated` keys and swaps in the bindings of keys the parent's live state
+rewrote, and `adopt_inherited_file_values` binds only where the child took the
+inherited value, so a literal `set=` overlay leaves it unbound;
+`directive_file_values` holds a `set.NAME` setter's copied files and the
+whole-value copies at any depth of an object `set=` (a `set.NAME` wins its
+subtree), filled per directive by `transclusion::bind_setter_files` from the
+body interpolation's own evaluation, never a second one: `Evaluator::eval_bound`
+returns the `EvaluatedValue` of each `{{ … }}` holding a bound file,
+`interpolate_text_deferring` puts it on its `TextEdit::bound` edit, and
+`DataRanges` keeps it beside the data run (`bound_at`, carried and dropped by
+`after_edits`/`after_splices` like the data, so `resolve_pending` and the
+`::map` item frames come for free, and `ComposeReport::body_data` hands it to
+pre-flight and the reference graph). A setter carries the run's bindings when
+its value (option quotes stripped) is exactly one bound run and the run's
+value equals what the directive holds; an object-form leaf is found by
+replacing each bound run with a token and parsing the value with
+`parser::parse_json5_value`. So any selection (a call in the index, a
+condition calling a function, an unused arm, `ctx`) carries the file, and
+concatenation, text around a template, and a `{{{ … }}}` literal do not.
+Adopted only where the `Input`/`DirectiveSet` source won the path
+(`util::prepare_frontmatter_for_compose` records that source at every nested
+overlay path too); it and `inherited_file_values` are in the child cache
+fingerprint, so equal state text with different files is never shared),
+`SharedFrontmatter`'s bindings for lifecycle state (only `insert_evaluated`
+binds; every other write drops the bindings under the key), and
+`ResolutionContext::{file_values, active_file_value}` for expressions.
+Claudine reads `prepared.file_values` and passes them on with
+`with_bindings(...)`.
+
+**Document values.** `compose/document_files.rs::DocumentFiles` binds the
+document's own eager leaves (and defaults, selected from their declaring
+file's context) at every point a leaf gains final text, so no reader runs
+first: after caller adoption (`schema_validation::materialize_document_files`),
+after each key the interpolation fixpoint stores
+(`frontmatter_interpolation::store_resolved`), in `run_with_registry`, and
+after frontmatter shell expansion; pre-flight
+(`preflight/collect.rs::scan_one_frontmatter`) uses the same hook, so it
+approves the bytes composition runs. Each call first prepares the schema's
+defaults for the values it sees (`DocumentFiles::prepare_defaults`: the one
+engine, `EffectiveSchema::applied_defaults`, on the current frontmatter, so a
+default below a list item keeps its index, a container an expression or command
+just produced exposes its defaults, and a root-union arm a resolved
+discriminator selects supplies its own); one under a key still `pending`, or
+whose value is a template, waits. Every prepared default is written, so pass 1
+readers see it, except one holding an eager leaf that selects no file, which
+is left to `run_with_registry` to insert and attribute; an eager leaf a
+default holds resolves from its `AppliedDefault::origin` (the declaring schema
+file through `simplified_schema::resolve::default_file_at`, list items and
+pattern keys included, else the document). Before the walk judges any arm,
+`DocumentFiles::select_default_leaves` selects each such leaf
+(`rewrite::eager_leaves_below`: a string leaf some path-reachable fragment,
+through references and every union arm, types eager) from that file and puts
+its absolute path in the judged instance, with its JSON Pointer bound to the
+declaring context in a `CallerOrigins::judging` scope for `match()`, then
+`rewrite::retain_selected_defaults` gives back its text to every such leaf the
+arm walk (`eager_leaf_changes`, tuple positions included) reaches through no
+selected eager `file` arm, repeating until nothing changes, so a string an
+unselected file arm types stays a string; the
+verdict's judge does the same for its `filled` defaults
+(`schema_validation::declared_default_view`), and
+`EffectiveSchema::validate_instance` for the defaults it applies itself
+(`select_default_files`, so `md schema validate`, DMLS, and Claudine's
+pre-validation and status agree). A default leaf whose local reference
+selects no regular file from its declaring file (`default_file_operand` →
+`DefaultFile::Unselected`: missing, a folder, a resolution failure; a
+template or URL is `NotLocal` and judged as any value) keeps its text but its
+pointer is still bound to the declaring context, unconditionally (it is not
+subject to `retain_selected_defaults`, since a string arm reads only the
+text): Simplified Schema's eager `darkmatter-file` format resolves a bound
+occurrence from that context (`validate::text_occurrence`, the node's text
+address; `reported_occurrence` adds pointer + text for an error holding a
+copy), so it fails there and a receiver-side neighbor never satisfies it.
+`DocumentFiles` leaves such a default unwritten; the verdict refuses it, so
+graph preparation and shell pre-flight stop before following it. `DocumentFiles::record_defaults`
+records each as `SourceTier::SchemaDefault` and returns them as
+`FilledDefault`s, which the caller marks as data and appends to the
+pipeline's `filled_defaults` (the verdict's `authored_view` and default
+attribution read them). `DocumentFiles::new` is `None` unless the effective
+schema selects an eager file or declares a `default`
+(`rewrite::declares_defaults`), so a schema without either pays nothing. A default path is the schema's even
+below a container a caller supplied, so it is exempt from the caller-owned
+skip. It walks with
+`schemas::rewrite::eager_leaf_changes`, which judges arms on the original
+instance under `CallerOrigins::judging`. A bound leaf reuses its binding's
+spelling (never respelled from text); caller-owned paths, pending syntax,
+deferred values, and URLs are skipped, except a caller value that was itself a
+template (`schema_validation::caller_template_origins`: holds `{{ … }}` and is
+not a `FileReference`, so a `{{VAR}}` reference stays the projection's): the
+projection records its mode but resolves nothing, and its evaluated result is
+selected here from the caller's origin. The public
+`EffectiveSchema::normalize_frontmatter` shares the walk but is text-only
+(`make_portable_relative_in_context`) and binds nothing.
+
+**Handoffs.** Every consumer of an already selected value hands on the
+binding, never the text: a bound body target and a bound `prologue`/`epilogue`
+entry (`transclusion::section_target_text`) are rewritten to the entry's
+absolute path in composition, pre-flight, and the reference graph alike;
+collection callbacks evaluate tracked (`collection_blocks/engine.rs::call_tracked`,
+a dictionary entry's files under `value`); `set.NAME` and object `set=` copies go through
+`bind_setter_files` (all three walkers, the body interpolation's bound runs); `as_markdown` before the state is
+built seeds the caller-supplied bindings (`NestedComposeSlot::evaluate`).
+
+**Invariant.** Identity belongs to one occurrence, never to a string. Every
+move of a value moves its bindings (`select`, `prefixed`, `replace`,
+`reindex`); every write replaces or drops the bindings it overwrote, even with
+equal text. A plain string equal to a spelling is still plain.
+
+**File operands.** `functions::takes_file_operand` (`absolute`, `relative`,
+`file_exists`, `frontmatter`, `try_frontmatter`, `markdown_title`,
+`markdown_body_empty`, `validate_schema`, `load_data`, `link`, `code_link`)
+reads `bound_operand(ctx)` instead of resolving the text; `dirname`,
+`basename`, `join` and `+` work on the spelling. Lifecycle hosts pass the
+first operand's binding through `call_function_with_operand`;
+`FileValueBindings::operands` substitutes absolute paths for a check that must
+address the selected file (transclusion targets, the reference graph,
+`md_host::stamp_bound_lifecycle_shells` for pre-flight). A bound target still
+goes through the consumer's admission checks and
+`SelectedLocalTarget::check_containment`.
+
+**Store rule.** A lifecycle writer of structured data
+(`executor.rs::store_file_references`) replaces each bound leaf with
+`biscuit_file::reference_for_stored_file(target, destination_context,
+planned_missing)`: `sub/mod.md`, else `&/sub/mod.md`, else faithful absolute,
+each verified by reading it back from the destination. No candidate →
+`EffectError::UnrepresentableFileReference` →
+`system/file/unrepresentable-reference` (`destination`, `property` as JSON
+Pointer, `reference`), before anything is written. Tests:
+`darkmatter/lib/tests/l1/file_value_{effects,reads,transclusion}.rs`,
+`darkmatter/cli/tests/l1/file_value_cli.rs`. User docs:
+`darkmatter/docs/inline/schema-validation.md` (§ "Schema-selected `file` value
+materialization") and `darkmatter/docs/topics/side-effects.md`.
+
 How text becomes an AST — scanning, lexing (including the `-` identifier
 rule), the grammar ladder, the failure table (every full-document surface is
 fatal), and what DMLS checks — is in `darkmatter/docs/topics/parsing/`. The
 `dm.*` code-sharing rules are in `darkmatter/dmls/docs/diagnostics.md`
 (§ "`dm.*` registry rules").
 
-### Undeclared properties (`dm.expression.undeclared_property`)
+### Undeclared properties (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 
 A well-formed root that resolves to nothing is an absent document property
 (`null`, renders empty), and a full-document compose reports it as an advisory
@@ -659,10 +839,109 @@ message). The moving parts:
   unique-occurrence match. `::block`/`::file when=` lines are body-relative,
   so the stage converts them with `unknown_identifiers::directive_locus` before
   rewriting the body. Frontmatter reads locate at their top-level key.
-- Directive targets are not observed. A null `::file {{ x }}` target already
-  warns as a skipped nullable target, and a second warning would duplicate it.
+- A whole-value directive target is not observed. A null `::file {{ x }}`
+  target already warns as a skipped nullable target, and a second warning
+  would duplicate it. A path template target (quoted or not) is evaluated
+  from its decoded token, so `evaluate_inclusion_target` places its reads
+  with `Evaluator::set_scan_site` (`ScanSite::At` the token's content, or
+  `Within` the token when an escape changed it): its undeclared reads join
+  the body pass's in document order (`TargetRoots`, merged by
+  `rewrite_body`), and the target pass's blocking guard judges them.
+- **One target evaluator.** `directive_targets::evaluate_inclusion_target`
+  owns a `::file`/`::code`/`::url` target slot: it reads the quote-decoded
+  token, so `"{{ x }}"` is a typed whole value like `{{ x }}`; a template is
+  rendered as text; a dry-run-unavailable value is
+  `EvaluatedDirectiveTarget::Deferred(reason)`. The early target pass
+  (`rewrite_directive_targets`) evaluates every authored target that holds an
+  expression, whole value or template, quoted or not; a template rendered
+  in place by the body pass could close its token at a value's quote. A
+  concrete value is written
+  back as one data token (`encode_target_token`), and the strict parser takes
+  the options' start from the cursor's target end, so a value cannot add an
+  option or directive. The skipped-target warning is placed at the authored
+  token.
+- **Authored inclusion index.** `AuthoredBody::inclusion_sites()` (lazy, one
+  scan per authored text, shared by every body version) lists each authored
+  inclusion's target and own `when=` spans and its enclosing guard regions
+  (`when=`, or a selecting `::filter` predicate / `filter=` / `while=` /
+  `until=`). `inclusion_at(current, keyword)` finds a copy's site; query with
+  `ComposeOptions::inclusion_operations()`, which keeps the composing
+  request's operations when discovery (`BodyInclusionMode::Discovery`) or
+  reference preparation (`References`) narrows its own.
+- **Guarded targets are read late (composition and references).** In
+  `Compose` and `References` mode `directive_targets::inclusion_reach` marks
+  each guarded body inclusion `Late` (or `Unchecked` inside a block a dry run
+  could not decide, from `BodyProvenance::unchecked`). Both interpolation
+  passes leave a late target's token as written; `prepare_block_transclusions`
+  evaluates it with `inline::interpolation::evaluate_late_target` only after
+  its own `when=` holds (enclosing guards already pruned it). The reference
+  walker (`reference/graph.rs::build_node`) does the same per directive:
+  skip `BodySites::unchecked` ranges and guards reading a pending command
+  output, evaluate the own `when=`, then read the late target with
+  `evaluate_late_target`; an absent or deferred target records no reference.
+  An `Unchecked` inclusion is kept as written and never read. Late resolution
+  requires the token to end at whitespace; an unquoted token runs through its
+  `{{ … }}` segments to the next whitespace outside one, so `{{a}}/b.md` is
+  one late token.
+- **Constant-false guards warn in composition only.** A reached `when=` goes
+  through `conditions::ConditionSite::evaluate_gate`; with `AuthoredGuards`
+  (built only in `Compose` mode) a false condition that reads nothing
+  (`is_constant` over the spanned parse: a lowered `&&` call spans from its
+  first operand, an authored `and(…)` does not and is a call; the authored
+  value is compared after `decoded_value` decodes its quoted escapes) and
+  guards an authored inclusion reports one
+  `condition/always-false` per authored condition per document composition
+  (`ComposeReport` dedup set, reissued on a child cache hit).
+- **Discovery judges a guarded target by its complete target.** In
+  `Discovery` mode each guarded target token (`walk_guarded_targets`, with
+  its authored site) is judged whole, once per pass, by
+  `judge_guarded_target` in the passes' span selection: it is left as
+  written (every expression of it) only when a whole value is `null` or
+  `""`, an expression reads a collection local its unexpanded region binds
+  (`collection_blocks::scopes::body_bindings`; the expanded copies judge it
+  per item). An absent property reads as `null` and never errors, so a
+  missing root is never taken as a failure's cause: a template whose segment
+  is `null`/`""` (absent or not) is rendered (empty text) and walked, a
+  whole value that reads one but is concrete is that value, and an
+  evaluation that fails after reading one is judged by its typed error like
+  any other. A failure with an excusable typed cause also leaves the token
+  as written (`excusable_target_failure`, at the retry in
+  `rewrite_targets_guarded`/`rewrite_body`: a `NoMatch` file reference,
+  `load_data`'s included, `Unavailable`, `ObservationPending`; a
+  `Callback` judged by its source), as does a late read waiting on a
+  command. Each such token, and each rendered template one of whose
+  segments was `null`/`""` (`{{ dir }}/notes.md` → `/notes.md`, no URL), is
+  an `ExcusedTarget` (authored target start plus decoded complete target)
+  in `ComposeReport::excused_targets`; `collect_document`'s `guarded_miss`
+  passes over a guarded `NoMatch`, or a resolution failure of a guarded
+  directive an entry names by site and equal target, never by substring.
+  Every other failure (malformed data, parse, type, a malformed literal
+  target, a failing existing child) stays fatal.
+  Discovery still reads every existing child whatever its guard, so its
+  commands are offered; a child that appears later meets normal approval, and
+  a repeated (`::map`) copy must match the frozen graph even when it has no
+  edges.
 
-### Undeclared members (`dm.expression.undeclared_member`)
+### Call advisories in a guarded target
+
+A call warning (never a category 5 rejection) whose span lies in a target the
+body passes leave as written (`InclusionReach::Late`, computed by
+`call_precheck.rs::hold_guarded_target_advisories` through the same
+`directive_targets::inclusion_reach` on the authored body) is held out of the
+upfront warnings and the precheck's `policy.blocking` check, keyed by
+`LateTarget::authored` (the token's authored-body start), in
+`ComposeReport.held_advisories` (per document, never merged from a child).
+The transclusion engine's `Late` branch calls
+`report.deliver_held_advisories(late.authored)` before its `watch.check`, so
+`--deny` stops at reach, before the target runs; the entry is removed on
+first delivery, so collection copies warn once per site. The reference graph
+(`build_node`'s `Late` branch) moves them into `earlier_warnings` only for a
+reached target; approval discovery (`passive_warnings` truncation) never
+sees them. Guard conditions and non-target `{{ }}` stay upfront. Tests:
+`lib/tests/l1/guarded_inclusion.rs::held_advisory_*`,
+`cli/tests/l1/compose_call_warnings.rs::a_*guarded_target*`.
+
+### Undeclared members (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 
 The verdict is the shared classifier ([expressions.md](expressions.md),
 "Undeclared member check"); composition adds only **reachability**: a
@@ -670,7 +949,7 @@ warning exists where the precheck found a candidate *and* the evaluator
 reached that selector. Never emit from a static scan alone.
 
 - **Candidates.** `call_precheck.rs::check_document(&SiteSchema)` returns
-  `(warnings, MemberCandidates)`, computed once per document under the
+  `(warnings, MemberCandidates, HeldAdvisories)`, computed once per document under the
   prepared schema (template while slots are pending), at every surface it
   call-checks. `ComposeReport.member_candidates: Arc<MemberCandidates>` is
   per document, never merged from a child report.
@@ -692,7 +971,10 @@ reached that selector. Never emit from a static scan alone.
 - **Routing per surface.** Interpolation: `Evaluator::with_member_sites(candidates,
   MemberFrame::Body | Leaf)` (`set_member_leaf` per frontmatter leaf), warnings
   appended right after `eval` so the next `before_eval` sees them; the
-  discovery pass and the directive-target pass install none. Conditions
+  discovery pass installs none. The directive-target pass and
+  `evaluate_late_target` install `MemberFrame::Body`; a template target's
+  decoded spans are shifted by `ScanSite`, and a whole value (`ScanSite::Within`)
+  reports no member read. Conditions
   (`::block`, `::file`/`::code when=`): `BodyMembers`; a transclusion re-checks
   its `ReportWatch` before composing the child. Collections:
   `Execution::with_members`; callbacks run behind `&self`, so their warnings
@@ -709,7 +991,7 @@ reached that selector. Never emit from a static scan alone.
   instead), lifecycle stacks, `expression`-typed frontmatter values (DMLS
   only), discovery passes, standalone unobserved evaluators.
 - **Pending schemas.** Composition resolves the schema before any expression;
-  a passive `SlotSession` fails with `dm.schema.slot_pending` before any member
+  a passive `SlotSession` fails with `internal/bug` before any member
   warning exists. Only DMLS reports from an unresolved template.
 - **A failure keeps what was read before it (all warning families).** A
   stage that collects warnings hands them to the report before it propagates
@@ -914,7 +1196,39 @@ strings to numbers.
   (resolved) frontmatter; only `::toc-linking` targets and fragment targets
   outside the graph use `accepted_child_options`, which inherits no state and
   clears the inclusion's replacement inputs. A child path that bypasses these
-  helpers disagrees with composition. A `::toc-linking` target's prepared
+  helpers disagrees with composition. `inherited_child_options` drops
+  every key in the parent's isolated set (`schemas/isolated.rs`): the
+  sticky union of the baseline's (`darkmatter_baseline_isolated_keys()`,
+  always unioned, even without a configured baseline), each matched
+  trigger's (read before the merge prunes it), and the document
+  `$schema`'s, memoized per document by `PreparedSchemas::isolated_keys_for`
+  (a non-assembling path: `DarkmatterSchemas::isolated_keys_for`). The
+  execution path passes it directly (`phases.rs`, `nested.rs` caller
+  state); preflight and the reference graph read
+  `ComposeReport.isolated_keys`, set only on inline-pre passes beside
+  `body_data`, falling back to the baseline set. Data defaults
+  (`ComposeOptions::with_data_defaults`) are applied by
+  `util::apply_data_defaults` after setters and before the caller
+  projection (all three preparation sites), their winners displace the
+  caller records (`schema_validation::caller_input_records`), and
+  `directive_child_request` clears them for every child. A caller's live
+  state (`ComposeOptions::with_inherited_frontmatter`: ordered values plus a
+  path-indexed `ValueSources`) and `external_state` both go through
+  `util::merge_underlay`, the one child-first merge, inherited state first.
+  Every winner is recorded where it is chosen through
+  `Markdown::record_value_source` (the two merges, the directive `set`
+  overlay, `--set` and data overrides, `apply_setter_plan`,
+  `apply_data_defaults`, `schema_validation::insert_defaults`) and exported
+  as `ComposeReport::value_winners()`; a host names an override key's tier
+  with `with_value_tiers`. An inherited string from another file's context is
+  projected as a caller value (`util::inherited_leaves` →
+  `caller_input_records` for a whole key, `CallerInput` leaves below one).
+  `directive_child_request` clears the inherited input for every child, so a
+  local child takes the parent's composed state less its isolated keys and a
+  remote child takes nothing; `ComposeReport::isolated_keys()` is also set
+  for a root document. Both identity encoders hash the inherited values and
+  each source path's file context, never the supplier or tier. A
+  `::toc-linking` target's prepared
   headings are never the authority for the anchors it generates: like
   composition, `graph.rs::generate_toc_link_references` links raw headings,
   and records those slugs per generated reference id and target (copies of
@@ -1178,7 +1492,12 @@ Shell approval and shell execution are separate concerns:
 - Nullable whole-value directive targets are evaluated during the recursive
   approval walk. An absent target contributes no child edge, but concrete
   siblings in any branch remain discoverable because the walk does not
-  evaluate page-block conditions.
+  evaluate page-block conditions. A guarded local `NoMatch` is skipped too
+  (see "Discovery tolerates a guarded target that has no value yet"); an unguarded
+  miss keeps its failure. A permitted remote Markdown child is requested even
+  under `when="false"`; remote `::code` is never fetched by discovery, and a
+  discovery fetch failure is left for composition to report when reached.
+  Public contract: `darkmatter/docs/inline/preflight-checks.md#guarded-inclusions`.
 - **Execution is condition-aware.** The inline shell stages run only the
   commands whose branch is reached, gated by
   `ComposeOptions::with_pre_approved_commands(set)`. The invariant
@@ -1255,7 +1574,7 @@ calls `ShellExpansionRuntime::save_rule` (or `SitePolicy::save` in
 preflight): `config::permissions::persist::save_user_approval`, the rule added
 to the run's `saved` set, and the approved keys recorded in `allow_once` so an
 excluded command keeps its run approval. A `NotSaved` becomes a
-`dm.config.not_saved` `ComposeWarning` (`take_recent_warnings`, drained by the
+`system/file/not-writable` `ComposeWarning` (`take_recent_warnings`, drained by the
 three stages beside `take_recent_approval_count`; preflight returns them in
 `ComposePreflightApprovals::warnings`, which the CLI holds in
 `PendingTriggerWarnings`). The captured snapshot never changes mid-run.
@@ -1767,9 +2086,9 @@ darkmatter/lib/src/
   `when=` through `SiteLookup` over the prepared `ScopeRanges`. A
   condition-blind expansion there would check filtered-out items and every
   `::block` gate, and report references composition never produces.
-- **Diagnostics.** `dm.collection.*`, `dm.expression.invalid_callback`,
-  `dm.iteration.{visit,expansion}_limit`; located diagnostics carry `span` and
-  `iteration_path`. Engine and precheck sites name the body under a `document`
+- **Diagnostics.** Public events use collection, directive, and expression classifications,
+  including `expression/runaway` for exhaustion. The event preserves authored
+  `location` and iteration frames in `trail`. Internal diagnostics keep spans. Engine and precheck sites name the body under a `document`
   placeholder until `inline/collection_blocks.rs::anchor` / `call_precheck.rs::collection_rejection`
   re-anchor them to the loaded file; a file-less document keeps the body site,
   named by its context identity (`Markdown::identified_unfiled`) when it has
@@ -1784,9 +2103,9 @@ darkmatter/lib/src/
   `pipeline/phases.rs::tolerated_failure_warning` and the engine's
   `ignore_invalid` file-links skip), and each such code is in
   `COMPOSE_DIAGNOSTIC_CODES` so `--deny` takes it; never let a tolerated
-  failure fall back to `dm.compose.warning`. `error_diagnostics` also
+  failure fall back to `internal/bug`. `error_diagnostics` also
   classifies a bare `ReferenceError` in a source chain (a
-  `FileTreeError::Reference` from `md graph`) as `dm.reference.failure`.
+  `FileTreeError::Reference` from `md graph`) as the typed cause classification.
   Block-pair reasons are line-free too; the secondary line (`BlockPairError::note`)
   rides in the consumers' `note` field and their `Display`. Recovery: `with_allow_untyped_{map,filter}_variables`.
   Budget counters stay context-free (`CollectionError::budget`); the stage

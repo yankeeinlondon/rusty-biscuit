@@ -348,10 +348,24 @@ List rules:
 
 - each slot's array is flattened one level, in declaration order:
   `enum(a, {{ x }})` with `["b", "c"]` has members `a, b, c`;
-- `[]` adds nothing, but a list left with no element at all is
-  `SlotResultKind::Empty`, reported at its first slot;
-- the first occurrence of each value is kept, across literals and slots:
-  `enum(macOS, {{ x }})` with `["macOS", "Linux"]` is `macOS, Linux`;
+- `[]` adds nothing. An `enum` list left with no element at all is
+  `SlotResultKind::Empty`, reported at its first slot, because it would
+  admit no value. A `suggest` list left with no element is dropped instead:
+  suggestions only advise, so `string(suggest({{ x }}))` with `[]` is an
+  ordinary `string`, and any string is still valid. A template whose every
+  slot fills a `suggest(...)` list (`slots::advises_only`) can therefore be
+  served before, or instead of, evaluating anything:
+  `PendingSchema::without_suggestions()` resolves it with every slot empty.
+  It returns `None` for any other template, such as one that also holds
+  `enum({{ x }})` or `min({{ x }})`, whose missing value nothing stands for;
+- the first occurrence of each value is kept, across literals and slots, in
+  first-seen order: `enum(macOS, {{ x }})` with `["macOS", "Linux"]` is
+  `macOS, Linux`. A `suggest` list is deduplicated by each candidate's
+  value (the string `"1"` and the number `1` stay apart) in time
+  proportional to its length, so a list of tens of thousands of names
+  keeps its order and stays fast;
+- a `suggest` list never restricts the value: an author may write a string
+  that is not among the suggestions;
 - a number in a `suggest` list becomes its canonical text (`2.50` is
   `2.5`), and `true`, `false`, `null` their words; the text is then read
   exactly like a literal candidate, so an invalid numeric suggestion is kept
@@ -372,9 +386,12 @@ Value rules:
 
 ### The pattern cap
 
-Patterns are matched with a linear-time engine; only a schema whose
-*authored* pattern uses lookaround switches to a backtracking one. Data must
-never cause that switch, so a pattern from a slot is refused when it:
+Patterns are matched with a linear-time engine; only a schema with a
+lookaround in a `patternProperties` regex switches to a backtracking one. That
+includes the lookahead conversion generates for a non-catch-all pattern key
+beside a declared key (`{ id: string, <starting::a>: number }`); a
+`pattern(...)` with lookaround does not switch by itself. Data must never
+cause that switch, so a pattern from a slot is refused when it:
 
 - uses lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`) or a backreference (`\1`,
   `\k<name>`);
@@ -511,6 +528,29 @@ every read: with it, a returned definition that imports nothing still
 resolves. A file met only during resolution is read once per resolution,
 however many properties use it, and is listed in the result's `imports` and
 `searched`.
+
+A host that presents one resolution a second way without evaluating again
+(an editor's hover view) resolves with `PendingSchema::resolve_recording`
+and later calls `PendingSchema::replay` with the values it returned. Those
+values also record every read the host admitted for a returned definition,
+the file each reference selected, and the exact text each read returned, so
+the replay selects the same files and makes those same reads from memory: a
+later edit of `types.yaml` on disk does not reach it, and no host is asked
+again. The selection is replayed too, not searched for again, so the
+recorded file is still the one used when, by then, a closer match exists
+for `box@%types.yaml`, the matched file was deleted, or `./types.yaml` has
+become a folder:
+
+```text
+recorded:   box@%types.yaml  -> lib/types.yaml   (width: number)
+then:       types.yaml created beside the schema (width: boolean)
+replay:     box@%types.yaml  -> lib/types.yaml   (width: number, the recorded text)
+```
+
+A read the recorded resolution did not make is refused as
+`SchemaError::SlotReadRefused`, including any read of a reference it never
+selected, as is every returned read when the values were not recorded by
+`resolve_recording`. A new resolution (after a save, say) records afresh.
 
 ### Template-type failures
 

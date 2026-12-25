@@ -5,7 +5,9 @@
 #
 # It selects a document that writes `kind: inline-compose` or sets `prompt` or
 # `sections` to a non-null value, unless the document is a sequence
-# (`kind: sequence` or a non-null `sequence`). Each presence test is matched
+# (`kind: sequence` or a non-null `sequence`), a referenced task, group,
+# or group catalog selected by its own kind, or a `kind: list` data list,
+# which the shared list contract judges instead. Each presence test is matched
 # once per non-null YAML type, so a value of the wrong type still selects
 # this schema and the payload then rejects it. composition.yaml excludes
 # exactly these documents.
@@ -16,6 +18,9 @@
 # writing both, or `kind: inline-compose` with neither, matches no arm. No
 # other Claudine trigger selected beside this one declares `prompt` or
 # `sections`. Sections are only validated: running them is not built yet.
+# Both requirements are `eager`: a prompt's launch verdict defers a
+# required-but-not-eager property to completion, and without `eager` the
+# launch view of this union would no longer require either key.
 kind: schema-trigger
 name: inline-compose-schema
 description: detects an inline-compose prompt and provides additional schema properties
@@ -34,6 +39,10 @@ match:
               - prompt: object(required)
               - prompt: "unknown[](required)"
         - none:
+              - kind: literal(task; required)
+              - kind: literal(group; required)
+              - kind: literal(group-catalog; required)
+              - kind: literal(list; required)
               - sequence: string(required)
               - sequence: number(required)
               - sequence: boolean(required)
@@ -42,8 +51,8 @@ match:
               - kind: literal(sequence; required)
 $schema:
     - $extends: common-attributes@./shared.yaml
-      prompt: "prompt(required)@./document.yaml"
-      sections: "null -> an inline composition with a `prompt` has no `sections`"
+      prompt: "prompt(required; eager)@./document.yaml"
+      sections: "null(isolated) -> an inline composition with a `prompt` has no `sections`"
     - $extends: common-attributes@./shared.yaml
-      prompt: "null -> an inline composition with `sections` has no `prompt`"
-      sections: "sections(required)@./document.yaml"
+      prompt: "null(isolated) -> an inline composition with `sections` has no `prompt`"
+      sections: "sections(required; eager)@./document.yaml"

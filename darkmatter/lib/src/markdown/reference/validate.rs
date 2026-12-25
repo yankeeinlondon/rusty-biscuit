@@ -25,6 +25,7 @@ use super::types::{
 };
 use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeSource, ReferenceGraphOptionsIdentity};
+use crate::user_events::{EventDisposition, EventFacts, EventOrigin, EventSeverity};
 
 pub use super::report::{ReferenceReportVisibility, ValidationReportData, ValidationReportView};
 
@@ -177,6 +178,14 @@ pub struct ReferenceIssue {
     /// which its record names the resolved path and the file to create.
     /// `None` for every other issue. Not serialized.
     pub resolution: Option<std::sync::Arc<biscuit_file::DetailedResolution>>,
+    /// Who supplied the `prologue:`/`epilogue:` value the issue is about,
+    /// when the document did not write it; the issue then has no position in
+    /// the document. `None` for every other issue. Not serialized.
+    pub supplier: Option<Box<crate::markdown::compose::SupplyFacts>>,
+    /// Shared classified occurrence; excluded from the legacy wire record.
+    pub event: crate::user_events::catalog::EventAttachment,
+    /// The typed failure loading a fragment target, retained without parsing its text.
+    pub target_error: Option<std::sync::Arc<crate::markdown::MarkdownError>>,
 }
 
 impl ReferenceIssue {
@@ -301,6 +310,25 @@ pub enum ReferenceIssueCode {
 }
 
 impl ReferenceIssueCode {
+    /// The variant as the snake_case token a user-event `reason` carries.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::MissingLocalTarget => "missing_local_target",
+            Self::EmptyTarget => "empty_target",
+            Self::InvalidUrl => "invalid_url",
+            Self::RemoteUnreachable => "remote_unreachable",
+            Self::RemoteDisallowed => "remote_disallowed",
+            Self::MissingSourceContext => "missing_source_context",
+            Self::UnsupportedScheme => "unsupported_scheme",
+            Self::InvalidReference => "invalid_reference",
+            Self::MissingFragmentTarget => "missing_fragment_target",
+            Self::UnreadableTarget => "unreadable_target",
+            Self::MalformedHtmlTag => "malformed_html_tag",
+            Self::MalformedCssImport => "malformed_css_import",
+            Self::MalformedMetaTag => "malformed_meta_tag",
+        }
+    }
+
     /// The issue in words, one plain phrase per code.
     pub fn reason_phrase(self) -> &'static str {
         match self {
@@ -476,6 +504,7 @@ fn validate_graph_contents(
         None
     };
 
+    let first_local_issue = report.issues.len();
     for (record, occurrence) in &occurrences.records {
         let trail = occurrences.documents[*occurrence].included_via.as_slice();
         // Use the reference's own origin source for validation (rec #5),
@@ -587,7 +616,10 @@ fn validate_graph_contents(
                         included_via: trail.to_vec(),
                         detail: Some(e.to_string()),
                         failure: None,
+                        supplier: None,
                         resolution: None,
+                        event: Default::default(),
+                        target_error: None,
                     });
                 } else if options.validate_remote {
                     // Remote validation will be done in a batch below
@@ -618,7 +650,10 @@ fn validate_graph_contents(
                                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
                             });
                         } else {
                             report.references_valid += 1;
@@ -648,7 +683,10 @@ fn validate_graph_contents(
                     included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
                 });
                 report.references_valid += 1;
             }
@@ -657,6 +695,7 @@ fn validate_graph_contents(
             }
         }
     }
+    name_suppliers(&mut report.issues[first_local_issue..], &occurrences.records);
 
     // Remote URL validation (batch, async)
     if options.validate_remote {
@@ -678,13 +717,15 @@ fn validate_graph_contents(
             for ((record, trail), result) in remote_refs.iter().zip(remote_trails).zip(results) {
                 match result {
                     RemoteResult::Ok => {}
-                    RemoteResult::Error { message, detail } => {
+                    RemoteResult::Error { message, detail, facts } => {
                         let raw = match &record.target {
                             ReferenceTarget::RemoteUrl { raw } => raw.clone(),
                             _ => String::new(),
                         };
                         // Undo the valid count added above
                         report.references_valid = report.references_valid.saturating_sub(1);
+                        let event = crate::user_events::catalog::EventAttachment::default();
+                        event.defer(*facts);
                         report.issues.push(ReferenceIssue {
                             code: ReferenceIssueCode::RemoteUnreachable,
                             message,
@@ -696,7 +737,10 @@ fn validate_graph_contents(
                             included_via: trail.clone(),
                             detail: Some(detail),
                             failure: None,
+                            supplier: None,
                             resolution: None,
+                            event,
+                            target_error: None,
                         });
                     }
                 }
@@ -926,7 +970,10 @@ fn validate_local_path(
                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: None,
             });
             Ok(None)
         }
@@ -940,6 +987,22 @@ fn validate_local_path(
     }
 }
 
+/// Each issue about a section value a supplier wrote, which has no position
+/// in the document, with its supplier named.
+fn name_suppliers(issues: &mut [ReferenceIssue], records: &[(ReferenceRecord, usize)]) {
+    for issue in issues {
+        let supplier = records
+            .iter()
+            .find(|(record, _)| record.id == issue.reference_id && record.origin.source == issue.origin.source)
+            .and_then(|(record, _)| record.attributes.get(super::graph::SUPPLIED_BY_ATTRIBUTE))
+            .and_then(|facts| serde_json::from_value::<crate::markdown::compose::SupplyFacts>(facts.clone()).ok());
+        if let Some(supplier) = supplier {
+            issue.message = format!("{} (the value came from {})", issue.message, supplier.noun);
+            issue.supplier = Some(Box::new(supplier));
+        }
+    }
+}
+
 /// Where the inclusion `record` was written, for its target's failure: its
 /// file at its authored position. `None` for any other reference kind, whose
 /// failure is not an inclusion's, and for a document with no file.
@@ -948,10 +1011,14 @@ fn inclusion_site(record: &ReferenceRecord) -> Option<crate::markdown::compose::
         return None;
     };
     (record.kind == ReferenceKind::Transclusion).then(|| {
-        let authored = record.origin.authored.as_ref().map(|location| {
+        let location = record.origin.authored.as_ref();
+        let authored = location.map(|location| {
             crate::markdown::types::AuthoredSpan::proven(location.span.clone(), location.line, location.column)
         });
-        crate::markdown::compose::InclusionSite::new(file.clone(), authored)
+        // An inserted location names the construct that wrote the
+        // reference, whose line is not the reference's own.
+        let excerpt = location.and_then(|location| location.excerpt(Some(file.clone())));
+        crate::markdown::compose::InclusionSite::new(file.clone(), authored).with_excerpt(excerpt)
     })
 }
 
@@ -983,7 +1050,10 @@ fn missing_local_target(
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: resolution.map(std::sync::Arc::from),
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1014,7 +1084,10 @@ fn invalid_local_target(
         included_via: trail.to_vec(),
         detail: Some(error.to_string()),
         failure: Some(failure),
+        supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1054,7 +1127,10 @@ fn empty_target(record: &ReferenceRecord, trail: &[ReferenceTrailStep]) -> Refer
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1196,7 +1272,7 @@ fn validate_cross_doc_fragment(
         return;
     }
 
-    // A dry run's file the run's initializer appends to has other headings
+    // A dry run's file the run's initializer changes has other headings
     // by then: the fragment is not judged now.
     if graph_options.compose.passive_session().is_some_and(|session| session.initializer_changes(target_path).is_some()) {
         return;
@@ -1219,7 +1295,10 @@ fn validate_cross_doc_fragment(
                 included_via: trail.to_vec(),
                 detail: None,
                 failure: None,
+                supplier: None,
                 resolution: None,
+                event: Default::default(),
+                target_error: Some(std::sync::Arc::new(error)),
             });
             return;
         }
@@ -1249,7 +1328,10 @@ fn missing_cross_doc_fragment(
         included_via: trail.to_vec(),
         detail: None,
         failure: None,
+        supplier: None,
         resolution: None,
+        event: Default::default(),
+        target_error: None,
     }
 }
 
@@ -1296,6 +1378,7 @@ enum RemoteResult {
         message: String,
         /// The status or timeout, as the report's detail line words it.
         detail: String,
+        facts: Box<EventFacts>,
     },
 }
 
@@ -1358,6 +1441,7 @@ async fn validate_remote_urls_async(
             Err(e) => results.push(RemoteResult::Error {
                 message: format!("Task error: {e}"),
                 detail: format!("check failed: {e}"),
+                facts: remote_facts("internal/bug", serde_json::json!({ "invariant": "remote_check_task_failed", "operation": "remote_check" }), EventDisposition::Unrecoverable),
             }),
         }
     }
@@ -1394,6 +1478,9 @@ fn http_error(status: reqwest::StatusCode, url: &str) -> RemoteResult {
     RemoteResult::Error {
         message: format!("HTTP {status}: {url}"),
         detail: format!("server returned {}", status.as_u16()),
+        facts: remote_facts("system/network/error-response", serde_json::json!({
+            "reason": "http_status", "url": url, "status_code": status.as_u16(), "operation": "check",
+        }), EventDisposition::Correctable),
     }
 }
 
@@ -1401,6 +1488,10 @@ fn timeout_error(url: &str, timeout: Duration) -> RemoteResult {
     RemoteResult::Error {
         message: format!("Timeout: {url}"),
         detail: format!("timed out after {}s", timeout.as_secs()),
+        facts: remote_facts("system/network/slow", serde_json::json!({
+            "reason": "timeout", "url": url, "operation": "check",
+            "timeout_ms": u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        }), EventDisposition::Transient),
     }
 }
 
@@ -1421,10 +1512,21 @@ async fn validate_with_get(client: &reqwest::Client, url: &str, timeout: Duratio
                 RemoteResult::Error {
                     message: format!("Request failed: {e}"),
                     detail: format!("request failed: {e}"),
+                    facts: remote_facts(if e.is_connect() { "system/network/unreachable" } else { "system/network/failed" }, serde_json::json!({
+                        "reason": if e.is_connect() { "connect_failed" } else { "request_failed" }, "url": url, "operation": "check",
+                    }), if e.is_connect() { EventDisposition::Transient } else { EventDisposition::Correctable }),
                 }
             }
         }
     }
+}
+
+fn remote_facts(code: &str, detail: serde_json::Value, disposition: EventDisposition) -> Box<EventFacts> {
+    let mut facts = EventFacts::new(code.parse().expect("registered remote verdict"), detail, EventSeverity::Error, chrono::Utc::now())
+        .expect("remote verdict detail serializes");
+    facts.origin = Some(if code.starts_with("internal/") { EventOrigin::Internal } else { EventOrigin::Environment });
+    facts.disposition = Some(disposition);
+    Box::new(facts)
 }
 
 fn normalize_remote_url(raw: &str, source: &ComposeSource) -> String {
@@ -1778,16 +1880,22 @@ mod tests {
                     column: 5,
                     span: 40..50,
                     inserted: false,
+                    line_text: Default::default(),
                 }),
                 section: Some("setup".to_string()),
             },
             included_via: vec![ReferenceTrailStep {
                 file: ComposeSource::File("/tmp/root.md".into()),
                 line: Some(2),
+                authored_offset: None,
+                section: None,
             }],
             detail: None,
             failure: None,
+            supplier: None,
             resolution: None,
+            event: Default::default(),
+            target_error: None,
         };
         let report = ReferenceValidationReport {
             references_scanned: 1,
@@ -1860,7 +1968,10 @@ mod tests {
             included_via: Vec::new(),
             detail: None,
             failure: None,
+            supplier: None,
             resolution: None,
+            event: Default::default(),
+            target_error: None,
         };
         let report = ReferenceValidationReport {
             references_scanned: 1,
@@ -1879,7 +1990,7 @@ mod tests {
 
         assert!(!rendered.contains("Invalid Hyperlink(s)"));
         assert!(!rendered.contains("is not valid"));
-        assert!(rendered.contains("file not found"));
+        assert!(rendered.contains("No file exists at the hyperlink destination"), "{rendered:?}");
         assert!(rendered.contains("missing.md"));
     }
 

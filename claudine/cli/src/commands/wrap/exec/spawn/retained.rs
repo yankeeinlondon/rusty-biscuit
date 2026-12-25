@@ -64,7 +64,7 @@ pub(super) fn spawn_retained(
     cwd: &Path,
     control: &Arc<dyn StdioControl>,
     task: &str,
-    child_spawned: &mut bool,
+    observation: &mut super::SpawnObservation,
     run_scope: super::super::super::run_scope::RunScope,
 ) -> Result<Preflight> {
     let launch_args = control.launch_args();
@@ -73,9 +73,8 @@ pub(super) fn spawn_retained(
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     setup::isolate_into_process_group(&mut command);
 
-    let mut child = command.spawn()?;
+    let mut child = super::spawn_observed(&mut command, observation)?;
     let pid = child.id();
-    *child_spawned = true;
     Span::current().record("child_pid", tracing::field::display(pid));
 
     let stdin = child.stdin.take().expect("child stdin is piped");

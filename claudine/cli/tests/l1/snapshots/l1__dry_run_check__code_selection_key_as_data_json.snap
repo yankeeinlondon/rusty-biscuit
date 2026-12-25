@@ -7,33 +7,49 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.selection_key_as_data",
-      "severity": "warning",
-      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 3,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "to choose the provider, move it into the task's inputs: `with: { agent: claude }`",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "ask",
           "property": "sequence[0].agent"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "selection_key_as_data",
+        "property": "agent",
+        "value": "claude",
+        "placement": "task_with",
+        "certain": false
+      },
+      "title": "Invalid Value for Parameter: agent",
+      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider.\n\nTo choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`."
     }
   ],
   "summary": {
     "errors": 0,
     "warnings": 1,
     "info": 0
-  }
+  },
+  "models": [
+    {
+      "task": "ask",
+      "provider": "claude",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
 }

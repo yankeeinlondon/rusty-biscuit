@@ -1,13 +1,30 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ⚠ dropped optional schema property `topic` (from frontmatter, at pre-
-    validation): "python" is not one of "rust" or "go"
-      at doc.md:5:8
-      hint: give `topic` a value its schema accepts, or remove it
+  ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+    [TIME]
+  ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+  ┃ the rule.
+  ┃
+  ┃ The validator reported: `"python" is not one of "rust" or "go"`
+  ┃
+  ┃ The run discarded this optional value and goes on without it.
+  ┃
+  ┃ It was discarded when the launch checked the document against its schema.
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:5:8
+  ┃   $schema:
+  ┃     topic: enum(rust, go)
+  ┃ ▶ topic: python
+  ┃          ^
+  ┃   ---
+
+doc.md uses Claude model default (provider default)
 
 Dry run found 0 errors and 1 warning; 0 checks not run. Previewed 1 of 1 task.

@@ -15,7 +15,8 @@
 //! 4. Hooks / actions — `hooks`, `actions`.
 //! 5. Administration — `sync`, `uninstall`, `providers`, `logs`,
 //!    `completions`, `config`, `doctor`, `steer`.
-//! 6. `setup` — **only** when no configuration exists yet. See
+//! 6. Change analysis — `blast-radius`.
+//! 7. `setup` — **only** when no configuration exists yet. See
 //!    [`should_offer_setup`].
 //!
 //! The only flag emitted at the root slot is `--help`. Global flags
@@ -93,6 +94,8 @@ pub(crate) fn full_menu(ctx: &RootContext) -> Vec<String> {
         "doctor",
         "steer",
     ]);
+    // 6. Change analysis.
+    menu.push("blast-radius");
 
     if should_offer_setup(ctx) {
         menu.push("setup");

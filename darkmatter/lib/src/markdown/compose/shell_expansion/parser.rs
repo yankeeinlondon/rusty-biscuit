@@ -1,5 +1,6 @@
 //! Parser for `::shell` directives in markdown content.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use super::tokenize::{ShellToken, parse_pipeline, tokenize};
 use super::types::{ErrorHandling, ShellCommandOrigin, ShellDirective, ShellExpansionError};
 use crate::markdown::compose::body_origin::DataRanges;
@@ -178,6 +179,7 @@ fn parse_directive_command(
         ShellExpansionError::ParseDirective {
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: file_line },
+            syntax: e.parse_syntax(),
             message: match e {
                 ShellExpansionError::ParseDirective { message, .. } => message,
                 _ => e.to_string(),
@@ -190,6 +192,7 @@ fn parse_directive_command(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: file_line },
             message: "Empty command".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::EmptyCommand),
         });
     }
 
@@ -203,6 +206,7 @@ fn parse_directive_command(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: file_line },
             message: "No command after error handling options".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::NoCommandAfterOptions),
         });
     }
 
@@ -211,6 +215,7 @@ fn parse_directive_command(
         ShellExpansionError::ParseDirective {
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: file_line },
+            syntax: e.parse_syntax(),
             message: match e {
                 ShellExpansionError::ParseDirective { message, .. } => message,
                 _ => e.to_string(),
@@ -223,7 +228,7 @@ fn parse_directive_command(
         let command_range = command_start..command_start + command_text.len();
         if data.intersects(&command_range) {
             let masked = &structural[command_range];
-            if let Some(change) = data_changed_shape(&pipeline, masked, true, ctx) {
+            if let Some((change, syntax)) = data_changed_shape(&pipeline, masked, true, ctx) {
                 return Err(ShellExpansionError::ParseDirective {
                     ctx: Box::new(ctx.clone()),
                     origin: ShellCommandOrigin::Body { line: file_line },
@@ -231,6 +236,7 @@ fn parse_directive_command(
                         "inserted data {change}; interpolation may supply a \
                          command's arguments, never its executable or structure"
                     ),
+                    syntax,
                 });
             }
         }
@@ -402,7 +408,8 @@ pub(crate) fn data_changed_shape(
     masked: &str,
     directive_options: bool,
     ctx: &SourceContext,
-) -> Option<String> {
+) -> Option<(String, ShellSyntax)> {
+    let changed = |change: &'static str| ShellSyntax::of(ShellSyntaxRule::InterpolationChangedShape).with("change", change);
     let masked = tokenize(masked, ctx)
         .and_then(|tokens| {
             let shell_tokens = if directive_options {
@@ -414,21 +421,25 @@ pub(crate) fn data_changed_shape(
         })
         .ok();
     let Some(masked) = masked else {
-        return Some("changes how the command is quoted or parsed".to_string());
+        return Some(("changes how the command is quoted or parsed".to_string(), changed("quoting")));
     };
     if masked.actions.len() != real.actions.len() {
-        return Some(format!(
-            "changes the command from {} action(s) to {}",
-            masked.actions.len(),
-            real.actions.len()
+        return Some((
+            format!("changes the command from {} action(s) to {}", masked.actions.len(), real.actions.len()),
+            changed("action_count")
+                .with("count_before", masked.actions.len() as u64)
+                .with("count_after", real.actions.len() as u64),
         ));
     }
     for (masked, real) in masked.actions.iter().zip(&real.actions) {
         if masked.command.executable != real.command.executable {
-            return Some(format!("supplies the executable `{}`", real.command.executable));
+            return Some((
+                format!("supplies the executable `{}`", real.command.executable),
+                changed("executable").with("after", real.command.executable.clone()),
+            ));
         }
         if masked.operator != real.operator || masked.command.redirection != real.command.redirection {
-            return Some("adds a chain operator or redirection".to_string());
+            return Some(("adds a chain operator or redirection".to_string(), changed("operator")));
         }
     }
     None
@@ -494,6 +505,7 @@ fn extract_options_from_tokens(
                             ctx: Box::new(ctx.clone()),
                             origin: ShellCommandOrigin::Body { line },
                             message: format!("{option} requires {argc} argument(s)"),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::OptionArity).with("option", option.to_string()).with("count", argc as u64),
                         });
                     }
 
@@ -541,6 +553,7 @@ fn extract_options_from_tokens(
                             message: format!(
                                 "::timeout requires a positive integer of seconds, got '{value_str}'"
                             ),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::TimeoutNotInteger).with("value", value_str.to_string()),
                         }
                     })?;
                     if seconds == 0 {
@@ -548,6 +561,7 @@ fn extract_options_from_tokens(
                             ctx: Box::new(ctx.clone()),
                             origin: ShellCommandOrigin::Body { line },
                             message: "::timeout value must be greater than zero".to_string(),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::TimeoutZero),
                         });
                     }
                     // ::timeout must be the last token
@@ -557,6 +571,7 @@ fn extract_options_from_tokens(
                             origin: ShellCommandOrigin::Body { line },
                             message: "::timeout:<N> must be the last token on the ::shell line"
                                 .to_string(),
+                                syntax: ShellSyntax::of(ShellSyntaxRule::TimeoutNotLast),
                         });
                     }
                     timeout_override = Some(std::time::Duration::from_secs(seconds));
@@ -589,6 +604,7 @@ fn parse_exit_code(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line },
             message: format!("{option_name} requires an integer exit code, got '{raw}'"),
+            syntax: ShellSyntax::of(ShellSyntaxRule::ExitCodeNotInteger).with("option", option_name.to_string()).with("value", raw.to_string()),
         })
 }
 

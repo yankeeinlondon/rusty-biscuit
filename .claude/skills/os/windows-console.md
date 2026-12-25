@@ -36,6 +36,12 @@ processes and the environment in [windows.md](windows.md).
   must set `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`
   around the call and restore it in `finally`. stdin and stderr stay TTYs
   while stdout is captured.
+- **`Tee-Object -Append` in Windows PowerShell 5.1 always writes UTF-16LE**,
+  whatever the existing file holds. A log it created is consistent, but a
+  fixture that seeds that log with UTF-8 text gets UTF-16 appended after it,
+  and every later line reads as spaced-out characters. Seed such a fixture
+  with `[System.Text.Encoding]::Unicode` (which writes the BOM), as the sweep
+  log tests in `scripts/test-sweep-windows.ps1` do.
 
 ## A real console without a window: ConPTY
 

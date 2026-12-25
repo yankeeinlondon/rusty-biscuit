@@ -34,8 +34,9 @@ harness = false
 [features]
 # Process-level test seams, off in every default and installed build. Enabled
 # only through `claudine-cli`'s own `test-fixtures` feature, whose L1 tests
-# drive them from outside the process.
-test-fixtures = []
+# drive them from outside the process. Darkmatter's writer hooks back the seam
+# that shortens a `claudine doctor` child's lock wait.
+test-fixtures = ["darkmatter/effects-instrumentation"]
 # Opt-in tests of the repository's internal `prompts/`; run by
 # `just test-prompts`, never by CI.
 prompt-tests = []
@@ -150,6 +151,8 @@ serde_json = "1.0"
 criterion = "0.5"
 proptest = "1.6"
 rstest = "0.25"
+# Snapshots of rendered error blocks (`composition/error/tests.rs`).
+insta = "1.34"
 tracing-test = "0.2"
 test-toolkit = { path = "../../tools/test-toolkit" }
 biscuit-test-harness = { path = "../../biscuit-test-harness" }
@@ -180,6 +183,7 @@ source-inputs = [
   "biscuit-hash/lib/src/json.rs",
   "biscuit-hash/lib/src/xx.rs",
   "darkmatter/cli/tests/common/context_guard.rs",
+  "darkmatter/cli/tests/common/located_diagnostic_guard.rs",
   "darkmatter/cli/tests/common/path_lookup_guard.rs",
   "darkmatter/cli/tests/common/source_scan.rs",
   "darkmatter/lib/src/config/registration.rs",
@@ -220,7 +224,9 @@ source-inputs = [
   "simplified-schema/lib/src/resolve.rs",
   "simplified-schema/lib/src/resolve/bundle.rs",
   "simplified-schema/lib/src/resolve/graph.rs",
+  "simplified-schema/lib/src/resolve/presentation.rs",
   "simplified-schema/lib/src/resolve/recursive.rs",
+  "simplified-schema/lib/src/resolve/recursive/substitute.rs",
   "simplified-schema/lib/src/shipped/mod.rs",
   "simplified-schema/lib/src/shipped/records.rs",
   "simplified-schema/lib/src/shipped/wire.rs",

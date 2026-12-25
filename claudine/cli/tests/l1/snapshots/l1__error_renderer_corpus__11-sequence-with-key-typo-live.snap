@@ -1,0 +1,24 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: "normalize(&stderr, &fixture)"
+---
+ℹ Sequence: 1 step(s)
+ℹ Starting pre-flight checks
+ℹ Preflight: shell commands approved for all 1 step(s) in the sequence
+ℹ [1/1] starting write
+⤫ step 1/1 failed
+■ Error: Missing Parameter: /topic (parameters/missing)          [TIME]
+┃ The schema requires `/topic`, but no value was given for it. Supply a value,
+┃ or give its declaration a default.
+┃
+┃ The value was expected from the document's frontmatter.
+┃
+┃ write.md:4
+┃   agent: goose
+┃   $schema:
+┃ ▶   topic: string(required; eager)
+┃   ---
+┃
+┃ property: topic
+
+⤫ Sequence finished: 0 succeeded, 1 failed

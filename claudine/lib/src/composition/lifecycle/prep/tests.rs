@@ -2,10 +2,11 @@
 
 use super::*;
 
-fn call<'a>(caller: &'a Path, overlay: &'a IndexMap<String, Value>) -> PrepCall<'a> {
+fn call<'a>(caller: &'a Path, inputs: &'a Arc<crate::composition::CallerInputLayers>) -> PrepCall<'a> {
     PrepCall {
         target: "@target.md",
-        overlay,
+        target_file: None,
+        inputs,
         caller,
         file_resolution_context: crate::test_support::process_context(),
         property: "start[0].prep",
@@ -14,7 +15,7 @@ fn call<'a>(caller: &'a Path, overlay: &'a IndexMap<String, Value>) -> PrepCall<
 
 #[test]
 fn a_released_call_can_be_made_again_and_an_active_caller_cannot_be_called() {
-    let overlay = IndexMap::new();
+    let overlay = crate::test_support::call_inputs([]);
     let caller = PathBuf::from("/work/caller.md");
     let helper = PathBuf::from("/work/helper.md");
     for _ in 0..3 {
@@ -32,7 +33,7 @@ fn a_released_call_can_be_made_again_and_an_active_caller_cannot_be_called() {
 
 #[test]
 fn a_chain_at_the_hop_limit_refuses_another_call() {
-    let overlay = IndexMap::new();
+    let overlay = crate::test_support::call_inputs([]);
     let documents: Vec<PathBuf> = (0..=MAX_PROXY_HOPS).map(|index| PathBuf::from(format!("/work/d{index}.md"))).collect();
     let mut frames = Vec::new();
     let mut refused = None;
@@ -71,4 +72,14 @@ fn an_installed_runner_is_scoped_to_its_thread_and_inherited_explicitly() {
     });
     drop(scope);
     assert!(current().is_none(), "dropping the scope restores the previous runner");
+}
+
+#[test]
+fn a_call_debug_names_its_inputs_but_never_their_values() {
+    const SECRET: &str = "sk-live-51H8xQ2zZzZzZ";
+    let inputs = crate::test_support::call_inputs([("api_token", serde_json::json!(SECRET))]);
+    let caller = PathBuf::from("/work/caller.md");
+    let rendered = format!("{:?}", call(&caller, &inputs));
+    assert!(!rendered.contains(SECRET), "{rendered}");
+    assert!(rendered.contains("api_token") && rendered.contains("@target.md"), "{rendered}");
 }

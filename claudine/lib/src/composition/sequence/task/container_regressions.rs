@@ -39,26 +39,29 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
     // The discovered graph is frozen, so the sibling's edit is observed through
     // a file the step reads when it runs, not by rewriting the step itself.
     fs::write(dir.path().join("shared.md"), "---\nstate: old-file\n---\n").unwrap();
-    // A referenced document reads its own properties, under the leg's
-    // runtime writes: `own` shows the leg's write, `sibling` that the other
-    // leg's write stayed private.
+    // A referenced document reads its own properties over the leg's live
+    // state: `own` and `sibling`, which it authors, stay its own. A key it
+    // leaves unset comes from the leg: `passed` shows the leg's write, and
+    // `unseen` that the other leg's write stayed private.
     write_yaml(dir.path(), "next.yaml", &json!({"own":"initial", "sibling":"initial", "sequence":[
-        {"name":"observe", "side_effect":{"set":{"observed":"{{ frontmatter('shared.md', 'state') }};own={{ own }};sibling={{ sibling }}"}}}
+        {"name":"observe", "side_effect":{"set":{"observed":
+            "{{ frontmatter('shared.md', 'state') }};own={{ own }};sibling={{ sibling }};passed={{ passed }};unseen={{ unseen }}"}}}
     ]}));
-    let source = write_source(dir.path(), "root.md", &[
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[
         ("own", json!("initial")), ("sibling", json!("initial")),
+        ("passed", json!("initial")), ("unseen", json!("initial")),
         ("sequence", json!([{"name":"container", "group":{"name":"concurrent", "tasks":[
             {"name":"a", "sequence":[
                 {"name":"mutate-and-wait", "sequence":[{"name":"wait", "shell":"await-file"}],
-                    "initialize":[{"set":{"own":"a-write"}}]},
+                    "initialize":[{"set":{"own":"a-write", "passed":"a-write"}}]},
                 {"name":"read", "sequence":"next.yaml"}
             ]},
             {"name":"b", "sequence":[
-                {"name":"mutate", "side_effect":{"set":{"sibling":"b-write"}}},
+                {"name":"mutate", "side_effect":{"set":{"sibling":"b-write", "unseen":"b-write"}}},
                 {"name":"publish", "shell":"publish-file"}
             ]}
         ]}}]))
-    ], "Body.");
+    ]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let fake = FakeTaskShell::default();
@@ -69,10 +72,16 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
     wiring.runtime = Some(&runtime); wiring.shell = &shell;
     let outcome = fixture.execute(&wiring);
     assert!(outcome.succeeded(), "{}", failure_message(&outcome));
-    assert_eq!(runtime.snapshot().mutations.get("observed"), Some(&json!("new-file;own=a-write;sibling=initial")));
+    assert_eq!(
+        runtime.snapshot().mutations.get("observed"),
+        Some(&json!("new-file;own=initial;sibling=initial;passed=a-write;unseen=initial")),
+    );
     assert_eq!(runtime.snapshot().mutations.get("own"), Some(&json!("a-write")));
+    assert_eq!(runtime.snapshot().mutations.get("passed"), Some(&json!("a-write")));
     assert_eq!(runtime.snapshot().mutations.get("sibling"), Some(&json!("b-write")));
-    assert_eq!(outcome.result, json!({"a":[["await-file"],["{\"observed\":null}"]], "b":["{\"sibling\":\"initial\"}","publish-file"]}));
+    assert_eq!(runtime.snapshot().mutations.get("unseen"), Some(&json!("b-write")));
+    assert_eq!(outcome.result, json!({"a":[["await-file"],["{\"observed\":null}"]],
+        "b":["{\"sibling\":\"initial\",\"unseen\":\"initial\"}","publish-file"]}));
     assert_eq!(runtime.outputs_value(), json!([outcome.result]));
 }
 
@@ -166,12 +175,12 @@ fn container_failure_proxy_skips_source_finalize_and_runs_target_finalize() {
     let dir = TempDir::new().unwrap();
     write_yaml(dir.path(), "target.yaml", &json!({"sequence":[{"name":"target", "shell":"target"}],
         "success":[{"info":"target-success"}], "finalize":[{"info":"target-finalize"}]}));
-    let source = write_source(dir.path(), "root.md", &[("sequence", json!([
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
         {"name":"source", "sequence":[{"name":"bad", "shell":"bad"}],
             "failure":[{"info":"source-failure"},{"proxy":"target.yaml"}],
             "finalize":[{"info":"source-finalize-forbidden"}]},
         {"name":"preapproved-target", "sequence":"target.yaml"}
-    ]))], "Body.");
+    ]))]);
     let fixture = Fixture::build(dir, &source).unwrap();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default().stdout_for("bad", "partial").failing("bad")
@@ -205,7 +214,7 @@ macro_rules! repeated_retry {
         #[test]
         fn $name() {
             let dir = TempDir::new().unwrap();
-            let source = write_source(dir.path(), "root.md", &[
+            let source = write_sequence_fixture(dir.path(), "root.yaml", &[
                 ("retained", json!("initial")), ("recovered", json!("initial")),
                 ("sequence", json!([{"name":"retrying", "sequence":[
                     {"name":"first", "shell":"first"},
@@ -213,9 +222,9 @@ macro_rules! repeated_retry {
                     {"name":"third", "shell":"third"}
                 ], "initialize":[{"info":"initialize"}],
                 "start":[{"info":"start={{ length(seq.outputs) }};retained={{ retained }};recovered={{ recovered }}"}],
-                "failure":[{"set":{"recovered":"yes"}}, {"retry":{"max_attempts":2,"delay":"0s","with":{"attempt_note":"second"}}}],
+                "failure":[{"set":{"recovered":"yes"}}, {"retry":{"max_attempts":2,"with":{"attempt_note":"second"}}}],
                 "finalize":[{"info":"finalize={{ attempt_note }}"}]}]))
-            ], "Body.");
+            ]);
             let original = fs::read_to_string(&source).unwrap();
             let fixture = Fixture::build(dir, &source).unwrap();
             let recorder = Recorder::default();
@@ -278,7 +287,7 @@ fn body_preparation_failure_runs_enclosing_failure_and_finalize() {
     struct RejectedBody;
     impl PromptTaskRunner for RejectedBody {
         fn validate(&self, _request: &PromptTaskRequest) -> Result<(), CompositionError> {
-            Err(CompositionError::sequence_invalid("body validation refused", crate::composition::SequenceSite::unlocated()))
+            Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskListUnreadable), "body validation refused", crate::composition::SequenceSite::unlocated()))
         }
         fn run(&self, _request: &PromptTaskRequest) -> Result<PromptRunOutcome, CompositionError> {
             panic!("a rejected body cannot launch")
@@ -460,17 +469,21 @@ fn small_leg_writes_stay_private_over_a_large_inline_definition() {
     const LEGS: usize = 40;
     let dir = TempDir::new().unwrap();
     let padding = "x".repeat(2_048);
-    let document = dir.path().join("seq.md").to_string_lossy().into_owned();
+    let document = write_source(dir.path(), "state.md", &[("own", json!("initial"))], "State.\n");
     let tasks: Vec<Value> = (0..LEGS).map(|index| json!({
         "name": format!("leg-{index}"), "shell": format!("work-{index}"),
-        "setup": [{ "set_frontmatter": [document, "own", format!("leg-{index}")] }],
+        "setup": [
+            { "set": { "own": format!("leg-{index}") } },
+            { "set_frontmatter": [document, "own", format!("leg-{index}")] }
+        ],
         "teardown": [{ "set": { format!("seen_{index}"): "{{ own }}|{{ title }}" } }],
     })).collect();
     let variables: Map<String, Value> = (0..LEGS).map(|index| (format!("pad_{index}"), json!(padding))).collect();
     let sequence = json!([{ "name": "fan-out", "group": { "name": "legs", "max_parallel": 4,
         "variables": variables, "tasks": tasks } }]);
-    let source = write_source(dir.path(), "seq.md",
-        &[("title", json!("T")), ("own", json!("initial")), ("sequence", sequence.clone())], "Body.\n");
+    let source = write_sequence_fixture(dir.path(), "seq.yaml",
+        &[("title", json!("T")), ("own", json!("initial")), ("sequence", sequence)]);
+    let authored = fs::read_to_string(&source).unwrap();
     let fixture = Fixture::build(dir, &source).unwrap().mutating_its_directory();
     let recorder = Recorder::default();
     let shell = FakeTaskShell::default();
@@ -487,9 +500,67 @@ fn small_leg_writes_stay_private_over_a_large_inline_definition() {
         assert_eq!(mutations.get(&format!("seen_{index}")), Some(&json!(format!("leg-{index}|T"))),
             "leg {index} must read its own write and the authored values, never a sibling's write");
     }
-    let written = darkmatter::markdown::Markdown::try_from(Path::new(&source)).unwrap();
+    let written = darkmatter::markdown::Markdown::try_from(Path::new(&document)).unwrap();
     let on_disk = written.frontmatter().as_map();
     let own = on_disk.get("own").and_then(Value::as_str).unwrap_or_default();
     assert!(own.starts_with("leg-"), "a leg's write reached the file: {own:?}");
-    assert_eq!(on_disk.get("sequence"), Some(&sequence), "the authored definition is untouched");
+    assert_eq!(fs::read_to_string(&source).unwrap(), authored, "the authored definition is untouched");
+}
+
+/// A cancelled leg's handlers read the failure that stopped it, at every
+/// level below the group, as one public record.
+#[test]
+fn a_sibling_failure_reaches_every_cancelled_descendant_as_a_public_record() {
+    struct GatedShell {
+        waiting: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+    impl TaskShellRunner for GatedShell {
+        fn run(&self, command: &str, _timeout: Duration, _interrupt: Option<&AtomicBool>,
+            _live: Option<&Arc<TaskLiveOutput>>) -> Result<ShellCommandOutput, TaskShellError>
+        {
+            if command == "wait" {
+                *self.waiting.lock().unwrap() = true;
+                self.changed.notify_all();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !crate::composition::lifecycle::cancellation::requested() {
+                    assert!(std::time::Instant::now() < deadline, "the leg was never cancelled");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                let waiting = self.waiting.lock().unwrap();
+                let (_waiting, wait) = self.changed.wait_timeout_while(waiting, Duration::from_secs(10), |waiting| !*waiting).unwrap();
+                assert!(!wait.timed_out(), "the other leg never started");
+            }
+            Ok(ShellCommandOutput { stdout: String::new(), exit_code: i32::from(command == "fail"),
+                timed_out: false, interrupted: command == "wait", runaway: None })
+        }
+    }
+    for (leg, code) in [
+        (json!({"name":"bad", "shell":"fail"}), "shell/failed"),
+        (json!({"name":"bad", "sequence":[{"name":"work", "shell":"pass"}], "success":[{"error":"no release notes"}]}), "lifecycle/failed"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = one_step_source(dir.path(), json!({"name":"root", "group":{"name":"atomic", "tasks":[
+            {"name":"opted", "sequence":[{"name":"nested", "group":{"name":"inner", "tasks":[
+                {"name":"deep", "sequence":[{"name":"work", "shell":"wait"}], "cancelled":[{"info":"{{ err }}"}]}
+            ], "cancelled":[{"info":"{{ err }}"}]}}], "cancelled":[{"info":"{{ err }}"}]},
+            leg
+        ]}}));
+        let fixture = Fixture::build(dir, &source).unwrap();
+        let recorder = Recorder::default();
+        let fake = FakeTaskShell::default();
+        let shell = GatedShell { waiting: Mutex::new(false), changed: std::sync::Condvar::new() };
+        let runtime = Arc::new(RuntimeState::new());
+        let mut wiring = Wiring::new(&recorder, &fake);
+        wiring.shell = &shell;
+        wiring.runtime = Some(&runtime);
+        let outcome = fixture.execute(&wiring);
+        assert_eq!(outcome.status, TaskStatus::Failed, "{}", failure_message(&outcome));
+        let records: Vec<String> = recorder.events().iter().filter_map(|event| event.strip_prefix("info:").map(str::to_string)).collect();
+        assert_eq!(records.len(), 3, "one per cancelled primitive: {records:?}");
+        for record in records {
+            crate::test_support::assert_cancellation_record(&serde_json::from_str(&record).unwrap(), "atomic", "bad", code);
+        }
+    }
 }

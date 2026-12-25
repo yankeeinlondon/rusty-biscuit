@@ -22,18 +22,18 @@ const LISTED: usize = 5;
 
 impl Check {
     /// Reports a root reference that names no file the way the real
-    /// command recovers it, when its picker would take it: `true` once that
-    /// is recorded. `missing` is the reference finding a hard miss reports.
-    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &Diagnostic) -> bool {
+    /// command recovers it, returning the finding when the picker applies.
+    /// `missing` is the reference finding a hard miss reports.
+    pub(super) fn root_choice(&mut self, file: &str, context: &FileResolutionContext, missing: &darkmatter::findings::reference::UnidentifiedReference) -> Option<FindingId> {
         let loaded = match self.mode {
             Mode::Sequence => super::super::sequence::resolve_sequence_source(file, context).map(|_| ()),
             Mode::Compose | Mode::InlineCompose => {
                 composition::resolve_composition_source_in_context(file, context).map(|_| ())
             }
         };
-        let Err(no_match) = loaded else { return false };
+        let no_match = loaded.err()?;
         if !operation_file::attempts_autocomplete(file, &no_match) {
-            return false;
+            return None;
         }
         let subject = self.root_subject();
         let searched = if operation_file::picker_can_ask(self.stdin_is_tty, self.stderr_is_tty) {
@@ -41,26 +41,38 @@ impl Check {
         } else {
             Err(CompositionError::AutocompleteNotInteractive)
         };
-        match searched {
+        let id = match searched {
             Ok(candidates) => {
                 let row = pending_choice(
                     format!("`{file}` names no file, so an interactive run asks which file to use"),
                     &candidates,
                     "pass the file's path to run without the choice",
+                    serde_json::json!({"reference":file}),
                 );
-                let row = match &missing.reference_details {
+                let row = match &missing.record().reference_details {
                     Some(details) => row.with_reference_details(ReferenceDetails { suggestions: None, ..details.clone() }),
                     None => row,
                 };
-                self.sink.push(subject, row);
+                self.sink.push(subject, row)
             }
             // The run's own refusal: the miss, and why the picker cannot
             // recover it here.
             Err(refusal) => {
-                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")));
+                let mut row = missing.clone();
+                let choice = match &refusal {
+                    CompositionError::AutocompleteNotInteractive => Some("not_interactive"),
+                    CompositionError::AutocompleteNoMatches { .. } => Some("no_matches"),
+                    CompositionError::AutocompleteOverCap { .. } => Some("too_many"),
+                    _ => None,
+                };
+                if let (Some(choice), Some(event)) = (choice, row.record().event.occurrence()) {
+                    let fields = serde_json::json!({"choice": choice});
+                    row.record_mut().event = event.with_detail_fields(fields.as_object().expect("typed choice refusal").clone()).into();
+                }
+                self.sink.push(subject, row.identified_by_reference())
             }
-        }
-        true
+        };
+        Some(id)
     }
 
     /// The supplied eager-file partials of a `compose` or `inline-compose`
@@ -102,6 +114,7 @@ impl Check {
                 format!("`{property}={provided}` names no file, so an interactive run asks which file to use"),
                 &candidates,
                 &format!("pass the file's path, such as `{property}={}`, to run without the choice", candidates[0]),
+                serde_json::json!({"reference":provided, "property":property}),
             )
             .with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone())));
             self.sink.push(subject, row);
@@ -129,20 +142,15 @@ impl Check {
         for pending in unresolved_supplied_files(&root, &records, source.file_resolution_context()) {
             let subject = self.root_subject();
             let code = claudine::diagnostics::as_diagnostic(&pending.error).map_or(INTERNAL_BUG, |known| known.code());
-            let property = match &pending.error {
-                CompositionError::UnresolvedFileReference { property, .. } => property.clone(),
-                _ => continue,
-            };
-            self.sink.push(
-                subject,
-                Diagnostic::actionable(
-                    code,
-                    Severity::Error,
-                    pending.error.to_string(),
-                    format!("pass `{property}=` the file's path; a sequence does not ask which file to use"),
-                )
-                .with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone()))),
-            );
+            let CompositionError::UnresolvedFileReference { property, problem, .. } = &pending.error else { continue };
+            let mut row = Diagnostic::actionable(
+                code,
+                Severity::Error,
+                pending.error.to_string(),
+                format!("pass `{property}=` the file's path; a sequence does not ask which file to use"),
+            ).with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone())));
+            darkmatter::user_events::document_schema::validation_problem(&mut row, problem, true);
+            self.sink.push(subject, row);
         }
     }
 
@@ -169,7 +177,7 @@ impl Check {
 }
 
 /// A `composition.file_choice_pending` warning listing `candidates`.
-fn pending_choice(message: String, candidates: &[String], hint: &str) -> Diagnostic {
+fn pending_choice(message: String, candidates: &[String], hint: &str, facts: Value) -> Diagnostic {
     let count = match candidates.len() {
         1 => "1 file matches".to_string(),
         n => format!("{n} files match"),
@@ -181,5 +189,8 @@ fn pending_choice(message: String, candidates: &[String], hint: &str) -> Diagnos
     if candidates.len() > LISTED {
         row = row.with_note(format!("… and {} more", candidates.len() - LISTED));
     }
+    let mut detail = serde_json::json!({"reason":"file_choice_pending", "suggestions":candidates, "via":"caller"});
+    detail.as_object_mut().expect("typed choice facts").extend(facts.as_object().cloned().unwrap_or_default());
+    darkmatter::user_events::document::attach(&mut row, "parameters/ambiguous", detail, false);
     row
 }

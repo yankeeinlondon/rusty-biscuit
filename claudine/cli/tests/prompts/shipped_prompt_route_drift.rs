@@ -4,9 +4,7 @@
 //! `features/2026-07-13-proxy-with/spec.md:1068-1072`).
 //!
 //! The fixtures keep the target's schema, routing values, loop, initialize,
-//! and body. Their start and success events keep only the messages: the
-//! phase-result check, plan and log writes, commit, and audio are omitted.
-//! The shipped driver itself runs in `implementation_phase`.
+//! and body. Their events leave out audio and the success commit.
 //!
 //! After reviewing a change and refreshing both fixture copies, update the
 //! pins with `CLAUDINE_UPDATE_SHIPPED_PROMPT_HASHES=1 just test-prompts shipped_implement`.
@@ -32,10 +30,7 @@ const LOAD_BEARING_PLAN_KEYS: &[&str] = &[
     "total-phases",
     "spec",
     "area",
-    "pass-icon",
-    "commit-phase",
     "commit-message",
-    "env-allow",
     "loop",
 ];
 

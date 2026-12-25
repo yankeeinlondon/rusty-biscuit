@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::ComposeSource;
 use darkmatter::markdown::schemas::completion::{
-    AlternativeCompletion, CompletionKind, alternative_accepts, for_list_item, for_property,
+    AlternativeCompletion, CompletionKind, alternative_accepts_in, for_list_item, for_property,
     for_property_value,
 };
 use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema, darkmatter_base_schema};
+use simplified_schema::simplified::query::{DefinitionLookup, resolved_alternatives};
 use simplified_schema::{
-    PropertyDef, SchemaRoot, SuggestionLintReason, SuggestionQuery, TypeExpr, flattened_alternatives,
+    DefinitionTable, PropertyDef, SchemaRoot, SuggestionLintReason, SuggestionQuery, TypeExpr,
     lint_suggestions, parse_standalone_schema_document, parse_yaml_schema, suggestions_for_def, suggestions_for_path,
 };
 use serde_json::{Value, json};
@@ -357,7 +358,9 @@ fn completion_reads_and_writes_no_files() {
 
 /// The library names the alternatives an item matches, so an editor can show
 /// one only when it is unique: each item is judged as a present value (`null`
-/// matches no alternative), and an overlapping value matches several.
+/// matches no alternative), and an overlapping value matches several. A
+/// stored alternative is opened and judged in the effective schema's
+/// definitions.
 #[test]
 fn alternative_accepts_judges_each_item_against_every_flattened_alternative() {
     let shipped = include_str!("../../../../content-policy/schemas/content-policy.yaml");
@@ -384,7 +387,7 @@ fn alternative_accepts_judges_each_item_against_every_flattened_alternative() {
         ),
     );
     let def = property_def(&effective, "content_policy");
-    let alternatives = flattened_alternatives(def);
+    let alternatives = resolved_alternatives(def, &effective);
     assert_eq!(alternatives.len(), 9, "Content Policy flattens to nine alternatives");
     assert!(alternatives.iter().all(|alternative| alternative.is_array));
 
@@ -392,7 +395,7 @@ fn alternative_accepts_judges_each_item_against_every_flattened_alternative() {
         alternatives
             .iter()
             .enumerate()
-            .filter(|(_, alternative)| alternative_accepts(alternative.atom, value))
+            .filter(|(_, alternative)| alternative_accepts_in(alternative.atom, value, &effective))
             .map(|(index, _)| index)
             .collect()
     };
@@ -402,11 +405,11 @@ fn alternative_accepts_judges_each_item_against_every_flattened_alternative() {
     assert!(accepting(&list[2]).is_empty(), "no arm accepts `Duration(3mo)`");
     assert!(accepting(&list[3]).is_empty(), "items get no null wrapper");
 
-    let entries = flattened_alternatives(property_def(&effective, "entries"));
+    let entries = resolved_alternatives(property_def(&effective, "entries"), &effective);
     let overlapping: Vec<usize> = entries
         .iter()
         .enumerate()
-        .filter(|(_, alternative)| alternative_accepts(alternative.atom, &json!({ "name": "a" })))
+        .filter(|(_, alternative)| alternative_accepts_in(alternative.atom, &json!({ "name": "a" }), &effective))
         .map(|(index, _)| index)
         .collect();
     assert_eq!(overlapping, [0, 1], "an overlapping item matches both arms");
@@ -421,9 +424,10 @@ fn suggestion_labels(query: Option<SuggestionQuery>) -> Vec<String> {
         .collect()
 }
 
-/// The long-form `rule` definition inside the `content_policy` item union.
-fn long_form_rule(def: &PropertyDef) -> &PropertyDef {
-    flattened_alternatives(def)
+/// The long-form `rule` definition inside the `content_policy` item union,
+/// opening a stored long form in `definitions`.
+fn long_form_rule<'a>(def: &'a PropertyDef, definitions: &'a dyn DefinitionLookup) -> &'a PropertyDef {
+    resolved_alternatives(def, definitions)
         .into_iter()
         .find_map(|alternative| match &alternative.atom.ty {
             TypeExpr::InlineObject(shape) => shape.properties.get("rule"),
@@ -452,8 +456,12 @@ fn disk_imported_policy_schema_suggests_like_the_embedded_baseline() {
         panic!("the baseline is a single shape");
     };
     let embedded_def = &embedded_shape.properties["content_policy"];
+    // The embedded baseline is expanded; the disk schema stores the long form.
+    let expanded = DefinitionTable::default();
+    let sources: [(&str, &SchemaRoot, &PropertyDef, &dyn DefinitionLookup); 2] =
+        [("disk", disk, disk_def, &effective), ("embedded", embedded, embedded_def, &expanded)];
 
-    for (source, schema, def) in [("disk", disk, disk_def), ("embedded", embedded, embedded_def)] {
+    for (source, schema, def, definitions) in sources {
         assert!(lint_suggestions(schema).expect("lint runs").is_empty(), "{source}");
         assert_eq!(
             suggestion_labels(suggestions_for_path(schema, &["content_policy"])),
@@ -462,7 +470,7 @@ fn disk_imported_policy_schema_suggests_like_the_embedded_baseline() {
         );
         assert_eq!(suggestion_labels(suggestions_for_def("content_policy", def)), RULE_SUGGESTIONS, "{source}");
         assert_eq!(
-            suggestion_labels(suggestions_for_def("rule", long_form_rule(def))),
+            suggestion_labels(suggestions_for_def("rule", long_form_rule(def, definitions))),
             RULE_SUGGESTIONS,
             "{source}"
         );

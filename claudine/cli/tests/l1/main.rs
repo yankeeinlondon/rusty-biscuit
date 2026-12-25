@@ -14,6 +14,7 @@ mod agent_cwd;
 mod agent_text_is_data;
 mod argv_normalization;
 mod authored_text_rendering;
+mod blast_radius_command;
 mod cfg_gate;
 mod characterization_error_routes;
 mod cli_process_fixture;
@@ -24,6 +25,10 @@ mod config_json5_wiring;
 #[cfg(unix)]
 mod config_yaml_wiring;
 mod darkmatter_config_gate;
+#[cfg(feature = "test-fixtures")]
+mod current_boundaries;
+#[cfg(feature = "test-fixtures")]
+mod current_pid;
 mod completion_cli;
 mod completion_delayed;
 mod completion_committed_prompt_schema;
@@ -75,22 +80,68 @@ mod composition_seams;
 mod contamination_probes;
 mod context_command;
 mod contextual_errors;
+mod restored_events;
 mod ctx_launch_anchor;
 mod ctx_per_run;
 mod detached_audio;
 mod diagnostic_discovery;
 mod dispatch_inventory;
 mod doctor;
+mod document_check_initialize_guard;
 mod dry_run_check;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_authored_trails;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_launch_hints;
+// Installs the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod recovery_delay_entry_points;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_later_state;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod dry_run_with_defects;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod dry_run_initialized_files;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_task_turn_writes;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_root_probe;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_root_independent;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_sections;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_source;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_body_mode;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_inline_prompt_declarations;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_empty_inline_prompt;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_duration_flags;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_interactive_session;
+// Copies the compiled fake Goose and Codex, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_values;
+#[cfg(feature = "test-fixtures")]
+mod dry_run_loop_caps;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_refusals;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod dry_run_launch_identity;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_collection_deferrals;
@@ -107,6 +158,7 @@ mod dry_run_discovery_shapes;
 #[cfg(feature = "test-fixtures")]
 mod dry_run_schema_reference_template;
 mod dry_run_missing_inputs;
+mod dry_run_occurrence_matrix;
 mod dry_run_one_row_per_cause;
 // Grades the check on an injected terminal through the
 // `CLAUDINE_TEST_DRY_RUN_TERMINAL` seam, which only `test-fixtures` builds.
@@ -126,10 +178,12 @@ mod dry_run_invocation_prerequisites;
 #[cfg(feature = "test-fixtures")]
 mod document_environment_routes;
 mod effective_diagnostic_render;
+mod invalid_setter_events;
 mod entry_point_parity;
 mod error_guards;
 mod errors_command;
 mod exit_site_guard;
+mod file_value_contract;
 mod first_run_config_layout;
 // Reads the `CLAUDINE_TEST_GROUP_BRANCHES` seam, which only `test-fixtures`
 // builds compile into the binary.
@@ -143,6 +197,23 @@ mod handle_repo_config;
 mod handoff_owners;
 mod home_lookup_round_trip;
 mod hooks_cli;
+// Installs the `claudine-argv-recorder` and `claudine-fake-goose` fixture
+// binaries, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod implement_plan_commit_message;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod initialize_state_matrix;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod retry_unknown_agent;
+// Installs the compiled `claudine-fake-goose`, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod required_property_dry_run;
+#[cfg(feature = "test-fixtures")]
+mod required_property_runtime;
+#[cfg(feature = "test-fixtures")]
+mod required_property_sequence;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]
@@ -160,10 +231,43 @@ mod inline_prompt_shell_preflight;
 // `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod invalid_trigger_warnings;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod launch_refusal_blocks;
 #[cfg(feature = "test-fixtures")]
 mod launch_network_slots;
 #[cfg(feature = "test-fixtures")]
 mod launch_trigger_schemas;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod section_value_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod wrapper_memory_harness;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod authored_site_context;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_value_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod task_input_precedence;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod sequence_child_inputs_agreement;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod sequence_supplier_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_retry_origin;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod caller_schema_override;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod supplied_launch_origin;
 #[cfg(feature = "test-fixtures")]
 mod sequence_preflight_baselines;
 #[cfg(unix)]
@@ -197,7 +301,28 @@ mod level1_structured_error_message;
 mod lifecycle_directive_matrix;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
+mod lifecycle_handoff_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod null_invocation_setter;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod container_prep_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod container_proxy_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
 mod lifecycle_prep;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod lifecycle_call_form_invocation;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod lifecycle_wrapper_identity;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod live_recovered_warnings;
 // Records launches with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_initialize_zero_attempts;
@@ -215,17 +340,22 @@ mod lifecycle_literal_escapes;
 // POSIX `sh`.
 #[cfg(unix)]
 mod lifecycle_traces;
+// Records launches with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod resume_settings;
 mod lifecycle_message_drain;
 mod lifecycle_mutation_root;
 // Installs the `claudine-fake-editor` and `claudine-fake-goose` fixture
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod lifecycle_failure_causes;
 mod lifecycle_refusal_reports;
 mod lifecycle_mutation_lifetime;
 #[cfg(windows)]
 mod lifecycle_message_drain_console_windows;
 mod lifecycle_message_drain_interrupt;
 mod lifecycle_one_implementation_guard;
+mod located_diagnostic_guard;
 // Installs the `claudine-argv-recorder` and `claudine-fake-goose` fixture
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
@@ -254,11 +384,13 @@ mod loop_retry_passes;
 #[cfg(feature = "test-fixtures")]
 mod loop_gate_ambient;
 mod loop_initialize_state;
+mod loop_refusal_sites;
 // Installs the `claudine-fake-goose` and `claudine-fake-editor` fixture
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod loop_startup_source;
 mod mcp_cli;
+mod missing_key_sites;
 mod override_boundary_guard;
 mod path_lookup_guard;
 mod preflight_execution_parity;
@@ -274,10 +406,18 @@ mod prompt_reporting;
 // builds.
 #[cfg(feature = "test-fixtures")]
 mod pi_managed_rpc;
+// Installs the `claudine-fake-goose` fixture binary, which only `test-fixtures`
+// builds.
+#[cfg(feature = "test-fixtures")]
+mod pr_dirty_frozen;
 mod propagated_context_fixtures;
 mod prose_escape_guard;
 mod protect_cli;
 mod provider_error_finalize;
+// Installs the compiled fake Claude and reads the `CLAUDINE_TEST_RECOVERY_WAITS`
+// seam, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod provider_overload_recovery;
 mod provider_tail_launch;
 mod provider_tail_notice;
 mod provider_tail_ownership;
@@ -292,8 +432,13 @@ mod sequence_errors_cli;
 mod sequence_error_blocks;
 mod sequence_dry_run;
 mod sequence_dry_run_parity;
+#[cfg(feature = "test-fixtures")]
+mod sequence_live_empty_prompt;
 mod steer_cli;
 mod task_guards;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod unknown_member_identity;
 #[cfg(unix)]
 mod sequence_groups;
 // Installs the `claudine-fake-goose` fixture binary, which only
@@ -314,6 +459,9 @@ mod sequence_planned_model;
 mod sequence_overlay_pty;
 #[cfg(unix)]
 mod sequence_perf;
+// Records launches with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod sequence_masked_providers;
 #[cfg(unix)]
 mod sequence_prompt_property;
 #[cfg(unix)]
@@ -323,8 +471,12 @@ mod sequence_schema;
 #[cfg(feature = "test-fixtures")]
 mod sequence_shell_templates;
 mod sequence_sources_cli;
+mod sequence_list_parity;
 #[cfg(unix)]
 mod sequence_task_providers;
+// Installs the compiled fake Claude, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod sequence_task_causes;
 mod shipped_prompts;
 mod skills_integration;
 mod spawn_site_guard;
@@ -383,7 +535,17 @@ mod sequence_containers;
 mod sequence_frozen_graph;
 mod sequence_grammar_matrix;
 mod sequence_referenced_state;
+mod sequence_selected_source;
 mod sequence_deep_cancelled;
 
 mod research_sequence_artifacts;
 mod yaml_serializer_guard;
+
+#[cfg(feature = "test-fixtures")]
+mod error_renderer_corpus;
+#[cfg(feature = "test-fixtures")]
+mod user_event_occurrences;
+// Installs the compiled fake Goose and argument recorder, which only
+// `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod yolo_shell_approval;

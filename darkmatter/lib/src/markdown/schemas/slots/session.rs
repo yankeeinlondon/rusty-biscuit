@@ -56,6 +56,7 @@ use super::observations::SessionObservations;
 use crate::markdown::compose::context::capture::CapturedObservations;
 use crate::markdown::compose::expression::iteration::IterationLimits;
 use crate::markdown::compose::expression::ExpressionError;
+use crate::markdown::compose::expression::functions::blast_radius::DocumentScope;
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadTarget};
 use crate::markdown::compose::remote_fetch::RemoteFetchRuntime;
 use crate::markdown::compose::shell_expansion::ShellApprovalHandler;
@@ -111,6 +112,10 @@ pub struct SlotSession {
     /// URLs a reference check left unread because they needed an approval
     /// it never asks for, not yet taken by [`Self::take_unapproved_urls`].
     unapproved_urls: Mutex<Vec<String>>,
+    /// The list kinds a slot's `load_data` recognizes.
+    lists: crate::markdown::lists::ListAuthority,
+    /// How the slots' symbol queries read the symbol index.
+    symbol_reading: crate::blast_radius::SymbolReading,
 }
 
 /// Where a session's permissions come from.
@@ -144,6 +149,9 @@ impl std::fmt::Debug for SlotSession {
 /// confirmed at and the inputs and captured calls that confirm it.
 struct Pin {
     outcome: Outcome,
+    /// The values a successful resolution's slots evaluated to, so the
+    /// editor's compatibility projection replays it without evaluating.
+    values: Option<SlotValues>,
     generation: u64,
     inputs: Vec<InputCheck>,
     dependencies: SlotDependencies,
@@ -183,6 +191,13 @@ fn active() -> Option<(Arc<SlotSession>, FileResolutionContext)> {
     RESOLVING.with_borrow(|stack| stack.last().map(|(session, _, context)| (Arc::clone(session), context.clone())))
 }
 
+/// The session whose slot is evaluating on this thread, if any: a schema a
+/// slot's evaluation prepares (a list's `$state`) resolves its own
+/// templates through it.
+pub(crate) fn active_session() -> Option<Arc<SlotSession>> {
+    active().map(|(session, _)| session)
+}
+
 /// The id of the session whose slot is evaluating on this thread; the data
 /// memo keys a contract prepared there apart from one prepared outside.
 pub(crate) fn active_session_id() -> Option<u64> {
@@ -193,7 +208,7 @@ pub(crate) fn active_session_id() -> Option<u64> {
 /// being resolved.
 #[derive(Debug, Clone)]
 pub(crate) struct SlotCycle {
-    template: String,
+    pub(crate) template: String,
 }
 
 impl std::fmt::Display for SlotCycle {
@@ -231,6 +246,8 @@ impl SlotSession {
             grants: OnceLock::new(),
             pinned: Mutex::new(HashMap::new()),
             unapproved_urls: Mutex::new(Vec::new()),
+            lists: Default::default(),
+            symbol_reading: crate::blast_radius::SymbolReading::default(),
         }
     }
 
@@ -279,6 +296,7 @@ impl SlotSession {
             SessionObservations::for_request_in_checkout(options.context(), options.context_authority(), checkout)
         });
         session.remote = options.remote_fetch.clone();
+        session.lists = options.list_authority();
         session.shared = options.passive_session().map(|passive| passive.observations().clone());
         session.configuration = Configuration::CapturedFor(
             Arc::clone(request.config_snapshot()),
@@ -322,6 +340,17 @@ impl SlotSession {
     #[must_use]
     pub fn with_passive_observations(mut self, observations: crate::markdown::compose::passive::PassiveObservations) -> Self {
         self.shared = Some(observations);
+        self
+    }
+
+    /// Reads the symbol index as `reading` says in every slot's symbol
+    /// queries: an editor passes [`SymbolReading::stored_only`](crate::blast_radius::SymbolReading::stored_only)
+    /// with the index generation it last published, so a slot never waits
+    /// on analysis and a resolution made before a publication is never
+    /// reused after it (the reading is part of every resolution key).
+    #[must_use]
+    pub fn with_symbol_reading(mut self, reading: crate::blast_radius::SymbolReading) -> Self {
+        self.symbol_reading = reading;
         self
     }
 
@@ -450,6 +479,14 @@ impl SlotSession {
         self
     }
 
+    /// Recognizes the host list kinds `hosts` registers when a slot reads a
+    /// list with `load_data`, as a document's own reads do.
+    #[must_use]
+    pub fn with_registered_hosts(mut self, hosts: Arc<crate::config::registration::RegisteredHosts>) -> Self {
+        self.lists = self.lists.with_registered_hosts(Some(hosts));
+        self
+    }
+
     /// The URLs a [`SessionMode::ReferenceCheck`] resolution left unread
     /// since the last call because they needed an approval it never asks
     /// for (`permissions.network: ask`), each once, in the order met.
@@ -504,7 +541,7 @@ impl SlotSession {
             return Ok(0);
         }
         let asked: Vec<_> = requests.iter().map(|(request, _)| request.clone()).collect();
-        let decisions = handler.approve_slot_reads(&asked)?;
+        let decisions = grants.ask_requests(handler.as_ref(), &asked)?;
         grants.apply_all(&requests, &decisions);
         Ok(requests.len())
     }
@@ -515,6 +552,11 @@ impl SlotSession {
     /// runtime.
     pub(crate) fn observation_parts(&self) -> (Arc<SlotGrants>, Option<Arc<AtomicBool>>, IterationLimits, DataRuntime) {
         (self.run_grants(), self.cancel.clone(), self.limits.unwrap_or_default(), self.data.clone())
+    }
+
+    /// The list kinds this session's reads recognize.
+    pub(crate) fn list_authority(&self) -> crate::markdown::lists::ListAuthority {
+        self.lists.clone()
     }
 
     /// The run's grants, built on first use.
@@ -545,6 +587,15 @@ impl SlotSession {
     /// [`SchemaError::UnresolvedSlots`] when the session is passive (or only
     /// pins may be used and none is pinned); [`SchemaError::SlotResolution`]
     /// when resolving failed, with the slots' typed causes.
+    ///
+    /// Under the editor's compatibility projection
+    /// ([`with_legacy_sharing`](simplified_schema::resolve::presentation::with_legacy_sharing))
+    /// nothing is evaluated, whatever `pins_only` says: the pinned
+    /// resolution is replayed with the values it evaluated, in that shape
+    /// ([`PendingSchema::replay`]); a template type's returned definition
+    /// makes only the reads the pinned resolution's gates admitted, from the
+    /// texts read then. A replay that fails serves the pinned resolution as
+    /// it is.
     pub(crate) fn resolve(
         self: &Arc<Self>,
         pending: &PendingSchema,
@@ -583,8 +634,17 @@ impl SlotSession {
         pins_only: bool,
     ) -> Result<Arc<ResolvedSchema>, SchemaError> {
         let unresolved = || unresolved_template(pending);
-        let key = cache::resolution_key(pending, template, context, self.repository_root.as_deref());
-        if let Some(outcome) = self.pinned(&key) {
+        let key = cache::resolution_key(pending, template, context, self.repository_root.as_deref(), &self.document_scope(context), self.symbol_reading);
+        if simplified_schema::resolve::presentation::legacy_sharing() {
+            // The projection presents what the session pinned; it never
+            // evaluates or caches a resolution of its own.
+            return match self.pinned(&key) {
+                Some((Ok(resolved), Some(values))) => Ok(pending.replay(&values).map(Arc::new).unwrap_or(resolved)),
+                Some((outcome, _)) => failure_of(outcome, pending),
+                None => Err(unresolved()),
+            };
+        }
+        if let Some((outcome, _)) = self.pinned(&key) {
             return failure_of(outcome, pending);
         }
         if pins_only {
@@ -603,7 +663,7 @@ impl SlotSession {
                 self.data.observe(check.observation.clone());
             }
             dependencies::replay(&entry.dependencies);
-            self.pin(key, entry.outcome.clone(), entry.inputs.clone(), entry.dependencies.clone());
+            self.pin(key, entry.outcome.clone(), entry.values.clone(), entry.inputs.clone(), entry.dependencies.clone());
             return failure_of(entry.outcome.clone(), pending);
         }
         let outcome = self.resolve_fresh(key, pending, &template_key, context);
@@ -620,16 +680,22 @@ impl SlotSession {
     ) -> Outcome {
         let grants = self.run_grants();
         let gates = RunGates { grants: Arc::clone(&grants), context: context.clone() };
-        let host = DarkmatterSlotHost::new(self.evaluator(&grants, Arc::new(RecordingGates(gates))))
+        let host = DarkmatterSlotHost::new(self.evaluator(&grants, Arc::new(RecordingGates(gates)), self.document_scope(context)))
             .with_cancel(self.cancel.clone())
             .with_request_base(context.base_dir());
         // Everything the evaluations consumed is collected as they run, so
         // a later union round and a nested contract's slots count too.
-        let ((result, consumed), observed) = {
+        let (((result, consumed), observed), selected) = {
             let _resolving = Resolving::enter(self, template_key.to_string(), context);
-            crate::markdown::compose::expression::data::runtime::capture_observations(|| {
-                dependencies::collect(|| pending.resolve(&host, &SlotRunRequest { context: context.clone() }))
+            simplified_schema::resolve::observed::collect(|| {
+                crate::markdown::compose::expression::data::runtime::capture_observations(|| {
+                    dependencies::collect(|| pending.resolve_recording(&host, &SlotRunRequest { context: context.clone() }))
+                })
             })
+        };
+        let (result, values) = match result {
+            Ok((resolved, values)) => (Ok(resolved), Some(values)),
+            Err(error) => (Err(error), None),
         };
         let outcome: Outcome = result.map(Arc::new).map_err(Arc::new);
         let cacheable = match &outcome {
@@ -647,15 +713,17 @@ impl SlotSession {
                 inputs.push(InputCheck::capture(observation));
             }
         }
-        let only_for = (consumed.volatile || inputs.iter().any(|input| !input.rechecks())).then_some(self.id);
+        let unchecked = consumed.volatile || !selected.search_roots.is_empty() || inputs.iter().any(|input| !input.rechecks());
+        let only_for = unchecked.then_some(self.id);
         let entry = CacheEntry {
             outcome: outcome.clone(),
+            values: values.clone(),
             inputs: inputs.clone(),
             dependencies: consumed.clone(),
             only_for,
         };
         cache::store(key, Arc::new(entry));
-        self.pin(key, outcome.clone(), inputs, consumed);
+        self.pin(key, outcome.clone(), values, inputs, consumed);
         outcome
     }
 
@@ -671,15 +739,25 @@ impl SlotSession {
         }
     }
 
-    fn evaluator(&self, grants: &Arc<SlotGrants>, gates: Arc<dyn SlotGates>) -> SlotEvaluator {
+    fn evaluator(&self, grants: &Arc<SlotGrants>, gates: Arc<dyn SlotGates>, scope: DocumentScope) -> SlotEvaluator {
         let evaluator = SlotEvaluator::new(self.data.clone())
             .with_gates(gates)
+            .with_document_scope(scope)
+            .with_symbol_reading(self.symbol_reading)
             .with_remote(self.slot_remote(grants))
-            .with_session_observations(Arc::clone(&self.observations));
+            .with_session_observations(Arc::clone(&self.observations))
+            .with_lists(self.lists.clone());
         match self.limits {
             Some(limits) => evaluator.with_limits(limits),
             None => evaluator,
         }
+    }
+
+    /// The scope the slots of a document validated in `context` search
+    /// with their symbol queries: the document's checkout (else the
+    /// session's repository), package, and area.
+    fn document_scope(&self, context: &FileResolutionContext) -> DocumentScope {
+        DocumentScope::of_document(context, self.repository_root.as_deref())
     }
 
     /// Whether the cached `entry` may be served to this session in
@@ -713,7 +791,7 @@ impl SlotSession {
     /// memo moved on since it was pinned (a command ran, and may have
     /// changed a file or removed an executable); a pin whose inputs or
     /// captured calls changed is dropped.
-    fn pinned(&self, key: &ResolutionKey) -> Option<Outcome> {
+    fn pinned(&self, key: &ResolutionKey) -> Option<(Outcome, Option<SlotValues>)> {
         let generation = self.data.memo_generation();
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         let pin = pinned.get_mut(key)?;
@@ -726,15 +804,22 @@ impl SlotSession {
         }
         // An enclosing resolution depends on what the pinned one consumed.
         dependencies::replay(&pin.dependencies);
-        Some(pin.outcome.clone())
+        Some((pin.outcome.clone(), pin.values.clone()))
     }
 
-    fn pin(&self, key: ResolutionKey, outcome: Outcome, inputs: Vec<InputCheck>, dependencies: SlotDependencies) {
+    fn pin(
+        &self,
+        key: ResolutionKey,
+        outcome: Outcome,
+        values: Option<SlotValues>,
+        inputs: Vec<InputCheck>,
+        dependencies: SlotDependencies,
+    ) {
         let generation = self.data.memo_generation();
         self.pinned
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Pin { outcome, generation, inputs, dependencies });
+            .insert(key, Pin { outcome, values, generation, inputs, dependencies });
     }
 }
 
@@ -767,7 +852,7 @@ fn exhausted_work(error: &SlotResolutionError) -> bool {
 ///
 /// A template type's returned definition whose read was refused arrives as
 /// [`SlotResolutionError::Refused`] with the gate's code, and counts too.
-fn needs_grant(error: &SlotResolutionError) -> bool {
+pub(crate) fn needs_grant(error: &SlotResolutionError) -> bool {
     let grant_code =
         |code: Option<&str>| matches!(code, Some(super::codes::SLOT_APPROVAL_REQUIRED_CODE | super::codes::SLOT_DENIED_CODE));
     match error {
@@ -803,6 +888,28 @@ fn unapproved_urls(error: &SlotResolutionError) -> Vec<String> {
             None
         })
         .collect()
+}
+
+/// The first read a gate refused among `error`'s failed slots, as the
+/// [`ExpressionError::SlotReadRefused`] the slot raised: why a template a
+/// list declaration names did not resolve, when that is a missing approval,
+/// a deny, or a refused network read rather than a fault in the template.
+pub(crate) fn gate_refusal(error: &SlotResolutionError) -> Option<ExpressionError> {
+    let SlotResolutionError::Failed(failed) = error else {
+        return None;
+    };
+    failed.iter().find_map(|(_, failure)| {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(failure.error());
+        while let Some(error) = current {
+            if let Some(refused @ ExpressionError::SlotReadRefused { .. }) =
+                error.downcast_ref::<ExpressionError>().map(ExpressionError::without_callbacks)
+            {
+                return Some(refused.clone());
+            }
+            current = error.source();
+        }
+        None
+    })
 }
 
 /// The key a template is known by on the resolution stack: the schema file
@@ -887,6 +994,10 @@ impl ReadGate for RecordingGate {
     fn admits_listed(&self, target: &ReadTarget) -> bool {
         self.inner.admits_listed(target)
     }
+
+    fn authority(&self) -> Option<u64> {
+        self.inner.authority()
+    }
 }
 
 /// Resolves the slots of a `load_data` contract that names a template,
@@ -927,7 +1038,7 @@ pub(crate) fn resolve_contract_slots(
     // Recording gates, so the contract's own reads reach the enclosing
     // collections under the contract's defining file.
     let gates = RunGates { grants: Arc::clone(&grants), context: context.clone() };
-    let host = DarkmatterSlotHost::new(session.evaluator(&grants, Arc::new(RecordingGates(gates))));
+    let host = DarkmatterSlotHost::new(session.evaluator(&grants, Arc::new(RecordingGates(gates)), session.document_scope(&context)));
     let _resolving = Resolving::enter(&session, template, &context);
     let mut values = SlotValues::default();
     let mut unique: Vec<&Slot> = Vec::new();

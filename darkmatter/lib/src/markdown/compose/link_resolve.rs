@@ -10,11 +10,8 @@ use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeReport, ComposeSource};
 use crate::markdown::reference::{
     ReferenceKind, ReferenceTarget,
-    html::{
-        extract_html_audio, extract_html_iframes, extract_html_images, extract_html_link_tags,
-        extract_html_links, extract_html_script_blocks, extract_html_sources, extract_html_videos,
-    },
-    local::{extract_markdown_images, extract_markdown_links},
+    html::{COMPOSE_CLASSIFIERS, extract_html_groups},
+    local::{extract_markdown_images_with_inert, extract_markdown_links_with_inert},
 };
 use crate::markdown::types::{MarkdownError, MarkdownResult};
 use biscuit_file::try_forward_slash_string;
@@ -54,21 +51,14 @@ pub(crate) fn link_resolve_with_edits(
     let content = markdown.content();
 
     // 2.3 Extract local path references
-    let mut records = Vec::new();
-    records.extend(extract_markdown_links(content, &source));
-    records.extend(extract_markdown_images(content, &source));
-    records.extend(extract_html_links(content, &source));
-    records.extend(extract_html_images(content, &source));
-    records.extend(extract_html_videos(content, &source));
-    records.extend(extract_html_audio(content, &source));
-    records.extend(extract_html_sources(content, &source));
-    records.extend(extract_html_iframes(content, &source));
-    records.extend(extract_html_link_tags(content, &source));
-    records.extend(extract_html_script_blocks(content, &source));
+    let (html_groups, inert) = extract_html_groups(content, &source, COMPOSE_CLASSIFIERS);
+    let mut records = extract_markdown_links_with_inert(content, &source, &inert);
+    records.extend(extract_markdown_images_with_inert(content, &source, &inert));
+    records.extend(html_groups.into_iter().flatten());
 
     // 2.4 Filter to link-like references only
     // ReferenceKind::Hyperlink, ReferenceKind::Image cover most of them.
-    // extract_html_link_tags returns CssImport/FontImport/Hyperlink.
+    // `<link>` tags yield CssImport/FontImport/Hyperlink.
     let mut to_resolve = Vec::new();
     trace!("Total records extracted: {}", records.len());
     for record in records {
@@ -120,10 +110,7 @@ pub(crate) fn link_resolve_with_edits(
         // 2.5 Resolve to absolute path
         if let Some(abs_path) = resolve_absolute(&raw_target, cwd, options) {
             let Some(abs_path_str) = try_forward_slash_string(&abs_path) else {
-                return Err(MarkdownError::Transform(format!(
-                    "link target '{raw_target}' resolves to '{}', which has no faithful portable Markdown destination. CommonMark consumes backslash escapes inside a link destination, so the native Windows spelling would not survive a parse, and leaving the authored target would retarget it once this document is transcluded.",
-                    abs_path.display()
-                )));
+                return Err(MarkdownError::NonPortableLink { reference: raw_target, resolved: abs_path });
             };
 
             // 2.6 Replace original link text with absolute path
@@ -139,6 +126,7 @@ pub(crate) fn link_resolve_with_edits(
                     range: start..end,
                     replacement_len: abs_path_str.len(),
                     origin: EditOrigin::Inherit,
+                    bound: None,
                 });
                 applied_count += 1;
             }
@@ -694,14 +682,100 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                MarkdownError::Transform(message)
-                    if message.contains("./sibling.md")
-                        && message.contains(r"\\?\C:\repo\.\docs")
+                MarkdownError::NonPortableLink { reference, resolved }
+                    if reference == "./sibling.md"
+                        && resolved.to_string_lossy().contains(r"\\?\C:\repo\.\docs")
             ),
-            "expected a Transform error naming the authored target and the declined resolution, got: {err:?}"
+            "expected a nonportable link error naming the authored target and the declined resolution, got: {err:?}"
         );
         assert_eq!(md.content(), content);
         assert_eq!(report.link_resolves_applied, 0);
+    }
+
+    /// Only active destinations are rewritten: a tag in a raw-text body keeps
+    /// every byte, and each edit names the authored target's own range.
+    #[test]
+    fn active_relative_html_destinations_are_rewritten_and_raw_text_tags_are_not() {
+        let dir = tempdir().unwrap();
+        let file_a = dir.path().join("a.md");
+        let png = dir.path().join("b.png");
+        let md_target = dir.path().join("b.md");
+        fs::write(&png, "png").unwrap();
+        fs::write(&md_target, "md").unwrap();
+        let content = "Note: <textarea><img src=\"./b.png\"></textarea> <img src=\"./b.png\">\n\n<script>\nconst tag = '<a href=\"./b.md\">x</a>';\n</script>\n\n> <a\n>  href=\"./b.md\">quoted</a>\n";
+        let mut md = Markdown::new(content);
+        let options = test_request(ComposeOptions::new().with_source_file(&file_a));
+        let mut report = ComposeReport::new();
+
+        let edits = link_resolve_with_edits(&mut md, &options, &mut report).unwrap();
+
+        let resolved = |path: &Path| {
+            biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(path).unwrap())
+        };
+        let (png_abs, md_abs) = (resolved(&png), resolved(&md_target));
+        assert_eq!(
+            md.content(),
+            format!(
+                "Note: <textarea><img src=\"./b.png\"></textarea> <img src=\"{png_abs}\">\n\n<script>\nconst tag = '<a href=\"./b.md\">x</a>';\n</script>\n\n> <a\n>  href=\"{md_abs}\">quoted</a>\n"
+            )
+        );
+        let png_at = content.rfind("./b.png").unwrap();
+        let md_at = content.rfind("./b.md").unwrap();
+        let ranges: Vec<_> = edits.iter().map(|edit| (edit.range.clone(), edit.replacement_len)).collect();
+        assert_eq!(
+            ranges,
+            [(png_at..png_at + "./b.png".len(), png_abs.len()), (md_at..md_at + "./b.md".len(), md_abs.len())]
+        );
+        assert_eq!(report.link_resolves_applied, 2);
+    }
+
+    /// Each stage scans its own text once, whatever it rewrites: this one's
+    /// edits change the text normalization reads.
+    #[cfg(feature = "work-counters")]
+    #[test]
+    fn each_link_stage_scans_its_text_for_html_once() {
+        use crate::work_counters::{Work, snapshot};
+
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("b.png"), "png").unwrap();
+        let options = test_request(ComposeOptions::new().with_source_file(dir.path().join("a.md")));
+        for (content, scans) in [
+            ("[l](./b.png) ![i](./b.png) <img src=\"./b.png\"> <a href=\"./b.png\">x</a>\n", 1),
+            ("[l](./b.png) ![i](./b.png)\n", 0),
+        ] {
+            let mut md = Markdown::new(content);
+            let mut report = ComposeReport::new();
+            let before = snapshot();
+            link_resolve_with_edits(&mut md, &options, &mut report).unwrap();
+            let after_resolve = snapshot();
+            assert_eq!(after_resolve.since(&before).get(Work::HtmlReferenceParse), scans, "resolve: {content}");
+            assert!(report.link_resolves_applied >= 2, "{content}");
+            super::super::link_normalization::normalize_links(&mut md, &options, &mut report).unwrap();
+            assert_eq!(snapshot().since(&after_resolve).get(Work::HtmlReferenceParse), scans, "normalize: {content}");
+        }
+    }
+
+    /// Masking a raw-text body keeps every offset: the length, each ASCII
+    /// whitespace byte (CR and LF included), the tags, and the text outside
+    /// the body are unchanged, and a multi-byte character becomes one `x` per
+    /// byte. The link stages' spans index the unmasked text, so this is what
+    /// lets a masked reader's offsets be used against it.
+    #[test]
+    fn masking_raw_text_bodies_preserves_offsets_and_whitespace() {
+        let content = "Note: <textarea>é <img src=\"./a.png\">\r\n[b](./b.md)</textarea> <img src=\"./c.png\">\n";
+
+        let masked = crate::markdown::reference::html::blank_raw_text_bodies(content);
+
+        assert_eq!(
+            masked,
+            "Note: <textarea>xx xxxx xxxxxxxxxxxxxx\r\nxxxxxxxxxxx</textarea> <img src=\"./c.png\">\n"
+        );
+        assert_eq!(masked.len(), content.len());
+        for (index, (original, blanked)) in content.bytes().zip(masked.bytes()).enumerate() {
+            if original.is_ascii_whitespace() {
+                assert_eq!(blanked, original, "whitespace at byte {index}");
+            }
+        }
     }
 
     #[test]

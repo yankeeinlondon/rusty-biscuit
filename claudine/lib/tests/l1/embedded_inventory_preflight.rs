@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use biscuit_file::{FileResolutionContext, canonicalize_simplified};
 use claudine::composition::{
-    CompositionError, CompositionMode, PrepareOptions, TriggerFindings, build_preflight_graph, pre_validate_schema_for_mode, load_yaml_document, prepare_direct_with_schema,
+    CompositionError, PrepareOptions, SchemaUse, TriggerFindings, build_preflight_graph, pre_validate_schema_for_mode, load_yaml_document, prepare_direct_with_schema,
     prepare_inline_with_schema, resolve_composition_source_in_context, resolve_sequence_plan,
 };
 use darkmatter::markdown::compose::{RequestSnapshot, build_resolution_context};
@@ -150,7 +150,7 @@ fn a_document_schema_over_the_inline_union_keeps_the_union_at_launch() {
             None,
             None,
             &context,
-            CompositionMode::InlineFrontmatterPrompt,
+            SchemaUse::Prompt,
             &TriggerFindings::default(),
             None,
         )

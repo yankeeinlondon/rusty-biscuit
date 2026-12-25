@@ -1,0 +1,6 @@
+kind: sequence
+sequence:
+  - name: review
+    compose: ./ask.md
+    with: { agent: claude }
+    default-values: { topic: parsing }

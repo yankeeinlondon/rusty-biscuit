@@ -1,6 +1,6 @@
 # scenario: cancelled-not-opted-in
-# doc: cancelled-not-opted-in.md
-# given: invoked as `claudine sequence --claude --yolo cancelled-not-opted-in.md` from the directory holding the fixture documents
+# doc: cancelled-not-opted-in.yaml
+# given: invoked as `claudine sequence --claude --yolo cancelled-not-opted-in.yaml` from the directory holding the fixture documents
 # given: group checks has fail_fast true; leg opted does not declare cancelled, so it is not cancelled; its shell completes after bad has failed
 # given: leg bad's shell exits 1 after opted's shell started
 # given: no provider launches

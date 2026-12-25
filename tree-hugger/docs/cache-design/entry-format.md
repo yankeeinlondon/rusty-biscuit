@@ -199,8 +199,17 @@ The layout-1 tables are:
 | `section` | one row per stored section of an analysis (see [Sections](#sections)) |
 | `declared_name`, `import_name`, `export_name`, `impl_member`, `used_name` | name indexes derived from the sections (see [Name indexes](#name-indexes)) |
 | `projection` | one completion marker per name index of an analysis |
-| `package`, `file` | scope roots and the path-to-analysis mappings observed in them (**planned**: written only by a command that inventories a scope) |
+| `package`, `file` | published [scope inventories](tree-hugger/docs/cache-design.md#scope-inventories): the scope, its generation, when it was last verified, and which analysis each of its files matched |
 | `meta` | bookkeeping such as when collection last ran |
+
+`package.root` is the scope's identity in bytes. For every source file below a
+directory it is the directory's path: tag byte `0` and the native bytes on
+macOS and Linux, tag byte `1` and the UTF-16 code units on Windows. A scope
+that holds only some files (a path glob, for example) starts with tag byte
+`2`, then the length of the directory's key as eight little-endian bytes, that
+key, and a text chosen by the program that published the scope. `file.path` is
+a path in the same native form. A `generation` of `0` means the scope was
+never published.
 
 Every row that belongs to an analysis references it with a foreign key and
 is deleted with it.
@@ -250,6 +259,7 @@ changes meaning:
 | 4 | Occurrences | reference occurrences and reference coverage | `occurrences` is among the capabilities |
 | 5 | Diagnostics | diagnostics and the diagnostics fingerprint they were made under | `diagnostics` is among the capabilities |
 | 6 | Comparison | the file's [comparison facts](#the-comparison-section): fingerprints and source ranges of every declaration and of the file-level syntax | `comparison` is among the capabilities |
+| 9 | InputReads | the file's [input reads](#the-input-reads-section): each path it spells, relative to its anchor | `input_reads` is among the capabilities |
 
 Records are split by scope because the common declaration commands never
 show locals: `hug functions` decodes the Items section alone, not the often
@@ -309,6 +319,26 @@ with facts made by this one. Its ranges must lie inside the source, each
 match the stored records one for one, or the section is refused
 ([Damaged Stored Analyses](./robustness.md#section-rows-and-frames)).
 
+### The input reads section
+
+The InputReads section holds the repository files a Rust source reads by a
+path it spells ([Files a Package's Rust Code Reads](../input-reads.md)), in
+source order. Each entry stores the literal's span, the path relative to its
+anchor (`/`-separated, with any `..` leading), the anchor (`declaring_file`,
+`manifest_root`, `repository_root` or `listed`), whether it is an embed or
+a read, whether it reads below its path, whether the file marks it as test
+code, and where the name of the item around it starts (how the read finds
+its owning record). No entry names a checkout: resolving a path to a repository path
+happens when the reads are asked for, so two checkouts of the same bytes
+share the section. A file in another language stores an empty list.
+
+The section also stores an **input reads revision**, like the comparison
+revision: a section made by another revision of the extraction is refused
+and recomputed. An entry whose span lies outside the source, whose path is
+not in that form for its anchor, or that marks a directory read on anything
+but a root join is refused the same way
+([Damaged Stored Analyses](./robustness.md#section-rows-and-frames)).
+
 ### Section frames
 
 Each section row holds one **frame**:
@@ -319,7 +349,7 @@ Each section row holds one **frame**:
 - compressed with zstd at level 3;
 - with the uncompressed length and a BLAKE3 checksum of the compressed
   bytes;
-- tagged with the **section wire version**, currently `3`.
+- tagged with the **section wire version**, currently `4`.
 
 A reader verifies the checksum, refuses a length over 512 MiB (so a damaged
 length cannot make it allocate without bound), checks that the decompressed
@@ -371,12 +401,37 @@ unknown, never as "no such name", and is rebuilt the next time its analysis
 is served (see
 [Damaged name indexes](./robustness.md#damaged-name-indexes)). An index
 with no rows and a marker that counts none is a complete, empty index: the
-file declares, imports or uses no such name. `hug blast-radius` reads the
-use-name and import indexes to learn which files can mention a changed
-declaration's name, and analyzes only those; a file whose index is unknown
-is analyzed instead (see [Blast Radius](../blast-radius.md#cache)). The
-declared-name, export-name and member indexes are not looked up by any
-command yet, but their markers are checked and repaired the same way.
+file declares, imports or uses no such name.
+
+`hug blast-radius` and incoming `hug refs` read the use-name and import
+indexes to learn which files can mention a searched declaration's name.
+One lookup answers a whole set of files and names:
+
+- **One snapshot.** Every marker and row the lookup reads comes from one
+  read transaction, so the answer cannot mix two generations of an
+  analysis or catch a writer half-way.
+- **Completeness first.** For each distinct analysis, the lookup reads its
+  stored generation once and checks both markers (revision, generation and
+  actual row count). The analysis's answer is *known* only when both are
+  trusted; a missing analysis or one untrusted index makes it *unknown*.
+  The rows of an unknown analysis are never matched.
+- **Combined names.** A known answer is the union of the requested names
+  found in either index, sorted and without duplicates: the caller does
+  not learn which index held a name. Rows are matched with set-based
+  statements over batches of analyses and batches of names, constrained by
+  each index's key, so a requested name that no analysis holds costs no
+  per-name work. A lookup that requests no names still decides each
+  analysis's completeness and matches nothing.
+- **Repair elsewhere.** The lookup never writes. An unknown answer makes
+  the caller analyze the file the ordinary way, and serving that analysis
+  rebuilds a damaged index (see
+  [Damaged name indexes](./robustness.md#damaged-name-indexes)). A database
+  error fails the whole lookup, and every file is then treated as unknown.
+
+See [Blast Radius](../blast-radius.md#cache) for how the search uses the
+answers. The declared-name, export-name and member indexes are not looked
+up by any command yet, but their markers are checked and repaired the same
+way.
 
 ## Inspecting a stored analysis
 

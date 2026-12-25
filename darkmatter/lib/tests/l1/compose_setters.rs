@@ -126,8 +126,9 @@ $schema:
         }
 
         fn avatar(&self) -> Value {
+            // An absolute spelling uses `/` wherever that keeps the name.
             let path = self.root.join("assets").join("avatar.png");
-            json!(path.to_str().unwrap())
+            json!(biscuit_file::faithful_path_text(&path).unwrap())
         }
 
         fn compose(&self, options: impl FnOnce(ComposeOptions) -> ComposeOptions) -> Result<Value, String> {
@@ -153,7 +154,10 @@ $schema:
         /// Writes a document authoring `author.cover` as the launch directory's
         /// avatar by its absolute path.
         fn author_a_copy_of_the_avatar(&self) {
-            let cover = serde_json::to_string(self.avatar().as_str().unwrap()).unwrap();
+            // The document writes the avatar's native path, as an author on
+            // this OS would; `avatar()` is the run's `/` spelling of it.
+            let native = self.root.join("assets").join("avatar.png");
+            let cover = serde_json::to_string(native.to_str().unwrap()).unwrap();
             self.write("sub/doc.md", &format!("---\n$schema: ../s.yaml\nkind: image\nauthor:\n  cover: {cover}\n  children: []\n---\nbody\n"));
         }
 
@@ -309,11 +313,9 @@ $schema:
         launch.write("sub/assets/mine.png", "document");
         let out = launch.with_setters(&["author.avatar=assets/avatar.png"]).unwrap();
         assert_eq!(out["author"]["avatar"], launch.avatar());
-        let cover = out["author"]["cover"].as_str().unwrap();
-        assert!(
-            !cover.starts_with(launch.root.to_str().unwrap()) && cover.ends_with("mine.png"),
-            "the authored value must stay document-relative: {cover}"
-        );
+        // The launch has no checkout, so the selected file shows its absolute path.
+        let mine = launch.root.join("sub").join("assets").join("mine.png");
+        assert_eq!(out["author"]["cover"], json!(biscuit_file::faithful_path_text(&mine).unwrap()));
     }
 
     /// Without the authored file in the document's folder, the launch directory's
@@ -397,9 +399,9 @@ $schema:
         launch.assert_only_the_cover_is_outside_its_glob(&[]);
     }
 
-    /// A supplied value is recognized by its text, so without a judgment of its
-    /// own a document's copy of that path would pass a `match()` it fails from
-    /// the document's folder.
+    /// A document's copy of a supplied path is judged from the document's
+    /// folder, though its text equals the supplied value's; the union arm still
+    /// types the supplied value, so only the copy is refused.
     #[test]
     fn a_launch_path_the_document_authors_stays_refused_beside_the_same_supplied_path() {
         let launch = Launch::union(PARENTS);
@@ -493,6 +495,105 @@ $schema:
         launch.write("sub/assets/doc-side.png", "document");
         let from_document = launch.compose(|options| options.with_external_state(json!({"author": {"avatar": "assets/doc-side.png", "children": []}})));
         assert!(from_document.is_ok(), "{from_document:?}");
+    }
+
+    /// [`UNION`] with `cover` valid only from the document's folder: one file
+    /// is in both fields' globs, each judged from its own value's origin.
+    const SPLIT: &str = "\
+kind: schema
+types:
+  node:
+    avatar: file(eager; match(./assets/*.png))
+    cover: file(match(../assets/*.png))
+    children: node[]
+$schema:
+  - kind: literal(image)
+    author: node
+    authors: node[]
+    byid:
+      \"<string>\": node
+  - kind: literal(other)
+    title: string(required)
+";
+
+    /// A launch under [`SPLIT`] whose document authors, in `parent`, the node
+    /// `{node}` with `cover` set to `cover(&launch)`.
+    fn split(parent: &str, cover: impl Fn(&Launch) -> String) -> Launch {
+        let launch = Launch::new("s.yaml", SPLIT, "");
+        let node = format!("{{cover: {}, children: []}}", serde_json::to_string(&cover(&launch)).unwrap());
+        launch.write("sub/doc.md", &format!("---\n$schema: ../s.yaml\nkind: image\n{}\n---\nbody\n", parent.replace("{node}", &node)));
+        launch
+    }
+
+    /// The launch directory's avatar as its native absolute path.
+    fn native_avatar(launch: &Launch) -> String {
+        launch.root.join("assets").join("avatar.png").to_str().unwrap().to_string()
+    }
+
+    /// The setter's projected text equals the authored cover's; each is judged
+    /// where it was written, the cover from the document and the avatar from
+    /// the launch directory.
+    #[test]
+    fn an_authored_named_object_path_equal_to_a_supplied_one_keeps_the_document_origin() {
+        let launch = split("author: {node}", native_avatar);
+        let out = launch.with_setters(&["author.avatar=assets/avatar.png"]).unwrap();
+        assert_eq!(out["author"]["avatar"], launch.avatar());
+    }
+
+    #[test]
+    fn an_authored_array_item_path_equal_to_a_supplied_one_keeps_the_document_origin() {
+        let launch = split("authors:\n  - {node}", native_avatar);
+        let out = launch.with_setters(&["authors.0.avatar=assets/avatar.png"]).unwrap();
+        assert_eq!(out["authors"][0]["avatar"], launch.avatar());
+    }
+
+    #[test]
+    fn an_authored_dictionary_value_path_equal_to_a_supplied_one_keeps_the_document_origin() {
+        let launch = split("byid:\n  primary: {node}", native_avatar);
+        let out = launch.with_setters(&["byid.primary.avatar=assets/avatar.png"]).unwrap();
+        assert_eq!(out["byid"]["primary"]["avatar"], launch.avatar());
+    }
+
+    #[test]
+    fn an_authored_relative_path_beside_a_supplied_one_is_the_control() {
+        let launch = split("author: {node}", |_| "../assets/avatar.png".to_string());
+        let out = launch.with_setters(&["author.avatar=assets/avatar.png"]).unwrap();
+        assert_eq!(out["author"]["avatar"], launch.avatar());
+    }
+
+    /// A caller's value keeps its origin when the document authors the same
+    /// text under another parent.
+    #[test]
+    fn a_supplied_path_equal_to_an_authored_one_elsewhere_keeps_the_caller_origin() {
+        let launch = split("author:\n  children: []\nauthors:\n  - {node}", native_avatar);
+        let out = launch.with_setters(&["author.avatar=assets/avatar.png"]).unwrap();
+        assert_eq!(out["author"]["avatar"], launch.avatar());
+    }
+
+    /// The document's copy of a supplied path, under another parent, is still
+    /// judged from the document's folder.
+    #[test]
+    fn a_launch_path_the_document_authors_elsewhere_stays_refused_beside_the_same_supplied_path() {
+        let launch = Launch::union(PARENTS);
+        let cover = serde_json::to_string(&native_avatar(&launch)).unwrap();
+        launch.write(
+            "sub/doc.md",
+            &format!("---\n$schema: ../s.yaml\nkind: image\nauthor:\n  children: []\nauthors:\n  - cover: {cover}\n    children: []\n---\nbody\n"),
+        );
+        let problems = launch.refusal(&["author.avatar=assets/avatar.png"]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "/authors/0/cover", "{problems:?}");
+    }
+
+    /// The document's copy written with `/` separators, which on Windows is not
+    /// the native text of the supplied value: still only the cover is refused.
+    #[test]
+    fn a_portable_spelling_of_a_launch_path_the_document_authors_refuses_only_the_cover() {
+        let launch = Launch::union(PARENTS);
+        let portable = biscuit_file::to_forward_slash_string(&launch.root.join("assets").join("avatar.png"));
+        let cover = serde_json::to_string(&portable).unwrap();
+        launch.write("sub/doc.md", &format!("---\n$schema: ../s.yaml\nkind: image\nauthor:\n  cover: {cover}\n  children: []\n---\nbody\n"));
+        launch.assert_only_the_cover_is_outside_its_glob(&["author.avatar=assets/avatar.png"]);
     }
 
     #[test]

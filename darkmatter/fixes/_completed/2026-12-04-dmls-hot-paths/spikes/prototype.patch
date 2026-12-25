@@ -1,0 +1,504 @@
+diff --git a/darkmatter/dmls/src/overlay/error_codes.rs b/darkmatter/dmls/src/overlay/error_codes.rs
+index aaa30d40..c60e46ee 100644
+--- a/darkmatter/dmls/src/overlay/error_codes.rs
++++ b/darkmatter/dmls/src/overlay/error_codes.rs
+@@ -99,6 +99,14 @@ impl KnownCodes {
+         host: &str,
+         states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
+     ) -> Arc<Self> {
++        if states.is_none() && darkmatter::spike::on("s1k") {
++            // SPIKE-S1: one closed surface per built-in host for the process.
++            static SURFACES: OnceLock<[Arc<KnownCodes>; 2]> = OnceLock::new();
++            let build = |host: &str| Self::from_metadata(&darkmatter::lifecycle::host_profile::builtin_error_codes(host), None, true);
++            if matches!(host, "md" | "claudine") {
++                return Arc::clone(&SURFACES.get_or_init(|| [build("md"), build("claudine")])[usize::from(host == "claudine")]);
++            }
++        }
+         Self::from_metadata(&darkmatter::lifecycle::host_profile::builtin_error_codes(host), states, true)
+     }
+ 
+@@ -184,9 +192,14 @@ impl KnownCodes {
+ 
+ fn template_detail(code: &str) -> Option<Vec<DetailField>> {
+     let classification = code.parse().ok()?;
+-    let template = darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?;
+-    template.detail_declaration().as_object()?.keys().filter(|name| !name.starts_with('$')).map(|name| {
+-        let declaration = template.detail_schema().property(name)?;
++    let (names, schema): (Vec<String>, &simplified_schema::SimplifiedSchema) = if darkmatter::spike::on("s1") {
++        (darkmatter::user_events::catalog::embedded_detail_names(classification)?, darkmatter::user_events::catalog::embedded_detail_schema(classification)?)
++    } else {
++        let template = darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?;
++        (template.detail_declaration().as_object()?.keys().filter(|name| !name.starts_with('$')).cloned().collect(), template.detail_schema())
++    };
++    names.iter().map(|name| {
++        let declaration = schema.property(name)?;
+         let atoms: &[simplified_schema::PropertyAtom] = match declaration.def() {
+             simplified_schema::PropertyDef::Single(atom) => std::slice::from_ref(atom),
+             simplified_schema::PropertyDef::Union(atoms) => atoms,
+diff --git a/darkmatter/dmls/src/overlay/schema.rs b/darkmatter/dmls/src/overlay/schema.rs
+index 7c7b8568..fe2d1a2b 100644
+--- a/darkmatter/dmls/src/overlay/schema.rs
++++ b/darkmatter/dmls/src/overlay/schema.rs
+@@ -254,9 +254,16 @@ pub fn frontmatter_authoring(
+         let (kinds, table) = if schema_reference && path == ["$schema"] {
+             (vec![MetaSchemaKind::Schema], false)
+         } else {
++            if darkmatter::spike::on("s4") {
++                with_def_at_path(&shape, &path, definitions, |definition| {
++                    (meta_schema_kinds(definition, definitions), is_schema_table(definition, definitions))
++                })
++                .unwrap_or_default()
++            } else {
+             def_at_path(&shape, &path, definitions)
+                 .map(|definition| (meta_schema_kinds(&definition, definitions), is_schema_table(&definition, definitions)))
+                 .unwrap_or_default()
++            }
+         };
+         if !kinds.is_empty() {
+             values.push(FrontmatterSchemaValue {
+@@ -879,6 +886,43 @@ fn def_at_path(root: &SchemaShape, path: &[&str], definitions: &dyn DefinitionLo
+     shape.properties.get(*leaf).cloned()
+ }
+ 
++/// SPIKE-S4: reads the definition at a key path in place. An ancestor with one
++/// inline-object alternative is walked by reference; only an ancestor with
++/// several is merged into a new shape.
++fn with_def_at_path<R>(
++    shape: &SchemaShape,
++    path: &[&str],
++    definitions: &dyn DefinitionLookup,
++    read: impl FnOnce(&PropertyDef) -> R,
++) -> Option<R> {
++    let (first, rest) = path.split_first()?;
++    let definition = shape.properties.get(*first)?;
++    if rest.is_empty() {
++        return Some(read(definition));
++    }
++    let child = borrowed_inline_shape(definition, definitions)?;
++    with_def_at_path(&child, rest, definitions, read)
++}
++
++fn borrowed_inline_shape<'a>(
++    definition: &'a PropertyDef,
++    definitions: &'a dyn DefinitionLookup,
++) -> Option<std::borrow::Cow<'a, SchemaShape>> {
++    let mut inline = alternatives(definition, definitions).into_iter().filter_map(|atom| match &atom.ty {
++        TypeExpr::InlineObject(shape) => Some(shape),
++        _ => None,
++    });
++    let first = inline.next()?;
++    let Some(second) = inline.next() else {
++        return Some(std::borrow::Cow::Borrowed(first));
++    };
++    let mut merged = SchemaShape::default();
++    for shape in [first, second].into_iter().chain(inline) {
++        merge_shape(&mut merged, shape);
++    }
++    Some(std::borrow::Cow::Owned(merged))
++}
++
+ fn merged_inline_shape(definition: &PropertyDef, definitions: &dyn DefinitionLookup) -> Option<SchemaShape> {
+     let mut merged = None;
+     for atom in alternatives(definition, definitions) {
+diff --git a/darkmatter/lib/src/lib.rs b/darkmatter/lib/src/lib.rs
+index 3d7f1b00..e8e45e8a 100644
+--- a/darkmatter/lib/src/lib.rs
++++ b/darkmatter/lib/src/lib.rs
+@@ -93,6 +93,24 @@ pub mod style;
+ pub mod terminal;
+ pub mod user_events;
+ pub mod yaml_edit;
++/// SPIKE (temporary): prototypes are on unless named in `SPIKE_OFF=s1,s2,s4`.
++#[doc(hidden)]
++pub mod spike {
++    thread_local! { static FORCED_OFF: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
++    /// Runs `run` with the named prototypes off on this thread.
++    pub fn with_off<T>(names: &[&'static str], run: impl FnOnce() -> T) -> T {
++        let before = FORCED_OFF.with(|off| std::mem::replace(&mut *off.borrow_mut(), names.to_vec()));
++        let result = run();
++        FORCED_OFF.with(|off| *off.borrow_mut() = before);
++        result
++    }
++    pub fn on(name: &str) -> bool {
++        if FORCED_OFF.with(|off| off.borrow().contains(&name)) { return false; }
++        static OFF: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
++        !OFF.get_or_init(|| std::env::var("SPIKE_OFF").unwrap_or_default().split(',').map(str::to_owned).collect())
++            .iter().any(|off| off == name || off == "all")
++    }
++}
+ 
+ pub mod testing;
+ #[cfg(feature = "work-counters")]
+diff --git a/darkmatter/lib/src/lifecycle/host_profile.rs b/darkmatter/lib/src/lifecycle/host_profile.rs
+index 548f6050..dc0c1482 100644
+--- a/darkmatter/lib/src/lifecycle/host_profile.rs
++++ b/darkmatter/lib/src/lifecycle/host_profile.rs
+@@ -197,6 +197,24 @@ pub fn lifecycle_artifact_with_errors(
+ /// External host metadata remains authoritative for external classifications.
+ pub fn builtin_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
+     if !matches!(host, "md" | "claudine") { return BTreeMap::new(); }
++    if crate::spike::on("s1") {
++        static CODES: std::sync::OnceLock<[BTreeMap<String, Vec<String>>; 2]> = std::sync::OnceLock::new();
++        let build = |host: &str| -> BTreeMap<String, Vec<String>> {
++            let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
++                host == "claudine" || !matches!(code.split('/').next(),
++                    Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
++            }).map(|code| {
++                let classification = code.parse().expect("active classification is registered");
++                ((*code).to_string(), crate::user_events::catalog::embedded_detail_names(classification).expect("active classification has a template"))
++            }).collect();
++            if host == "claudine" {
++                codes.insert("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());
++            }
++            codes
++        };
++        let codes = CODES.get_or_init(|| [build("md"), build("claudine")]);
++        return codes[usize::from(host == "claudine")].clone();
++    }
+     let catalog = crate::user_events::catalog::embedded_catalog().expect("embedded event catalog is valid");
+     let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
+         host == "claudine" || !matches!(code.split('/').next(),
+diff --git a/darkmatter/lib/src/markdown/reference/graph.rs b/darkmatter/lib/src/markdown/reference/graph.rs
+index 3f9184fd..603a04c8 100644
+--- a/darkmatter/lib/src/markdown/reference/graph.rs
++++ b/darkmatter/lib/src/markdown/reference/graph.rs
+@@ -1454,6 +1454,31 @@ fn build_node(
+ /// Avoids repeated extraction passes over the same HTML (rec #17) by
+ /// extracting style blocks once and reusing them for CSS/font extraction.
+ pub(super) fn extract_all_references(content: &str, source: &ComposeSource) -> ReferenceSet {
++    if !crate::spike::on("s2") { return extract_all_references_old(content, source); }
++    extract_all_references_one_pass(content, source)
++}
++
++pub(super) fn extract_all_references_one_pass(content: &str, source: &ComposeSource) -> ReferenceSet {
++    let mut records = Vec::new();
++    let (mut groups, inert) = super::html::extract_html_groups(content, source, &super::html::GRAPH_CLASSIFIERS);
++    if crate::spike::on("s2i") {
++        records.extend(super::local::extract_markdown_refs_with(content, source, &inert));
++    } else {
++        records.extend(super::local::extract_markdown_links(content, source));
++        records.extend(super::local::extract_markdown_images(content, source));
++    }
++    let style_blocks = groups.pop().expect("style group");
++    records.extend(groups.into_iter().flatten());
++    for style_record in &style_blocks {
++        records.extend(super::css::style_references(content, style_record, super::css::extract_css_imports));
++        records.extend(super::css::style_references(content, style_record, super::css::extract_font_face_sources));
++    }
++    records.extend(style_blocks);
++    records.sort_by_key(|r| (r.origin.line, r.origin.span.start));
++    ReferenceSet { records }
++}
++
++pub(super) fn extract_all_references_old(content: &str, source: &ComposeSource) -> ReferenceSet {
+     let mut records = Vec::new();
+ 
+     // Markdown-native references
+diff --git a/darkmatter/lib/src/markdown/reference/html.rs b/darkmatter/lib/src/markdown/reference/html.rs
+index 4d27b8f2..050d3fe7 100644
+--- a/darkmatter/lib/src/markdown/reference/html.rs
++++ b/darkmatter/lib/src/markdown/reference/html.rs
+@@ -90,6 +90,62 @@ pub(crate) fn extract_html_meta_tags(
+ 
+ // ── Unified collector ───────────────────────────────────────────────
+ 
++pub(crate) type Classifier = fn(&str, &ComposeSource, usize, usize, usize) -> Option<ReferenceRecord>;
++
++/// Every classifier the reference graph applies, style blocks last.
++pub(crate) const GRAPH_CLASSIFIERS: [Classifier; 10] = [
++    classify_a_tag, classify_img_tag, classify_video_tag, classify_audio_tag, classify_source_tag,
++    classify_iframe_tag, classify_script_tag, classify_link_tag, classify_meta_tag, classify_style_tag,
++];
++
++/// Applies every classifier in one traversal of `content`'s HTML elements.
++/// Each classifier's records are returned as one group, in the order given.
++pub(crate) fn extract_html_groups(
++    content: &str,
++    source: &ComposeSource,
++    classifiers: &[Classifier],
++) -> (Vec<Vec<ReferenceRecord>>, Vec<Range<usize>>) {
++    let mut groups = vec![Vec::new(); classifiers.len()];
++    if !content.contains('<') {
++        return (groups, Vec::new());
++    }
++    let visit = |text: &str, line: usize, span: Range<usize>| {
++        for (group, classifier) in groups.iter_mut().zip(classifiers) {
++            group.extend(classifier(text, source, line, span.start, span.end));
++        }
++    };
++    let inert = visit_html_elements(content, visit);
++    (groups, inert)
++}
++
++/// SPIKE: the document's HTML nodes from one pulldown-cmark pass.
++fn pulldown_html_nodes(content: &str) -> Vec<HtmlNode<'_>> {
++    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
++    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
++    let lines = super::local::LineIndex::new(content);
++    let mut nodes = Vec::new();
++    let mut block: Option<(usize, String)> = None;
++    for (event, range) in Parser::new_ext(content, options).into_offset_iter() {
++        match event {
++            Event::Start(Tag::HtmlBlock) => block = Some((range.start, String::new())),
++            Event::Html(text) => match &mut block {
++                Some((_, value)) => value.push_str(&text),
++                None => nodes.push(HtmlNode { value: Cow::Owned(text.to_string()), start: range.start, end: range.end, line: lines.line_at(range.start) }),
++            },
++            Event::End(TagEnd::HtmlBlock) => if let Some((start, value)) = block.take() {
++                let indent = content[start..].len() - content[start..].trim_start_matches([' ', '\t']).len();
++                let trimmed = value.trim_end_matches(['\n', '\r']);
++                let value = trimmed.trim_start_matches([' ', '\t']).to_string();
++                let start = start + indent.min(3);
++                nodes.push(HtmlNode { end: start + value.len(), line: lines.line_at(start), value: Cow::Owned(value), start });
++            },
++            Event::InlineHtml(text) => nodes.push(HtmlNode { value: Cow::Owned(text.to_string()), start: range.start, end: range.end, line: lines.line_at(range.start) }),
++            _ => {}
++        }
++    }
++    nodes
++}
++
+ /// Applies a classifier function to every active HTML element of `content`.
+ fn collect_from_html_nodes(
+     content: &str,
+@@ -153,7 +209,7 @@ pub(crate) fn blank_raw_text_bodies(content: &str) -> Cow<'_, str> {
+ 
+ /// One Markdown HTML node, located in the text it was parsed from.
+ struct HtmlNode<'a> {
+-    value: &'a str,
++    value: Cow<'a, str>,
+     start: usize,
+     end: usize,
+     line: usize,
+@@ -164,7 +220,7 @@ fn collect_html_nodes<'a>(node: &'a Node, nodes: &mut Vec<HtmlNode<'a>>) {
+         && let Some(position) = &html.position
+     {
+         nodes.push(HtmlNode {
+-            value: &html.value,
++            value: Cow::Borrowed(html.value.as_str()),
+             start: position.start.offset,
+             end: position.end.offset,
+             line: position.start.line,
+@@ -190,6 +246,9 @@ fn visit_html_elements(
+     content: &str,
+     mut visit: impl FnMut(&str, usize, Range<usize>),
+ ) -> Vec<Range<usize>> {
++    if crate::spike::on("s2p") {
++        return visit_nodes(content, pulldown_html_nodes(content), visit);
++    }
+     let root = match output::parse_mdast(content) {
+         Ok(root) => root,
+         Err(error) => {
+@@ -199,14 +258,21 @@ fn visit_html_elements(
+     };
+     let mut nodes = Vec::new();
+     collect_html_nodes(&root, &mut nodes);
++    visit_nodes(content, nodes, visit)
++}
+ 
++fn visit_nodes(
++    content: &str,
++    nodes: Vec<HtmlNode<'_>>,
++    mut visit: impl FnMut(&str, usize, Range<usize>),
++) -> Vec<Range<usize>> {
+     let mut inert = Vec::new();
+     let mut index = 0;
+     let mut resume_at = 0;
+     while let Some(node) = nodes.get(index) {
+-        let lines = LineMap::new(content, node.start, node.value);
++        let lines = LineMap::new(content, node.start, &node.value);
+         let mut next = (index + 1, 0);
+-        for element in scan_elements(node.value, resume_at) {
++        for element in scan_elements(&node.value, resume_at) {
+             let line = node.line + node.value[..element.span.start].matches('\n').count();
+             let start = lines.to_content(element.span.start);
+             let text = &node.value[element.text];
+@@ -244,11 +310,11 @@ fn closer_in_later_node(text: &str, later: &[HtmlNode<'_>], content: &str) -> Op
+         return None;
+     }
+     later.iter().enumerate().find_map(|(nodes_ahead, node)| {
+-        let closer = closing_tag(node.value, &name)?;
++        let closer = closing_tag(&node.value, &name)?;
+         Some(LaterCloser {
+             nodes_ahead,
+             value_end: closer.end,
+-            content_end: LineMap::new(content, node.start, node.value).to_content(closer.end),
++            content_end: LineMap::new(content, node.start, &node.value).to_content(closer.end),
+         })
+     })
+ }
+diff --git a/darkmatter/lib/src/markdown/reference/local.rs b/darkmatter/lib/src/markdown/reference/local.rs
+index 3944774f..af6ad630 100644
+--- a/darkmatter/lib/src/markdown/reference/local.rs
++++ b/darkmatter/lib/src/markdown/reference/local.rs
+@@ -21,6 +21,7 @@ fn extract_inline_refs(
+     content: &str,
+     source: &ComposeSource,
+     kind: InlineRefKind,
++    known_inert: Option<&[std::ops::Range<usize>]>,
+ ) -> Vec<ReferenceRecord> {
+     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+     let parser = Parser::new_ext(content, options);
+@@ -131,7 +132,9 @@ fn extract_inline_refs(
+         }
+     }
+ 
+-    if !records.is_empty() {
++    if let Some(inert) = known_inert {
++        records.retain(|record| !inert.iter().any(|range| range.contains(&record.origin.span.start)));
++    } else if !records.is_empty() {
+         let inert = super::html::inert_ranges(content);
+         records.retain(|record| !inert.iter().any(|range| range.contains(&record.origin.span.start)));
+     }
+@@ -143,7 +146,7 @@ pub(crate) fn extract_markdown_links(
+     content: &str,
+     source: &ComposeSource,
+ ) -> Vec<ReferenceRecord> {
+-    extract_inline_refs(content, source, InlineRefKind::Link)
++    extract_inline_refs(content, source, InlineRefKind::Link, None)
+ }
+ 
+ /// Extract Markdown-native images as [`ReferenceRecord`]s with provenance.
+@@ -151,7 +154,14 @@ pub(crate) fn extract_markdown_images(
+     content: &str,
+     source: &ComposeSource,
+ ) -> Vec<ReferenceRecord> {
+-    extract_inline_refs(content, source, InlineRefKind::Image)
++    extract_inline_refs(content, source, InlineRefKind::Image, None)
++}
++
++/// SPIKE-S2: both inline kinds, filtered by inert ranges the caller already holds.
++pub(crate) fn extract_markdown_refs_with(content: &str, source: &ComposeSource, inert: &[std::ops::Range<usize>]) -> Vec<ReferenceRecord> {
++    let mut records = extract_inline_refs(content, source, InlineRefKind::Link, Some(inert));
++    records.extend(extract_inline_refs(content, source, InlineRefKind::Image, Some(inert)));
++    records
+ }
+ 
+ /// Line index for converting byte offsets to 1-based line numbers.
+diff --git a/darkmatter/lib/src/markdown/reference/mod.rs b/darkmatter/lib/src/markdown/reference/mod.rs
+index 5219c0dd..eef80709 100644
+--- a/darkmatter/lib/src/markdown/reference/mod.rs
++++ b/darkmatter/lib/src/markdown/reference/mod.rs
+@@ -22,6 +22,23 @@ pub use errors::{
+ };
+ pub use types::*;
+ 
++/// SPIKE (temporary)
++#[doc(hidden)]
++pub mod spike {
++    use super::*;
++    pub fn extract_old(content: &str) -> ReferenceSet {
++        crate::spike::with_off(&["s2p"], || graph::extract_all_references_old(content, &ComposeSource::Unknown))
++    }
++    pub fn extract_with_off(content: &str, off: &[&'static str]) -> ReferenceSet {
++        crate::spike::with_off(off, || graph::extract_all_references_one_pass(content, &ComposeSource::Unknown))
++    }
++    pub fn parse_mdast_only(content: &str) { let _ = crate::markdown::output::parse_mdast(content); }
++    pub fn pulldown_only(content: &str) {
++        let options = pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_STRIKETHROUGH;
++        for event in pulldown_cmark::Parser::new_ext(content, options).into_offset_iter() { std::hint::black_box(event); }
++    }
++}
++
+ use crate::markdown::Markdown;
+ use crate::markdown::compose::ComposeSource;
+ use crate::markdown::compose::transclusion::{
+diff --git a/darkmatter/lib/src/user_events/catalog.rs b/darkmatter/lib/src/user_events/catalog.rs
+index 3b2b3a2e..5c3d9151 100644
+--- a/darkmatter/lib/src/user_events/catalog.rs
++++ b/darkmatter/lib/src/user_events/catalog.rs
+@@ -427,6 +427,33 @@ fn embedded_template_at(index: usize) -> Result<&'static PreparedTemplate, Templ
+     }).as_ref().map_err(Clone::clone)
+ }
+ 
++/// SPIKE-S1: the detail schema of the template `classification` selects,
++/// prepared alone and once: no facts schema, expressions, or body.
++pub fn embedded_detail_schema(classification: Classification) -> Option<&'static simplified_schema::SimplifiedSchema> {
++    static DETAILS: OnceLock<Vec<OnceLock<simplified_schema::SimplifiedSchema>>> = OnceLock::new();
++    let index = embedded_index(classification.as_str())?;
++    let details = DETAILS.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
++    Some(details[index].get_or_init(|| {
++        if !crate::spike::on("s1m") { return super::template::spike_detail_schema(EMBEDDED_TEMPLATES[index].1, false); }
++        // Templates that declare the same detail text share one prepared schema.
++        static BY_TEXT: std::sync::Mutex<Vec<(String, simplified_schema::SimplifiedSchema)>> = std::sync::Mutex::new(Vec::new());
++        let text = super::template::spike_detail_text(EMBEDDED_TEMPLATES[index].1);
++        let mut memo = BY_TEXT.lock().unwrap();
++        if let Some((_, schema)) = memo.iter().find(|(known, _)| *known == text) { return schema.clone(); }
++        let schema = super::template::spike_detail_schema(EMBEDDED_TEMPLATES[index].1, false);
++        memo.push((text, schema.clone()));
++        schema
++    }))
++}
++
++/// SPIKE-S1: the detail field names of the selected template, from its header.
++pub fn embedded_detail_names(classification: Classification) -> Option<Vec<String>> {
++    static NAMES: OnceLock<Vec<OnceLock<Vec<String>>>> = OnceLock::new();
++    let index = embedded_index(classification.as_str())?;
++    let names = NAMES.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
++    Some(names[index].get_or_init(|| super::template::spike_detail_names(EMBEDDED_TEMPLATES[index].1)).clone())
++}
++
+ fn finish_embedded(facts: &EventFacts, cause: Option<&UserEventCause>) -> Result<UserEvent, TemplateError> {
+     if let Some(catalog) = EMBEDDED_CATALOG.get() {
+         return catalog.as_ref().map_err(|error| TemplateError::schema("", error))?.finish(facts, cause);
+diff --git a/darkmatter/lib/src/user_events/template/mod.rs b/darkmatter/lib/src/user_events/template/mod.rs
+index 3589e6d0..8fa25d16 100644
+--- a/darkmatter/lib/src/user_events/template/mod.rs
++++ b/darkmatter/lib/src/user_events/template/mod.rs
+@@ -120,9 +120,28 @@ impl PreparedTemplate {
+             return Err(TemplateError::schema("$schema", "declare only the closed inline detail object"));
+         }
+         let detail = declaration["detail"].clone();
+-        schema::check_detail(&detail, "$schema.detail")?;
+-        let detail_schema = schema::compile(&detail, "$schema.detail")?;
+-        let (facts_schema, facts_shape) = schema::facts_schema(&detail)?;
++        let (detail_schema, facts_schema, facts_shape) = if crate::spike::on("s1f") {
++            // SPIKE-S1: templates declaring the same detail share its prepared schemas.
++            type Prepared = (SimplifiedSchema, SimplifiedSchema, SchemaShape);
++            static BY_TEXT: std::sync::Mutex<Vec<(String, Prepared)>> = std::sync::Mutex::new(Vec::new());
++            let text = serde_json::to_string(&detail).expect("detail serializes");
++            let known = BY_TEXT.lock().unwrap().iter().find(|(known, _)| *known == text).map(|(_, prepared)| prepared.clone());
++            match known {
++                Some(prepared) => prepared,
++                None => {
++                    schema::check_detail(&detail, "$schema.detail")?;
++                    let detail_schema = schema::compile(&detail, "$schema.detail")?;
++                    let (facts_schema, facts_shape) = schema::facts_schema(&detail)?;
++                    BY_TEXT.lock().unwrap().push((text, (detail_schema.clone(), facts_schema.clone(), facts_shape.clone())));
++                    (detail_schema, facts_schema, facts_shape)
++                }
++            }
++        } else {
++            schema::check_detail(&detail, "$schema.detail")?;
++            let detail_schema = schema::compile(&detail, "$schema.detail")?;
++            let (facts_schema, facts_shape) = schema::facts_schema(&detail)?;
++            (detail_schema, facts_schema, facts_shape)
++        };
+         let mut example = Value::Object(schema::required_map(&frontmatter, "example")?.clone());
+         let cause_severity = if let Some(severity) = cause_severity { Some(severity) }
+             else { schema::cause_severity(&example)? };
+@@ -251,3 +270,24 @@ pub(crate) fn example_cause_code(source: &str) -> Result<Option<Classification>,
+     let cause = cause.as_object().ok_or_else(|| TemplateError::schema("example.cause", "required mapping"))?;
+     schema::required_text(cause, "code")?.parse().map(Some).map_err(|error| TemplateError::schema("example.cause.code", error))
+ }
++
++// SPIKE-S1 (temporary)
++#[doc(hidden)]
++pub fn spike_detail_names(source: &str) -> Vec<String> {
++    let (frontmatter, _) = schema::frontmatter(source).unwrap();
++    frontmatter["$schema"]["detail"].as_object().unwrap().keys().filter(|name| !name.starts_with('$')).cloned().collect()
++}
++// SPIKE-S1 (temporary)
++#[doc(hidden)]
++pub fn spike_detail_schema(source: &str, check: bool) -> SimplifiedSchema {
++    let (frontmatter, _) = schema::frontmatter(source).unwrap();
++    let detail = &frontmatter["$schema"]["detail"];
++    if check { schema::check_detail(detail, "$schema.detail").unwrap(); }
++    schema::compile(detail, "$schema.detail").unwrap()
++}
++// SPIKE-S1 (temporary)
++#[doc(hidden)]
++pub fn spike_detail_text(source: &str) -> String {
++    let (frontmatter, _) = schema::frontmatter(source).unwrap();
++    serde_json::to_string(&frontmatter["$schema"]["detail"]).unwrap()
++}

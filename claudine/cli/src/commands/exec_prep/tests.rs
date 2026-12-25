@@ -54,14 +54,16 @@ fn resolve_model_applies_universal_model_for_non_opencode() {
     let mut args = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::Claude,
         claude,
         &mut args,
         Some("opus"),
         false,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |w| warnings.push(w),
     )
@@ -79,14 +81,16 @@ fn resolve_model_applies_universal_model_for_non_opencode() {
 fn explicit_model_is_applied_for_non_interactive_opencode() {
     let mut args = vec!["run".to_string()];
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         Some("minimax/MiniMax-M3"),
         true,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -103,14 +107,16 @@ fn explicit_model_is_applied_for_non_interactive_opencode() {
 fn explicit_model_is_applied_for_interactive_opencode() {
     let mut args = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         Some("anthropic/claude-sonnet-4"),
         false,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -126,14 +132,16 @@ fn interactive_opencode_without_a_model_is_left_to_the_provider() {
     let _sources = isolated_opencode_sources(Some(r#"{"model": "cfg/model"}"#));
     let mut args = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         None,
         false,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -150,14 +158,16 @@ fn missing_model_is_tolerated_when_the_env_plan_already_carries_one() {
     let _sources = isolated_opencode_sources(None);
     let mut args = vec!["run".to_string()];
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         None,
         true,
         true,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -173,14 +183,16 @@ fn required_model_comes_from_the_catalog_env_var_when_nothing_is_explicit() {
         [("OPENCODE_MODEL", "env/model")].into_iter().collect();
     let mut args = vec!["run".to_string()];
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         None,
         true,
         false,
+        false,
         &environment,
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -204,14 +216,19 @@ fn required_model_falls_back_to_the_configured_default_on_argv() {
         isolated_opencode_sources(Some("{\n  // default\n  \"model\": \"cfg/model\",\n}\n"));
     let mut args = vec!["run".to_string()];
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         None,
         true,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || Some(profile::ConfiguredModel {
+            model: "cfg/model".into(),
+            source: claudine::provider::DefaultModelSource::File(xdg.path().join("opencode").join("opencode.jsonc")),
+        }),
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -220,7 +237,7 @@ fn required_model_falls_back_to_the_configured_default_on_argv() {
         source,
         Some(ModelSource::ConfigDefault(profile::ConfiguredModel {
             model: "cfg/model".to_string(),
-            path: xdg.path().join("opencode").join("opencode.jsonc"),
+            source: claudine::provider::DefaultModelSource::File(xdg.path().join("opencode").join("opencode.jsonc")),
         }))
     );
     assert!(args.windows(2).any(|w| w == ["--model", "cfg/model"]));
@@ -232,14 +249,16 @@ fn required_model_missing_everywhere_fails_before_launch() {
     let _sources = isolated_opencode_sources(None);
     let mut args = vec!["run".to_string()];
     let mut env: Vec<(String, String)> = Vec::new();
-    let result = resolve_model_and_validate(
+    let result = resolve_wrapper_model_and_validate(
         Provider::OpenCode,
         opencode_profile(),
         &mut args,
         None,
         true,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     );
@@ -254,14 +273,16 @@ fn required_model_missing_everywhere_fails_before_launch() {
 fn model_free_provider_never_searches_for_a_model() {
     let mut args = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
-    let source = resolve_model_and_validate(
+    let source = resolve_wrapper_model_and_validate(
         Provider::Claude,
         profile::profile_for_provider(Provider::Claude).unwrap(),
         &mut args,
         None,
         true,
         false,
+        false,
         &claudine::invocation_context::DocumentEnvironment::default(),
+        || None,
         &mut |k, v| env.push((k, v)),
         &mut |_| {},
     )
@@ -299,4 +320,26 @@ fn ensure_provider_overlay_keeps_an_existing_overlay() {
     assert_eq!(plan.overlay, Some(existing));
     assert!(plan.env.is_empty());
     assert!(!home.exists(), "an existing overlay is not rebuilt");
+}
+
+#[test]
+fn a_configured_opencode_model_stays_native_under_an_additive_interactive_overlay() {
+    use claudine::composition::ModelResolutionReason;
+    use claudine::provider::DefaultModelSource;
+    use claudine::provider_overlay::{OverlayPlanner, OverlayReasons};
+
+    let home = tempfile::tempdir().unwrap();
+    let baseline = HomeBaseline::from_parts(Some(home.path().to_path_buf()), Default::default());
+    let env = EnvBaseline::default();
+    let overlay = OverlayPlanner::new(&baseline, &env)
+        .plan(Provider::OpenCode, OverlayReasons::single(OverlayReason::Mcp))
+        .unwrap();
+    let mut argv = Vec::new();
+    let model = resolve_model_and_validate(
+        opencode_profile(), &mut argv, Some("example/configured"),
+        &ModelResolutionReason::ConfiguredDefault(DefaultModelSource::Env("OPENCODE_CONFIG_CONTENT")),
+        false, Some(&overlay), &mut |warning| panic!("{warning}"),
+    ).unwrap();
+    assert_eq!(model, None);
+    assert!(argv.is_empty());
 }

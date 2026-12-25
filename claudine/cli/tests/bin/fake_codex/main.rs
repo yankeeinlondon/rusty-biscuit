@@ -7,11 +7,14 @@
 //! CI run has no compiler.
 //!
 //! Each launch (1-based `<n>`) writes into `FAKE_CODEX_DIR`: `argv-<n>.json`
-//! (its arguments), and either `messages-<n>.jsonl` (every JSON-RPC message it
-//! read) or `stdin-<n>.txt` (the exec prompt).
+//! (its arguments), `pid-<n>.txt` (its own process ID), and either
+//! `messages-<n>.jsonl` (every JSON-RPC message it read) or `stdin-<n>.txt`
+//! (the exec prompt).
 //!
 //! `exec` answers its stdin prompt with `ACK:<task>` in exec JSONL, writes
-//! `--output-last-message`, and exits 0. `app-server` follows
+//! `--output-last-message`, and exits 0, unless the launch's entry in the
+//! comma list `FAKE_CODEX_EXEC_PLAN` is `fail`: then it starts its session,
+//! reports a failed turn, and exits 1. `app-server` follows
 //! `FAKE_CODEX_PLAN`:
 //!
 //! - `ok`: initialize (user agent `fake/<FAKE_CODEX_VERSION or 0.157.1>`),
@@ -74,6 +77,11 @@ fn exec(dir: &std::path::Path, n: u32, args: &[String]) {
     let answer = format!("ACK:{}", prompt.trim());
     emit(json!({"type": "thread.started", "thread_id": "fake-exec-thread"}));
     emit(json!({"type": "turn.started"}));
+    let plan = std::env::var("FAKE_CODEX_EXEC_PLAN").unwrap_or_default();
+    if plan.split(',').nth(n as usize - 1).map(str::trim) == Some("fail") {
+        emit(json!({"type": "turn.failed", "error": {"message": "fake exec failure"}}));
+        std::process::exit(1);
+    }
     emit(json!({"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": answer}}));
     emit(json!({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}}));
     if let Some(index) = args.iter().position(|arg| arg == "--output-last-message") {
@@ -90,6 +98,7 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     fs::write(dir.join(format!("argv-{n}.json")), serde_json::to_string(&args).unwrap()).unwrap();
+    fs::write(dir.join(format!("pid-{n}.txt")), std::process::id().to_string()).unwrap();
     if args.first().map(String::as_str) != Some("app-server") {
         exec(&dir, n, &args);
         return;

@@ -175,7 +175,13 @@ command or flag updates `docs/cli.md`, not the README.
   every confidence, with `absent_id` (`import` iff the target name is in the
   record's `relations.dependencies`, which are exactly its bound imports by
   local name). Owner/candidate `qualified_name`s are re-prefixed from the
-  result's records for presentation only. Report version 2
+  result's records for presentation only. Every serialized owner (`Row`,
+  `ResolvedRow`, `CoverageRow`) is a `refs::OwnerMeta`: the `SymbolRef`
+  flattened plus `is_test`/`is_runnable_test`, read from the file's records
+  (the evidence query requests `Capability::Flags`) or from the package
+  search's `DependentOwner`; `Row`/`CoverageRow` take the owner out of the
+  flattened `Occurrence`/`ReferenceCoverage` so it serializes in place.
+  Targets and candidates stay plain `SymbolRef`s. Report version 2
   (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for every match,
   `refs::search_package` discovers
   `PackageScope` from the declaring file's directory (bounded by the nearest
@@ -380,7 +386,8 @@ non-context containers. JSON adds `FileEntry.changes_by_id`; JSONL adds
 declaration paths. It rejects every argument error with exit 2 before any
 repository is read (`--json-full`, two of `--json`/`--jsonl`/`--count`,
 `--class formatting` without `--include formatting-changes`,
-`--include name-only` with `--count`/`--no-dependents`; the empty
+`--include name-only` or `--include name-only-test-paths` with
+`--count`/`--no-dependents`; the empty
 `--base=` in the `blast_base` value parser), then builds one
 `tree_hugger::BlastRadiusRequest` and calls the library. The base goes
 through `changed::ChangedRequest::new(ChangedFlag::BlastBase, base)`, so
@@ -391,7 +398,9 @@ request's `SymbolQuery` (`Declarations::Symbols.query`), and
 `has_declaration_selectors` is any record flag, positional name,
 `--exported` or `--exclude-symbols`. `--count` and `--no-dependents` both
 map to `DependentSearch::Skip`; `--depth N` (`NonZeroUsize`, default 1)
-is rejected with either of them (exit 2).
+is rejected with either of them (exit 2). `IncludeArg::NameOnlyTestPaths`
+sets `DependentSearch::Search::include_name_only_test_paths`, which changes
+only the test lists.
 
 The library owns every decision: `lib/src/blast_radius/mod.rs`
 (`blast_radius`: scope, `compare_changes`, filtering, seeds) and
@@ -451,6 +460,66 @@ impl members as candidates. A caller inside the gate can keep its scoped ID.
 The graph tracks
 authored trait impls hidden by cut module edges per crate, so dot and
 qualified member fallback account for omitted defaults;
+each crate root also keeps the Cargo targets built from it
+(`crates::TargetDescriptor`, Cargo's defaults applied; targets sharing a
+root file share one crate and its nodes, so ordinary resolution is
+unchanged) and `Graph::limited_mounts`, the per-crate routes into a file
+that no node follows (competing or recursive declarations, conditional
+paths). `rust/placement.rs` places a runnable test by module node and
+target (`PlacementKey`), naming it from the declared module names, never
+file names, and printing raw identifiers as rustc does for the target's
+edition; an unfollowed route is an unresolved placement beside the known
+ones, never a guessed name. It also builds the nextest filter and its
+escaping. `PackageResolver::resolve_scoped` returns the ordinary `Lookup`
+unchanged plus `PlacedEdge`s: inside a `rust.rs::scoped` lookup, `across`
+also resolves every definite context of the site (even where the ordinary
+answer is limited) and `conclude` records each answer's endpoint module in
+a thread-local slot, or that the context's own answer is `Missing`
+(`LookupResult::absent`). A same-crate edge stays inside each target; only a
+crate-name binding crosses into the library's targets (tests:
+`rust/placement/tests.rs`, oracle `tests/l1/runnable_nextest.rs`).
+`PlacementKey`s are per resolver; `placement_identity` gives the
+checkout-independent `PlacementIdentity` (target kind, name, root, and the
+declared name and file of each module from the root, plus `FileFacts::twin`
+— written attributes and same-attribute ordinal — only where the parent
+declares that name more than once). Never put a file-wide index
+(`ModNode.local`, `module_at`) into anything compared or looked up across
+checkouts: `across` maps a current site's module to the base input by
+`FileFacts::inline_route`/`module_by_route`, and `uses` maps a base module
+to an overlay's facts the same way.
+`search.rs::settle_lookup` fills a site's `Captured` placement evidence
+beside, never into, the ordinary answer: pairs that bind the seed, contexts
+bound to another declaration (`excluded`, dropped from the name-only
+candidates), and, for a removed seed, `removed_pairs`: a current context
+proven absent (`Side::trusted_absence`) pairs as `(using, None)` only when
+the base side's own scoped lookup proves the removed ID in a context of
+equal identity; otherwise it is an `UnprovenModuleRoute` unresolved
+context. A context whose own answer decides nothing (`ContextAnswer::Undecided`
+in `rust.rs::across`, surfaced as `LookupResult::undecided`, or an edge the
+side does not trust) is `TrustedPlacements::undecided`; beside any pair (or
+removed-route unresolved context) it becomes `SiteTests::uncertain`, for
+live and removed seeds alike: a name-only candidate in its own placement
+while `SiteTests::tier` is the pairs' proven tier. Tier is per placement,
+never per site: `test_walk.rs::admissible` yields `(Place, Tier)` (pairs at
+the site's tier, `uncertain` or a name-only site's contexts at `NameOnly`,
+minus `excluded`), and `advance` gives each new state its own path tier and
+`dangling` flag. Without the opt-in, a non-terminal site drops its
+`NameOnly` places and counts once under `unfollowed` if it dropped any.
+The route-specific unresolved contexts (removed routes that changed, a
+proof without pairs) are kept apart in `SiteTests::route_unresolved` (and
+also in the union `SiteTests::unresolved`, which adds the file's
+graph-level contexts from `unresolved_for`: limited mounts,
+`IncompleteModuleGraph`).
+`test_walk.rs::counted_unresolved` counts a site under
+`unresolved_placement_sites` for any context when it is followed nowhere,
+for its `route_unresolved` alone while it follows proven pairs (a direct
+runnable test is then also listed unplaced once per route context; its own
+unresolved placements come from `settle_level`), and never when it is
+followed into its unplaced source.
+`site_tests` never widens a proven site without pairs to its
+targets: its contexts are unresolved instead, and `test_walk.rs` marks a
+level-1 step `dangling` from the site's test tier (tests:
+`tests/l1/blast_radius_test_placements.rs`);
 `resolver.rs`: the `PackageResolver` contract (`Lookup`, `ResolutionLimit`,
 `RouteStep`; `ResolverFamily::of` is total:
 every language has a family); one resolver module per family, built per
@@ -496,7 +565,20 @@ consulted file loads no occurrences (`WorkCounters::package_occurrence_loads`
 counts the package search's occurrence analyses); `file_targets` refuses a
 recovered selected file before loading it, tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
 `mod.rs`: `package_references`, the breadth-first `deepen` walk,
-`package_targets`). The base side is
+`package_targets`, and the crate-private `package_references_with_tests`
+that `blast_radius` calls: it runs the ordinary walk first, filling a
+per-invocation `SearchMemo` keyed by searched declaration, then
+`test_walk.rs::walk`, so a test-only search (and a recovered file it
+discovers) can never change the ordinary report. `test_walk.rs` (read its
+module doc) is a per-change breadth-first walk over (declaration,
+`PlacementKey`) states over the raw `SiteTests` facts that `search.rs`
+keeps before ordinary consolidation; it batches every declaration a level
+needs that the memo lacks into one `search_level` call, selects
+`is_runnable_test` owners (`select`: `changed_test` > `reference_path` >
+`file_fallback` per declaration and placement), gives ownerless sites the
+enclosing callable (`search.rs::test_owner`) or a same-file fallback, and
+counts the `TestDiscoveryCoverage` limits; `order` is the report order.
+Public report types live in `lib/src/blast_radius/tests_report.rs`. The base side is
 `PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
 when a searched change is a removal (`base_inventory_walks`,
 `base_source_reads`). Both inventories take `ChangeReport::captured`
@@ -506,23 +588,43 @@ configuration file's outcome (bytes or read failure) to
 `PackageConfig::read_live_with`, so `Package.swift` is one snapshot for
 source and resolver (`live_config_reads` counts only unlisted configuration),
 and `classify_package_root` reads only `Cargo.toml`/`package.json`
-(`manifest_reads`). Candidate files come from
-`SymbolCache::indexed_name_matches` (the store's use-name and import
-indexes), plus `loader_mentions`: a JS/TS file using `require` (or whose text
+(`manifest_reads`). Candidate files come from one
+`SymbolCache::indexed_name_matches` lookup per level (the store's use-name
+and import indexes, read together), judged by `LanguageSeeds::eligible`:
+a file names a seed, or it is a JS/TS file using `require` (or whose text
 writes `import(`, which no index records; `ecma::writes_dynamic_import`)
 whose text spells a seed name, since a local destructured from a loaded
 module has no import record (the resolver's `PackageResolver::module_locals` then names those
 locals and their members, `None` for a computed key, which aliases every seed, so `collect_sites` and `file_targets` look up
-uses the file's scoping binds locally); with the cache disabled every
+uses the file's scoping binds locally). The same rule judges a freshly
+analyzed file's occurrence and import names. Every candidate is judged in
+inventory order before `FileEvidence` indexes each eligible clean file's
+evidence by name and `collect_sites` resolves the matched seeds; the
+`name_match_queries`, `name_lookup_keys_checked`,
+`package_evidence_index_entries` and `package_evidence_match_entries`
+counters bound that work, and `package_search_seeds` (one per declaration
+per level, ordinary and test searches together) proves a helper several
+changes reach is searched once (`package/references/search/tests.rs` proves that
+absent seeds add none). With the cache disabled every
 related file is analyzed, and the report must stay byte-identical. `cli/src/blast_radius.rs` only
 writes the report (listing, `--json` envelope with
-`BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit
-status (1 when `report.errors` is nonempty).
+`BLAST_REPORT_SCHEMA_VERSION` (2), `--jsonl`, `--count`) and returns the exit
+status (1 when `report.errors` is nonempty). One `change_meta` encoder
+serves `--json` and `--jsonl` (`TestMeta`, `PlacementMeta`, `NextestMeta`,
+`TestDiscoveryMeta`; every nested path through `portable_relative`), and
+`CoverageMeta::test_search` rides on every JSON Lines line. The listing's
+`write_tests` prints a `Tests (depth N[, name-only paths followed])` block
+only for a searched change (`(no tests found)` when empty, then one
+`Limits:` line of nonzero counters); skipped and formatting-only changes
+print none, and `write_terminal` prints test-search coverage not already in
+the ordinary coverage under `Test search (also limited by)`.
 
 Tests: `cli/tests/changed/blast_radius.rs` (exact listing, JSON, exit
 codes, worker/cache equivalence), `lib/tests/l1/blast_radius.rs` (scope,
-tiers, exclusions, threshold, freshness) and the L2 `check_blast_radius`
-in `cli/tests/level2_declarations.rs`. User contract:
+tiers, exclusions, threshold, freshness), `lib/tests/l1/blast_radius_tests.rs`
+and `blast_radius_test_placements.rs` (test selection, witnesses, limits,
+placements and selectors through the public API), and the L2
+`check_blast_radius` in `cli/tests/level2_declarations.rs`. User contract:
 [Blast Radius](../../../tree-hugger/docs/blast-radius.md).
 
 ## Package identity for reports

@@ -3,36 +3,11 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use indexmap::IndexMap;
+use crate::composition::CallerInputLayers;
 
 use crate::composition::lifecycle::LifecycleSignal;
-
-/// Render an overlay as its property names against a redaction placeholder.
-///
-/// An overlay is evaluated from the source document's live state, so a value
-/// can be a token, a key, or anything else `{{ ... }}` reached. Status may say
-/// a handoff carries an overlay and tracing may record which properties it
-/// names; neither may print what is in it. A derived `Debug` would print every
-/// value verbatim, and `Debug` is one `tracing::debug!(?handoff)` away from
-/// being live — so the overlay-carrying types implement it by hand through
-/// this helper rather than leaving the leak one keystroke away.
-fn redacted_overlay(overlay: &IndexMap<String, serde_json::Value>) -> impl fmt::Debug + '_ {
-    struct Redacted<'a>(&'a IndexMap<String, serde_json::Value>);
-
-    impl fmt::Debug for Redacted<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_map()
-                .entries(self.0.keys().map(|key| (key, REDACTED_VALUE)))
-                .finish()
-        }
-    }
-
-    Redacted(overlay)
-}
-
-/// What an overlay value renders as anywhere it would otherwise be printed.
-pub(crate) const REDACTED_VALUE: &str = "<redacted>";
 
 pub use darkmatter::lifecycle::executor::ActionLocation;
 
@@ -77,8 +52,8 @@ impl ProxyProvenance {
     }
 }
 
-/// A proxy request whose target reference and `with:` overlay are fully
-/// evaluated, but whose target has not been resolved to a file.
+/// A proxy request whose target reference is fully evaluated and whose
+/// inputs are captured, but whose target has not been resolved to a file.
 ///
 /// This is the most a lifecycle evaluation may produce: evaluation is
 /// provider-neutral and does not consult the filesystem, so it cannot know
@@ -86,18 +61,34 @@ impl ProxyProvenance {
 /// [`ProxyHandoff`] requires a [`ResolvedProxyTarget`] from the shared
 /// file-resolution authority plus a hop/cycle approval from the coordinator's
 /// run ledger.
-#[derive(Clone, PartialEq)]
+///
+/// The inputs are what the target receives, captured from the source's state
+/// when the directive fired
+/// ([`StackExecutionContext::proxy_request`][crate::composition::lifecycle::executor::StackExecutionContext::proxy_request]),
+/// before the source is reset. Two requests are equal when they share them.
+#[derive(Clone)]
 pub struct EvaluatedProxyRequest {
     target: String,
-    overlay: IndexMap<String, serde_json::Value>,
+    target_file: Option<darkmatter::markdown::compose::FileValue>,
+    inputs: Arc<CallerInputLayers>,
     provenance: ProxyProvenance,
 }
 
+impl PartialEq for EvaluatedProxyRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.target_file == other.target_file
+            && self.provenance == other.provenance
+            && Arc::ptr_eq(&self.inputs, &other.inputs)
+    }
+}
+
 impl fmt::Debug for EvaluatedProxyRequest {
+    /// The inputs print their property names only: a value may be a secret.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EvaluatedProxyRequest")
             .field("target", &self.target)
-            .field("overlay", &redacted_overlay(&self.overlay))
+            .field("inputs", &self.inputs)
             .field("provenance", &self.provenance)
             .finish()
     }
@@ -105,18 +96,23 @@ impl fmt::Debug for EvaluatedProxyRequest {
 
 impl EvaluatedProxyRequest {
     /// `target` is the authored reference exactly as it was evaluated (e.g.
-    /// `@prompts/foo.md`); `overlay` is the evaluated `with:` mapping, empty
-    /// when `with:` was omitted.
-    pub fn new(
-        target: String,
-        overlay: IndexMap<String, serde_json::Value>,
-        provenance: ProxyProvenance,
-    ) -> Self {
-        Self {
-            target,
-            overlay,
-            provenance,
-        }
+    /// `@prompts/foo.md`); `inputs` is what the target receives.
+    pub fn new(target: String, inputs: Arc<CallerInputLayers>, provenance: ProxyProvenance) -> Self {
+        Self { target, target_file: None, inputs, provenance }
+    }
+
+    /// This request with `file` as the selected file the target expression
+    /// copied whole: the handoff opens that entry rather than resolving the
+    /// target's text beside the calling document.
+    #[must_use]
+    pub fn with_target_file(mut self, file: Option<darkmatter::markdown::compose::FileValue>) -> Self {
+        self.target_file = file;
+        self
+    }
+
+    /// The selected file the target is bound to; see [`Self::with_target_file`].
+    pub fn target_file(&self) -> Option<&darkmatter::markdown::compose::FileValue> {
+        self.target_file.as_ref()
     }
 
     /// The authored, unresolved target reference.
@@ -124,9 +120,9 @@ impl EvaluatedProxyRequest {
         &self.target
     }
 
-    #[allow(missing_docs)]
-    pub fn overlay(&self) -> &IndexMap<String, serde_json::Value> {
-        &self.overlay
+    /// The inputs the target receives, captured when the directive fired.
+    pub fn inputs(&self) -> &Arc<CallerInputLayers> {
+        &self.inputs
     }
 
     #[allow(missing_docs)]
@@ -185,8 +181,8 @@ impl HopApproval {
     }
 }
 
-/// A committable handoff: a resolved target, its overlay, and the provenance
-/// that produced it.
+/// A committable handoff: a resolved target, the inputs it receives, and the
+/// provenance that produced it.
 ///
 /// Downstream preparation accepts this by value and has no string-target
 /// resolver entry point, so a target is resolved exactly once per hop.
@@ -200,20 +196,30 @@ impl HopApproval {
 /// // No such constructor exists: a handoff needs a resolved, approved target.
 /// let _ = ProxyHandoff::new("@prompts/foo.md");
 /// ```
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct ProxyHandoff {
     authored_target: String,
     resolved_target: PathBuf,
-    overlay: IndexMap<String, serde_json::Value>,
+    inputs: Arc<CallerInputLayers>,
     provenance: ProxyProvenance,
 }
 
+impl PartialEq for ProxyHandoff {
+    fn eq(&self, other: &Self) -> bool {
+        self.authored_target == other.authored_target
+            && self.resolved_target == other.resolved_target
+            && self.provenance == other.provenance
+            && Arc::ptr_eq(&self.inputs, &other.inputs)
+    }
+}
+
 impl fmt::Debug for ProxyHandoff {
+    /// The inputs print their property names only: a value may be a secret.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProxyHandoff")
             .field("authored_target", &self.authored_target)
             .field("resolved_target", &self.resolved_target)
-            .field("overlay", &redacted_overlay(&self.overlay))
+            .field("inputs", &self.inputs)
             .field("provenance", &self.provenance)
             .finish()
     }
@@ -226,15 +232,11 @@ impl ProxyHandoff {
     /// diagnostics; the resolved path comes from the approval, never from the
     /// request.
     pub fn commit(request: EvaluatedProxyRequest, approval: HopApproval) -> Self {
-        let EvaluatedProxyRequest {
-            target,
-            overlay,
-            provenance,
-        } = request;
+        let EvaluatedProxyRequest { target, inputs, provenance, .. } = request;
         Self {
             authored_target: target,
             resolved_target: approval.target.path.clone(),
-            overlay,
+            inputs,
             provenance,
         }
     }
@@ -249,20 +251,14 @@ impl ProxyHandoff {
         &self.resolved_target
     }
 
-    #[allow(missing_docs)]
-    pub fn overlay(&self) -> &IndexMap<String, serde_json::Value> {
-        &self.overlay
+    /// The inputs the target receives: the ones the request captured.
+    pub fn inputs(&self) -> &Arc<CallerInputLayers> {
+        &self.inputs
     }
 
     #[allow(missing_docs)]
     pub fn provenance(&self) -> &ProxyProvenance {
         &self.provenance
-    }
-
-    /// Take the overlay, leaving the handoff's other fields intact for
-    /// diagnostics.
-    pub(crate) fn into_overlay(self) -> IndexMap<String, serde_json::Value> {
-        self.overlay
     }
 }
 
@@ -295,11 +291,11 @@ pub enum SurfacedHandoff {
 }
 
 impl SurfacedHandoff {
-    /// The evaluated overlay this handoff carries, whichever variant it is.
-    pub fn overlay(&self) -> &IndexMap<String, serde_json::Value> {
+    /// The inputs this handoff's target receives, whichever variant it is.
+    pub fn inputs(&self) -> &Arc<CallerInputLayers> {
         match self {
-            Self::Request(request) => request.overlay(),
-            Self::Committed(handoff) => handoff.overlay(),
+            Self::Request(request) => request.inputs(),
+            Self::Committed(handoff) => handoff.inputs(),
         }
     }
 

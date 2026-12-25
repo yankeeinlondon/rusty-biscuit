@@ -80,22 +80,25 @@ impl AutomaticSteeringConfig {
 /// unrecognized value.
 pub fn parse_auto_steer(raw: &OsStr) -> Result<bool> {
     let Some(text) = raw.to_str() else {
-        return Err(invalid_env("is not valid Unicode"));
+        return Err(invalid_env("is not valid Unicode", None));
     };
     let value = text.trim().to_ascii_lowercase();
     match value.as_str() {
         "true" | "1" | "yes" | "on" => Ok(true),
         "false" | "0" | "no" | "off" => Ok(false),
-        "" => Err(invalid_env("is empty")),
-        _ => Err(invalid_env(&format!("is `{}`", text.trim()))),
+        "" => Err(invalid_env("is empty", Some(""))),
+        _ => Err(invalid_env(&format!("is `{}`", text.trim()), Some(text.trim()))),
     }
 }
 
-fn invalid_env(problem: &str) -> ClaudineError {
-    ClaudineError::ConfigValidation(format!(
+/// `value` is the variable's text, or `None` when it is not Unicode.
+fn invalid_env(problem: &str, value: Option<&str>) -> ClaudineError {
+    let refusal = crate::error::Refusal::of(crate::error::Check::EnvSwitchInvalid).name(AUTO_STEER_ENV);
+    let refusal = match value { Some(value) => refusal.value(value), None => refusal };
+    ClaudineError::ConfigValidation(refusal.text(format!(
         "`{AUTO_STEER_ENV}` {problem}; use true/false, 1/0, yes/no, or on/off, or unset it to use \
          `steering.automatic.enabled` from configuration"
-    ))
+    )))
 }
 
 /// Whether automatic help is on: the environment value, else the repo

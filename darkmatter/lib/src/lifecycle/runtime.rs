@@ -63,6 +63,10 @@ pub struct LifecycleTransitionInput<'a> {
     pub attempt: u32,
     /// Absolute retry/resume ceiling, or zero before the first control firing.
     pub control_budget: u32,
+    /// Resume transitions the live provider session has already completed,
+    /// zero-based. A fresh attempt, retry, proxy, or iteration starts at zero,
+    /// and a container, which never resumes a session, always sends zero.
+    pub resumes: u32,
     /// Documents in the current proxy chain, the origin included; see
     /// [`super::policy::proxy_budget_exhausted`].
     pub proxy_hops_used: usize,
@@ -385,11 +389,8 @@ pub(crate) fn explicit_error(
     event: LifecycleSignal,
     reason: Option<&str>,
 ) -> LifecycleErrorInfo {
-    LifecycleErrorInfo::from_action_failure_with(
-        catalog,
-        "error",
-        reason.map_or_else(|| format!("lifecycle {} error", catalog.event_name(event)), str::to_string),
-    )
+    let event = catalog.event_name(event);
+    LifecycleErrorInfo::from_explicit_error_with(catalog, Some(event), reason, || format!("lifecycle {event} error"))
 }
 
 fn setup_catch_error(
@@ -441,6 +442,7 @@ pub fn decide_lifecycle_transition(
             control,
             input.attempt,
             input.control_budget,
+            input.resumes,
             input.has_session,
             input.provider_launched,
         );
@@ -537,9 +539,21 @@ pub enum ContainerEventDecision {
     /// Finalize settled. Publication also requires that the runner is not cancelled.
     Finished { failed: bool },
     /// Re-enter preparation with these evaluated runtime writes.
-    Retry { delay: Duration, overlay: IndexMap<String, Value> },
+    Retry {
+        delay: Duration,
+        overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
+    },
     /// Transfer this slot without finalizing the source.
-    Proxy { target: String, overlay: IndexMap<String, Value> },
+    Proxy {
+        target: String,
+        /// The selected file the target expression copied whole.
+        target_file: Option<crate::markdown::compose::FileValue>,
+        overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
+    },
     /// An unsupported recovery must become a typed caller error.
     Abort(LifecycleTransitionAbort),
     /// Recovery before successful preparation is unavailable.
@@ -728,10 +742,12 @@ impl<'a, H: LifecycleRunHost> ContainerRunner<'a, H> {
         }
         let raised = outcome.evaluation_error.clone().or_else(|| outcome.action_error.clone());
         let explicit_error = match &outcome.control {
-            Some(StackControl::Error { reason }) => Some(LifecycleErrorInfo::from_action_failure_with(
-                self.guard.host().diagnostics(),
-                "error", reason.clone().unwrap_or_else(|| "container lifecycle error".into()),
-            )),
+            Some(StackControl::Error { reason }) => {
+                let catalog = self.guard.host().diagnostics();
+                Some(LifecycleErrorInfo::from_explicit_error_with(
+                    catalog, Some(catalog.event_name(signal)), reason.as_deref(), || "container lifecycle error".into(),
+                ))
+            }
             _ => None,
         };
         if let Some(error) = raised.or(explicit_error) {
@@ -748,22 +764,27 @@ impl<'a, H: LifecycleRunHost> ContainerRunner<'a, H> {
             match recovery_verdict(self.subject, signal, control) {
                 Some(RecoveryVerdict::Refuse(refusal)) => return Decision::from_refusal(refusal),
                 Some(RecoveryVerdict::Admit) => match control {
-                    StackControl::Retry { max_attempts, overlay, .. } => {
+                    StackControl::Retry { max_attempts, overlay, overlay_files, .. } => {
                         if self.budget == 0 {
                             self.budget = control_budget_for(self.attempt, *max_attempts);
                         }
-                        if let ControlDispatch::Retry { delay, .. } = decide_control(control, self.attempt, self.budget, false, false) {
+                        if let ControlDispatch::Retry { delay, .. } = decide_control(control, self.attempt, self.budget, 0, false, false) {
                             self.attempt = self.attempt.saturating_add(1);
                             self.failed = false;
                             self.error = None;
                             self.secondary_errors.clear();
                             self.guard.reset_for_next_iteration();
-                            return Decision::Retry { delay, overlay: overlay.clone() };
+                            return Decision::Retry { delay, overlay: overlay.clone(), overlay_files: overlay_files.clone() };
                         }
                     }
-                    StackControl::Proxy { target, overlay, .. } => {
+                    StackControl::Proxy { target, target_file, overlay, overlay_files, .. } => {
                         self.guard.defuse();
-                        return Decision::Proxy { target: target.clone(), overlay: overlay.clone() };
+                        return Decision::Proxy {
+                            target: target.clone(),
+                            target_file: target_file.clone(),
+                            overlay: overlay.clone(),
+                            overlay_files: overlay_files.clone(),
+                        };
                     }
                     _ => unreachable!("a container admits only retry and proxy"),
                 },

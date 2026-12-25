@@ -1,5 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+assertion_line: 344
 expression: out
 ---
 ⤫ TransclusionError: file reference failure
@@ -10,4 +11,5 @@ expression: out
 ┃ 
 ┃ failure: invalid-reference
 ┃ 
-┃ Check sigil usage: @ magic, & repository root, ^ repository-scoped.
+┃ Correct the inclusion reference's sigil: @ magic, & repository root, ^
+┃ repository-scoped.

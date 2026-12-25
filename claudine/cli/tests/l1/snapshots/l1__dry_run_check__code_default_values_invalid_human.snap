@@ -1,0 +1,20 @@
+---
+source: claudine/cli/tests/l1/dry_run_check.rs
+expression: "portable_text(&fixture, &human.stderr)"
+---
+Dry run of seq.yaml (no commands run)
+
+task review (sequence[0])
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
+  ┃ `default-values` is not a mapping. Write it as a mapping of property names
+  ┃ to their fallback values.
+  ┃
+  ┃ seq.yaml:6:21
+  ┃       compose: ./ask.md
+  ┃       with: { agent: claude }
+  ┃ ▶     default-values: 5
+  ┃                       ^
+
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

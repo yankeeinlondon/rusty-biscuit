@@ -9,6 +9,7 @@ use color_eyre::eyre::{Result, bail, eyre};
 use std::path::{Path, PathBuf};
 
 use super::{PromptDelivery, WrapperProfile, has_flag};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use crate::commands::wrap::exec::codex_app_server::CodexAppServerSession;
 use crate::commands::wrap::exec::control::StdioControl;
 use std::io::Write;
@@ -138,8 +139,10 @@ impl WrapperProfile for CodexWrapper {
     }
 
     fn apply_sandbox(&self, args: &mut Vec<String>) -> Option<String> {
+        // Codex's `--sandbox` takes a required mode; a bare flag would consume
+        // the next argument as its value.
         if !has_flag(args, "--sandbox") {
-            args.push("--sandbox".to_string());
+            args.extend(["--sandbox".to_string(), "workspace-write".to_string()]);
         }
         None
     }
@@ -202,5 +205,28 @@ impl WrapperProfile for CodexWrapper {
             "resume".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// Codex CLI 0.174.0 reads `--sandbox` and `--add-dir` only on `exec`,
+    /// ahead of the `resume` subcommand; `exec resume` takes the rest. The
+    /// `-c` groups carry the captured `developer_instructions` or
+    /// `model_instructions_file` override.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch(
+                "--dangerously-bypass-approvals-and-sandbox",
+                Replay::AfterTail,
+            ),
+            ResumeOption::value("--sandbox", Replay::BeforeToken("resume")),
+            ResumeOption::value("--add-dir", Replay::BeforeToken("resume")),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("-c", Replay::AfterTail),
+            ResumeOption::switch("--json", Replay::AfterTail),
+            ResumeOption::value("--output-last-message", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

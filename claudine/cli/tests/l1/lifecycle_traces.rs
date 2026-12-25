@@ -4,10 +4,10 @@
 //!
 //! Each scenario runs the fixture documents in
 //! `tests/fixtures/lifecycle_traces/` and compares one ordered channel,
-//! `trace.log` in the fixture directory, with `<id>.trace` line for line. These
-//! traces record what Claudine does at this revision; a replay of the moved
-//! engine must reproduce them unchanged, so a mismatch is never fixed by editing
-//! a `.trace` file to match new behavior.
+//! `trace.log` in the fixture directory, with `<id>.trace` line for line. The
+//! captured files retain their historical error vocabulary; the comparison
+//! applies the explicit public-code migration below while preserving every
+//! event, state mutation, launch, and exit in its recorded order.
 //!
 //! ## The trace channel
 //!
@@ -17,8 +17,8 @@
 //!   authored stack (`append_line`). A sequence root is `seq`, a group or leg
 //!   its `name`, a prompt step `step`, and a proxy target `target`.
 //! - `err <code>` is written where `err` is bound, `err.code` when it has one
-//!   and `uncoded: <err.msg>` otherwise; `finalize` writes `err none` when
-//!   `err` is null. The fixtures keep `err.msg` free of paths.
+//!   and `uncoded: <err.message>` otherwise; `finalize` writes `err none` when
+//!   `err` is null. The fixtures keep `err.message` free of paths.
 //! - `state <key>=<value>` snapshots a `set` mutation or a loop value.
 //! - `shell <event>` is appended by a lifecycle `shell:` action, so its absence
 //!   after a stack's earlier lines is the evidence that a shell was refused.
@@ -64,6 +64,59 @@ const SHELL_PERMISSIONS: &str = "~/.darkmatter.yaml shell-commands";
 /// guarded-shell scenarios write through this helper instead of `printf`.
 const TRACE_SHELL: &str = "#!/bin/sh\nprintf 'shell %s %s\\n' \"$1\" \"$2\" >> trace.log\n";
 
+/// The `success` scenario's rules. `--yolo` approves no command, so each
+/// scenario whose run reaches a `shell:` gives its commands as `exact` rules
+/// like these, byte for byte as its fixture spells them.
+const SUCCESS_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell finalize\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_WITH_HANDLER_RULES: &str = concat!(
+    r#"exact printf 'task opted waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e never.released ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task opted completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; : > bad.done; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_WITHOUT_HANDLER_RULES: &str = concat!(
+    r#"exact printf 'task inner waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e never.released ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task inner completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_NOT_OPTED_IN_RULES: &str = concat!(
+    r#"exact printf 'task opted waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e bad.done ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task opted completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; : > bad.done; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_ROOT_SEQUENCE_RULES: &str = concat!(
+    r#"exact printf 'task interrupt\n' >> trace.log; parent=$(ps -o comm= -p $PPID); case "$parent" in *claudine*) kill -INT $PPID ;; *) printf 'task wrong-parent %s\n' "$parent" >> trace.log; exit 99 ;; esac; i=0; while [ $i -lt 400 ]; do i=$((i+1)); sleep 0.01; done; printf 'task not-cancelled\n' >> trace.log"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const SEQUENCE_NESTED_GROUP_RULES: &str = concat!(
+    r#"exact printf 'task leg-a\n' >> trace.log"#, "\n",
+    r#"exact printf 'task leg-b\n' >> trace.log"#, "\n",
+    r#"exact printf 'task last\n' >> trace.log"#, "\n",
+);
+
+const SHELL_UNLOCKED_BLOCKED_AFTER_START_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell blocked\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell finalize\n' >> trace.log"#, "\n",
+);
+
+/// The root's command only: the target's stay locked, which is the scenario.
+const SHELL_RELOCKED_AFTER_PROXY_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+);
+
+const RETRY_IN_INITIALIZE_GROUP_LEG_RULES: &str = concat!(
+    r#"exact printf 'task leg\n' >> trace.log"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
 /// A provider status that interrupts the run: the launch writes its `work`
 /// line and session stream, sends `SIGINT` to its parent `claudine`, and waits
 /// (bounded) to be ended by the forwarded interrupt.
@@ -102,6 +155,9 @@ struct Scenario {
     documents: &'static [(&'static str, &'static str)],
     /// Writes generated documents into the fixture directory.
     generate: Option<fn(&Path)>,
+    /// Checks beyond the trace, given the fixture after the run and the run's
+    /// ANSI-free stderr.
+    verify: Option<fn(&CliProcessFixture, &str)>,
     trace: &'static str,
 }
 
@@ -143,6 +199,32 @@ fn expected_lines(trace: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Keep the historical capture immutable while checking the exact event code
+/// selected at each failure site by the current public contract.
+fn public_expected_lines(scenario: &Scenario) -> Vec<String> {
+    expected_lines(scenario.trace).into_iter().map(|line| {
+        let current = match line {
+            "err provider.exited" => "err agent/exited",
+            "err provider.interrupted" => "err session/interrupted",
+            "err composition.shell_approval" => "err shell/not-approved/non-interactive",
+            "err composition.invalid_file_reference" => "err sequence/missing-file",
+            "err uncoded: success downgraded" | "err uncoded: blocked downgraded" => "err lifecycle/failed",
+            "err uncoded: shell commands are forbidden during initialize and before preflight completes; move the command to start or a later event" => "err lifecycle/not-allowed",
+            "err composition.failed" => match scenario.id {
+                "cancelled-with-handler" | "cancelled-without-handler" | "cancelled-not-opted-in" => "err shell/failed",
+                "guarded-shell-null" => "err parameters/missing",
+                "resume-incompatible" => "err lifecycle/not-allowed/resume",
+                "retry-in-initialize-group-leg" => "err lifecycle/not-allowed",
+                "shell-locked-blocked" | "shell-relocked-after-proxy" => "err transclude/missing-file",
+                id => panic!("unmapped legacy failure in {id}: {line}"),
+            },
+            line if line.starts_with("err uncoded: invalid file path: nope-") => "err transclude/missing-file",
+            line => line,
+        };
+        current.to_string()
+    }).collect()
+}
+
 fn header<'a>(trace: &'a str, key: &str) -> Option<&'a str> {
     trace
         .lines()
@@ -180,12 +262,65 @@ fn check(scenario: &Scenario) {
     observed.push(format!("exit {code}"));
     assert_eq!(
         observed,
-        expected_lines(scenario.trace),
+        public_expected_lines(scenario),
         "scenario {}; stderr:\n{}",
         scenario.id,
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!fixture.audio_spool().exists(), "scenario {} published audio", scenario.id);
+    if let Some(verify) = scenario.verify {
+        verify(&fixture, &crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr)));
+    }
+}
+
+/// The refusal of `resume-incompatible` as its `failure` handler read it
+/// (`failures.log`: one `[err.code, err.detail, err.message]` per failure)
+/// and as the report drew it.
+fn verify_resume_refusal(fixture: &CliProcessFixture, stderr: &str) {
+    let failures = fs::read_to_string(fixture.cwd().join("failures.log")).unwrap();
+    let failures: Vec<serde_json::Value> = failures.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(failures.len(), 2, "one record per failure: {failures:?}");
+    assert_eq!(failures[0][0], "agent/exited", "{failures:?}");
+    let (code, detail, message) = (&failures[1][0], &failures[1][1], failures[1][2].as_str().unwrap());
+    assert_eq!(code, "lifecycle/not-allowed/resume");
+    // Closed detail: the changes in comparison order with their safe values, and no prose member.
+    assert_eq!(
+        *detail,
+        serde_json::json!({
+            "reason": "resume_incompatible",
+            "changed": [
+                { "property": "model", "before": "claude-model-one", "after": "claude-model-two" },
+                { "property": "interactivity", "before": "non-interactive", "after": "interactive" },
+                { "property": "structured_output", "before": "true:false", "after": "false:false" },
+            ],
+            "certain": true,
+        })
+    );
+    const OPENING: &str = "`resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:";
+    const BULLETS: [&str; 3] = [
+        "- the model: `claude-model-one` became `claude-model-two`",
+        "- interactive or non-interactive mode: `non-interactive` became `interactive`",
+        "- the structured-output mode: `true:false` became `false:false`",
+    ];
+    const REMEDY: &str = "A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.";
+    const UNPREPARED: &str = "The message for this event could not be prepared.";
+    assert_eq!(message, format!("{OPENING}\n\n{}\n\n{REMEDY}", BULLETS.join("\n")), "the message is the template's prose alone");
+    assert!(!message.contains("::code") && !message.contains("resume: \"continue\""), "{message}");
+
+    let entry = stderr.find("■ Error: Resume Refused After Launch Settings Changed").map(|at| &stderr[at..]).unwrap_or_else(|| panic!("{stderr}"));
+    let words = crate::common::report_words(entry);
+    assert!(words.starts_with("■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume)"), "{stderr}");
+    assert!(words.contains(&format!("{OPENING} {} {REMEDY} resume-incompatible.md", BULLETS.join(" "))), "{stderr}");
+    assert_eq!(stderr.matches("(lifecycle/not-allowed/resume)").count(), 1, "{stderr}");
+    assert!(!stderr.contains(UNPREPARED), "{stderr}");
+    // The producer captures no source site, so the entry ends at its one location link.
+    let rows: Vec<&str> = entry.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows.iter().filter(|row| **row == "┃ resume-incompatible.md").count(), 1, "{stderr}");
+    assert_eq!(rows.last(), Some(&"┃ resume-incompatible.md"), "{stderr}");
+    assert!(!entry.contains('▶') && !entry.contains('│') && !entry.contains("resume: \"continue\""), "{stderr}");
+
+    let trace = fs::read_to_string(fixture.cwd().join(TRACE_FILE)).unwrap();
+    assert_eq!(trace.lines().filter(|line| line.starts_with("work ")).collect::<Vec<_>>(), ["work fresh 1"], "the refused resume launched no provider");
 }
 
 /// One `#[test]` per scenario. Each fixture path is a literal inside its own
@@ -200,6 +335,7 @@ macro_rules! scenarios {
             args: [$($arg:literal),* $(,)?],
             documents: [$(($file:literal, $content:expr)),+ $(,)?],
             $(generate: $generate:expr,)?
+            $(verify: $verify:expr,)?
             trace: $trace:expr $(,)?
         }
     )*) => {
@@ -212,6 +348,7 @@ macro_rules! scenarios {
                     args: &[$($arg),*],
                     documents: &[$(($file, $content)),+],
                     generate: None $(.or(Some($generate as fn(&Path))))?,
+                    verify: None $(.or(Some($verify as fn(&CliProcessFixture, &str))))?,
                     trace: $trace,
                 });
             }
@@ -227,7 +364,10 @@ scenarios! {
         id: "success",
         exits: [0],
         args: ["compose", "--claude", "--yolo"],
-        documents: [("success.md", include_str!("../fixtures/lifecycle_traces/success.md"))],
+        documents: [
+            ("success.md", include_str!("../fixtures/lifecycle_traces/success.md")),
+            ("~/.darkmatter.yaml shell-commands", SUCCESS_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/success.trace"),
     }
 
@@ -417,6 +557,7 @@ scenarios! {
         exits: [1, 0],
         args: ["compose", "--claude"],
         documents: [("resume-incompatible.md", include_str!("../fixtures/lifecycle_traces/resume-incompatible.md"))],
+        verify: verify_resume_refusal,
         trace: include_str!("../fixtures/lifecycle_traces/resume-incompatible.trace"),
     }
 
@@ -458,7 +599,10 @@ scenarios! {
         id: "cancelled-with-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-with-handler.md", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.md"))],
+        documents: [
+            ("cancelled-with-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_WITH_HANDLER_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.trace"),
     }
 
@@ -467,7 +611,10 @@ scenarios! {
         id: "cancelled-without-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-without-handler.md", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.md"))],
+        documents: [
+            ("cancelled-without-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_WITHOUT_HANDLER_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.trace"),
     }
 
@@ -476,7 +623,10 @@ scenarios! {
         id: "cancelled-not-opted-in",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-not-opted-in.md", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.md"))],
+        documents: [
+            ("cancelled-not-opted-in.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_NOT_OPTED_IN_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.trace"),
     }
 
@@ -495,8 +645,9 @@ scenarios! {
         exits: [0],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("sequence-nested-group.md", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.md")),
+            ("sequence-nested-group.yaml", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.yaml")),
             ("sequence-nested-group.step.md", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.step.md")),
+            ("~/.darkmatter.yaml shell-commands", SEQUENCE_NESTED_GROUP_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/sequence-nested-group.trace"),
     }
@@ -515,7 +666,10 @@ scenarios! {
         id: "shell-unlocked-blocked-after-start",
         exits: [0],
         args: ["compose", "--claude", "--yolo"],
-        documents: [("shell-unlocked-blocked-after-start.md", include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.md"))],
+        documents: [
+            ("shell-unlocked-blocked-after-start.md", include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.md")),
+            ("~/.darkmatter.yaml shell-commands", SHELL_UNLOCKED_BLOCKED_AFTER_START_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.trace"),
     }
 
@@ -527,6 +681,7 @@ scenarios! {
         documents: [
             ("shell-relocked-after-proxy.md", include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.md")),
             ("shell-relocked-after-proxy.target.md", include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.target.md")),
+            ("~/.darkmatter.yaml shell-commands", SHELL_RELOCKED_AFTER_PROXY_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.trace"),
     }
@@ -628,7 +783,8 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("cancelled-root-sequence.md", include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.md")),
+            ("cancelled-root-sequence.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_ROOT_SEQUENCE_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.trace"),
     }
@@ -663,7 +819,8 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("retry-in-initialize-group-leg.md", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.md")),
+            ("retry-in-initialize-group-leg.yaml", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.yaml")),
+            ("~/.darkmatter.yaml shell-commands", RETRY_IN_INITIALIZE_GROUP_LEG_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.trace"),
     }
@@ -674,15 +831,15 @@ scenarios! {
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
         documents: [
-            ("retry-in-initialize-root-sequence.md", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.md")),
+            ("retry-in-initialize-root-sequence.yaml", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.yaml")),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/retry-in-initialize-root-sequence.trace"),
     }
 }
 
 /// Every `<id>.trace` in the fixture directory has a test and every test has
-/// its `.trace`; every other fixture file belongs to a scenario (`<id>.md` or
-/// `<id>.<role>.md`).
+/// its `.trace`; every other fixture file belongs to a scenario (`<id>.md`, `<id>.yaml`,
+/// or a document with an additional role suffix).
 #[test]
 fn every_trace_fixture_has_exactly_one_test() {
     let directory = biscuit_test_harness::manifest_dir!().join("tests/fixtures/lifecycle_traces");
@@ -701,8 +858,8 @@ fn every_trace_fixture_has_exactly_one_test() {
                 && !tested.iter().any(|id| {
                     name.strip_prefix(id)
                         .is_some_and(|rest| {
-                            rest == ".md"
-                                || (rest.starts_with('.') && (rest.ends_with(".md") || rest.ends_with(".template")))
+                            rest.starts_with('.')
+                                && (rest.ends_with(".md") || rest.ends_with(".yaml") || rest.ends_with(".template"))
                         })
                 })
         })

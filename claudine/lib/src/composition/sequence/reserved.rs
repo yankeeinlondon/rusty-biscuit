@@ -10,17 +10,25 @@
 //! See `claudine/features/2026-07-11-sequence-plus/spec.md` → *Reserved step
 //! keys* and *Execution Architecture* for the ratified contract.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use serde_json::Value;
+use simplified_schema::validation::{KEY_ADVICE_SCOPE_ANNOTATION, KeyAdviceScope};
+
 use super::model::ExecutableField;
 
-/// The six mutually-exclusive executable fields. Exactly one may appear on a
-/// task; a step may carry zero (it runs the document body) or one.
-pub const EXECUTABLE_KEYS: &[&str] = &["prompt", "shell", "side_effect", "group", "task", "sequence"];
+/// Mutually exclusive executable fields. An executable task uses one field,
+/// and a step without an executable runs the document body.
+pub const EXECUTABLE_KEYS: &[&str] =
+    &["compose", "inline-compose", "prompt", "shell", "side_effect", "group", "task", "sequence"];
 
 /// Optional task fields that live alongside an executable and are consumed as
 /// task configuration, never as authored state.
 ///
-/// `with` carries a prompt task's document inputs and `when` is every task's
-/// guard; a step using either name gets the option, never step data. `params`
+/// `with` carries a callee's defined values, `default-values` its fallback
+/// values, and `when` is every task's guard; a step using any of those names
+/// gets the option, never step data. `params`
 /// is not an option, so a step's `params:` is ordinary data (`seq.params`).
 /// `loop` is an inline nested sequence's loop;
 /// [`super::grammar::validate_task_grammar`] rejects it on every other task
@@ -31,20 +39,21 @@ pub const EXECUTABLE_KEYS: &[&str] = &["prompt", "shell", "side_effect", "group"
 /// they are extracted as options so a parent never reads them as step data,
 /// and [`super::declarations`] refuses them beside any other source.
 pub const TASK_OPTION_KEYS: &[&str] = &[
-    "name", "with", "timeout", "operation", "flow", "when", "loop",
+    "name", "with", "default-values", "timeout", "operation", "flow", "when", "loop",
     "initialize", "start", "success", "failure", "blocked", "cancelled", "finalize",
     "$schema", "$state", "template",
 ];
 
 /// The declarations a sequence owner carries beside its inline list: the
-/// step-state schema and the template defaults.
+/// step-state schema, the template defaults, and the fallback values a task
+/// or container hands its callee (`default-values`).
 ///
 /// They describe the plan, never a value, so no value route may write them:
 /// not a step's state, a template default, a sequence setter, a prompt task's
 /// `with:`, or a runtime `set` during sequence execution
 /// ([`is_declaration_write`]). Root `$schema` is not one of them: it is the
 /// document schema and follows the ordinary document rules.
-pub const SEQUENCE_DECLARATION_KEYS: &[&str] = &["$state", "template"];
+pub const SEQUENCE_DECLARATION_KEYS: &[&str] = &["$state", "template", "default-values"];
 
 /// Fields generated onto every `step_state`. Authors may declare them in a
 /// `$state` schema with `generated`, but may never provide or override a
@@ -61,7 +70,7 @@ pub const ROOT_OVERLAY_KEYS: &[&str] = &["seq", "group", "loop"];
 /// name-coercion key set (spec → *Referencing Sequence States*).
 pub const NAME_COERCION_KEYS: &[&str] = &["seq", "seq.previous", "seq.next"];
 
-/// Whether `key` is one of the six executable fields.
+/// Whether `key` is in [`EXECUTABLE_KEYS`].
 pub fn is_executable_key(key: &str) -> bool {
     EXECUTABLE_KEYS.contains(&key)
 }
@@ -101,26 +110,64 @@ pub fn is_declaration_write(key: &str) -> bool {
     declaration_written_by(key).is_some()
 }
 
-/// The task-option keys that are meaningful for a given executable. A task
-/// declaring an option outside this set is a typed authoring error rather than
-/// a silently-ignored field (spec → *Task Resolution and Lifecycle Semantics*).
-///
-/// Lifecycle events, `loop`, and the declarations apply only to inline
-/// sequence containers (the task grammar refuses them beside a sequence
-/// reference, which shares this executable); every
-/// task may carry a `when` guard. External task
-/// references may carry a leg name; their target still supplies the executable
-/// and its options.
+/// Options meaningful for this executable, including options it can take
+/// when it owns an inline list. Admission checks the payload shape as well.
 pub fn allowed_task_options(field: ExecutableField) -> &'static [&'static str] {
-    match field {
-        ExecutableField::Prompt => &["name", "with", "operation", "flow", "when"],
-        ExecutableField::Shell => &["name", "timeout", "when"],
-        ExecutableField::SideEffect => &["name", "when"],
-        ExecutableField::Group => &["name", "when"],
-        ExecutableField::Task => &["name", "when"],
-        ExecutableField::Sequence => &[
-            "name", "when", "loop", "initialize", "start", "success", "failure", "blocked", "cancelled", "finalize",
-            "$schema", "$state", "template",
-        ],
+    static OPTIONS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
+        let scope = task_advice_scope();
+        scope.cases.keys().map(|key| {
+            let options = std::iter::once("name").chain(scope.options(key, true)).collect();
+            (key.as_str(), options)
+        }).collect()
+    });
+    &OPTIONS[field.key()]
+}
+
+/// Options the selected executable can consume at this site.
+pub(super) fn allows_task_option(field: ExecutableField, payload: &Value, key: &str) -> bool {
+    key == "name" || task_advice_scope().options(field.key(), payload.is_array()).any(|name| name == key)
+}
+
+/// The options `field` takes in one authored form: `inline` for an inline
+/// `sequence: [ … ]` list, otherwise the executable's reference or value
+/// form. `name` is first; the rest follow the shipped table's order.
+pub fn allowed_task_options_for(field: ExecutableField, inline: bool) -> Vec<&'static str> {
+    std::iter::once("name").chain(task_advice_scope().options(field.key(), inline)).collect()
+}
+
+/// The same placement metadata the CLI and editor use for spelling advice.
+fn task_advice_scope() -> &'static KeyAdviceScope {
+    static SCOPE: LazyLock<KeyAdviceScope> = LazyLock::new(|| {
+        fn scope_node(node: &Value) -> Option<&Value> {
+            match node {
+                Value::Object(map) => map.get(KEY_ADVICE_SCOPE_ANNOTATION).or_else(|| map.values().find_map(scope_node)),
+                Value::Array(items) => items.iter().find_map(scope_node),
+                _ => None,
+            }
+        }
+
+        let node = scope_node(super::removed::sequence_payload()).expect("the shipped sequence task schema has an advice scope");
+        serde_json::from_value(node.clone()).expect("the shipped sequence task advice scope is valid")
+    });
+    &SCOPE
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_places_every_reserved_executable_and_option() {
+        let scope = task_advice_scope();
+        assert_eq!(scope.cases.keys().map(String::as_str).collect::<Vec<_>>(), EXECUTABLE_KEYS);
+        let mut named: Vec<_> = std::iter::once("name")
+            .chain(EXECUTABLE_KEYS.iter().flat_map(|selector| scope.options(selector, true)))
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut reserved = TASK_OPTION_KEYS.to_vec();
+        reserved.sort_unstable();
+        assert_eq!(named, reserved);
     }
 }

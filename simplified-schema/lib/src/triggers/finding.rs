@@ -245,6 +245,7 @@ fn related_path(cause: &SchemaError, trigger: &Path) -> Option<PathBuf> {
         | SchemaError::UnsupportedJsonDialect { path, .. }
         | SchemaError::InvalidJsonSchema { path, .. } => path,
         SchemaError::TriggerPayloadCycle { payload_path, .. } => payload_path,
+        SchemaError::NamespaceCategory(error) => &error.site.file,
         // A slot reached through an import names the file that defined it.
         SchemaError::UnresolvedSlots(unresolved) => unresolved.slots.iter().find_map(|slot| slot.origin.as_ref())?,
         // A refused slot value names the file the slot was written in.

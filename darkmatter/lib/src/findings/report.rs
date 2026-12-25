@@ -102,6 +102,44 @@ impl FindingReport {
         counts
     }
 
+    /// This report with only the findings of a `keep` severity, and only the
+    /// subjects that still hold one, in the same order. The findings were
+    /// deduplicated when they were collected, so none is compared again.
+    #[must_use]
+    pub fn retaining_severities(&self, keep: &[Severity]) -> Self {
+        let entries: Vec<&ReportEntry> = self.entries.iter().filter(|entry| keep.contains(&entry.diagnostic.severity)).collect();
+        let mut kept: Vec<SubjectId> = entries.iter().map(|entry| entry.subject).collect();
+        kept.sort();
+        kept.dedup();
+        let subjects = kept.iter().filter_map(|id| self.subjects.get(id.index()).cloned()).collect();
+        let entries = entries
+            .into_iter()
+            .map(|entry| ReportEntry {
+                subject: SubjectId::from_index(kept.binary_search(&entry.subject).unwrap_or_default()),
+                ..entry.clone()
+            })
+            .collect();
+        Self::new(subjects, entries)
+    }
+
+    /// This report with the authored line `excerpt` gives for each finding
+    /// that shows none: a host that located its own findings in source text
+    /// it retained adds the line it proved. Display-only, like every excerpt;
+    /// a line that does not match a finding's location is never shown
+    /// ([`Diagnostic::excerpt`]).
+    #[must_use]
+    pub fn filling_excerpts(mut self, mut excerpt: impl FnMut(&Diagnostic) -> Option<super::DiagnosticExcerpt>) -> Self {
+        for entry in &mut self.entries {
+            if entry.diagnostic.excerpt().is_none()
+                && let Some(line) = excerpt(&entry.diagnostic)
+            {
+                entry.diagnostic.display.excerpt = Some(line);
+                crate::user_events::document::refresh(&mut entry.diagnostic);
+            }
+        }
+        self
+    }
+
     /// Whether any finding is an error or a warning.
     pub fn has_problems(&self) -> bool {
         let counts = self.counts();
@@ -131,35 +169,60 @@ impl FindingReport {
         shown
     }
 
-    /// The report's rows for a person: each subject with findings under its
-    /// heading, one blank line between subjects. Authored tokens are written
-    /// as plain text; only the severity glyphs and labels are styled, for
-    /// `term`.
+    /// The report for a person: each subject with findings under its bold
+    /// heading, each classified event as one log entry two cells in, then
+    /// routine records and skipped checks grouped by reason, and
+    /// one blank line between subjects and between entries. Authored tokens
+    /// are written as literal text; `term` decides color and links, and a
+    /// layout with no width never wraps.
     pub fn render_human(&self, term: &Terminal, layout: &HumanLayout) -> String {
+        self.render_human_with_timestamps(term, layout, false)
+    }
+
+    /// Render classified entries with their original observation time when requested.
+    pub fn render_human_with_timestamps(&self, term: &Terminal, layout: &HumanLayout, timestamps: bool) -> String {
         let launch_dir = layout.launch_dir.as_deref();
+        let mut entry_term = term.clone();
+        entry_term.set_output_width(match layout.width {
+            Some(width) => renderable::Width::Columns(width.saturating_sub(ENTRY_INDENT as u32).max(20)),
+            None => renderable::Width::Unlimited,
+        });
         let mut blocks: Vec<String> = Vec::new();
         for group in self.subject_findings() {
-            let mut lines = vec![styled(term, &format!("<b>{}</b>", Prose::escape_text(&group.subject.heading())))];
+            let mut parts = vec![styled(term, &format!("<b>{}</b>", Prose::escape_text(&group.subject.heading())))];
+            let mut entries: Vec<String> = Vec::new();
             for diagnostic in &group.findings {
-                lines.extend(row(term, layout, diagnostic.severity, &diagnostic.message));
-                for detail in finding_details(launch_dir, diagnostic) {
-                    lines.extend(wrapped(layout, 6, 6, &detail));
-                }
-                if let Some(hint) = &diagnostic.hint {
-                    let mut hint_lines = wrapped(layout, 6, 12, &format!("hint: {hint}"));
-                    if let Some(first) = hint_lines.first_mut() {
-                        *first = first.replacen("hint:", &styled(term, "<dim>hint:</dim>"), 1);
-                    }
-                    lines.extend(hint_lines);
-                }
+                let entry = match diagnostic.event.occurrence() {
+                    Some(occurrence) => crate::user_events::presentation::LogEntry::new(occurrence, launch_dir)
+                        .with_timestamps(timestamps).render(&entry_term),
+                    None => super::DiagnosticEntry::new(diagnostic, launch_dir).render(&entry_term),
+                };
+                entries.push(indent_lines(&entry, ENTRY_INDENT));
             }
+            let mut not_checked: Vec<String> = Vec::new();
             for (reason, checks) in &group.not_checked {
-                lines.extend(row(term, layout, Severity::Info, &not_checked_text(reason, checks)));
+                not_checked.extend(row(term, layout, Severity::Info, &not_checked_text(reason, checks)));
             }
-            blocks.push(lines.join("\n"));
+            if !not_checked.is_empty() {
+                entries.push(not_checked.join("\n"));
+            }
+            parts.push(entries.join("\n\n"));
+            blocks.push(parts.join("\n"));
         }
         blocks.join("\n\n")
     }
+}
+
+/// How far an entry sits under its subject heading.
+const ENTRY_INDENT: usize = 2;
+
+/// `text` with every non-empty line indented by `columns` spaces.
+pub(crate) fn indent_lines(text: &str, columns: usize) -> String {
+    let pad = " ".repeat(columns);
+    text.lines()
+        .map(|line| if line.is_empty() { String::new() } else { format!("{pad}{line}") })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One subject's part of a report: its findings, then its skipped checks as
@@ -178,8 +241,28 @@ pub(super) fn not_checked_text(reason: &str, checks: &[String]) -> String {
 /// The lines under a finding's message, before its hint: its notes, what
 /// its reference resolved to, and where it was written, with paths under
 /// `launch_dir` shown relative to it.
-pub(super) fn finding_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
+pub(crate) fn finding_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
+    let mut details = evidence_details(launch_dir, diagnostic);
+    if let Some(source) = &diagnostic.source
+        && let Some(location) = location_text(launch_dir, source)
+    {
+        details.push(location);
+    }
+    details
+}
+
+/// The lines of [`finding_details`] before the location: the record's notes
+/// and what its reference was written as, resolved to, and could be.
+pub(crate) fn evidence_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
     let mut details: Vec<String> = diagnostic.notes.clone();
+    details.extend(reference_evidence(launch_dir, diagnostic));
+    details
+}
+
+/// What a reference record's reference was written as, resolved to, and
+/// could be.
+pub(crate) fn reference_evidence(launch_dir: Option<&Path>, diagnostic: &Diagnostic) -> Vec<String> {
+    let mut details: Vec<String> = Vec::new();
     if let Some(reference) = &diagnostic.reference_details {
         if let (Some(construct), Some(written)) = (&reference.construct, &reference.reference) {
             details.push(format!("{construct} {written}"));
@@ -203,11 +286,6 @@ pub(super) fn finding_details(launch_dir: Option<&Path>, diagnostic: &Diagnostic
         if let Some(suggestions) = reference.suggestions.as_ref().filter(|found| !found.is_empty()) {
             details.push(format!("did you mean: {}", suggestions.join(", ")));
         }
-    }
-    if let Some(source) = &diagnostic.source
-        && let Some(location) = location_text(launch_dir, source)
-    {
-        details.push(location);
     }
     details
 }

@@ -101,7 +101,7 @@ impl<'w> Session<'w> {
         let mut ranges: Vec<(u64, u64)> = self
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
             .map(|diagnostic| {
                 let start = &diagnostic["range"]["start"];
                 (start["line"].as_u64().unwrap(), start["character"].as_u64().unwrap())
@@ -335,7 +335,7 @@ fn nullable_target_is_suppressed_by_registry_predicate_guards() {
         .into_iter()
         .map(|(line, character)| (u64::from(line), u64::from(character)))
         .collect();
-    assert_eq!(session.ranges("dm.transclusion.nullable_target"), expected, "{:#?}", session.diagnostics);
+    assert_eq!(session.ranges("transclude/missing"), expected, "{:#?}", session.diagnostics);
     session.shutdown();
 }
 
@@ -472,7 +472,7 @@ fn a_file_exists_guard_narrows_without_touching_the_filesystem_or_network() {
         let hover = session.hover(offset_of(&text, prefix, name, 0));
         assert!(hover.contains("Type here: `file`"), "{name}: {hover}");
     }
-    assert!(session.ranges("dm.transclusion.nullable_target").is_empty(), "{:#?}", session.diagnostics);
+    assert!(session.ranges("transclude/missing").is_empty(), "{:#?}", session.diagnostics);
     session.shutdown();
 
     assert_eq!(listing(), files_before, "analysis created or removed files");
@@ -607,7 +607,7 @@ fn body_guard_rows_agree_with_the_library_in_hover_and_nullable_targets() {
     library.sort();
     assert!(!library.is_empty(), "non-vacuity: some row leaves a nullable target unnarrowed");
     assert!(analyses.iter().any(|analysis| analysis.is_narrowed()), "non-vacuity: some row narrows its target");
-    assert_eq!(session.ranges("dm.transclusion.nullable_target"), library, "{:#?}", session.diagnostics);
+    assert_eq!(session.ranges("transclude/missing"), library, "{:#?}", session.diagnostics);
     session.shutdown();
 }
 

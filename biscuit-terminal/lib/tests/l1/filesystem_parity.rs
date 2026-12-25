@@ -158,10 +158,10 @@ fn restore_error_fixture_perms(_root: &Path) {}
 // ---------------------------------------------------------------------------
 
 /// Connector geometry: `├──` for non-last children, `└──` for the last child,
-/// and `│   ` continuation rails for non-last ancestors. Both paths should
-/// produce the same connector glyphs.
+/// and `│   ` continuation rails for non-last ancestors, with a space
+/// between each Unicode icon and the entry name.
 #[test]
-fn fixture_connector_geometry_records_divergence() {
+fn fixture_connector_geometry_and_unicode_icon_spacing_match() {
     let fixture = make_connector_fixture();
     let mut fs = FileSystem::new(fixture.path())
         .expect("FileSystem::new")
@@ -172,21 +172,7 @@ fn fixture_connector_geometry_records_divergence() {
     let bespoke = strip_ansi(&fs.render(&term));
     let via_tree = strip_ansi(&render_via_tree(&fs, &term));
 
-    // The bespoke renderer formats Unicode-icon lines as `📝name`, while
-    // the tree projection inserts a literal `" "` between the icon span and
-    // the name span — producing `📝 name`. Pin that gap so a future change
-    // to either path forces this decision gate to be re-examined.
-    assert!(
-        bespoke.contains("├── 📝a.txt"),
-        "bespoke uses `📝name` (no space): {bespoke:?}"
-    );
-    assert!(
-        via_tree.contains("├── 📝 a.txt"),
-        "tree path uses `📝 name` (extra space): {via_tree:?}"
-    );
-
-    // Connector glyphs themselves match.
-    for needle in ["├── ", "└── "] {
+    for needle in ["├── 📂 sub", "│   └── 📝 c.txt", "├── 📝 a.txt", "└── 📝 b.txt"] {
         assert!(bespoke.contains(needle), "bespoke missing {needle:?}");
         assert!(via_tree.contains(needle), "tree missing {needle:?}");
     }
@@ -227,7 +213,6 @@ fn fixture_gitignore_styling_dims_in_both_paths() {
          bespoke={dim_bespoke}, tree={dim_tree}"
     );
 
-    // Content (icon-name spacing aside) is otherwise present in both paths.
     assert!(strip_ansi(&bespoke).contains("ignored.txt"));
     assert!(strip_ansi(&via_tree).contains("ignored.txt"));
 }

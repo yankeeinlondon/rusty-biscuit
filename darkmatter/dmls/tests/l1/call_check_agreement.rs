@@ -112,7 +112,7 @@ fn composition_rejects(workspace: &LspWorkspace, path: &std::path::Path) -> bool
 fn editor_rejects(diagnostics: &[Value]) -> bool {
     diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["code"] == json!("dm.expression.incompatible_call") && diagnostic["severity"] == json!(1))
+        .any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.incompatible_call") && diagnostic["severity"] == json!(1))
 }
 
 macro_rules! agreement_groups {

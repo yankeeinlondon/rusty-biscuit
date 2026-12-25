@@ -320,8 +320,8 @@ fn a_later_sequence_step_observes_an_earlier_steps_staging() {
     }
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: ./first.md\n  - name: two\n    shell: \"git add a.txt\"\n  - name: three\n    prompt: ./third.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: ./first.md\n  - name: two\n    shell: \"git add a.txt\"\n  - name: three\n    prompt: ./third.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -428,8 +428,8 @@ fn a_sequence_task_observes_an_earlier_tasks_staging() {
     );
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: before\n    prompt: ./read.md\n  - name: stage\n    shell: \"git add a.txt\"\n  - name: after\n    prompt: ./read.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: before\n    prompt: ./read.md\n  - name: stage\n    shell: \"git add a.txt\"\n  - name: after\n    prompt: ./read.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -462,8 +462,8 @@ fn parallel_siblings_share_one_capture_until_one_reenters() {
     // sibling has finished staging before the prompt sibling composes.
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: stage\n          shell: \"git add a.txt\"\n        - name: read\n          prompt: ./read.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: bundle\n    group:\n      name: bundle\n      max_parallel: 1\n      tasks:\n        - name: stage\n          shell: \"git add a.txt\"\n        - name: read\n          prompt: ./read.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", &file]);
@@ -816,8 +816,8 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     assert_eq!(real.code, Some(1), "{}", real.output);
     // The chain's paths wrap with the terminal; compare without layout.
     let collapsed: String = real.output.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
-    assert!(collapsed.contains("TransclusionError:cycledetected"), "{}", real.output);
-    for name in ["a.md:line1", "b.md:line1"] {
+    assert!(collapsed.contains("(transclude/cycle)") && collapsed.contains("CircularTransclusion"), "{}", real.output);
+    for name in ["`a.md`", "`b.md`"] {
         assert!(collapsed.contains(name), "`{name}`\n{}", real.output);
     }
 
@@ -826,12 +826,14 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     let report: serde_json::Value = serde_json::from_str(&check.output).expect("one JSON envelope");
     let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{report:#}");
-    assert_eq!(diagnostics[0]["code"], "dm.transclusion.failure", "{report:#}");
-    let message = diagnostics[0]["message"].as_str().unwrap_or_default().replace('\\', "/");
-    assert!(message.contains("cycle detected"), "{message}");
-    for name in ["/a.md:1", "/b.md:1"] {
-        assert!(message.contains(name), "`{name}`: {message}");
-    }
+    assert_eq!(diagnostics[0]["code"], "transclude/cycle", "{report:#}");
+    // The chain names each file in inclusion order, back to the repeat; the
+    // last file before it wrote the closing directive.
+    assert_eq!(diagnostics[0]["detail"]["chain"], serde_json::json!(["a.md", "b.md", "a.md"]), "{report:#}");
+    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("already being included") && message.contains("`a.md`") && message.contains("`b.md`"), "{message}");
+    let file = diagnostics[0]["location"]["file"].as_str().unwrap_or_default().replace('\\', "/");
+    assert!(file.ends_with("/b.md"), "{report:#}");
     assert!(runs(&fixture).is_empty());
 }
 
@@ -890,8 +892,8 @@ fn sequence_preflight_observes_git_state_once_for_every_prompt_document() {
     }
     let file = doc(
         &fixture,
-        "seq.md",
-        "---\nsequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n  - name: three\n    prompt: ./three.md\n---\n",
+        "seq.yaml",
+        "kind: sequence\nsequence:\n  - name: one\n    prompt: ./one.md\n  - name: two\n    prompt: ./two.md\n  - name: three\n    prompt: ./three.md\n",
     );
 
     let run = run(&fixture, &["sequence", "--claude", "--perf", &file]);
@@ -903,8 +905,8 @@ fn sequence_preflight_observes_git_state_once_for_every_prompt_document() {
 #[test]
 fn container_events_refresh_current_after_nested_child_work() {
     let fixture = repo("current-container-events");
-    let source = fixture.cwd().join("sequence.md");
-    write(&source, r#"---
+    let source = fixture.cwd().join("sequence.yaml");
+    write(&source, r#"kind: sequence
 start: [{ stdout: 'root-start {{ length(current.staged_files) }}' }]
 success: [{ stdout: 'root-success {{ length(current.staged_files) }}' }]
 sequence:
@@ -919,7 +921,6 @@ sequence:
           success: [{ stdout: 'leg-success {{ length(current.staged_files) }}' }]
           sequence:
             - { name: stage, shell: 'git add a.txt' }
----
 "#);
     // The `stage` shell runs `git`; Git for Windows is outside the minimal
     // system set.

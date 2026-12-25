@@ -55,6 +55,9 @@ fn install_claudine_on_path(fixture: &CliProcessFixture) {
 /// The `test-fixtures` seam that keeps a child from probing the host's
 /// Windows shells; it changes nothing on other OSes.
 const SKIP_SHELL_PROBES: &str = "CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES";
+/// The `test-fixtures` seam that replaces Darkmatter's 2 s writer-lock
+/// deadline in a doctor child. 400 ms is twenty of the writer's 20 ms polls.
+const LOCK_DEADLINE_MS: &str = "CLAUDINE_TEST_DOCTOR_LOCK_DEADLINE_MS";
 
 struct Run {
     code: Option<i32>,
@@ -581,23 +584,44 @@ fn publish_with_edited_member(home: &Path, member: &str, edit: impl FnOnce(&str)
     path
 }
 
-#[test]
-fn a_changed_bundle_darkmatter_refuses_is_an_error_in_both_formats_and_is_left_without_fix() {
-    let fixture = healthy("doctor-refused-bundle");
-    publish_with_edited_member(fixture.home(), "schemas/action.yaml", |text| format!("{text}\nbroken: [\n"));
+/// A home whose published `schemas/task-file.yaml` no longer parses, so
+/// Darkmatter refuses the bundle; with the home's tree before the run.
+/// No member imports that file: a broken library is prepared again by every
+/// member that imports it, which doubled these tests' time.
+fn refused_bundle(prefix: &str) -> (CliProcessFixture, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+    let fixture = healthy(prefix);
+    publish_with_edited_member(fixture.home(), "schemas/task-file.yaml", |text| format!("{text}\nbroken: [\n"));
     let before = tree(fixture.home());
+    (fixture, before)
+}
 
-    let (json, human) = both_formats(&fixture, &[]);
+const REFUSED_BUNDLE: &str = "Darkmatter refuses the bundle it lists as Claudine's registration";
+
+// Each format runs in its own test: a refused bundle is prepared from
+// source in every run, so two runs in one test took over 5 s.
+#[test]
+fn a_changed_bundle_darkmatter_refuses_is_a_fixable_error_in_json_and_is_left_without_fix() {
+    let (fixture, before) = refused_bundle("doctor-refused-bundle-json");
+
+    let json = doctor(&fixture, &["--json"]);
 
     assert_eq!(json.code, Some(1), "{}\n{}", json.stdout, json.stderr);
     let rows = rows(&json);
     let registration = row(&rows, "registration");
     assert_eq!(registration["severity"], "error", "{registration}");
-    let refused = "Darkmatter refuses the bundle it lists as Claudine's registration";
-    assert!(registration["summary"].as_str().unwrap().contains(refused), "{registration}");
+    assert!(registration["summary"].as_str().unwrap().contains(REFUSED_BUNDLE), "{registration}");
     assert_eq!(registration["fixable"], true, "republishing repairs it: {registration}");
+    assert_eq!(tree(fixture.home()), before, "an inspection repairs nothing");
+}
+
+#[test]
+fn a_changed_bundle_darkmatter_refuses_is_an_error_in_the_human_report_and_is_left_without_fix() {
+    let (fixture, before) = refused_bundle("doctor-refused-bundle-human");
+
+    let human = doctor(&fixture, &[]);
+
     assert_eq!(human.code, Some(1), "{}", human.stderr);
-    assert!(human.stdout.contains(&head("registration", "error")) && human.stdout.contains(refused), "{}", human.stdout);
+    assert!(human.stdout.contains(&head("registration", "error")) && human.stdout.contains(REFUSED_BUNDLE), "{}", human.stdout);
     assert_eq!(tree(fixture.home()), before, "an inspection repairs nothing");
 }
 
@@ -701,14 +725,13 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
     let fixture = healthy("doctor-retired-entry");
     let kept = format!("{}  - ~/.acme/manifest.yaml\n", darkmatter_config());
     common::write(&fixture.home().join(".darkmatter.yaml"), &format!("{kept}  - ~/.claudine/darkmatter-host.yaml\n"));
-    assert!(
-        darkmatter_diagnostics(&fixture).iter().any(|line| line.contains("darkmatter-host.yaml")),
-        "Darkmatter warns at the retired entry: {:#?}",
-        darkmatter_diagnostics(&fixture)
-    );
+    // Loading the registrations and an inspection both only read the home, so
+    // they share the wait; so do the load and the no-op repair below.
+    let inspection = start_doctor(&fixture, &["--json"], &[]);
+    let warned = darkmatter_diagnostics(&fixture);
+    let inspected = finish(inspection);
 
-    let inspected = doctor(&fixture, &["--json"]);
-
+    assert!(warned.iter().any(|line| line.contains("darkmatter-host.yaml")), "Darkmatter warns at the retired entry: {warned:#?}");
     assert_eq!(inspected.code, Some(0), "warnings alone: {}", inspected.stdout);
     let registration = row(&rows(&inspected), "registration").clone();
     assert_eq!((registration["severity"].as_str(), registration["fixable"].as_bool()), (Some("warn"), Some(true)), "{registration}");
@@ -720,12 +743,13 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
     assert_eq!(fixed.code, Some(0), "{}\n{}", fixed.stdout, fixed.stderr);
     assert_eq!(severity(&rows(&fixed), "registration"), "ok", "{}", fixed.stdout);
     assert_eq!(std::fs::read_to_string(fixture.home().join(".darkmatter.yaml")).unwrap(), kept);
-    let remaining = darkmatter_diagnostics(&fixture);
-    assert!(!remaining.iter().any(|line| line.contains("darkmatter-host.yaml")), "{remaining:#?}");
     let settled = tree(fixture.home());
 
-    let again = doctor(&fixture, &["--fix", "--json"]);
+    let repair = start_doctor(&fixture, &["--fix", "--json"], &[]);
+    let remaining = darkmatter_diagnostics(&fixture);
+    let again = finish(repair);
 
+    assert!(!remaining.iter().any(|line| line.contains("darkmatter-host.yaml")), "{remaining:#?}");
     assert_eq!(again.code, Some(0), "{}", again.stdout);
     assert!(!again.stdout.contains("Repaired: "), "{}", again.stdout);
     assert_eq!(tree(fixture.home()), settled, "a second repair is a no-op");
@@ -733,9 +757,9 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
 
 /// Starts doctor with `args` without waiting for it, so two runs can wait
 /// out the same held lock together.
-fn start_doctor(fixture: &CliProcessFixture, args: &[&str]) -> std::process::Child {
+fn start_doctor(fixture: &CliProcessFixture, args: &[&str], env: &[(&str, &str)]) -> std::process::Child {
     let mut command = fixture.command_std();
-    command.env(SKIP_SHELL_PROBES, "1").env("COLUMNS", "300").arg("doctor").args(args);
+    command.env(SKIP_SHELL_PROBES, "1").env("COLUMNS", "300").envs(env.iter().copied()).arg("doctor").args(args);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     command.spawn().expect("claudine starts")
 }
@@ -767,14 +791,18 @@ fn locked_home(prefix: &str) -> (CliProcessFixture, PathBuf, std::fs::File) {
 
 #[test]
 fn a_repair_blocked_by_a_held_lock_fails_in_both_formats_keeps_every_file_and_a_retry_repairs_it() {
-    // One home per format, so the two runs wait out Darkmatter's 2 s lock
+    // One home per format, so the two runs wait out Darkmatter's lock
     // deadline at the same time instead of queueing on Claudine's publisher
-    // lock.
+    // lock. Both homes stay locked until the children exit, so the shortened
+    // deadline can only end the wait the way the 2 s one does.
     let (json_home, _, json_lock) = locked_home("doctor-repair-locked-json");
     let (human_home, darkmatter, human_lock) = locked_home("doctor-repair-locked-human");
     let (json_before, human_before) = (tree(json_home.home()), tree(human_home.home()));
 
-    let (json, human) = (start_doctor(&json_home, &["--fix", "--json"]), start_doctor(&human_home, &["--fix"]));
+    let (json, human) = (
+        start_doctor(&json_home, &["--fix", "--json"], &[(LOCK_DEADLINE_MS, "400")]),
+        start_doctor(&human_home, &["--fix"], &[(LOCK_DEADLINE_MS, "400")]),
+    );
     let (json, human) = (finish(json), finish(human));
     for lock in [json_lock, human_lock] {
         lock.unlock().unwrap();
@@ -832,6 +860,27 @@ fn copy_tree(source: &Path, destination: &Path) {
             std::fs::copy(entry.path(), target).unwrap();
         }
     }
+}
+
+#[test]
+fn doctor_fix_leaves_a_newer_claudines_registration_and_reports_its_version() {
+    let fixture = healthy("doctor-newer-format");
+    let newer = claudine::composition::registration::LIST_FORMAT_VERSION + 1;
+    publish(fixture.home(), &RegistrationInventory::claudine_lists().clone().with_format_version(newer)).unwrap();
+    let before = tree(&registrations_dir(fixture.home()));
+    let config = std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap();
+
+    let fixed = doctor(&fixture, &["--fix", "--json"]);
+
+    assert_eq!(fixed.code, Some(1), "{}\n{}", fixed.stdout, fixed.stderr);
+    let fixed_rows = rows(&fixed);
+    let reg = row(&fixed_rows, "registration");
+    assert_eq!((reg["severity"].as_str(), reg["fixable"].as_bool()), (Some("error"), Some(false)), "{reg}");
+    let detail = reg["detail"].as_str().unwrap();
+    assert!(detail.contains(&format!("host registration format version {newer}, which is newer")), "{reg}");
+    assert!(!detail.contains("Repaired:"), "{reg}");
+    assert_eq!(tree(&registrations_dir(fixture.home())), before, "the manifest and its members are kept");
+    assert_eq!(std::fs::read(fixture.home().join(".darkmatter.yaml")).unwrap(), config);
 }
 
 #[test]

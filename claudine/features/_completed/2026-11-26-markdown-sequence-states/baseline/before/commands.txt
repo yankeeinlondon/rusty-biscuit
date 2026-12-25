@@ -1,0 +1,27 @@
+claudine sequence claudine/docs/research/hooks/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/hooks/_research.md
+claudine sequence claudine/docs/research/local-ai/local_runners/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/local-ai/local_runners/_research.md
+claudine sequence claudine/docs/research/providers/acp/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/acp/_research.md
+claudine sequence claudine/docs/research/providers/agent-cli/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/agent-cli/_research.md
+claudine sequence claudine/docs/research/providers/agent-errors/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/agent-errors/_research.md
+claudine sequence claudine/docs/research/providers/agent-logging/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/agent-logging/_research.md
+claudine sequence claudine/docs/research/providers/agent-models/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/agent-models/_research.md
+claudine sequence claudine/docs/research/providers/agent-permissions/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/agent-permissions/_research.md
+claudine sequence claudine/docs/research/providers/mcp/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/mcp/_research.md
+claudine sequence claudine/docs/research/providers/memory/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/memory/_research.md
+claudine sequence claudine/docs/research/providers/model-config/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/model-config/_research.md
+claudine sequence claudine/docs/research/providers/non-interactive-sessions/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/non-interactive-sessions/_research.md
+claudine sequence claudine/docs/research/providers/plugins/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/plugins/_research.md
+claudine sequence claudine/docs/research/providers/reasoning-level/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/reasoning-level/_research.md
+claudine sequence claudine/docs/research/providers/resume/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/resume/_research.md
+claudine sequence claudine/docs/research/providers/signals/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/signals/_research.md
+claudine sequence claudine/docs/research/providers/skills/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/skills/_research.md
+claudine sequence claudine/docs/research/providers/slash-commands/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/slash-commands/_research.md
+claudine sequence claudine/docs/research/providers/steering/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/steering/_research.md
+claudine sequence claudine/docs/research/providers/subagents/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/subagents/_research.md
+claudine sequence claudine/docs/research/providers/system-prompt/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/system-prompt/_research.md
+claudine sequence claudine/docs/research/providers/usage/_fleet.md --dry-run --json research_prompt=@claudine/docs/research/providers/usage/_research.md
+claudine sequence biscuit-tui/docs/style-guide/_style-guide.md --dry-run --json 
+claudine sequence biscuit-terminal/docs/research/multiplexing/_fleet.md --dry-run --json 
+claudine sequence biscuit-terminal/docs/research/terminals/_fleet.md --dry-run --json 
+claudine sequence darkmatter/docs/research/parsing/overview.md --dry-run --json 
+claudine sequence biscuit-tui/docs/components/_build.md --dry-run --json 

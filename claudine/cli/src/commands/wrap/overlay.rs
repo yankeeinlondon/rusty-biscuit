@@ -1,31 +1,7 @@
 use color_eyre::eyre::{Result, eyre};
-use indexmap::IndexMap;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
-
-/// Layer `update` onto `overlay` with shallow top-level semantics.
-///
-/// Every value — scalar, array, **and object** — replaces the key outright: no
-/// deep merge. `null` removes the key instead of storing a null, so a router can
-/// take a property away from its target rather than only overwrite it.
-///
-/// The shallowness is deliberate. A deep merge would make the result of
-/// `with: { loop: {...} }` depend on what the target happened to author under
-/// `loop:`, so the same router would mean different things against different
-/// targets.
-pub(crate) fn merge_frontmatter_overlay(
-    overlay: &mut IndexMap<String, Value>,
-    update: &IndexMap<String, Value>,
-) {
-    for (key, value) in update {
-        if value.is_null() {
-            overlay.shift_remove(key);
-        } else {
-            overlay.insert(key.clone(), value.clone());
-        }
-    }
-}
 
 pub(crate) fn frontmatter_map_to_value(frontmatter: &darkmatter::markdown::Frontmatter) -> Value {
     Value::Object(
@@ -63,7 +39,11 @@ pub(crate) fn materialize_passthrough_harness_seed(
     let document_epoch = invocation.begin_document_epoch();
     let context = document_epoch.capture_launch_context(&requirements);
     let options = claudine::composition::bind_agent_workspace(
-        claudine::composition::compose_options_with_context(context.clone())
+        claudine::composition::with_claudine_current(
+            claudine::composition::compose_options_with_context(context.clone()),
+            Some(invocation),
+            None,
+        )
             .with_context_authority(document_epoch.compose_context_authority())
             .with_shell_child_environment(document_epoch.env_baseline().shell_child_environment()),
         source_path,
@@ -77,11 +57,11 @@ pub(crate) fn materialize_passthrough_harness_seed(
     document_epoch.record_prepared_context_consumer(
         claudine::invocation_context::PreparedContextConsumer::EffectiveFrontmatter,
     );
-    let (composed, _report) = source_markdown.compose_with(&request)?;
+    let (composed, report) = source_markdown.compose_with(&request)?;
 
     let frontmatter = frontmatter_map_to_value(composed.frontmatter());
     let live_frontmatter =
-        super::harness_orch::MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+        super::harness_orch::MaterializedHarnessPrompt::live_cell_from(&frontmatter, &report.file_values);
     Ok(super::harness_orch::MaterializedHarnessPrompt {
         frontmatter,
         prompt,
@@ -96,6 +76,7 @@ pub(crate) fn materialize_passthrough_harness_seed(
         live_frontmatter,
         runtime_state,
         lifecycle: None,
+        sender: None,
         loop_values: None,
         // A direct-wrapper passthrough records `mcp_body_tags: Vec::new()` as its
         // whole invocation facet set (`wrapper_stages::passthrough_launch_intent`)
@@ -103,6 +84,9 @@ pub(crate) fn materialize_passthrough_harness_seed(
         // the provider memory file it wraps would fabricate a moved facet and
         // send this path into a replay it recorded no inputs for.
         mcp_body_tags: Vec::new(),
+        // Passthrough fires no lifecycle event; the cell only receives the
+        // spawn.
+        attempt_pid: claudine::invocation_context::AttemptPid::default(),
     })
 }
 

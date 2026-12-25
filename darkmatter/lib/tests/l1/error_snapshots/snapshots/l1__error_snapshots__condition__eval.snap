@@ -1,5 +1,6 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/condition.rs
+source: darkmatter/lib/tests/l1/error_snapshots/condition.rs
+assertion_line: 59
 expression: out
 ---
 ⤫ ConditionError: evaluation failed
@@ -13,3 +14,5 @@ expression: out
 ┃ ```
 ┃ 
 ┃ Error: length(): items not found
+┃ 
+┃ Correct the when= condition, or supply the values it reads.

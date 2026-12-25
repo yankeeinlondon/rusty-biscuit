@@ -116,7 +116,7 @@ impl SlotHost for DarkmatterSlotHost {
     fn resolve(&self, request: &SlotRequest<'_>) -> Result<Value, SlotFailure> {
         let slot = request.slot;
         let parsed = parse_spanned(&slot.expression)
-            .map_err(|error| SlotFailure::new(ExpressionError::Parse(error.message), Some(SLOT_SYNTAX_CODE)))?;
+            .map_err(|error| SlotFailure::new(ExpressionError::Parse(crate::markdown::compose::expression::SyntaxError::typed(error.message, error.failure)), Some(SLOT_SYNTAX_CODE)))?;
         let context = slot_context(request.context, request.defining_file);
         // Recorded for every slot that runs (a later union round, a nested
         // contract's), whether it succeeds or fails, so a cached outcome is
@@ -235,6 +235,7 @@ pub(crate) fn refusal_code(refusal: &GateRefusal) -> &'static str {
     match refusal {
         GateRefusal::Denied => SLOT_DENIED_CODE,
         GateRefusal::ApprovalRequired { .. } => SLOT_APPROVAL_REQUIRED_CODE,
+        GateRefusal::ApprovalFailed { .. } => SLOT_FAILED_CODE,
         GateRefusal::InvalidPermissions(error) => error.code(),
         GateRefusal::NetworkDenied => SLOT_NETWORK_DENIED_CODE,
     }

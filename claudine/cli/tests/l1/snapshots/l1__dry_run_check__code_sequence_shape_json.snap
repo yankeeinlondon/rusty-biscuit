@@ -7,35 +7,56 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.sequence_shape",
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
       "severity": "error",
-      "message": "`sequence` is a number, not a list of tasks or a file reference",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 1,
-        "column": 11,
-        "inserted": false
+        "column": 11
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "write `sequence:` as a list of tasks"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "source_shape",
+        "actual_type": "number",
+        "property": "sequence",
+        "certain": true
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "`sequence` is number, but a sequence source must be a list of tasks, a file reference, an expression, or a shell expansion. Write it as a list of tasks, or give it a reference, expression, or shell expansion that produces a list."
     },
     {
       "code": "dm.check.not_checked",
       "severity": "info",
-      "message": "not checked: tasks (`sequence` is not a list)",
+      "message": "not checked: tasks (`sequence` could not be read)",
       "source": null,
       "expected_type": null,
       "actual_type": null,
       "span": null,
-      "iteration_path": []
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "`sequence` is number, but a sequence source must be a list of tasks, a file reference, an expression, or a shell expansion. Write it as a list of tasks, or give it a reference, expression, or shell expansion that produces a list.",
+          "source": {
+            "file": "/work/seq.yaml",
+            "line": 1,
+            "column": 11,
+            "inserted": false
+          }
+        }
+      ]
     }
   ],
   "summary": {
     "errors": 1,
     "warnings": 0,
     "info": 1
-  }
+  },
+  "models": []
 }

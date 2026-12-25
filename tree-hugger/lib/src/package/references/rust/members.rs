@@ -110,7 +110,7 @@ impl Receiver {
     fn field_owner(&self) -> Result<&Res, ResolutionLimit> {
         if self.layers.contains(&Layer::Raw) {
             Err(ResolutionLimit::UnsupportedForm)
-        } else if matches!(self.owner, Res::Extern | Res::StandardTrait(_) | Res::StandardVariant) {
+        } else if matches!(self.owner, Res::Extern(_) | Res::StandardTrait(_) | Res::StandardVariant) {
             Err(ResolutionLimit::OutsideScope)
         } else {
             Ok(&self.owner)
@@ -374,7 +374,7 @@ impl RustResolver {
                             self.conclude(candidates)
                         }
                     }
-                    Ok(Some(Cand { res: Res::Extern, .. })) => Lookup::Limited(ResolutionLimit::OutsideScope),
+                    Ok(Some(Cand { res: Res::Extern(_), .. })) => Lookup::Limited(ResolutionLimit::OutsideScope),
                     Ok(_) => Lookup::Local,
                     Err(limit) => Lookup::Limited(limit),
                 }
@@ -500,7 +500,7 @@ impl RustResolver {
         match Self::binding(&cands)? {
             Some(Cand { res: res @ Res::Item { file, local, index, .. }, .. })
                 if self.item(*file, *local, *index).kind.is_type() => Ok(res.clone()),
-            Some(Cand { res: res @ (Res::Variant { .. } | Res::Extern | Res::StandardPointer(_) | Res::StandardTrait(_)
+            Some(Cand { res: res @ (Res::Variant { .. } | Res::Extern(_) | Res::StandardPointer(_) | Res::StandardTrait(_)
                 | Res::StandardVariant | Res::Unbound), .. }) => Ok(res.clone()),
             Some(_) => Err(ResolutionLimit::UnsupportedForm),
             None => Ok(Res::Unbound),
@@ -736,7 +736,7 @@ impl RustResolver {
                         _ => ResolutionLimit::UnwrittenReceiverType,
                     })?;
                 match owner.direct()? {
-                    Res::Extern | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => {
+                    Res::Extern(_) | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => {
                         return Err(ResolutionLimit::OutsideScope);
                     }
                     Res::Item { file, local, index, .. } if self.item(*file, *local, *index).kind != ItemKind::Trait => {}
@@ -901,14 +901,14 @@ impl RustResolver {
                 ResolutionLimit::ConditionalDeclaration
             });
         }
-        self.conclude(fields)
+        self.conclude_field(fields, owner)
     }
 
     /// Fields declared by the written owner. Only value receivers admit implicit dereferencing.
     fn field_candidates(&self, owner: &Res, name: &str) -> Vec<Cand> {
         match owner {
             Res::Unbound => Vec::new(),
-            Res::Extern | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => vec![Cand::limit(ResolutionLimit::OutsideScope)],
+            Res::Extern(_) | Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => vec![Cand::limit(ResolutionLimit::OutsideScope)],
             Res::Item { file, local, index, .. }
                 if !matches!(self.item(*file, *local, *index).kind, ItemKind::Struct | ItemKind::Union) =>
             {
@@ -937,7 +937,7 @@ impl RustResolver {
                     let receiver = self.type_of_text(&cx, module, TypeText::Expression(text(field.receiver, source)), Some(holder.start_byte() as u32), &self_type);
                     match receiver {
                         Ok(receiver) => match receiver.direct() {
-                            Ok(owner) => self.conclude(self.field_candidates(owner, name)),
+                            Ok(owner) => self.conclude_field(self.field_candidates(owner, name), owner),
                             Err(limit) => Lookup::Limited(limit),
                         },
                         Err(limit) => Lookup::Limited(limit),

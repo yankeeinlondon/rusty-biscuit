@@ -19,7 +19,7 @@ use super::{
 };
 use super::{
     context, frontmatter_interpolation, frontmatter_shell_expansion, perf, remote,
-    schema_validation, shell_expansion, transclusion,
+    schema_validation, shell_expansion,
 };
 use super::body_origin::BodyProvenance;
 use serde_json::{Map, Value};
@@ -44,7 +44,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_hooked(
         &mut self,
         options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         self.run_root_pipeline_collecting(options, hook).0
     }
@@ -54,7 +54,7 @@ impl Markdown {
     pub(crate) fn run_root_pipeline_collecting(
         &mut self,
         mut options: crate::markdown::compose::ComposeRequest,
-        hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> (MarkdownResult<ComposeReport>, Vec<ComposeWarning>) {
         if let std::borrow::Cow::Owned(rooted) = options.root_document(self) {
             *self = rooted;
@@ -115,41 +115,22 @@ impl Markdown {
         ));
 
         // Eagerly register discovered remote URLs and start fetching. The two
-        // discovery paths gate independently: directive (`::file`/`::code`)
+        // discovery paths gate independently: directive (`::file`/`::url`)
         // discovery requires the explicit remote-transclusion opt-in, while
         // URL-typed expression-function arguments (`frontmatter(url)`, …) are a
         // read-side capability enabled whenever remote reads are configured —
         // so a caller that allows a host but never enables transclusion can
         // still prefetch and read its expression URLs.
         if options.remote_reads_enabled() {
-            let mut catalog = remote::RemoteUrlCatalog::new();
-
-            if options.allow_remote_transclusion
-                && options.is_enabled(ComposeOperation::BlockTransclusion)
-            {
-                let directives = transclusion::parse_directives(
-                    &self.content,
-                    self.source_context_for_errors(),
-                )
-                .unwrap_or_default();
-                for entry in
-                    remote::discover_remote_urls_from_directives(&directives, &options.source)
-                {
-                    catalog.add(entry);
-                }
-            }
-
-            if options.is_enabled(ComposeOperation::Interpolation) {
-                for entry in remote::discover_remote_urls_from_expressions_with(
-                    &self.content,
-                    &options.source,
-                    options.prose_enabled(),
-                ) {
-                    catalog.add(entry);
-                }
-            }
-
-            for url in catalog.urls() {
+            for url in remote::eager_remote_urls(
+                &self.content,
+                self.source_context_for_errors(),
+                &options.source,
+                &options.inclusion_operations(),
+                options.allow_remote_transclusion && options.is_enabled(ComposeOperation::BlockTransclusion),
+                options.is_enabled(ComposeOperation::Interpolation),
+                options.prose_enabled(),
+            ) {
                 runtime.remote_fetch.register_and_fetch(url);
             }
         }
@@ -240,7 +221,7 @@ impl Markdown {
         mut options: crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         node: Option<(String, std::path::PathBuf)>,
-        mut hook: Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        mut hook: Option<&mut super::ResolvedContextHook<'_>>,
     ) -> MarkdownResult<ComposeReport> {
         let entered = node.is_some();
         // A dry run's schema files, and every other source this node reads
@@ -383,8 +364,16 @@ impl Markdown {
             if let Some(body) = body {
                 report.body_origin = body.origin;
                 report.body_data = Some(body.data);
-                report.body_sites = super::body_origin::BodySites { scopes: body.scopes, authored: body.authored };
+                report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
+                report.body_sites = super::body_origin::BodySites {
+                    scopes: body.scopes,
+                    authored: body.authored,
+                    unchecked: body.unchecked,
+                };
+            } else if runtime.is_root() {
+                report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
             }
+            report.value_winners = self.value_sources().cloned().unwrap_or_default();
 
             super::unknown_identifiers::reconcile(
                 &mut report,
@@ -438,12 +427,23 @@ impl Markdown {
         options: &mut crate::markdown::compose::ComposeRequest,
         runtime: &mut shell_expansion::types::PipelineRuntime,
         report: &mut ComposeReport,
-        hook: &mut Option<&mut super::ResolvedFrontmatterHook<'_>>,
+        hook: &mut Option<&mut super::ResolvedContextHook<'_>>,
         nested: Option<&super::nested::NestedCompose>,
     ) -> MarkdownResult<Box<PreparedDocument>> {
         let mut perf = perf::PerfCollector::new(options.perf_enabled);
 
+        let passive_shell = options.is_dry_run() && options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
+        let inherited_pending = options.pending_shell_inputs.as_ref().map(|keys| {
+            keys.iter().filter(|key| {
+                options.external_state.as_ref().and_then(Value::as_object).is_some_and(|state| state.contains_key(*key))
+                    && self.frontmatter().as_map().get(*key).is_none_or(Value::is_null)
+                    && ![options.set_overrides.as_ref(), options.data_overrides.as_ref()].into_iter()
+                        .flatten().filter_map(Value::as_object).any(|overrides| overrides.contains_key(*key))
+                    && !options.setters.names_whole_key(key)
+            }).cloned().collect()
+        }).or_else(|| passive_shell.then(std::collections::HashSet::new));
         let mut provenance = prepare_frontmatter_for_compose(self, options);
+        options.inherited_leaves = std::sync::Arc::new(super::util::inherited_leaves(self, options));
         let mut deferred_keys = Vec::new();
         let mut provisional_keys = std::collections::HashSet::new();
 
@@ -466,6 +466,12 @@ impl Markdown {
         if !options.setters.is_empty() {
             options.setter_bindings = super::setters::apply_setter_plan(self, options, &prepared_schemas, &mut provenance)?;
         }
+        options.data_default_winners = super::util::apply_data_defaults(self, options, &mut provenance);
+        // A setter or a default may have replaced an inherited value.
+        if !options.inherited_leaves.is_empty() {
+            options.inherited_leaves = std::sync::Arc::new(super::util::inherited_leaves(self, options));
+        }
+        prepared_schemas.adopt_data_defaults(options);
         let caller_projection = schema_validation::prepare_caller_projection(
             self,
             options,
@@ -473,8 +479,59 @@ impl Markdown {
             provenance.data(),
         )?;
         caller_projection.install(self);
-        caller_projection.install_provenance(options);
+        caller_projection.install_files(options);
+        options.adopt_inherited_file_values(self);
+        options.adopt_caller_file_values(self);
+        // The pre-approval gate collects from the document as prepared,
+        // before any scan: after frontmatter pass 1 a produced value (an
+        // expression result, a decoded literal token) would read as
+        // authored text, and a `$( … )` it holds as a command to approve.
+        // It is taken before schema defaults are filled too: the gate's own
+        // composition fills and binds them again, each from the file that
+        // declared it, where a filled copy would be judged as text the
+        // document wrote.
+        let preflight_source = (preflight_gate_applies(options, runtime)
+            && !runtime
+                .preflight_validated()
+                .load(std::sync::atomic::Ordering::Acquire))
+        .then(|| self.clone());
+        // Every default composition fills: the schema verdicts tell a filled
+        // lifecycle flag from a written one by it, and attribute a problem
+        // with one to its default.
+        let mut filled_defaults =
+            schema_validation::materialize_document_files(self, options, &prepared_schemas, provenance.data());
+        // A schema default is the schema's value, not authored text: no
+        // stage scans it for `{{ … }}` or `$( … )`.
+        for default in &filled_defaults {
+            provenance.data_mut().mark(default.path().to_vec());
+        }
         prepared_schemas.adopt_supplied_values(&caller_projection);
+        options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
+
+        if let Some(inherited) = inherited_pending {
+            let (outputs, sections) = frontmatter_interpolation::pending_section_targets(
+                self.frontmatter(), &provenance, inherited, &options.exclude_keys,
+                options.is_enabled(ComposeOperation::FrontmatterInterpolation),
+            );
+            if passive_shell {
+                options.pending_shell_inputs = Some(outputs.clone());
+            }
+            report.pending_shell_outputs = Some(outputs);
+            report.pending_sections = sections;
+        }
+
+        if options.is_enabled(ComposeOperation::FrontmatterTransclusion) {
+            // A section template that produces blank text still participated in the render.
+            let fm = self.frontmatter().as_map();
+            report.has_body_sections = ["prologue", "epilogue"].into_iter().any(|key| {
+                let nonblank = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+                match fm.get(key) {
+                    Some(Value::Array(entries)) => entries.iter().any(nonblank),
+                    Some(value) => nonblank(value),
+                    None => false,
+                }
+            });
+        }
 
         // A call the design-time check proves wrong rejects the document
         // before any of its expressions (and so any sibling effect) runs.
@@ -483,16 +540,6 @@ impl Markdown {
 
         let shell_expansion_enabled =
             options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
-
-        // The pre-approval gate collects from the document as prepared,
-        // before any scan: after frontmatter pass 1 a produced value (an
-        // expression result, a decoded literal token) would read as
-        // authored text, and a `$( … )` it holds as a command to approve.
-        let preflight_source = (preflight_gate_applies(options, runtime)
-            && !runtime
-                .preflight_validated()
-                .load(std::sync::atomic::Ordering::Acquire))
-        .then(|| self.clone());
 
         // Frontmatter Interpolation: resolve {{ }} in frontmatter values
         // before EffectiveState is built, since it mutates frontmatter
@@ -509,11 +556,14 @@ impl Markdown {
                 &mut provenance,
                 options,
                 report,
+                &prepared_schemas,
                 frontmatter_interpolation::FrontmatterPass::First {
                     defer_shell_pending: shell_expansion_enabled,
                 },
+                &mut filled_defaults,
             )?;
             report.frontmatter_interpolations_applied = fm_report.replacements;
+            bind_rewritten_files(options, fm_report.rewritten_files);
             deferred_keys = fm_report.deferred_keys;
             provisional_keys = fm_report.provisional_keys;
             report.add_warnings(fm_report.warnings);
@@ -523,6 +573,24 @@ impl Markdown {
                     perf::PerfMetricKind::FrontmatterInterpolation,
                     start.elapsed(),
                 );
+            }
+        }
+
+        // A provisional expression can turn a section into a non-string
+        // before the command runs. Keep the authored slot for the readers
+        // of this early snapshot, which are responsible for deferring it.
+        if !shell_expansion_enabled {
+            let fm = self.frontmatter_mut().as_map_mut();
+            for entry in &report.pending_sections {
+                if let Some(value) = fm.get_mut(entry.key).and_then(|value| {
+                    if entry.listed {
+                        value.as_array_mut()?.get_mut(entry.index)
+                    } else {
+                        Some(value)
+                    }
+                }) {
+                    *value = Value::String(entry.authored.clone());
+                }
             }
         }
 
@@ -565,10 +633,6 @@ impl Markdown {
         // disk; the post-shell pass below reuses that registry instead of
         // re-walking it (F8). Matching is re-evaluated against the current
         // frontmatter in each pass regardless.
-        // Every default both passes insert: their verdicts tell a filled
-        // lifecycle flag from a written one by it, and the later pass
-        // attributes a problem with one to its default.
-        let mut filled_defaults = Vec::new();
         {
             let sv_start = perf.is_enabled().then(std::time::Instant::now);
             let schema_consumer = runtime
@@ -576,6 +640,7 @@ impl Markdown {
                 .root_path()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| schema_validation::source_path(self, options));
+            let mut files = options.file_values.clone();
             let defaulted = schema_validation::run_with_registry(
                 self,
                 options,
@@ -590,7 +655,9 @@ impl Markdown {
                 &schema_consumer,
                 report,
                 &mut filled_defaults,
+                &mut files,
             )?;
+            options.file_values = files;
             // A schema default is the schema's value, not authored text:
             // later stages never scan it for `{{ … }}` or `$( … )`.
             for path in defaulted {
@@ -673,6 +740,22 @@ impl Markdown {
             })?;
             report.frontmatter_shell_expansions_applied = fse_report.replacements;
             report.shell_approvals_used += fse_report.approvals_used;
+            // A command's output is final text: an eager file it names is
+            // bound before the keys deferred until it ran read it.
+            if fse_report.replacements > 0 {
+                let pending: std::collections::HashSet<String> = deferred_keys.iter().cloned().collect();
+                let mut files = options.file_values.clone();
+                if let Some(document) =
+                    super::document_files::DocumentFiles::new(prepared_schemas.effective_for(self), options)
+                {
+                    document.materialize(self.frontmatter_mut().as_map_mut(), &mut files, &pending);
+                    for default in document.record_defaults(self) {
+                        provenance.data_mut().mark(default.path().to_vec());
+                        filled_defaults.push(default);
+                    }
+                }
+                options.file_values = files;
+            }
             report.add_warnings(fse_warnings);
             add_frontmatter_candidates(
                 report,
@@ -701,9 +784,12 @@ impl Markdown {
                     &mut provenance,
                     options,
                     report,
+                    &prepared_schemas,
                     frontmatter_interpolation::FrontmatterPass::Deferred(&deferred_keys),
+                    &mut filled_defaults,
                 )?;
                 report.frontmatter_interpolations_applied += fm_report.replacements;
+                bind_rewritten_files(options, fm_report.rewritten_files);
                 report.add_warnings(fm_report.warnings);
                 add_frontmatter_candidates(report, "frontmatter-interpolation", fm_report.missing_roots);
                 if let Some(start) = fm_start {
@@ -732,6 +818,7 @@ impl Markdown {
                     .root_path()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| schema_validation::source_path(self, options));
+                let mut files = options.file_values.clone();
                 let defaulted = schema_validation::run_with_registry(
                     self,
                     options,
@@ -747,7 +834,9 @@ impl Markdown {
                     &schema_consumer,
                     report,
                     &mut filled_defaults,
+                    &mut files,
                 )?;
+                options.file_values = files;
                 for path in defaulted {
                     provenance.data_mut().mark(path);
                 }
@@ -763,6 +852,7 @@ impl Markdown {
                     self,
                     options,
                     &prepared_schemas,
+                    &caller_projection,
                     &fse_report.typed_keys,
                     &filled_defaults,
                     provenance.expression_origins(),
@@ -774,29 +864,25 @@ impl Markdown {
         // has resolved, and may change the environment the body then
         // renders with (a launch identity chosen from that frontmatter).
         if let Some(hook) = hook.as_mut() {
-            let mut env = options.context().env().clone();
-            hook(self.frontmatter(), &mut env)?;
-            if &env != options.context().env() {
-                *options.context_mut().env_mut() = env;
-                if let Some(nested) = &nested {
-                    nested.align_environment(options.context().env());
-                }
+            hook(self.frontmatter(), options.context_mut())?;
+            if let Some(nested) = &nested {
+                nested.align_launch_identity(options.context());
             }
         }
 
         // Build effective state for replacement/interpolation and condition checks.
         let esb_start = perf.is_enabled().then(std::time::Instant::now);
         let effective_state = document_state_builder(self, options)
-            .with_presentation_values(caller_projection.presentation_values(self.frontmatter().as_map()))
             .with_current_authority(options.current_authority())
             .build()?;
+        report.file_values = options.file_values.clone();
         if let Some(start) = esb_start {
             perf.record(perf::PerfMetricKind::EffectiveStateBuild, start.elapsed());
         }
         // The body's `as_markdown` content inherits this state, as this
         // document's `::file` children do.
         if let Some(nested) = nested {
-            nested.align_state(effective_state.data());
+            nested.align_state(effective_state.data(), prepared_schemas.isolated_keys_for(self), &options.file_values);
         }
 
         // Convert ctx diagnostics to compose warnings
@@ -815,7 +901,7 @@ impl Markdown {
                 }
                 context::ContextMergeDiagnostic::UserCtxMerged { colliding_keys } => {
                     let keys_list = colliding_keys.join(", ");
-                    ComposeWarning::new(
+                    ComposeWarning::routine_notice(
                         "context",
                         format!(
                             "the <blue>{source_display}</blue> document <i>defines</i> a <inverse>ctx</inverse> property and keys [<dim>{keys_list}</dim>] in the <inverse>ctx</inverse> dictionary conflict with those provided by Darkmatter's normal context dictionary!"
@@ -824,7 +910,7 @@ impl Markdown {
                 }
                 context::ContextMergeDiagnostic::InvalidUserCtxReplaced => ctx_override_warning(),
                 context::ContextMergeDiagnostic::PartialRuntimeCapture { area, detail } => {
-                    ComposeWarning::new(
+                    ComposeWarning::routine_notice(
                         "context",
                         format!("Partial runtime capture for {area}: {detail}"),
                     )
@@ -1003,7 +1089,7 @@ pub(crate) fn blocking_guard<'a>(
                 *checked += 1;
                 let known = |candidate: &UnknownRootCandidate| candidate.root == root;
                 if !report.unknown_root_candidates.as_slice().iter().any(known) && !candidates.iter().any(known) {
-                    candidates.push(UnknownRootCandidate { root, stage: "interpolation", locus });
+                    candidates.push(UnknownRootCandidate { root, stage: "interpolation", locus, event: Default::default() });
                 }
             }
             blocked = blocked
@@ -1085,14 +1171,30 @@ impl<'a> ReportWatch<'a> {
 /// Out of line, like `finish_document`: its guard and failure temporaries
 /// would otherwise sit in the pipeline frame that recurs once per nested
 /// composition.
+/// Replaces the files bound to each key an interpolation pass rewrote with
+/// those its new value bound.
+fn bind_rewritten_files(
+    options: &mut crate::markdown::compose::ComposeRequest,
+    rewritten: Vec<(String, crate::markdown::compose::FileValueBindings)>,
+) {
+    for (key, files) in rewritten {
+        let at = [super::value_origin::ValuePathSegment::Key(key)];
+        options.file_values.replace(&at, files.select(&at));
+    }
+}
+
 #[inline(never)]
 fn interpolate_frontmatter_pass(
     markdown: &mut Markdown,
     provenance: &mut super::value_origin::FrontmatterProvenance,
     options: &crate::markdown::compose::ComposeRequest,
     report: &mut ComposeReport,
+    prepared_schemas: &schema_validation::PreparedSchemas,
     pass: frontmatter_interpolation::FrontmatterPass<'_>,
+    filled_defaults: &mut Vec<schema_validation::FilledDefault>,
 ) -> MarkdownResult<frontmatter_interpolation::FrontmatterInterpolationReport> {
+    // Each eager file a resolved key holds is bound before its dependents read it.
+    let document_files = super::document_files::DocumentFiles::new(prepared_schemas.effective_for(markdown), options);
     // Capture the on-disk locus before borrowing frontmatter so a failure can
     // render an OSC8 link, its authored span, and a focused excerpt instead of
     // the late-binding fallback.
@@ -1110,12 +1212,19 @@ fn interpolate_frontmatter_pass(
         &options.name_coercion_keys,
         guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
         (!options.defer_expression_failures).then(|| report.member_candidates.clone()),
+        document_files.as_ref(),
     );
     drop(guard);
+    if let Some(document_files) = &document_files {
+        for default in document_files.record_defaults(markdown) {
+            provenance.data_mut().mark(default.path().to_vec());
+            filled_defaults.push(default);
+        }
+    }
     interpolated.map_err(|mut failure| {
         // The failed document keeps what the pass reported before failing.
         report.add_warnings(std::mem::take(&mut failure.warnings));
-        attribute_frontmatter_failure(failure, options, fm_authored_ctx, &fm_source_ctx)
+        attribute_frontmatter_failure(failure, markdown, options, fm_authored_ctx, &fm_source_ctx)
     })
 }
 
@@ -1123,7 +1232,9 @@ fn interpolate_frontmatter_pass(
 /// warnings found before a rejection are reported with it, as a later
 /// stage's failure keeps the earlier warnings. The undeclared-member
 /// candidates it found are kept on `report` for the evaluating stages
-/// ([`ComposeReport::member_candidates`]).
+/// ([`ComposeReport::member_candidates`]), and so are the call advisories
+/// inside a guarded inclusion target, for the transclusion stage that
+/// reaches it ([`ComposeReport::held_advisories`]).
 ///
 /// Out of line, like `finish_document`: its temporaries would otherwise sit
 /// in the pipeline frame that recurs once per nested composition.
@@ -1138,15 +1249,17 @@ fn run_call_precheck(
     use super::call_precheck::{PrecheckFailure, check_document};
     let site = prepared_schemas.site_schema_for(markdown);
     match check_document(markdown, provenance, options, &site) {
-        Ok((warnings, candidates)) => {
+        Ok((warnings, candidates, held)) => {
             report.add_warnings(warnings);
             report.member_candidates = std::sync::Arc::new(candidates);
+            report.held_advisories = held;
             Ok(())
         }
         Err(PrecheckFailure::Frontmatter { failure, earlier }) => {
             report.add_warnings(earlier);
             Err(attribute_frontmatter_failure(
                 failure,
+                markdown,
                 options,
                 markdown.loaded_source_context_for_errors(),
                 &markdown.full_source_context_for_errors(),
@@ -1190,28 +1303,28 @@ fn finish_document(
 }
 
 /// Attributes a frontmatter interpolation failure to where its value came
-/// from: a value inside a setter names that setter, a key a caller override
-/// supplied names the override (R5), and any other key is anchored to its
-/// authored span in the document.
+/// from: a value inside a setter names that setter, a value a supplier won (a
+/// caller override, `--state` filling it) names that supplier (R5), and any
+/// other is anchored to its authored span in the document.
 fn attribute_frontmatter_failure(
     failure: frontmatter_interpolation::LocatedFrontmatterError,
+    markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
     authored: Option<biscuit_terminal::errors::SourceContext>,
     on_disk: &biscuit_terminal::errors::SourceContext,
 ) -> crate::markdown::types::MarkdownError {
     if let Some(argument) = failing_setter(&failure, options) {
-        return (*failure.error).with_supplier(format!("the command-line setter `{argument}`"));
+        return (*failure.error).with_supplier(crate::markdown::compose::Supplier::setter(argument).facts());
     }
-    let supplied_by_override = match failure.error.as_ref() {
-        crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } => options
-            .set_overrides
+    if let crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } = failure.error.as_ref()
+        && let Some(supplier) = failure
+            .location
             .as_ref()
-            .and_then(Value::as_object)
-            .is_some_and(|overrides| overrides.contains_key(key)),
-        _ => false,
-    };
-    if supplied_by_override {
-        return (*failure.error).with_supplier("a command-line override (`--set`)");
+            .and_then(|location| markdown.value_supplier_at(&location.path))
+            .or_else(|| markdown.value_supplier(key))
+    {
+        let supplier = supplier.facts();
+        return (*failure.error).with_supplier(supplier);
     }
     failure.into_anchored(authored).with_on_disk_source(on_disk)
 }

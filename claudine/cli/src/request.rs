@@ -114,6 +114,9 @@ fn scripted_document_environments() -> Option<claudine::invocation_context::Envi
     }))
 }
 
+/// The existing dispatch snapshot, absent while argument normalization is reporting an error.
+pub(crate) fn captured_snapshot() -> Option<&'static RequestSnapshot> { LAUNCH_SNAPSHOT.get() }
+
 /// The snapshot `dispatch` captured.
 ///
 /// ## Panics

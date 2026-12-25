@@ -1,7 +1,6 @@
 //! Tests for composition schema validation.
 
 use super::*;
-use crate::composition::CompositionMode;
 use crate::composition::resolve::resolve_composition_source;
 #[cfg(feature = "prompt-tests")]
 use crate::composition::resolve::resolve_composition_source_in_context;
@@ -270,7 +269,7 @@ fn missing_required_returns_missing_properties_error() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -320,6 +319,12 @@ fn invalid_optional_is_dropped_and_retried() {
         None,
         "invalid optional `count` should be dropped and stay absent: composition never writes a declared but unset key",
     );
+    assert_eq!(prepared.dropped_optionals.len(), 1);
+    assert_eq!(prepared.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
+    let record = crate::composition::report_diagnostics::dropped_optional_diagnostic(&source.resolved_path, &prepared.dropped_optionals[0], None);
+    let event = record.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+    assert_eq!(event.facts().detail()["consequence"], "dropped");
 }
 
 #[test]
@@ -348,10 +353,16 @@ fn invalid_optional_setter_is_dropped_and_retried() {
         None,
         "invalid optional override `count` should be dropped and stay absent: composition never writes a declared but unset key",
     );
+    assert_eq!(prepared.dropped_optionals.len(), 1);
+    assert_eq!(prepared.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
+    let record = crate::composition::report_diagnostics::dropped_optional_diagnostic(&source.resolved_path, &prepared.dropped_optionals[0], None);
+    let event = record.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "parameters/invalid-type");
+    assert_eq!(event.facts().detail()["consequence"], "dropped");
 }
 
 /// Phase 7 (acceptance criteria 10 + the reproduction fixture): a prompt
-/// with a user `$schema` *and* a lifecycle `failure.message: "{{err.msg}}"`
+/// with a user `$schema` *and* a lifecycle `failure.message: "{{err.message}}"`
 /// validates its ordinary schema inputs exactly as today (DM1b: deferred
 /// lifecycle keys are excluded from user schema value validation) and still
 /// reaches lifecycle parsing with the late-binding span deferred raw.
@@ -360,11 +371,11 @@ fn schema_validates_while_lifecycle_err_span_is_deferred() {
     let dir = TempDir::new().unwrap();
     // Mirrors `prompts/implement-plan.md`: required numeric schema inputs
     // alongside a `failure` block whose message references the late-binding
-    // `err` global. The `{{err.msg}}` span must not be validated against the
+    // `err` global. The `{{err.message}}` span must not be validated against the
     // user schema, must not fail composition, and must survive raw.
     let source = make_source(
         &dir,
-        "---\n$schema:\n  phase: 'number(required)'\n  total_phases: 'number(required)'\nphase: 1\ntotal_phases: 3\nfailure:\n  message: \"❌️ phase {{phase}} failed: {{err.msg}}\"\n---\nbody\n",
+        "---\n$schema:\n  phase: 'number(required)'\n  total_phases: 'number(required)'\nphase: 1\ntotal_phases: 3\nfailure:\n  message: \"❌️ phase {{phase}} failed: {{err.message}}\"\n---\nbody\n",
     );
 
     let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
@@ -389,7 +400,7 @@ fn schema_validates_while_lifecycle_err_span_is_deferred() {
     assert_eq!(
         message.text,
         darkmatter::markdown::compose::expression::Expr::StringLiteral(
-            "❌️ phase {{phase}} failed: {{err.msg}}".to_string()
+            "❌️ phase {{phase}} failed: {{err.message}}".to_string()
         ),
         "lifecycle parsing sees the raw late-binding span after schema validation"
     );
@@ -403,7 +414,7 @@ fn invalid_optional_drop_leaves_missing_required_surfaced() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n  count: 'number'\ncount: not-a-number\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n  count: 'number'\ncount: not-a-number\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -463,7 +474,7 @@ fn missing_required_surfaces_description_metadata() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required) -> The page title'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager) -> The page title'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -480,7 +491,7 @@ fn missing_required_surfaces_frontmatter_description() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\ndescription: Plan a feature implementation\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\ndescription: Plan a feature implementation\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -503,7 +514,7 @@ fn enum_missing_required_includes_members_in_type_label() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tier: 'enum(small, medium, large; required)'\n---\nbody\n",
+        "---\n$schema:\n  tier: 'enum(small, medium, large; required; eager)'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -636,18 +647,20 @@ fn optional_string_resolved_to_null_passes_inline() {
 }
 
 #[test]
-fn required_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
-    // AC9a / AC13: a required property authored as a conditional expression
-    // that resolves to `null` is a gap the caller fills at launch, so direct
-    // compose reports it as `MissingProperties` (the interactive-collection
-    // shape, with a text widget) rather than as a wrong-type value.
+fn required_eager_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
+    // AC9a / AC13: a `required; eager` property authored as a conditional
+    // expression that resolves to `null` is a launch placeholder the caller
+    // fills at launch, so direct compose reports it as `MissingProperties`
+    // (the interactive-collection shape, with a text widget) rather than as a
+    // wrong-type value. Without `eager` it is deferred to completion
+    // (`prompt_launch` tests).
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         concat!(
             "---\n",
             "$schema:\n",
-            "  design: 'string(required)'\n",
+            "  design: 'string(required; eager)'\n",
             "design: \"{{ file_exists('design.md') ? 'design.md' : null }}\"\n",
             "---\nbody\n",
         ),
@@ -667,11 +680,10 @@ fn required_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
 }
 
 #[test]
-fn required_expression_resolved_to_null_is_a_wrong_type_at_inline_launch() {
-    // The same document under `inline-compose`: launch does not demand the
-    // non-eager `design`, but the value it was given is still judged by its
-    // declared type, and `null` is not a string. (An omitted `design` is
-    // deferred; see `inline_launch_succeeds_with_required_non_eager_properties_absent`.)
+fn required_expression_resolved_to_null_is_a_deferred_placeholder_at_inline_launch() {
+    // The same placeholder under `inline-compose` for a non-eager `design`:
+    // the document's own `null` stands for a value a later actor supplies, so
+    // launch defers it; the completion verdict still requires a string.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
@@ -686,8 +698,11 @@ fn required_expression_resolved_to_null_is_a_wrong_type_at_inline_launch() {
         ),
     );
 
-    let error = prepare_inline_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
-    assert!(error.to_string().contains("/design"), "{error}");
+    let prepared = prepare_inline_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+    let report = prepared.launch_schema.as_ref().and_then(|launch| launch.report.as_ref()).expect("launch report");
+    let design = report.required.iter().find(|property| property.name == "design").expect("design is listed");
+    assert_eq!(design.state, PropertyState::Deferred);
+    assert_eq!(prepared.effective_frontmatter["design"], serde_json::Value::Null, "the working value is kept");
 }
 
 /// The voip.md shape as authored on 2026-09-05: `prompt` eager, the three
@@ -739,22 +754,21 @@ fn inline_launch_succeeds_with_required_non_eager_properties_absent() {
 }
 
 #[test]
-fn direct_compose_of_the_same_document_reports_every_required_gap() {
-    // The same document through direct compose has no later actor to fill
-    // the gaps, so launch reports them as missing (collectable).
+fn direct_compose_of_the_same_document_defers_every_required_gap() {
+    // Both prompt modes share one launch contract: a lifecycle `set` or the
+    // agent may still supply the gaps before the completion verdict.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\n---\nbody\n"),
     );
 
-    let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
-    let CompositionError::MissingProperties { missing, .. } = err else {
-        panic!("expected MissingProperties, got: {err:?}");
-    };
-    let mut names: Vec<&str> = missing.iter().map(|p| p.name.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["last_updated", "products", "researched_by"]);
+    let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+    let report = prepared.launch_schema.as_ref().and_then(|launch| launch.report.as_ref()).expect("launch report retained");
+    for name in ["last_updated", "products", "researched_by"] {
+        let state = report.required.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is required")).state;
+        assert_eq!(state, PropertyState::Deferred, "{name}");
+    }
 }
 
 #[test]
@@ -764,7 +778,7 @@ fn inline_launch_fails_naming_a_missing_eager_prompt() {
     let dir = TempDir::new().unwrap();
     let source = make_source(&dir, &format!("---\n{VOIP_SHAPED_SCHEMA}---\nbody\n"));
 
-    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap_err();
     let CompositionError::MissingProperties { missing, .. } = err else {
         panic!("expected MissingProperties naming prompt, got: {err:?}");
@@ -788,7 +802,7 @@ fn inline_launch_type_checks_a_present_required_non_eager_value() {
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\nproducts: not-an-object\n---\nbody\n"),
     );
 
-    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap_err();
     assert!(
         matches!(err, CompositionError::SchemaValidation { ref problems, .. } if problems.iter().any(|p| p == "/products")),
@@ -807,7 +821,7 @@ fn a_caller_supplied_prompt_satisfies_the_eager_launch_gate_transiently() {
     let source = make_source(&dir, &format!("---\n{VOIP_SHAPED_SCHEMA}---\nauthored body\n"));
     let overrides = serde_json::json!({ "prompt": "Research VoIP handsets" });
 
-    let pre = pre_validate_schema_for_mode(&source, Some(&overrides), None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let pre = pre_validate_schema_for_mode(&source, Some(&overrides), None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap();
     let prepared = prepare_inline_with_schema(
         &pre.source,
@@ -828,23 +842,25 @@ fn a_caller_supplied_prompt_satisfies_the_eager_launch_gate_transiently() {
 }
 
 #[test]
-fn status_report_for_inline_mode_defers_required_non_eager_gaps() {
+fn status_report_for_a_prompt_defers_required_non_eager_gaps() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\n---\nbody\n"),
     );
-    let inline = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let inline = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap()
     .unwrap();
-    let direct = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
+    let container = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Container, &crate::composition::TriggerFindings::default(), None)
+    .unwrap()
+    .unwrap();
     let state = |report: &SchemaStatusReport, name: &str| {
         report.required.iter().find(|p| p.name == name).unwrap().state
     };
     assert_eq!(state(&inline, "products"), PropertyState::Deferred);
-    assert_eq!(state(&direct, "products"), PropertyState::Missing);
+    assert_eq!(state(&container, "products"), PropertyState::Missing);
     assert_eq!(state(&inline, "prompt"), PropertyState::Valid);
-    assert_eq!(state(&direct, "prompt"), PropertyState::Valid);
+    assert_eq!(state(&container, "prompt"), PropertyState::Valid);
 }
 
 // -- interactive_shape -----------------------------------------------
@@ -854,7 +870,7 @@ fn missing_string_property_maps_to_text_plain_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -877,7 +893,7 @@ fn missing_number_property_maps_to_number_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  count: 'number(required; integer)'\n---\nbody\n",
+        "---\n$schema:\n  count: 'number(required; integer; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -900,7 +916,7 @@ fn missing_boolean_property_maps_to_boolean_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  ready: 'boolean(required)'\n---\nbody\n",
+        "---\n$schema:\n  ready: 'boolean(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -916,7 +932,7 @@ fn missing_enum_property_maps_to_enum_one_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tier: 'enum(small, medium, large; required)'\n---\nbody\n",
+        "---\n$schema:\n  tier: 'enum(small, medium, large; required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -939,7 +955,7 @@ fn missing_enum_array_property_maps_to_enum_many_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tags: 'enum(a, b, c)[](required)'\n---\nbody\n",
+        "---\n$schema:\n  tags: 'enum(a, b, c)[](required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -958,7 +974,7 @@ fn missing_file_property_maps_to_file_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  template: 'file(required)'\n---\nbody\n",
+        "---\n$schema:\n  template: 'file(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -980,7 +996,7 @@ fn missing_file_array_property_maps_to_file_array_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  attachments: 'file[](required)'\n---\nbody\n",
+        "---\n$schema:\n  attachments: 'file[](required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1002,7 +1018,7 @@ fn missing_file_property_preserves_match_patterns() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  cover: \"file(match('*.png', '*.jpg'); required)\"\n---\nbody\n",
+        "---\n$schema:\n  cover: \"file(match('*.png', '*.jpg'); required; eager)\"\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1099,7 +1115,7 @@ fn missing_object_property_has_no_interactive_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: 'object(required)'\n---\nbody\n",
+        "---\n$schema:\n  config: 'object(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1117,7 +1133,7 @@ fn missing_nested_field_reports_its_instance_path() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: '{ name: string(required) }(required)'\nconfig: {}\n---\nbody\n",
+        "---\n$schema:\n  config: '{ name: string(required; eager) }(required)'\nconfig: {}\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1161,7 +1177,7 @@ fn status_report_marks_missing_required_correctly() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
     let report = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
     assert_eq!(report.required[0].state, PropertyState::Missing);
@@ -1183,7 +1199,7 @@ fn status_report_marks_a_value_missing_a_nested_field_invalid() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: '{ name: string(required) }(required)'\nconfig: {}\n---\nbody\n",
+        "---\n$schema:\n  config: '{ name: string(required; eager) }(required)'\nconfig: {}\n---\nbody\n",
     );
     let report = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
     assert_eq!(report.required[0].name, "config");
@@ -1258,7 +1274,7 @@ fn status_report_does_not_mark_templated_required_as_invalid() {
             "---\n",
             "$schema:\n",
             "  runtime_agent: 'enum(goose; required)'\n",
-            "  topic: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
             "runtime_agent: '{{ env.AGENT }}'\n",
             "---\nbody\n",
         ),
@@ -1496,7 +1512,7 @@ fn pre_validate_still_surfaces_genuinely_missing_required() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
 
     let err = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap_err();
@@ -1600,7 +1616,7 @@ fn inline_launch_allows_absent_eager_but_rejects_present_invalid_eager() {
         &dir,
         "---\n$schema:\n  label: 'string(eager)'\n---\nbody\n",
     );
-    pre_validate_schema_for_mode(&absent, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    pre_validate_schema_for_mode(&absent, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .expect("an eager-only property remains optional");
 
     let invalid = make_source(
@@ -1608,7 +1624,7 @@ fn inline_launch_allows_absent_eager_but_rejects_present_invalid_eager() {
         "---\n$schema:\n  label: 'string(eager)'\nlabel: []\n---\nbody\n",
     );
     assert!(matches!(
-        pre_validate_schema_for_mode(&invalid, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None),
+        pre_validate_schema_for_mode(&invalid, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None),
         Err(CompositionError::SchemaValidation { .. })
     ));
 }
@@ -1947,6 +1963,7 @@ fn post_shell_invalid_optional_is_dropped_with_diagnostic() {
         .collect();
     assert_eq!(drops.len(), 1, "expected one post-shell drop diagnostic");
     assert_eq!(drops[0].stage, DroppedOptionalStage::PostShellExpansion);
+    assert_eq!(drops[0].code, simplified_schema::ValidationProblemCode::ConstraintViolation);
 }
 
 #[test]
@@ -1962,6 +1979,7 @@ fn pre_validation_drop_surfaces_diagnostic() {
     let pre = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
     assert_eq!(pre.dropped_optionals.len(), 1);
     assert_eq!(pre.dropped_optionals[0].property, "count");
+    assert_eq!(pre.dropped_optionals[0].code, simplified_schema::ValidationProblemCode::TypeMismatch);
     assert_eq!(
         pre.dropped_optionals[0].source,
         DroppedOptionalSource::Frontmatter
@@ -1972,17 +1990,18 @@ fn pre_validation_drop_surfaces_diagnostic() {
     );
 }
 
-/// A drop names only the property, so a problem inside its value leads the
-/// reason with its instance path; a problem on the value itself does not.
+/// A drop names only the property, so a problem inside its value carries
+/// its instance path as `pointer`; a problem on the value itself does not.
+/// The reason is the validator's words either way.
 #[test]
-fn drop_reason_locates_a_problem_inside_the_value() {
+fn a_drop_locates_a_problem_inside_the_value() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         "---\n$schema:\n  count: 'number'\n  config: '{ size: number }'\ncount: nope\nconfig:\n  size: big\n---\nbody\n",
     );
-    let reasons = |drops: &[DroppedOptional]| -> Vec<(String, String)> {
-        let mut reasons: Vec<_> = drops.iter().map(|d| (d.property.clone(), d.reason.clone())).collect();
+    let reasons = |drops: &[DroppedOptional]| -> Vec<(String, Option<String>, String)> {
+        let mut reasons: Vec<_> = drops.iter().map(|d| (d.property.clone(), d.pointer.clone(), d.reason.clone())).collect();
         reasons.sort();
         reasons
     };
@@ -1991,10 +2010,9 @@ fn drop_reason_locates_a_problem_inside_the_value() {
     let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
     for drops in [reasons(&pre.dropped_optionals), reasons(&prepared.dropped_optionals)] {
         assert_eq!(drops.len(), 2, "{drops:?}");
-        assert_eq!(drops[0].0, "config");
-        assert!(drops[0].1.starts_with("/config/size: "), "{drops:?}");
-        assert_eq!(drops[1].0, "count");
-        assert!(!drops[1].1.starts_with('/'), "{drops:?}");
+        assert_eq!((drops[0].0.as_str(), drops[0].1.as_deref()), ("config", Some("/config/size")), "{drops:?}");
+        assert_eq!((drops[1].0.as_str(), drops[1].1.as_deref()), ("count", None), "{drops:?}");
+        assert!(drops.iter().all(|drop| !drop.2.is_empty() && !drop.2.starts_with('/')), "{drops:?}");
     }
 }
 
@@ -2480,13 +2498,13 @@ fn a_data_override_is_judged_and_an_authored_one_is_deferred() {
     let value = serde_json::json!({"count": "{{ n }}"});
 
     let authored = LayeredOverrides::from_parts(Some(&value), &Default::default());
-    pre_validate_layered_for_mode(&source, &authored, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+    pre_validate_layered_for_mode(&source, &authored, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
         .expect("an authored template is deferred to composition");
 
     let data_keys = std::collections::BTreeSet::from(["count".to_string()]);
     let data = LayeredOverrides::from_parts(Some(&value), &data_keys);
     let error =
-        pre_validate_layered_for_mode(&source, &data, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+        pre_validate_layered_for_mode(&source, &data, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
             .expect_err("a data string cannot satisfy `number`");
     assert!(matches!(error, CompositionError::SchemaValidation { .. }), "{error:?}");
 }
@@ -2500,7 +2518,7 @@ fn provided_file_match_partial_in_a_union_reports_unresolved_file_reference() {
     let overrides = serde_json::json!({ "spec": "everywhere" });
     for (schema, expected) in [
         (
-            "  - spec: 'file(required;match(**/*spec*.md);eager)'\n  - design: 'file(required)'\n",
+            "  - spec: 'file(required;match(**/*spec*.md);eager)'\n  - design: 'file(required; eager)'\n",
             vec![vec![vec!["**/*spec*.md"]]],
         ),
         (
@@ -2653,7 +2671,7 @@ fn selecting_preparation_renders_the_body_with_the_selected_identity() {
     let seen = std::cell::RefCell::new(Vec::new());
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         seen.borrow_mut().push(hints.agent.clone());
-        Ok(BTreeMap::from([("AGENT".to_string(), "goose".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("AGENT".into(), "goose".into())]), model: None })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();
@@ -2684,7 +2702,7 @@ fn selecting_preparation_passes_a_command_looking_caller_model_as_data() {
     let select = |hints: &crate::composition::EffectiveSelectionHints| {
         let model = hints.model.as_ref().map(|model| format!("{model:?}")).unwrap_or_default();
         assert!(model.contains("$(echo x)"), "{model}");
-        Ok(BTreeMap::from([("MODEL".to_string(), "$(echo x)".to_string())]))
+        Ok(crate::composition::ResolvedIdentity { env: BTreeMap::from([("MODEL".into(), "$(echo x)".into())]), model: Some("$(echo x)".into()) })
     };
 
     let prepared = prepare_direct_with_schema_selecting(&source, options, &select).unwrap();
@@ -2729,4 +2747,534 @@ fn replacing_env_overrides_restores_or_unsets_dropped_keys() {
     );
 
     assert_eq!(env, std::collections::HashMap::from([("AGENT".to_string(), "goose".to_string())]));
+}
+
+/// [`launch_control_refusal`] judges a Claudine control on the prepared
+/// frontmatter as the launch's post-shell verdict does: a value of the wrong
+/// type or shape is refused at its key, a value only the launch's own
+/// parser judges (a duration string) is not, an ordinary property is the
+/// composition's, and a key the caller holds out is never judged.
+mod launch_control {
+    use super::*;
+
+    fn prepare(frontmatter: &str) -> PreparedComposition {
+        let dir = TempDir::new().unwrap();
+        // `agent` selects the Claudine trigger that types the controls.
+        let source = make_source(&dir, &format!("---\nagent: goose\n{frontmatter}\n---\nbody\n"));
+        crate::composition::prepare_direct(&source, PrepareOptions::new(crate::test_support::context()))
+            .expect("the composition stage leaves a Claudine control to the launch verdict")
+    }
+
+    fn judged_except(frontmatter: &str, held_out: &str) -> Option<CompositionError> {
+        let prepared = prepare(frontmatter);
+        launch_control_refusal(&prepared, &prepared.effective_frontmatter.clone(), |key| key != held_out)
+    }
+
+    fn refusal(frontmatter: &str) -> Option<CompositionError> {
+        judged_except(frontmatter, "")
+    }
+
+    /// The problem paths of the refusal of `frontmatter`, empty when the
+    /// launch accepts it.
+    fn refused(frontmatter: &str) -> Vec<String> {
+        match refusal(frontmatter) {
+            None => Vec::new(),
+            Some(CompositionError::SchemaValidation { problems, .. }) => problems,
+            Some(other) => panic!("not a schema refusal: {other:?}"),
+        }
+    }
+
+    macro_rules! keys {
+        ($($key:ident),*) => {$(
+            mod $key {
+                use super::*;
+
+                const KEY: &str = stringify!($key);
+
+                #[test]
+                fn a_number_is_refused_at_the_key() {
+                    assert_eq!(refused(&format!("{KEY}: 5")), [format!("/{KEY}")]);
+                }
+
+                #[test]
+                fn an_empty_string_is_refused() {
+                    assert_eq!(refused(&format!("{KEY}: \"\"")), [format!("/{KEY}")]);
+                }
+
+                #[test]
+                fn a_duration_string_is_the_harness_parsers() {
+                    assert!(refused(&format!("{KEY}: 5m")).is_empty());
+                    assert!(refused(&format!("{KEY}: banana")).is_empty());
+                }
+
+                #[test]
+                fn a_held_out_key_is_not_judged() {
+                    assert!(judged_except(&format!("{KEY}: 5"), KEY).is_none());
+                }
+            }
+        )*};
+    }
+
+    keys!(timeout, step_timeout, timeout_warn, step_timeout_warn);
+
+    /// One `#[test]` per frontmatter shape: the problem paths the launch
+    /// refuses it with (`[]`: it launches).
+    macro_rules! shapes {
+        ($($name:ident: $frontmatter:expr => [$($path:expr),*];)*) => {$(
+            #[test]
+            fn $name() {
+                let expected: Vec<String> = vec![$($path.to_string()),*];
+                assert_eq!(refused($frontmatter), expected);
+            }
+        )*};
+    }
+
+    mod exit_expressions {
+        use super::*;
+
+        shapes! {
+            absent: "title: t" => [];
+            null: "exit_expressions: null" => [];
+            a_list: "exit_expressions: [{ pattern: done }]" => [];
+            a_layer: "exit_expressions: { mode: override, rules: [{ pattern: done }] }" => [];
+            empty_list: "exit_expressions: []" => [];
+            a_number: "exit_expressions: 5" => ["/exit_expressions"];
+            a_string: "exit_expressions: done" => ["/exit_expressions"];
+            an_empty_string: "exit_expressions: \"\"" => ["/exit_expressions"];
+            a_valid_rule_beside_a_number: "exit_expressions: [{ pattern: done }, 5]" => ["/exit_expressions/1"];
+            only_a_number: "exit_expressions: [5]" => ["/exit_expressions/0"];
+            a_pattern_of_the_wrong_type: "exit_expressions: [{ pattern: 5 }]" => ["/exit_expressions/0/pattern"];
+            an_unknown_kind: "exit_expressions: [{ pattern: done, kind: glob }]" => ["/exit_expressions/0/kind"];
+            an_unknown_rule_key: "exit_expressions: [{ patern: done }]" => ["/exit_expressions/0"];
+        }
+    }
+
+    mod mode {
+        use super::*;
+
+        shapes! {
+            absent: "title: t" => [];
+            null: "mode: null" => [];
+            append: "mode: append" => [];
+            a_boolean: "mode: true" => ["/mode"];
+            empty: "mode: \"\"" => ["/mode"];
+            unknown: "mode: prepend" => ["/mode"];
+            a_list: "mode: [append]" => ["/mode"];
+            interpolated: "choice: true\nmode: \"{{ choice }}\"" => ["/mode"];
+        }
+    }
+
+    mod other_controls {
+        use super::*;
+
+        shapes! {
+            description_list: "description: [a]" => ["/description"];
+            argv_number: "argv: 5" => ["/argv"];
+            argv_element: "argv: [a, [b]]" => ["/argv/1"];
+            argv_list: "argv: [a, b]" => [];
+            guard_settings_number: "guard_settings: 5" => ["/guard_settings"];
+            guard_settings_unknown_key: "guard_settings: { repetition: { enabeld: true } }" => ["/guard_settings/repetition"];
+            guard_settings_negative: "guard_settings: { volume: { max_lines: -1 } }" => ["/guard_settings/volume/max_lines"];
+            max_turns_text: "max_turns: many" => ["/max_turns"];
+            content_policy_number: "content_policy: 5" => ["/content_policy"];
+            lifecycle_operand: "start:\n  - length: [true]" => ["/start/0/length/0"];
+            lifecycle_valid: "start:\n  - say: hello" => [];
+            // A text the launch reads leniently converts.
+            title_number: "title: 5" => [];
+        }
+
+        #[test]
+        fn an_ordinary_property_is_the_compositions() {
+            assert!(refused("$schema:\n  count: number\ncount: 5").is_empty());
+        }
+
+        #[test]
+        fn every_refused_control_is_a_launch_control() {
+            let prepared = prepare("mode: true\nexit_expressions: 5");
+            assert!(is_launch_control(&prepared, "mode"));
+            assert!(is_launch_control(&prepared, "exit_expressions"));
+            assert!(!is_launch_control(&prepared, "body_text"));
+        }
+    }
+}
+
+
+#[test]
+fn eager_file_refusal_retains_the_validator_problem_in_public_reporting() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  review: 'file(eager; required; match(**/*review*.md))'\n  plan: file\n  iteration: number\nreview: missing-review.md\nplan: plan-1.md\niteration: 1\n---\nImplement {{plan}} from {{review}}.\n");
+    let context = crate::test_support::context_for(&source.resolved_path);
+    let review = dir.path().join("missing-review.md");
+    fs::write(&review, "Review.\n").unwrap();
+    assert!(prepare_direct_with_schema(&source, PrepareOptions::new(context.clone())).is_ok());
+    fs::remove_file(&review).unwrap();
+    let error = prepare_direct_with_schema(&source, PrepareOptions::new(context)).unwrap_err();
+    let CompositionError::SchemaValidation { violations, .. } = error.presented() else {
+        panic!("expected the typed schema verdict: {error:?}");
+    };
+    assert!(!violations.is_empty(), "the validator problems were lost: {error:?}");
+    assert!(violations.iter().any(|problem| problem.file_reference.is_some()), "the typed file refusal was lost: {error:?}");
+    let records = crate::composition::report_diagnostics::failure_diagnostics(&error, &crate::composition::report_diagnostics::ReportContext::default());
+    let event = records[0].user_event().expect("the typed problem is classified");
+    assert_eq!(event.facts().classification.as_str(), "parameters/missing-file", "{error:?}; {records:?}");
+    assert_eq!(event.facts().detail()["property"], "/review");
+}
+
+/// A problem at `property` with the wording `message` and nothing typed.
+fn worded_problem(property: &str, message: &str) -> ValidationProblem {
+    let mut problem = simplified_schema::yaml_documents::locating_problem(&[property.to_string()]);
+    problem.message = message.to_string();
+    problem
+}
+
+fn no_match(raw: &str) -> Option<simplified_schema::FileReferenceDiagnostic> {
+    Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: raw.to_string(), resolved_from: None })
+}
+
+/// The unresolved-file-reference signal follows the problem's typed
+/// `NoMatch` failure: a reworded message still qualifies, and the no-match
+/// sentence without the typed failure does not.
+#[test]
+fn an_unresolved_file_reference_is_classified_by_its_typed_no_match_never_by_wording() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  spec: 'file(required;match(**/*spec*.md);eager)'\n---\nbody\n");
+    let instance = serde_json::json!({ "spec": "everywhere" });
+    let effective = load_effective_schema(
+        &source,
+        Some(&instance),
+        None,
+        &crate::test_support::context(),
+        &Default::default(),
+        &crate::composition::TriggerFindings::default(),
+        None,
+    )
+    .unwrap()
+    .expect("the document declares a schema");
+    let classify =
+        |problem: ValidationProblem| classify::classify_unresolved_file_reference(&source.resolved_path, &[problem], Some(&effective), &instance);
+
+    let mut typed = worded_problem("spec", "the reference names nothing");
+    typed.file_reference = no_match("everywhere");
+    assert!(
+        matches!(classify(typed), Some(CompositionError::UnresolvedFileReference { property, .. }) if property == "spec"),
+        "a typed no-match qualifies whatever its message says"
+    );
+
+    let worded = worded_problem("spec", "no existing file matched reference `everywhere`");
+    assert!(classify(worded).is_none(), "the sentence alone is no file-reference verdict");
+}
+
+/// A caller value's late no-match verdict is rebased by the typed failure
+/// and its raw value: the message is never searched for either.
+#[test]
+fn a_caller_no_match_is_rebased_by_its_typed_failure_never_by_wording() {
+    let origin = crate::test_support::context();
+    let records: darkmatter::markdown::compose::CallerInputRecords = [(
+        "spec".to_string(),
+        darkmatter::markdown::compose::CallerInputRecord::new(serde_json::json!(["./absent-one.md", "./absent-two.md"]), origin.clone()),
+    )]
+    .into();
+    let rebased = |problem: ValidationProblem| {
+        let mut problems = [problem];
+        supplied::rebase_caller_file_problems(&mut problems, &records);
+        let [problem] = problems;
+        problem.message
+    };
+
+    let mut typed = worded_problem("spec", "the reference names nothing");
+    typed.file_reference = no_match("./absent-two.md");
+    let message = rebased(typed);
+    assert!(message.contains("`./absent-two.md`"), "the typed raw value selects the supplied value: {message}");
+    assert!(message.contains(&origin.cwd().display().to_string()), "rebased on the caller's directory: {message}");
+
+    let worded = "no existing file matched reference `./absent-two.md` while resolving from `/elsewhere`";
+    assert_eq!(rebased(worded_problem("spec", worded)), worded, "the sentence alone rebases nothing");
+
+    let mut foreign = worded_problem("spec", worded);
+    foreign.file_reference = no_match("./not-supplied.md");
+    assert_eq!(rebased(foreign), worded, "a failure about a value the caller did not supply is left alone");
+}
+
+/// Without the judged instance, a required property's null verdict is the
+/// validator's typed `NullValue` evidence, not its `null is not of type`
+/// sentence.
+#[test]
+fn a_null_required_value_is_promoted_by_typed_evidence_never_by_wording() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  design: 'string(required)'\n---\nbody\n");
+    let effective = load_effective_schema(
+        &source,
+        None,
+        None,
+        &crate::test_support::context(),
+        &Default::default(),
+        &crate::composition::TriggerFindings::default(),
+        None,
+    )
+    .unwrap()
+    .expect("the document declares a schema");
+    let promoted = |problem: ValidationProblem| {
+        let mut categorized = classify::categorize_problems(&[problem], Some(&effective), None);
+        assert_eq!(categorized.invalid_required.len(), 1, "a wrong-type required value");
+        classify::promote_null_required_to_missing(&mut categorized, Some(&effective), None);
+        categorized.invalid_required.is_empty()
+    };
+
+    let mut typed = worded_problem("design", "the value is the wrong type");
+    typed.code = simplified_schema::ValidationProblemCode::TypeMismatch;
+    typed.evidence = Some(simplified_schema::ValidationEvidence::NullValue);
+    assert!(promoted(typed), "typed null evidence promotes whatever the message says");
+
+    let mut worded = worded_problem("design", "null is not of type \"string\"");
+    worded.code = simplified_schema::ValidationProblemCode::TypeMismatch;
+    assert!(!promoted(worded), "the validator's sentence alone promotes nothing");
+}
+
+const CLOSED_SETTINGS: &str = "  settings:\n    $constraints: {closed: true}\n    keep: string\n";
+const REMOVED_LEGACY: &str = "  settings:\n    legacy: 'removed(use keep instead)'\n";
+
+/// What a drop keeps: the discarded property, where it came from and when,
+/// and the validator's operands for the member that failed inside it.
+type DropFacts = (String, DroppedOptionalSource, DroppedOptionalStage, simplified_schema::ValidationProblemCode, Option<String>, Vec<String>, Option<String>, Option<String>);
+
+fn drop_facts(drops: &[DroppedOptional]) -> Vec<DropFacts> {
+    drops.iter().map(|drop| (
+        drop.property.clone(), drop.source, drop.stage, drop.code, drop.pointer.clone(),
+        drop.offending_properties.clone(), drop.suggestion.clone(), drop.replacement.clone(),
+    )).collect()
+}
+
+fn unknown_child(source: DroppedOptionalSource, stage: DroppedOptionalStage) -> Vec<DropFacts> {
+    vec![("settings".into(), source, stage, simplified_schema::ValidationProblemCode::UnknownKey,
+        Some("/settings/keeep".into()), vec!["keeep".into()], Some("keep".into()), None)]
+}
+
+fn removed_child(source: DroppedOptionalSource, stage: DroppedOptionalStage) -> Vec<DropFacts> {
+    vec![("settings".into(), source, stage, simplified_schema::ValidationProblemCode::RemovedKey,
+        Some("/settings/legacy".into()), vec!["legacy".into()], None, Some("use keep instead".into()))]
+}
+
+fn schema_document(schema: &str, values: &str) -> String {
+    format!("---\n$schema:\n{schema}{values}---\nbody\n")
+}
+
+/// A drop's `property` stays the discarded top-level value while the key
+/// that failed inside it, its suggestion, and the schema's replacement
+/// survive, wherever the document's own value is dropped.
+#[test]
+fn an_authored_drop_keeps_the_nested_key_that_failed() {
+    use DroppedOptionalSource::Frontmatter;
+    for (schema, values, expected) in [
+        (CLOSED_SETTINGS, "settings:\n  keeep: x\n", unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, "settings:\n  legacy: x\n", removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        let pre = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
+        assert_eq!(drop_facts(&pre.dropped_optionals), expected(Frontmatter, DroppedOptionalStage::PreValidation));
+        let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(Frontmatter, DroppedOptionalStage::Composition));
+        assert!(!prepared.effective_frontmatter.as_object().unwrap().contains_key("settings"));
+    }
+}
+
+/// A value only composition can judge is dropped there with the same facts.
+#[test]
+fn a_composed_drop_keeps_the_nested_key_that_failed() {
+    for (schema, values, expected) in [
+        (CLOSED_SETTINGS, "settings:\n  keeep: \"{{ upper('x') }}\"\n", unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, "settings:\n  legacy: \"{{ upper('x') }}\"\n", removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(DroppedOptionalSource::Frontmatter, DroppedOptionalStage::Composition));
+    }
+}
+
+/// A caller's value is dropped as the caller's, before and during composition.
+#[test]
+fn an_override_drop_keeps_the_nested_key_that_failed() {
+    use DroppedOptionalSource::Override;
+    for (schema, value, expected) in [
+        (CLOSED_SETTINGS, serde_json::json!({"settings": {"keeep": "x"}}), unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, serde_json::json!({"settings": {"legacy": "x"}}), removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, ""));
+        let pre = pre_validate_schema(&source, Some(&value), None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
+        assert_eq!(drop_facts(&pre.dropped_optionals), expected(Override, DroppedOptionalStage::PreValidation));
+        let options = PrepareOptions { set_overrides: Some(value), ..PrepareOptions::new(crate::test_support::context()) };
+        let prepared = prepare_direct_with_schema(&source, options).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(Override, DroppedOptionalStage::Composition));
+    }
+}
+
+/// Every drop site builds its record through `dropped_optional`. The final
+/// post-shell site is driven here directly: a shell command produces a
+/// value, never a key, so no document reaches it with a key problem.
+#[test]
+fn the_shared_drop_record_keeps_a_key_problems_operands_at_the_last_stage() {
+    use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+    // Shaped as the validator shapes it: the path is the object that owns the key.
+    let key_problem = |path: &[&str], code, key: &str| {
+        let mut problem = simplified_schema::yaml_documents::locating_problem(&path.iter().map(|segment| segment.to_string()).collect::<Vec<_>>());
+        problem.code = code;
+        problem.offending_property = Some(key.to_string());
+        problem.offending_properties = vec![key.to_string()];
+        problem
+    };
+    let record = |problem: &ValidationProblem| drop_facts(&[dropped_optional(
+        "settings".into(), DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion, problem,
+    )]);
+
+    let mut unknown = key_problem(&["settings"], ValidationProblemCode::UnknownKey, "keeep");
+    unknown.evidence = Some(ValidationEvidence::NearMissKey { candidate: "keep".into() });
+    unknown.hint = Some("did you mean `keep`?".into());
+    assert_eq!(record(&unknown), unknown_child(DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion),
+        "the validator's advice sentence is not a replacement");
+
+    let mut removed = key_problem(&["settings"], ValidationProblemCode::RemovedKey, "legacy");
+    removed.hint = Some("use keep instead".into());
+    assert_eq!(record(&removed), removed_child(DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion));
+
+    let mut missing = simplified_schema::yaml_documents::locating_problem(&["settings".to_string()]);
+    missing.code = ValidationProblemCode::MissingRequired;
+    missing.property = Some("keep".into());
+    let mut refused = simplified_schema::yaml_documents::locating_problem(&["config".to_string(), "size".to_string()]);
+    refused.code = ValidationProblemCode::TypeMismatch;
+    let mut whole = simplified_schema::yaml_documents::locating_problem(&["count".to_string()]);
+    whole.code = ValidationProblemCode::TypeMismatch;
+    for (problem, pointer) in [
+        (&key_problem(&["settings", "inner"], ValidationProblemCode::UnknownKey, "keeep"), Some("/settings/inner/keeep")),
+        (&key_problem(&["settings"], ValidationProblemCode::UnknownKey, "a/b~c"), Some("/settings/a~1b~0c")),
+        (&missing, Some("/settings/keep")),
+        (&refused, Some("/config/size")),
+        (&whole, None),
+    ] {
+        assert_eq!(drop_pointer(problem).as_deref(), pointer, "{problem:?}");
+    }
+}
+
+/// The pointer of a key problem is the key, at any depth; a required key an
+/// optional object lacks is named the same way; a valid object is kept.
+#[test]
+fn a_drop_points_at_the_key_a_key_problem_names() {
+    let pointers = |schema: &str, values: &str| -> Vec<(String, simplified_schema::ValidationProblemCode, Option<String>)> {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap()
+            .dropped_optionals.into_iter().map(|drop| (drop.property, drop.code, drop.pointer)).collect()
+    };
+    use simplified_schema::ValidationProblemCode::{InvalidFileReference, MissingRequired, UnknownKey};
+    assert_eq!(
+        pointers("  settings:\n    inner:\n      $constraints: {closed: true}\n      keep: string\n", "settings:\n  inner:\n    keeep: x\n"),
+        [("settings".to_string(), UnknownKey, Some("/settings/inner/keeep".to_string()))],
+    );
+    assert_eq!(
+        pointers("  settings: '{ keep: string(required; eager) }'\n", "settings: {}\n"),
+        [("settings".to_string(), MissingRequired, Some("/settings/keep".to_string()))],
+    );
+    assert_eq!(
+        pointers("  settings:\n    source: file\n", "settings:\n  source: 'https://x y'\n"),
+        [("settings".to_string(), InvalidFileReference, Some("/settings/source".to_string()))],
+    );
+    assert_eq!(pointers(CLOSED_SETTINGS, "settings:\n  keep: x\n"), []);
+}
+
+/// Launch placeholders follow the winning value's origin, not the presence of
+/// the key in a caller's state (R1-F3).
+mod placeholder_origin {
+    use super::*;
+    use crate::composition::{InheritedInputs, LayeredOverrides, TriggerFindings};
+
+    fn inherited(owner: serde_json::Value) -> InheritedInputs {
+        InheritedInputs {
+            values: std::sync::Arc::new(serde_json::Map::from_iter([("owner".to_string(), owner)])),
+            sources: std::sync::Arc::default(),
+            files: std::sync::Arc::default(),
+        }
+    }
+
+    fn pre_validate(owner: &str, held: Option<serde_json::Value>) -> Result<PreValidatedSchema, CompositionError> {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &format!("---\n$schema:\n  owner: string(required)\nowner: {owner}\n---\nbody\n"));
+        let held = held.map(inherited);
+        pre_validate_layered_for_mode(
+            &source,
+            &LayeredOverrides::default(),
+            held.as_ref(),
+            None,
+            &crate::test_support::context(),
+            SchemaUse::Prompt,
+            &TriggerFindings::default(),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_document_expression_over_inherited_state_is_left_to_composition() {
+        for held in [serde_json::json!("parent"), serde_json::Value::Null] {
+            pre_validate("\"{{ null }}\"", Some(held.clone())).unwrap_or_else(|error| panic!("{held}: {error:?}"));
+        }
+    }
+
+    #[test]
+    fn inherited_state_beneath_a_literal_null_takes_its_place() {
+        pre_validate("null", Some(serde_json::json!("parent"))).expect("composition takes the parent's string");
+    }
+
+    #[test]
+    fn an_inherited_null_over_a_literal_null_keeps_its_type_check() {
+        let error = pre_validate("null", Some(serde_json::Value::Null)).expect_err("the caller's null is judged");
+        assert!(
+            matches!(&error, CompositionError::SchemaValidation { problems, .. } if problems == &["/owner"]),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_literal_null_with_no_caller_is_a_placeholder() {
+        pre_validate("null", None).expect("the document's own placeholder");
+    }
+
+    /// The dry run's authored launch verdict reads the same classifier.
+    #[test]
+    fn the_authored_launch_verdict_follows_the_winning_layer() {
+        let refusal = |owner: &str, held: Option<serde_json::Value>| {
+            let dir = TempDir::new().unwrap();
+            let source = make_source(&dir, &format!("---\n$schema:\n  owner: string(required)\nowner: {owner}\n---\nbody\n"));
+            let mut options = PrepareOptions::new(crate::test_support::context());
+            options.inherited = held.map(inherited);
+            authored_launch_hint_refusal(&source, &options, SchemaUse::Prompt, "owner").expect("the schema prepares")
+        };
+
+        assert!(refusal("null", None).is_none(), "the document's placeholder");
+        assert!(refusal("\"{{ null }}\"", Some(serde_json::json!("parent"))).is_none(), "the document's expression wins");
+        assert!(refusal("null", Some(serde_json::json!("parent"))).is_none(), "composition takes the parent's string");
+        assert!(refusal("null", Some(serde_json::Value::Null)).is_some(), "the caller's null is judged");
+    }
+
+    #[test]
+    fn the_owned_keys_follow_the_winning_layer() {
+        let authored = serde_json::Map::from_iter([
+            ("expression".to_string(), serde_json::json!("{{ null }}")),
+            ("literal".to_string(), serde_json::Value::Null),
+            ("alone".to_string(), serde_json::Value::Null),
+            ("set".to_string(), serde_json::Value::Null),
+        ]);
+        let held = InheritedInputs {
+            values: std::sync::Arc::new(serde_json::Map::from_iter([
+                ("expression".to_string(), serde_json::json!("parent")),
+                ("literal".to_string(), serde_json::Value::Null),
+            ])),
+            sources: std::sync::Arc::default(),
+            files: std::sync::Arc::default(),
+        };
+        let supplied = std::collections::BTreeSet::from(["set".to_string()]);
+
+        let owned = document_owned_keys(&authored, &supplied, Some(&held));
+
+        assert_eq!(owned, std::collections::BTreeSet::from(["alone".to_string(), "expression".to_string()]));
+    }
 }

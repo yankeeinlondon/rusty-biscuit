@@ -49268,14 +49268,19 @@
           "value": "--model"
         },
         "model_env_vars": {
+          "override": {
+            "reason": "agent-models research lists KILO_PROVIDER beside the model selection sites, but it selects an upstream provider ID, not a model ID. Kilo selects its model by flag or config only, so no variable is declared.",
+            "stale": false,
+            "suppressed": [
+              "KILO_PROVIDER"
+            ]
+          },
           "source": {
             "kind": "research",
             "path": "model_selection",
             "topic": "agent-models"
           },
-          "value": [
-            "KILO_PROVIDER"
-          ]
+          "value": []
         },
         "model_required_in_non_tty": {
           "source": {
@@ -81118,14 +81123,19 @@
           "value": "--model"
         },
         "model_env_vars": {
+          "override": {
+            "reason": "agent-models research lists PI_OFFLINE beside the model selection sites, but PI_OFFLINE=1 only disables Pi's startup network checks; it never names a model. Read as a model variable it made Claudine pass `--model 1`. Pi selects its model by flag or settings only, so no variable is declared.",
+            "stale": false,
+            "suppressed": [
+              "PI_OFFLINE"
+            ]
+          },
           "source": {
             "kind": "research",
             "path": "model_selection",
             "topic": "agent-models"
           },
-          "value": [
-            "PI_OFFLINE"
-          ]
+          "value": []
         },
         "model_required_in_non_tty": {
           "source": {

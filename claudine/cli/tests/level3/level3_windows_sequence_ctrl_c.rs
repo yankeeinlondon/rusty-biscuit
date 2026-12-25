@@ -134,15 +134,11 @@ fn sequence_document() -> String {
     let task_entries: String = TASKS
         .iter()
         .map(|(name, descendant_count)| {
-            // `ping -n 2 127.0.0.1` is the portable `cmd` sleep, so the loop
-            // ticks about once a second. The `start /b` ping ahead of it is the
-            // long-lived descendant; it inherits stdout on purpose.
             format!(
                 "        - name: {name}\n\
                  \x20         timeout: 300s\n\
-                 \x20         shell: \"start /b ping -n {descendant_count} 127.0.0.1 & \
-                 for /l %i in (1,1,600) do @(echo tick >> {name}.live & \
-                 ping -n 2 127.0.0.1 > nul)\"\n"
+                 \x20         shell: \"{}\"\n",
+                task_command(name, *descendant_count),
             )
         })
         .collect();
@@ -161,6 +157,29 @@ fn sequence_document() -> String {
          \n\
          Body.\n"
     )
+}
+
+/// One parallel task's command. `ping -n 2 127.0.0.1` is the portable `cmd`
+/// sleep, so the loop ticks about once a second. The `start /b` ping ahead of
+/// it is the long-lived descendant; it inherits stdout on purpose.
+fn task_command(name: &str, descendant_count: u32) -> String {
+    format!(
+        "start /b ping -n {descendant_count} 127.0.0.1 & \
+         for /l %i in (1,1,600) do @(echo tick >> {name}.live & \
+         ping -n 2 127.0.0.1 > nul)"
+    )
+}
+
+/// An exact approval for every `shell` step of [`sequence_document`], saved in
+/// the fixture home: the pane is a console, so an unapproved step would prompt
+/// instead of running.
+fn shell_rules() -> String {
+    let mut rules: String = TASKS
+        .iter()
+        .map(|(name, descendant_count)| format!("exact {}\n", task_command(name, *descendant_count)))
+        .collect();
+    rules.push_str("exact echo ran > later-step-ran.txt\n");
+    rules
 }
 
 /// Counts live `ping` processes whose command line carries `-n <count>`.
@@ -209,6 +228,7 @@ fn level3_windows_sequence_ctrl_c_fans_out_to_parallel_children() {
     let path_dir = workspace.path().join("bin");
     fs::create_dir_all(&path_dir).unwrap();
     common::wrap::seed_minimal_config(workspace.path());
+    common::write_shell_permissions(workspace.path(), &shell_rules());
     write_fake_goose(&path_dir);
 
     let md_file = workspace.path().join("seq.md");
@@ -256,7 +276,7 @@ fn level3_windows_sequence_ctrl_c_fans_out_to_parallel_children() {
     send_line(
         &mut harness,
         &format!(
-            "\"{claudine}\" sequence --goose --yolo \"{md}\"",
+            "\"{claudine}\" sequence --goose \"{md}\"",
             md = md_file.display(),
         ),
     );

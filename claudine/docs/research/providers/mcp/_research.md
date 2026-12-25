@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **MCP** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the MCP research on **{{seq.name}}** failed to complete!"
-    warn: "The MCP research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The MCP research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # MCP Research on {{seq.name}}
 

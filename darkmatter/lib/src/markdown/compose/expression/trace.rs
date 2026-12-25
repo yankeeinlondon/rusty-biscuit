@@ -39,6 +39,10 @@ pub struct LoadOrigin {
     pub table: Option<TabularSource>,
     /// Whether the parsed root was a scalar wrapped in a one-element array.
     pub wrapped: bool,
+    /// For a rendered list, its rows and where each value was authored: the
+    /// returned array's index `i` is rendered row `i`, placed in the list
+    /// source through its origins.
+    pub list: Option<Arc<crate::markdown::lists::RenderedList>>,
 }
 
 thread_local! {

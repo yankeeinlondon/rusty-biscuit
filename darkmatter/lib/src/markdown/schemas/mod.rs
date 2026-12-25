@@ -41,13 +41,16 @@
 //!
 
 pub mod about;
+mod builtin_namespaces;
 pub mod catalog;
 mod bound_operands;
+mod call_refusal;
 pub mod clean;
 pub(crate) mod coerce;
 pub mod completion;
 pub mod detect;
 mod frontmatter_shape;
+mod isolated;
 mod observed;
 pub mod resolve;
 pub mod rewrite;
@@ -57,6 +60,9 @@ pub mod slots;
 pub mod triggers;
 pub mod yaml_documents;
 mod positions;
+pub(crate) mod prompt_arms;
+mod prompt_validation;
+pub use prompt_validation::{LocatedRequiredProperty, PromptValidation, PromptView, ReferencedSite};
 mod preparation_memo;
 pub use preparation_memo::observe_preparations;
 pub(crate) mod embedded;
@@ -90,6 +96,7 @@ pub use about::{
 use simplified_schema::{
     AppliedDefault, JsonPointer, SchemaAdvisory, SchemaError, SchemaOrigin, SchemaOriginMap, SchemaPhase, ValidationProblem, ValidationProblemCode, ValidationProblemKind, authored_node_at,
 };
+pub use call_refusal::LifecycleCallRefusal;
 pub use completion::{CompletionKind, CompletionSuggestion};
 pub use clean::{
     CleanBaselineSchema, CleanSchemaConfig, CleanSchemaContext, SchemaCleanAnalysis,
@@ -100,6 +107,7 @@ pub use detect::{
     detect_schema_with_contexts, schema_to_yaml,
 };
 pub use frontmatter_shape::effective_property_shape;
+pub use isolated::{darkmatter_baseline_isolated_keys, isolated_keys_in_json, isolated_keys_in_root};
 pub use observed::{DeferReason, ObservedValidation, ObservedVerdict};
 pub use rewrite::NormalizationOutcome;
 use simplified::{
@@ -109,7 +117,7 @@ pub use yaml_documents::{CALLABLE_CATALOG_CODE, Route, YamlContract, YamlOutcome
 pub use triggers::{scan, scan_with_embedded};
 
 /// Darkmatter's reserved shipped namespace (`Name@darkmatter:<stem>`) over
-/// its compiled-in catalog and partials: what a caller passes to a
+/// its compiled-in partials and the schemas they import: what a caller passes to a
 /// [`simplified_schema`] entry point that takes
 /// [`ShippedSources`](simplified_schema::embedded::ShippedSources) to resolve
 /// exactly as Darkmatter does.
@@ -159,7 +167,8 @@ pub(crate) fn inline_baseline_from_sources() -> &'static SchemaRoot {
     static INLINE_BASELINE: std::sync::OnceLock<SchemaRoot> = std::sync::OnceLock::new();
     INLINE_BASELINE.get_or_init(|| {
         crate::note_work!(ShippedRuntimePreparation);
-        catalog::darkmatter_inline_baseline()
+        builtin_namespaces::inline_baseline(simplified_schema::shipped::PreparationMode::Runtime)
+            .unwrap_or_else(|error| panic!("the embedded baseline must resolve inline: {error}"))
     })
 }
 
@@ -180,16 +189,16 @@ fn darkmatter_base_json_schema_arc() -> &'static Arc<Value> {
 
 /// Returns the Darkmatter baseline frontmatter schema as a [`SchemaRoot`].
 ///
-/// The baseline is the resolved `fm` definition of Darkmatter's global
-/// catalog, `darkmatter/schemas/darkmatter.yaml`, compiled into the library
-/// with its partials ([`catalog::GlobalCatalog::darkmatter`]). Its imports,
+/// The baseline is the resolved `fm` namespace,
+/// `darkmatter/registration/fm.yaml`, compiled into the library with the
+/// partials it imports ([`catalog::GlobalCatalog::darkmatter`]). Its imports,
 /// such as `content_policy`'s Content Policy types, resolve against the other
 /// compiled-in schema documents, never the disk.
 ///
 /// The result carries no definition table: every acyclic named type is
 /// expanded at each of its uses. The catalog declaration and the lowered
-/// baseline ([`darkmatter_base_json_schema`]) store a structured type the
-/// baseline uses at two or more sites once instead; both forms validate
+/// baseline ([`darkmatter_base_json_schema`]) store each structured type the
+/// baseline reaches once instead; both forms validate
 /// alike. It comes from the shipped artifact ([`shipped`]), or is prepared
 /// at first call and cached when that artifact was refused.
 ///
@@ -214,7 +223,7 @@ pub fn darkmatter_base_schema() -> SchemaRoot {
 ///
 /// The result is the baseline as the shipped artifact holds it lowered (or,
 /// when that artifact was refused, lowered once and cached), with each structured
-/// type it uses at two or more sites emitted once under its root `$defs`;
+/// type it reaches emitted once under its root `$defs`;
 /// [`darkmatter_base_schema`] is the same baseline with those types expanded,
 /// and it validates alike. Each call returns an independent owned value;
 /// callers that only need to read the schema can use
@@ -296,13 +305,19 @@ use simplified_schema::prepared::{CompiledValidators, wrapped_root_arms};
 use simplified_schema::{LayerRole, LayeredIdentity, SchemaDigest};
 use simplified_schema::validate::SHARED_VALIDATOR_CACHE;
 
+/// The process-wide validator cache, judging error records against their
+/// codes' contracts.
+fn document_validator_cache() -> ValidatorCache {
+    SHARED_VALIDATOR_CACHE.clone().with_record_check(crate::user_events::contracts::record_check())
+}
+
 /// Benchmarking seam: empties the process-wide schema caches so the next
 /// validation does its schema work cold.
 ///
 /// Cleared: the shared, conversion, completion-alternative, and
 /// example-target validator caches; the conversion-plan, format-validator,
 /// example-artifact, emitted-pattern, and named-type parse caches; the
-/// trigger payload and embedded-trigger memos; the trigger merge, phase
+/// trigger payload and embedded-trigger memos; the trigger merge, layer phase projection, phase
 /// derivation, and root-arm memos; the schema-slot resolution cache; and the calling thread's trigger-matcher regex cache. Compiled-in
 /// data is kept: the shipped artifact registries (Darkmatter's baseline,
 /// global catalog, kind definitions, and function catalogs, and the
@@ -315,6 +330,7 @@ use simplified_schema::validate::SHARED_VALIDATOR_CACHE;
 pub fn reset_process_caches_for_bench() {
     simplified_schema::reset_process_caches();
     DERIVATIONS.lock().expect("phase schema memo poisoned").clear();
+    LAYER_PROJECTIONS.lock().expect("layer projection memo poisoned").clear();
     MERGES.lock().expect("trigger merge memo poisoned").clear();
     slots::cache::clear();
 }
@@ -407,6 +423,8 @@ struct BaselineSchema {
     digest: Option<SchemaDigest>,
     advisories: Vec<SchemaAdvisory>,
     declarations: BaselineDeclarations,
+    /// The top-level keys `json_schema` marks isolated ([`isolated`]).
+    isolated_keys: Arc<BTreeSet<String>>,
 }
 
 /// What a baseline declares, for reading it the way the document and trigger
@@ -416,10 +434,14 @@ enum BaselineDeclarations {
     /// Darkmatter's own baseline, whose shape is compiled in and definition-free.
     Darkmatter,
     /// A caller's baseline. A raw JSON Schema one holds its conservative
-    /// projection ([`RawDeclarations`](crate::markdown::compose::expression::RawDeclarations)).
+    /// projection ([`RawDeclarations`](crate::markdown::compose::expression::RawDeclarations))
+    /// as `shape`, for inspection only.
     Custom {
         shape: Arc<SchemaShape>,
         definitions: Arc<DefinitionTable>,
+        /// The SimplifiedSchema root a phase lowers; `None` for a raw JSON
+        /// Schema baseline, whose authored constraints hold in every phase.
+        simplified: Option<Arc<SchemaRoot>>,
     },
 }
 
@@ -429,7 +451,18 @@ impl BaselineDeclarations {
             Some(SchemaRoot::Single(shape)) => shape.clone(),
             _ => declarations_of_json_schema(json_schema),
         };
-        Self::Custom { shape: Arc::new(shape), definitions }
+        Self::Custom { shape: Arc::new(shape), definitions, simplified: simplified.cloned().map(Arc::new) }
+    }
+
+    /// What a phase projection of this baseline lowers.
+    fn phase_source(&self) -> PhaseSource {
+        match self {
+            Self::Darkmatter => PhaseSource::Darkmatter,
+            Self::Custom { simplified: Some(root), definitions, .. } => {
+                PhaseSource::Root(Arc::clone(root), Arc::clone(definitions))
+            }
+            Self::Custom { simplified: None, .. } => PhaseSource::Raw,
+        }
     }
 
     fn shape(&self) -> SchemaShape {
@@ -453,6 +486,75 @@ impl BaselineDeclarations {
 /// The declarations a layer with no SimplifiedSchema projection can prove.
 fn declarations_of_json_schema(json_schema: &Value) -> SchemaShape {
     crate::markdown::compose::expression::RawDeclarations::from_json_schema(json_schema).to_schema_shape()
+}
+
+/// The SimplifiedSchema declarations a layer's phase projection lowers.
+#[derive(Clone)]
+enum PhaseSource {
+    /// A raw JSON Schema layer: its authored constraints hold in every phase.
+    Raw,
+    /// Darkmatter's shipped baseline ([`darkmatter_shared_baseline`]).
+    Darkmatter,
+    Root(Arc<SchemaRoot>, Arc<DefinitionTable>),
+    /// An object payload's shape.
+    Shape(Arc<SchemaShape>, Arc<DefinitionTable>),
+    /// A registered root union's inline arms.
+    Arms(Arc<[SchemaShape]>, Arc<DefinitionTable>),
+}
+
+impl PhaseSource {
+    /// A trigger layer's declarations: its root union's arms, its object
+    /// shape, or nothing for a raw payload.
+    fn of_trigger(layer: &TriggerLayer) -> Self {
+        match (&layer.union_arms, &layer.shape) {
+            (Some(arms), _) => Self::Arms(Arc::clone(arms), Arc::clone(&layer.definitions)),
+            (None, Some(shape)) => Self::Shape(Arc::clone(shape), Arc::clone(&layer.definitions)),
+            (None, None) => Self::Raw,
+        }
+    }
+
+    /// The layer lowered with `phase`'s presence rules; `None` for a raw layer.
+    fn lower(&self, phase: SchemaPhase) -> Result<Option<Value>, SchemaError> {
+        let lowered = match self {
+            Self::Raw => return Ok(None),
+            Self::Darkmatter => {
+                let (root, definitions) = darkmatter_shared_baseline();
+                phase::lower(root, definitions, phase)
+            }
+            Self::Root(root, definitions) => phase::lower(root, definitions, phase),
+            Self::Shape(shape, definitions) => phase::lower(&SchemaRoot::Single(shape.as_ref().clone()), definitions, phase),
+            Self::Arms(arms, definitions) => {
+                let root = SchemaRoot::Union(arms.iter().cloned().map(simplified_schema::SchemaArm::Inline).collect());
+                phase::lower(&root, definitions, phase)
+            }
+        };
+        lowered.map(Some)
+    }
+}
+
+/// One baseline or trigger layer as merged into an effective schema: its
+/// resolved JSON Schema (already pruned of the declarations a higher layer
+/// won), the identity it is merged under, and what its phase projection
+/// lowers.
+#[derive(Clone)]
+struct PhaseLayer {
+    json: Arc<Value>,
+    digest: SchemaDigest,
+    source: PhaseSource,
+}
+
+/// The layers an [`EffectiveSchema`] was merged from, which its phase
+/// projection lowers and merges again. The document layer's declarations
+/// are [`EffectiveSchema::simplified`] and its definitions.
+#[derive(Clone, Default)]
+struct PhaseLayers {
+    baseline: Option<PhaseLayer>,
+    triggers: Vec<PhaseLayer>,
+    document: Option<Arc<Value>>,
+    /// The file each alternative of the document's own `$schema` sequence
+    /// references, by index (`None` for an inline mapping); empty when
+    /// `$schema` is not a sequence. Locates a declaration a report names.
+    document_arm_files: Arc<[Option<PathBuf>]>,
 }
 
 /// A resolved trigger payload layer, ready to merge into the effective schema.
@@ -480,9 +582,68 @@ struct TriggerLayer {
     advisories: Vec<SchemaAdvisory>,
     /// The files declaring the payload's imported defaults.
     default_files: simplified_schema::resolve::DefaultFiles,
+    contested_defaults: simplified_schema::resolve::ContestedDefaults,
     /// The registered host that supplied this trigger; `None` for a schema
     /// root or bundle trigger.
     registered: Option<Arc<crate::config::registration::RegisteredHostProfile>>,
+    /// The top-level keys the payload marks isolated, read before a higher
+    /// layer pruned any declaration from `json_schema`.
+    isolated_keys: BTreeSet<String>,
+    /// Whether an additive registered trigger supplied it
+    /// ([`SchemaLayers::additive`]).
+    additive: bool,
+    /// An additive template this pass could not resolve, layered with no
+    /// suggestions ([`SchemaLayers::withheld`]).
+    withheld: bool,
+}
+
+/// The sticky union of the isolated keys of `baseline`, `triggers`, and
+/// `document`. The baseline-only schema shares the baseline's set.
+fn layered_isolated_keys(
+    baseline: Option<&BaselineSchema>,
+    triggers: &[TriggerLayer],
+    document: Option<&simplified_schema::resolve::ResolvedSchema>,
+) -> Arc<BTreeSet<String>> {
+    let document_keys = document.map(|document| isolated_keys_in_json(&document.json_schema)).unwrap_or_default();
+    if triggers.iter().all(|layer| layer.isolated_keys.is_empty()) && document_keys.is_empty() {
+        return baseline.map(|base| Arc::clone(&base.isolated_keys)).unwrap_or_default();
+    }
+    let mut keys = baseline.map(|base| base.isolated_keys.as_ref().clone()).unwrap_or_default();
+    for layer in triggers {
+        keys.extend(layer.isolated_keys.iter().cloned());
+    }
+    keys.extend(document_keys);
+    Arc::new(keys)
+}
+
+/// The registered host that identifies a document with its matched trigger
+/// indices, and the matching additive registered triggers
+/// ([`DarkmatterSchemas::registered_parts`]).
+type RegisteredParts = (
+    Option<(Arc<crate::config::registration::RegisteredHostProfile>, Vec<usize>)>,
+    Vec<crate::config::registration::AdditiveMember>,
+);
+
+/// Whether a template failed to resolve only because this pass could not
+/// evaluate it: no session or one that never evaluates
+/// ([`SchemaError::UnresolvedSlots`]), or a read nobody granted.
+fn suggestions_unavailable(error: &SchemaError) -> bool {
+    match error {
+        SchemaError::UnresolvedSlots(_) => true,
+        SchemaError::SlotResolution(failure) => slots::session::needs_grant(&failure.error),
+        _ => false,
+    }
+}
+
+/// What each additive layer, lowest first, leaves to the layers above it:
+/// the top-level properties the document, the selected host's matched
+/// payloads, a matched root trigger, or a later additive layer declares.
+fn additive_discards(
+    additive: &[crate::config::registration::AdditiveMember],
+    higher: &[String],
+) -> Vec<Vec<String>> {
+    let declared: Vec<Vec<String>> = additive.iter().map(|member| declared_by_payload(&member.trigger().payload)).collect();
+    discarded_by_higher_layers(higher, &declared)
 }
 
 /// A matched root or bundle trigger awaiting layering, with its payload.
@@ -571,15 +732,21 @@ fn same_registered_trigger(
 }
 
 /// The cache identity of a registered trigger layer: its payload's digest
-/// with the registering manifest's identity and content revision folded in,
-/// so a changed host revision never reuses a validator built for another,
-/// even when the payload itself is equal.
-fn registered_digest(payload: SchemaDigest, host: &crate::config::registration::RegisteredHostProfile) -> SchemaDigest {
+/// with the registering manifest's identity and content revision, and the
+/// trigger's registration mode, folded in, so a changed host revision (or an
+/// additive layer of an equal payload) never reuses a validator built for
+/// another, even when the payload itself is equal.
+fn registered_digest(
+    payload: SchemaDigest,
+    host: &crate::config::registration::RegisteredHostProfile,
+    mode: library_triggers::RegistrationMode,
+) -> SchemaDigest {
     let provenance = format!(
-        "registered-host\0{}\0{}\0{}",
+        "registered-host\0{}\0{}\0{}\0{}",
         biscuit_file::to_forward_slash_string(&host.manifest().path),
         host.manifest().content_hash,
-        host.revision()
+        host.revision(),
+        mode.token()
     );
     let provenance = SchemaDigest {
         identity: simplified_schema::validate::SchemaIdentity::canonical(biscuit_hash::xx_hash_bytes(provenance.as_bytes())),
@@ -594,7 +761,7 @@ impl DarkmatterSchemas {
     pub fn new(context: biscuit_file::FileResolutionContext) -> Self {
         Self {
             baseline: None,
-            cache: SHARED_VALIDATOR_CACHE.clone(),
+            cache: document_validator_cache(),
             triggers: None,
             schema_roots: None,
             embedded_bundles: Vec::new(),
@@ -702,6 +869,7 @@ impl DarkmatterSchemas {
                     name: registered.trigger.envelope.name.clone(),
                     matched: conditions.iter().all(|condition| condition.matched),
                     pending: registered.payload.pending.is_some(),
+                    registration_mode: registered.trigger.envelope.registration_mode,
                     conditions,
                 }
             })
@@ -729,11 +897,23 @@ impl DarkmatterSchemas {
         &self,
         source: &Markdown,
     ) -> Option<(Arc<crate::config::registration::RegisteredHostProfile>, Vec<usize>)> {
-        self.registered_hosts.as_ref()?;
+        self.registered_parts(source).0
+    }
+
+    /// [`Self::registered_identification`] with the matching additive
+    /// registered triggers that carry a payload
+    /// ([`Selected::additive`](crate::config::registration::Selected::additive)),
+    /// which apply whichever host identifies the document, none included.
+    pub(super) fn registered_parts(&self, source: &Markdown) -> RegisteredParts {
+        if self.registered_hosts.is_none() {
+            return (None, Vec::new());
+        }
         let selected = self.registered_selection_for(source);
+        let additive: Vec<_> =
+            selected.additive.into_iter().filter(|member| member.trigger().trigger.envelope.payload.is_some()).collect();
         match selected.selection {
-            crate::config::registration::HostSelection::Registered(profile) => Some((profile, selected.matched)),
-            _ => None,
+            crate::config::registration::HostSelection::Registered(profile) => (Some((profile, selected.matched)), additive),
+            _ => (None, additive),
         }
     }
 
@@ -994,11 +1174,17 @@ impl DarkmatterSchemas {
             crate::note_work!(BaselineCheck);
             simplified_schema::resolve::validate_baseline_schema(&json_schema)?;
         }
+        let isolated_keys = if std::ptr::eq(registry, shipped::registry()) {
+            Arc::clone(darkmatter_baseline_isolated_keys())
+        } else {
+            Arc::new(isolated_keys_in_json(&json_schema))
+        };
         self.baseline = Some(BaselineSchema {
             json_schema,
             digest: Some(baseline.digest),
             advisories: Vec::new(),
             declarations: BaselineDeclarations::Darkmatter,
+            isolated_keys,
         });
         Ok(self)
     }
@@ -1012,6 +1198,7 @@ impl DarkmatterSchemas {
         crate::note_work!(BaselineCheck);
         simplified_schema::resolve::validate_baseline_schema(&value)?;
         self.baseline = Some(BaselineSchema {
+            isolated_keys: Arc::new(isolated_keys_in_json(&value)),
             json_schema: Arc::new(value),
             digest: None,
             advisories,
@@ -1217,6 +1404,24 @@ impl DarkmatterSchemas {
         preparation_memo::prepare_and_keep(&memo, key, || self.prepare_site_schema(source, schema_override))
     }
 
+    /// An event-template prefix selected by the authoring trigger.
+    /// Matching is passive: it evaluates no expression and reads no declaration target.
+    pub fn user_event_template_prefix(&self, source: &Markdown) -> Option<String> {
+        let path = document_path(source)?;
+        let prefix = crate::user_events::authoring::template_prefix(path)?;
+        let registry = self.triggers.as_ref()?;
+        let matched = library_triggers::assemble::matched_triggers(registry, &frontmatter_as_json(source), Some(path));
+        matched.iter().any(|trigger| crate::user_events::authoring::is_template_trigger(&trigger.source)).then_some(prefix)
+    }
+
+    /// Prepare a matched event template without evaluating expressions.
+    pub fn prepare_user_event_template(
+        &self, source: &Markdown,
+    ) -> Result<Option<crate::user_events::template::PreparedTemplate>, crate::user_events::template::TemplateError> {
+        let Some(prefix) = self.user_event_template_prefix(source) else { return Ok(None); };
+        crate::user_events::template::PreparedTemplate::parse(&prefix, source.loaded_text().unwrap_or(source.content())).map(Some)
+    }
+
     fn prepare_site_schema(
         &self,
         source: &Markdown,
@@ -1227,7 +1432,9 @@ impl DarkmatterSchemas {
         preparation_memo::observe(document_path(source));
         let base_dir = base_dir_for(source, &self.file_resolution_context);
         let frontmatter = source.frontmatter().as_map();
-        let schema_value = schema_override.or_else(|| frontmatter.get("$schema"));
+        // An event template declares its facts, not the Markdown envelope.
+        let event_template = self.user_event_template_prefix(source).is_some();
+        let schema_value = schema_override.or_else(|| (!event_template).then(|| frontmatter.get("$schema")).flatten());
 
         let schema_roots = self.bare_name_roots();
 
@@ -1238,6 +1445,7 @@ impl DarkmatterSchemas {
             .and_then(|_| authored_document_schema(source));
 
         // Resolve the document $schema with schema-root context.
+        let mut document_arm_files: Arc<[Option<PathBuf>]> = Arc::from([]);
         let resolved = match schema_value {
             Some(value) => {
                 // The document must not directly reference a schema-trigger
@@ -1259,10 +1467,26 @@ impl DarkmatterSchemas {
                         None => error,
                     })?;
                     library_triggers::assemble::check_document_schema_not_trigger(&r.referenced_files)?;
-                    Ok::<_, SchemaError>(r)
+                    // The selections were just made, so these probe nothing.
+                    let arm_files: Vec<Option<PathBuf>> = match value {
+                        Value::Array(arms) => arms
+                            .iter()
+                            .map(|arm| {
+                                let reference = arm.as_str()?;
+                                simplified_schema::resolve::select_schema_file(reference, &base_dir, schema_roots, &self.file_resolution_context)
+                                    .into_result()
+                                    .ok()
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    Ok::<_, SchemaError>((r, arm_files))
                 });
                 match resolution {
-                    Ok(resolved) => Some(resolved),
+                    Ok((resolved, arm_files)) => {
+                        document_arm_files = arm_files.into();
+                        Some(resolved)
+                    }
                     Err(SchemaError::UnresolvedSlots(unresolved)) => {
                         let template = unresolved.pending.as_ref().and_then(|pending| pending.template()).map(
                             |(root, definitions)| DocumentTemplate {
@@ -1307,27 +1531,37 @@ impl DarkmatterSchemas {
             triggers: trigger_layers.iter().map(|layer| layer.source.clone()).collect(),
             baseline: self.baseline.is_some(),
             registered: registered_layers(&trigger_layers),
+            additive: trigger_layers.iter().filter(|layer| layer.additive).count(),
+            withheld: trigger_layers.iter().filter(|layer| layer.withheld).count(),
         };
 
         // The validator cache key is the layered identity of the layers
         // merged, so the merged schema (the baseline alone is hundreds of
         // kilobytes) is never serialized to find its validator.
-        let baseline = self.baseline.as_ref().map(|base| {
-            let digest = base.digest.unwrap_or_else(|| self.cache.canonical_digest_shared(&base.json_schema));
-            (&base.json_schema, digest)
-        });
-        let (merged_json, digest): (Arc<Value>, SchemaDigest) = match (baseline, trigger_layers.is_empty(), doc_json) {
-            // Baseline only — share the Arc, no deep clone.
-            (Some((json, digest)), true, None) => {
-                (Arc::clone(json), LayeredIdentity::new().layer(LayerRole::Baseline, digest).finish())
-            }
-            (None, true, None) => return Ok(SiteSchema::Effective(None)),
-            // A lone trigger payload is shared as resolved.
-            (None, false, None) if trigger_layers.len() == 1 => (
-                Arc::clone(&trigger_layers[0].json_schema),
-                LayeredIdentity::new().layer(LayerRole::Trigger, trigger_layers[0].digest).finish(),
-            ),
-            (baseline, _, doc) => merged_trigger_schema(baseline, &trigger_layers, doc)?,
+        let phase_layers = PhaseLayers {
+            baseline: self.baseline.as_ref().map(|base| PhaseLayer {
+                json: Arc::clone(&base.json_schema),
+                digest: base.digest.unwrap_or_else(|| self.cache.canonical_digest_shared(&base.json_schema)),
+                source: base.declarations.phase_source(),
+            }),
+            triggers: trigger_layers
+                .iter()
+                .map(|layer| PhaseLayer {
+                    json: Arc::clone(&layer.json_schema),
+                    digest: layer.digest,
+                    source: PhaseSource::of_trigger(layer),
+                })
+                .collect(),
+            document: doc_json.as_ref().map(|json| Arc::new(json.clone())),
+            document_arm_files,
+        };
+        let Some((merged_json, digest)) = assemble_layers(
+            phase_layers.baseline.as_ref().map(|base| (&base.json, base.digest)),
+            &phase_layers.triggers,
+            doc_json,
+        )?
+        else {
+            return Ok(SiteSchema::Effective(None));
         };
 
         // Keep eager-file validation on the same request-scoped candidate plan
@@ -1357,6 +1591,7 @@ impl DarkmatterSchemas {
             .as_ref()
             .filter(|document| document.simplified.is_none())
             .map(|document| SchemaRoot::Single(declarations_of_json_schema(&document.json_schema)));
+        let isolated_keys = layered_isolated_keys(self.baseline.as_ref(), &trigger_layers, resolved.as_ref());
         Ok(SiteSchema::Effective(Some(EffectiveSchema {
             simplified: resolved.and_then(|r| r.simplified),
             raw_document,
@@ -1397,6 +1632,8 @@ impl DarkmatterSchemas {
             default_plan: OnceLock::new(),
             layered_definitions: OnceLock::new(),
             raw_declarations: OnceLock::new(),
+            isolated_keys,
+            phase_layers: Arc::new(phase_layers),
         })))
     }
 
@@ -1419,6 +1656,7 @@ impl DarkmatterSchemas {
     /// `$schema` that fails for any other reason yields nothing here;
     /// validation reports it.
     pub fn pending_templates_for(&self, source: &Markdown) -> Vec<PendingTemplate> {
+        if self.user_event_template_prefix(source).is_some() { return Vec::new(); }
         let base_dir = base_dir_for(source, &self.file_resolution_context);
         let schema_roots = self.bare_name_roots();
         let mut templates = Vec::new();
@@ -1444,18 +1682,11 @@ impl DarkmatterSchemas {
         }
         let document = document_path(source);
         let fm_json = frontmatter_as_json(source);
-        let registered = self.registered_identification(source);
+        let (registered, additive) = self.registered_parts(source);
         let registered_matches = registered
             .as_ref()
             .map(|(profile, matched)| registered_matches(profile, matched))
             .unwrap_or_default();
-        // A registered payload is checked whole, so every slot it holds
-        // resolves.
-        for registered in &registered_matches {
-            if let Some(pending) = registered.payload.pending.as_ref().filter(|pending| !pending.slots().is_empty()) {
-                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending: pending.clone() });
-            }
-        }
         let mut matched: Vec<&library_triggers::assemble::ResolvedPayload> = Vec::new();
         if let Some(registry) = self.triggers.as_ref().filter(|registry| registry.payloads().len() == registry.triggers.len()) {
             matched.extend(
@@ -1464,12 +1695,32 @@ impl DarkmatterSchemas {
                     .enumerate()
                     .filter(|(_, eval)| eval.matched && eval.trigger.envelope.payload.is_some())
                     .filter(|(idx, eval)| {
-                        !registered_matches.iter().any(|registered| {
-                            same_registered_trigger(registered, eval.trigger, Some(&registry.payloads()[*idx]))
-                        })
+                        let root_payload = Some(&registry.payloads()[*idx]);
+                        !registered_matches.iter().copied().chain(additive.iter().map(|member| member.trigger())).any(
+                            |registered| same_registered_trigger(registered, eval.trigger, root_payload),
+                        )
                     })
                     .map(|(idx, _)| &registry.payloads()[idx]),
             );
+        }
+        // Additive layers sit lowest: every layer above may shadow them.
+        let mut higher = document_declared.clone();
+        higher.extend(registered_matches.iter().flat_map(|registered| declared_by_payload(&registered.payload)));
+        higher.extend(matched.iter().flat_map(|payload| declared_by_payload(payload)));
+        for (member, discarded) in additive.iter().zip(additive_discards(&additive, &higher)) {
+            let Some(pending) = member.trigger().payload.pending.as_ref().map(|pending| pending.without_properties(&discarded)) else {
+                continue;
+            };
+            if !pending.slots().is_empty() {
+                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending });
+            }
+        }
+        // A registered payload is checked whole, so every slot it holds
+        // resolves.
+        for registered in &registered_matches {
+            if let Some(pending) = registered.payload.pending.as_ref().filter(|pending| !pending.slots().is_empty()) {
+                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending: pending.clone() });
+            }
         }
         if matched.is_empty() {
             return templates;
@@ -1486,14 +1737,105 @@ impl DarkmatterSchemas {
         templates
     }
 
-    /// Takes the selected registered host's checked layer
-    /// ([`Self::registered_trigger_layers`]) and then the configured trigger
-    /// registry (first schema root first) against the document and resolves
-    /// each matching payload. Returns the ordered trigger layers. Empty when
-    /// neither applies or nothing matches.
+    /// The keys `source`'s effective schema marks isolated
+    /// ([`EffectiveSchema::isolated_keys`]), found without assembling it:
+    /// the configured baseline, every matched registered and root trigger
+    /// payload read whole, and the document `$schema`.
+    ///
+    /// Best effort and passive with respect to slots, so it is safe where the
+    /// effective schema is not: a template layer contributes the keys its
+    /// template declares isolated without evaluating a slot, and a `$schema`
+    /// that cannot be resolved contributes nothing (validation reports it).
+    /// A baseline-only document shares the baseline's set.
+    #[must_use]
+    pub fn isolated_keys_for(&self, source: &Markdown) -> Arc<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        if let Some(value) = source.frontmatter().as_map().get("$schema") {
+            let base_dir = base_dir_for(source, &self.file_resolution_context);
+            let authored = mentions_slot(value).then(|| authored_document_schema(source)).flatten();
+            match resolve::resolve_authored_schema_with_roots(
+                value,
+                authored.as_ref(),
+                &base_dir,
+                self.bare_name_roots(),
+                &self.file_resolution_context,
+            ) {
+                Ok(resolved) => found.extend(isolated_keys_in_json(&resolved.json_schema)),
+                Err(SchemaError::UnresolvedSlots(unresolved)) => {
+                    if let Some((root, _)) = unresolved.pending.as_ref().and_then(|pending| pending.template()) {
+                        found.extend(isolated_keys_in_root(root));
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        let mut payload_keys = |payload: &library_triggers::assemble::ResolvedPayload| {
+            found.extend(isolated_keys_in_json(&payload.json_schema));
+            if let Some((root, _)) = payload.pending.as_ref().and_then(|pending| pending.template()) {
+                found.extend(isolated_keys_in_root(root));
+            }
+        };
+        let (registered, additive) = self.registered_parts(source);
+        let registered_matches: Vec<&crate::config::registration::RegisteredTrigger> = registered
+            .as_ref()
+            .map(|(profile, matched)| registered_matches(profile, matched))
+            .unwrap_or_default()
+            .into_iter()
+            .chain(additive.iter().map(|member| member.trigger()))
+            .collect();
+        for registered in &registered_matches {
+            payload_keys(&registered.payload);
+        }
+        if let Some(registry) = self.triggers.as_ref().filter(|registry| !registry.is_empty()) {
+            let fm_json = frontmatter_as_json(source);
+            let pre_resolved = registry.payloads().len() == registry.triggers.len();
+            for (idx, eval) in library_triggers::assemble::evaluate_registry(registry, &fm_json, document_path(source))
+                .into_iter()
+                .enumerate()
+                .filter(|(_, eval)| eval.matched && eval.trigger.envelope.payload.is_some())
+            {
+                let root_payload = pre_resolved.then(|| &registry.payloads()[idx]);
+                if registered_matches.iter().any(|registered| same_registered_trigger(registered, eval.trigger, root_payload)) {
+                    continue;
+                }
+                match root_payload {
+                    Some(payload) => payload_keys(payload),
+                    None => {
+                        if let Ok(payload) = library_triggers::assemble::resolve_trigger_payload(
+                            eval.trigger,
+                            registry.roots.search_paths(),
+                            &self.file_resolution_context,
+                            registry.sources(),
+                        ) {
+                            payload_keys(&payload);
+                        }
+                    }
+                }
+            }
+        }
+        let baseline = self.baseline.as_ref().map(|base| &base.isolated_keys);
+        match baseline {
+            Some(base) if found.is_subset(base) => Arc::clone(base),
+            Some(base) => {
+                found.extend(base.iter().cloned());
+                Arc::new(found)
+            }
+            None => Arc::new(found),
+        }
+    }
+
+    /// Takes the matching additive registered triggers (every usable
+    /// host's, whichever host is selected), the selected registered host's
+    /// checked layer ([`Self::registered_trigger_layers`]), and then the
+    /// configured trigger registry (first schema root first) against the
+    /// document and resolves each matching payload. Returns the ordered
+    /// trigger layers, additive ones lowest. Empty when none applies or
+    /// nothing matches.
     ///
     /// A root trigger that is the same file with the same content as a
-    /// matched registered trigger is layered once, as the registered one.
+    /// matched registered trigger (additive or not) is layered once, as the
+    /// registered one. An additive template payload resolves without the
+    /// top-level properties any higher layer declares.
     ///
     /// A root trigger's template payload resolves without the top-level
     /// properties `document_declared` or a later matched root payload
@@ -1510,9 +1852,9 @@ impl DarkmatterSchemas {
         source: &Markdown,
         document_declared: &[String],
     ) -> Result<Vec<TriggerLayer>, SchemaError> {
-        let registered = self.registered_identification(source);
+        let (registered, additive) = self.registered_parts(source);
         let registry = self.triggers.as_ref().filter(|registry| !registry.is_empty());
-        if registered.is_none() && registry.is_none() {
+        if registered.is_none() && registry.is_none() && additive.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -1555,7 +1897,14 @@ impl DarkmatterSchemas {
                     continue;
                 }
                 let root_payload = pre_resolved.then(|| &registry.payloads()[idx]);
-                if registered_matches.iter().any(|registered| same_registered_trigger(registered, eval.trigger, root_payload)) {
+                // A registered trigger also visible as a root trigger layers
+                // once, as the registered one.
+                if registered_matches
+                    .iter()
+                    .copied()
+                    .chain(additive.iter().map(|member| member.trigger()))
+                    .any(|registered| same_registered_trigger(registered, eval.trigger, root_payload))
+                {
                     continue;
                 }
                 let payload = match root_payload {
@@ -1573,12 +1922,31 @@ impl DarkmatterSchemas {
         let declared: Vec<Vec<String>> = matched.iter().map(|(_, payload)| declared_by_payload(payload)).collect();
         let discarded = discarded_by_higher_layers(document_declared, &declared);
 
+        // Additive layers sit below every other trigger layer, so each one
+        // first gives up what the document, the selected host's layers, a
+        // matched root trigger, or a later additive layer declares.
+        let mut higher = document_declared.to_vec();
+        higher.extend(layers.iter().flat_map(|layer| declared_by_json(&layer.json_schema)));
+        higher.extend(declared.iter().flatten().cloned());
+        let additive_layers = additive
+            .iter()
+            .zip(additive_discards(&additive, &higher))
+            .map(|(member, discarded)| self.additive_layer(member, &discarded))
+            .collect::<Result<Vec<_>, _>>()?;
+        layers.splice(0..0, additive_layers);
+
         for ((trigger, payload), discarded) in matched.iter().zip(discarded) {
             let mut payload: &library_triggers::assemble::ResolvedPayload = payload;
+            // Isolation is read from the whole payload, before a higher
+            // layer's redeclaration discards any property.
+            let mut isolated_keys = isolated_keys_in_json(&payload.json_schema);
             // A matched template payload resolves now, in this document's
             // slot session, and then passes the ordinary payload rules.
             let concrete;
             if let Some(pending) = &payload.pending {
+                if let Some((root, _)) = pending.template() {
+                    isolated_keys.extend(isolated_keys_in_root(root));
+                }
                 concrete = self.resolve_pending_payload(
                     trigger,
                     &pending.without_properties(&discarded),
@@ -1599,10 +1967,92 @@ impl DarkmatterSchemas {
                 dependencies: payload.dependencies.clone(),
                 advisories: payload.advisories.clone(),
                 default_files: payload.default_files.clone(),
+                contested_defaults: payload.contested_defaults.clone(),
                 registered: None,
+                isolated_keys,
+                additive: false,
+                withheld: false,
             });
         }
         Ok(layers)
+    }
+
+    /// The layer of the matching additive registered trigger `member`. A
+    /// template payload resolves without the `discarded` properties a higher
+    /// layer declares, so their slots are never evaluated. A template whose
+    /// every slot fills a `suggest(...)` list and that this pass cannot
+    /// resolve (no session, a passive or pins-only one, a read nobody
+    /// granted) is layered with no suggestions, an ordinary type.
+    ///
+    /// ## Errors
+    ///
+    /// A template's resolution error.
+    fn additive_layer(
+        &self,
+        member: &crate::config::registration::AdditiveMember,
+        discarded: &[String],
+    ) -> Result<TriggerLayer, SchemaError> {
+        let registered = member.trigger();
+        let mut payload = std::borrow::Cow::Borrowed(&registered.payload);
+        let mut withheld = false;
+        if let Some(pending) = &registered.payload.pending {
+            let pending = pending.without_properties(discarded);
+            let form = library_triggers::assemble::PayloadForm::Object;
+            let resolved = match self.resolve_registered_pending(registered, &pending, form) {
+                // A layer that only advises never stops a document: a
+                // template this pass cannot resolve (no session, a passive
+                // or pins-only one, a read nobody granted) suggests nothing.
+                Err(error) if suggestions_unavailable(&error) => match pending.without_suggestions() {
+                    Some(Ok(bare)) => {
+                        withheld = true;
+                        library_triggers::assemble::finish_file_payload_as(
+                            &registered.location,
+                            registered.trigger.envelope.payload.as_ref().ok_or(error)?,
+                            bare,
+                            form,
+                        )?
+                    }
+                    _ => return Err(error),
+                },
+                other => other?,
+            };
+            payload = std::borrow::Cow::Owned(resolved);
+        }
+        let digest = payload.digest.unwrap_or_else(|| self.cache.canonical_digest_shared(&payload.json_schema));
+        let mut isolated_keys = isolated_keys_in_json(&registered.payload.json_schema);
+        if let Some((root, _)) = registered.payload.pending.as_ref().and_then(|pending| pending.template()) {
+            isolated_keys.extend(isolated_keys_in_root(root));
+        }
+        Ok(TriggerLayer {
+            source: registered.trigger.source.clone(),
+            json_schema: Arc::clone(&payload.json_schema),
+            digest: registered_digest(digest, &member.profile, library_triggers::RegistrationMode::Additive),
+            shape: payload.shape.clone(),
+            union_arms: None,
+            definitions: Arc::clone(&payload.definitions),
+            dependencies: payload.dependencies.clone(),
+            advisories: payload.advisories.clone(),
+            default_files: payload.default_files.clone(),
+            contested_defaults: payload.contested_defaults.clone(),
+            registered: None,
+            isolated_keys,
+            additive: true,
+            withheld,
+        })
+    }
+
+    /// [`Self::resolve_pending_payload`] for a registered trigger, which
+    /// resolves from its bundle location: the installed file, or an embedded
+    /// bundle's virtual path.
+    fn resolve_registered_pending(
+        &self,
+        registered: &crate::config::registration::RegisteredTrigger,
+        pending: &simplified_schema::slots::PendingSchema,
+        form: library_triggers::assemble::PayloadForm,
+    ) -> Result<library_triggers::assemble::ResolvedPayload, SchemaError> {
+        let mut trigger = registered.trigger.clone();
+        trigger.source = TriggerSource::File(registered.location.clone());
+        self.resolve_pending_payload(&trigger, pending, form)
     }
 
     /// The registered host `profile`'s layers for the triggers at `matched`:
@@ -1632,8 +2082,8 @@ impl DarkmatterSchemas {
             .iter()
             .map(|(_, registered)| match &registered.payload.pending {
                 Some(pending) => self
-                    .resolve_pending_payload(
-                        &registered.trigger,
+                    .resolve_registered_pending(
+                        registered,
                         &pending.without_properties(&[]),
                         library_triggers::assemble::PayloadForm::ObjectOrUnion,
                     )
@@ -1667,7 +2117,7 @@ impl DarkmatterSchemas {
             layers.push(TriggerLayer {
                 source: registered.trigger.source.clone(),
                 json_schema: Arc::clone(&part.json_schema),
-                digest: registered_digest(digest, profile),
+                digest: registered_digest(digest, profile, library_triggers::RegistrationMode::Identifying),
                 shape: part.shape.clone().or_else(|| {
                     part.union_arms
                         .as_deref()
@@ -1678,7 +2128,13 @@ impl DarkmatterSchemas {
                 dependencies: payload.dependencies.clone(),
                 advisories: payload.advisories.clone(),
                 default_files: payload.default_files.clone(),
+                contested_defaults: payload.contested_defaults.clone(),
                 registered: Some(Arc::clone(profile)),
+                // The unpruned payload: the checked layer removes the
+                // declarations another payload won.
+                isolated_keys: isolated_keys_in_json(&payload.json_schema),
+                additive: false,
+                withheld: false,
             });
         }
         Ok(layers)
@@ -1737,6 +2193,20 @@ impl DarkmatterSchemas {
         self.validate_prepared(source, None, bound_operands::FlagOrigin::Input).map(|(report, _)| report)
     }
 
+    /// Validates a Markdown document using the caller's shared authored
+    /// position map. The map can defer construction until a problem needs
+    /// a coordinate.
+    ///
+    /// ## Errors
+    ///
+    /// See [`Self::validate`].
+    pub fn validate_with_source_positions(
+        &self, source: &Markdown, positions: &PositionMap,
+    ) -> Result<ValidationReport, SchemaError> {
+        self.validate_located(source, Judgment::Unphased, bound_operands::FlagOrigin::Input, ProblemPositions::Built(positions))
+            .map(|(report, _, _)| report)
+    }
+
     /// [`Self::validate`] (or [`Self::validate_for_phase`] at `phase`) of a
     /// document whose frontmatter composition already completed, whose
     /// lifecycle `no_error` flags count as written only where `authored`
@@ -1749,6 +2219,27 @@ impl DarkmatterSchemas {
         authored: &Value,
     ) -> Result<ValidationReport, SchemaError> {
         self.validate_prepared(source, phase, bound_operands::FlagOrigin::Authored(authored)).map(|(report, _)| report)
+    }
+
+    /// [`Self::validate_with_authored`] at [`SchemaPhase::Launch`] for an
+    /// agent prompt: the document's effective schema is selected from its
+    /// frontmatter as it stands, then judged as
+    /// [`EffectiveSchema::validate_prompt_launch_completed`] judges, with the
+    /// top-level keys in `document_keys` counted as the document's own.
+    /// Returns the report and the placeholders it treated as absent.
+    pub(crate) fn validate_prompt_launch_with_authored(
+        &self,
+        source: &Markdown,
+        authored: &Value,
+        document_keys: &BTreeSet<String>,
+    ) -> Result<(ValidationReport, BTreeSet<String>), SchemaError> {
+        self.validate_located(
+            source,
+            Judgment::PromptLaunch(document_keys),
+            bound_operands::FlagOrigin::Authored(authored),
+            ProblemPositions::deferred(source),
+        )
+        .map(|(report, _, placeholders)| (report, placeholders))
     }
 
     /// [`Self::validate`], also returning what preparing the effective schema
@@ -1812,24 +2303,64 @@ impl DarkmatterSchemas {
         phase: Option<SchemaPhase>,
         origin: bound_operands::FlagOrigin<'_>,
     ) -> Result<(ValidationReport, PreparationSummary), SchemaError> {
-        let frontmatter_value = frontmatter_as_json(source);
-        let positions = ProblemPositions::deferred(source);
+        let judgment = phase.map_or(Judgment::Unphased, Judgment::Phase);
+        self.validate_located(source, judgment, origin, ProblemPositions::deferred(source))
+            .map(|(report, summary, _)| (report, summary))
+    }
+
+    /// The report, the preparation summary, and the launch placeholders a
+    /// [`Judgment::PromptLaunch`] treated as absent (empty for any other).
+    fn validate_located(
+        &self, source: &Markdown, judgment: Judgment<'_>, origin: bound_operands::FlagOrigin<'_>,
+        positions: ProblemPositions<'_>,
+    ) -> Result<(ValidationReport, PreparationSummary, BTreeSet<String>), SchemaError> {
+        let frontmatter_value = if self.user_event_template_prefix(source).is_some() {
+            Value::Object(source.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+        } else {
+            frontmatter_as_json(source)
+        };
         let effective = self.effective_for(source)?;
         let summary = PreparationSummary {
             layers: effective.as_ref().map(|effective| effective.layers.clone()).unwrap_or_default(),
             dependencies: effective.as_ref().map(|effective| effective.dependencies.clone()).unwrap_or_default(),
         };
-        let mut report = match (effective, phase) {
-            (Some(effective), None) => {
+        let mut placeholders = BTreeSet::new();
+        let mut report = match (effective, judgment) {
+            (Some(effective), Judgment::Unphased) => {
                 effective.validate_converted(&frontmatter_value, &frontmatter_value, &positions, origin)
             }
-            (Some(effective), Some(phase)) => {
+            (Some(effective), Judgment::Phase(phase)) => {
                 effective.validate_for_phase_located(&frontmatter_value, &positions, phase, origin)?
+            }
+            (Some(effective), Judgment::PromptLaunch(document_keys)) => {
+                let judged =
+                    effective.judge_prompt_launch(&frontmatter_value, &frontmatter_value, document_keys, &positions, origin)?;
+                placeholders = judged.placeholders;
+                judged.report
             }
             (None, _) => ValidationReport::vacuous(),
         };
+        if let Err(error) = self.prepare_user_event_template(source) {
+            report.valid = false;
+            let position = crate::config::load::line_column(source.loaded_text().unwrap_or(source.content()), error.offset);
+            let pointer = if error.path.starts_with('/') { error.path.clone() } else {
+                error.path.split('.').filter(|segment| !segment.is_empty())
+                    .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1"))).collect()
+            };
+            report.problems.push(ValidationProblem {
+                validator_words_end: None,
+                supplier: None,
+                instance_path: JsonPointer::parse(&pointer), path: pointer,
+                message: error.to_string(), kind: ValidationProblemKind::Invalid,
+                property: None, line: Some(position.line as u32), column: Some(position.column as u32),
+                arm_index: None, description: None, code: ValidationProblemCode::KindCheck,
+                schema_path: None, evidence: None, offending_property: None,
+                offending_properties: Vec::new(), file_reference: None, caller_file: None,
+                default: None, hint: None,
+            });
+        }
         report.trigger_findings = self.discovery_findings().to_vec();
-        Ok((report, summary))
+        Ok((report, summary, placeholders))
     }
 
     /// Returns a shared reference to the underlying validator cache. Useful
@@ -1941,8 +2472,8 @@ pub struct EffectiveSchema {
     /// Every matching trigger payload in layering order, a raw JSON Schema one
     /// as its projection. [`Self::trigger_shapes`] leaves those out.
     declared_trigger_shapes: Vec<Arc<SchemaShape>>,
-    /// The cyclic named types [`Self::simplified`] reaches through
-    /// [`TypeExpr::Ref`]; empty when nothing recurses.
+    /// The stored named types [`Self::simplified`] reaches through
+    /// [`TypeExpr::Ref`]; empty when nothing is stored.
     definitions: Arc<DefinitionTable>,
     /// The object shapes of the matching trigger payloads that have a
     /// SimplifiedSchema projection, in layering order (a later shape wins a
@@ -1973,11 +2504,8 @@ pub struct EffectiveSchema {
     /// source (R-5 Priority 2). For a root union, each key any arm declares,
     /// attributed to the highest layer declaring it in any arm.
     pub origins: SchemaOriginMap,
-    /// The schema file declaring each default a `Name@file` import brought
-    /// into the layer that won its top-level property, from that layer's
-    /// [`simplified_schema::resolve::ResolvedSchema::default_files`]; a default
-    /// absent here is declared by the file [`Self::origins`] names.
-    default_files: Arc<simplified_schema::resolve::DefaultFiles>,
+    /// Where each default is declared: see [`DefaultSites`].
+    default_files: Arc<DefaultSites>,
     validators: CompiledValidators,
     /// Prompt document directory used to reproduce the validator's
     /// document-first, then repository-relative candidate plan in diagnostics.
@@ -2013,9 +2541,33 @@ pub struct EffectiveSchema {
     layered_definitions: OnceLock<Arc<DefinitionTable>>,
     /// [`Self::raw_declarations`], projected on first use.
     raw_declarations: OnceLock<Arc<crate::markdown::compose::expression::RawDeclarations>>,
+    /// [`Self::isolated_keys`].
+    isolated_keys: Arc<BTreeSet<String>>,
+    /// The layers [`Self::json_schema`] was merged from, which a phase
+    /// projection lowers one by one and merges again.
+    phase_layers: Arc<PhaseLayers>,
 }
 
 impl EffectiveSchema {
+    /// The top-level frontmatter keys a parent never passes to a child
+    /// implicitly: every key the baseline, a matched trigger, or the document
+    /// schema marks `isolated`. Isolation is sticky, so a layer that
+    /// redeclares a key without the marker keeps it isolated.
+    ///
+    /// Pure to this schema's own layers: a schema assembled without the
+    /// baseline does not include the baseline's keys (see
+    /// [`darkmatter_baseline_isolated_keys`]).
+    #[must_use]
+    pub fn isolated_keys(&self) -> &BTreeSet<String> {
+        &self.isolated_keys
+    }
+
+    /// [`Self::isolated_keys`], shared.
+    #[must_use]
+    pub fn isolated_keys_shared(&self) -> Arc<BTreeSet<String>> {
+        Arc::clone(&self.isolated_keys)
+    }
+
     /// Builds the conversion plan validation uses now, so a prepared schema
     /// judges its first document without building it.
     pub(crate) fn prepare_conversion(&self) {
@@ -2030,7 +2582,9 @@ impl EffectiveSchema {
         })
     }
 
-    /// The default plan for [`Self::json_schema`].
+    /// The default plan for [`Self::json_schema`], compiled once for the
+    /// process per schema identity, or per schema content for a schema that
+    /// has no identity.
     ///
     /// ## Errors
     ///
@@ -2042,7 +2596,13 @@ impl EffectiveSchema {
         }
         let plan = match self.digest {
             Some(digest) => simplified_schema::DefaultPlan::for_identity(digest.identity, &self.json_schema, &SHARED_VALIDATOR_CACHE)?,
-            None => Arc::new(simplified_schema::DefaultPlan::compile(Arc::clone(&self.json_schema), &SHARED_VALIDATOR_CACHE)?),
+            // A whole YAML document's kind or `$schema` is prepared again
+            // for every document it judges, so the plan is shared by content.
+            None => simplified_schema::DefaultPlan::for_identity(
+                simplified_schema::validate::SchemaIdentity::canonical(SHARED_VALIDATOR_CACHE.shared_schema_hash(&self.json_schema)),
+                &self.json_schema,
+                &SHARED_VALIDATOR_CACHE,
+            )?,
         };
         Ok(self.default_plan.get_or_init(|| plan))
     }
@@ -2064,10 +2624,37 @@ impl EffectiveSchema {
         simplified_schema::coerce::coerce_with_plan(self.conversion(), &self.json_schema, instance, composition_pending)
     }
 
+    /// This schema judging each value at an occurrence (JSON pointer) of the
+    /// judged instance from the paired context
+    /// ([`validate::CallerOrigins::with_supplied_occurrences`]).
+    #[must_use]
+    pub(crate) fn with_supplied_occurrences(
+        mut self,
+        occurrences: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
+    ) -> Self {
+        self.caller_origins = self.caller_origins.with_supplied_occurrences(occurrences);
+        self
+    }
+
+    /// This schema judging each leaf `files` binds (keyed from the
+    /// frontmatter root) from the context that selected its file, as
+    /// composition judges it. Pair it with
+    /// [`FileValueBindings::operands`](crate::markdown::compose::FileValueBindings::operands):
+    /// an absolute operand names the entry, but a relative `match()` glob
+    /// still needs the folder of the file that wrote the reference, such as
+    /// the schema file that declared a default.
+    #[must_use]
+    pub fn with_file_values(self, files: &crate::markdown::compose::FileValueBindings) -> Self {
+        if files.is_empty() {
+            return self;
+        }
+        self.with_supplied_occurrences(files.pointers().map(|(pointer, file)| (pointer, file.context().clone())))
+    }
+
     /// Whether this schema's own compiled validators accept `instance`
     /// unchanged: such a value is kept, so conversion needs nothing else.
     fn accepts_as_is(&self, instance: &Value) -> bool {
-        self.validators.accepts(instance)
+        self.caller_origins.judging(instance, || self.validators.accepts(instance))
     }
 
     /// Whether this schema declares the top-level frontmatter property `name`:
@@ -2079,9 +2666,10 @@ impl EffectiveSchema {
         schema_declares_property(&self.json_schema, &self.json_schema, name, 0)
     }
 
-    /// The cyclic named types [`Self::simplified`] reaches through
-    /// [`TypeExpr::Ref`], each lowered once under the schema's root `$defs`.
-    /// Empty when nothing recurses.
+    /// The stored named types [`Self::simplified`] reaches through
+    /// [`TypeExpr::Ref`] (cyclic ones, and acyclic structured ones a value
+    /// reaches), each lowered once under the schema's root `$defs`. Empty
+    /// when nothing is stored.
     pub fn definitions(&self) -> &Arc<DefinitionTable> {
         &self.definitions
     }
@@ -2308,13 +2896,18 @@ impl EffectiveSchema {
     ) -> Result<simplified_schema::DefaultPreparation<'a>, SchemaError> {
         let mut prepared = simplified_schema::defaults::prepare_defaults(self.default_plan()?, instance, templates)?;
         // A problem with the inserted value names the schema file whose text
-        // holds the default: the file a `Name@file` import read it from, else
-        // the layer that declared its top-level property.
+        // holds the default: where union arms declare it from different
+        // files, the one the arm the completed value matches read it from;
+        // else the file a `Name@file` import read it from; else the layer
+        // that declared its top-level property.
         for applied in &mut prepared.defaults {
-            applied.origin = match self.default_files.get(applied.path.segments()) {
-                Some(file) => Some(SchemaOrigin::referenced_file(file)),
-                None => applied.path.segments().first().and_then(|key| self.origins.get(key)).cloned(),
-            };
+            applied.origin = self.default_files.origin(
+                &self.json_schema,
+                &self.origins,
+                applied.path.segments(),
+                &applied.pointer,
+                &prepared.candidate,
+            );
         }
         Ok(prepared)
     }
@@ -2339,6 +2932,23 @@ impl EffectiveSchema {
             simplified_schema::coerce::validation_copy_with_plan(self.conversion(), &self.json_schema, &before.candidate, templates);
         let after = self.complete(std::borrow::Cow::Owned(converted), templates)?;
         let mut defaults = before.defaults;
+        if !defaults.is_empty() {
+            // Conversion can change the union arm the value matches (a
+            // discriminator `"2"` becoming `2`), and with it the declaration
+            // an early default is attributed to, so the early defaults are
+            // placed again in the converted value to be attributed there.
+            let mut bare = after.candidate.clone().into_owned();
+            for early in &defaults {
+                remove_value_at(&mut bare, early.path.segments());
+            }
+            let placed = self.complete(std::borrow::Cow::Owned(bare), templates)?;
+            for early in &mut defaults {
+                if let Some(again) = placed.defaults.iter().find(|again| again.path == early.path) {
+                    early.pointer.clone_from(&again.pointer);
+                    early.origin.clone_from(&again.origin);
+                }
+            }
+        }
         for late in after.defaults {
             if !defaults.iter().any(|early| early.path == late.path) {
                 defaults.push(late);
@@ -2379,6 +2989,8 @@ impl EffectiveSchema {
         let advisories = resolved.advisories.clone();
         let raw_document =
             resolved.simplified.is_none().then(|| SchemaRoot::Single(declarations_of_json_schema(&resolved.json_schema)));
+        let isolated_keys = Arc::new(isolated_keys_in_json(&resolved.json_schema));
+        let phase_layers = Arc::new(PhaseLayers { document: Some(Arc::clone(&json_schema)), ..PhaseLayers::default() });
         Ok(Self {
             definitions: Arc::clone(&resolved.definitions),
             simplified: resolved.simplified,
@@ -2392,7 +3004,11 @@ impl EffectiveSchema {
             json_schema,
             digest: None,
             origins,
-            default_files: Arc::new(resolved.default_files),
+            default_files: Arc::new(DefaultSites {
+                files: resolved.default_files,
+                contested: resolved.contested_defaults,
+                root_patterns: Vec::new(),
+            }),
             validators,
             base_dir: Some(base_dir),
             file_ref_fallback_dir: schemas.cache.file_ref_fallback_dir().map(Path::to_path_buf),
@@ -2404,13 +3020,15 @@ impl EffectiveSchema {
             default_plan: OnceLock::new(),
             layered_definitions: OnceLock::new(),
             raw_declarations: OnceLock::new(),
+            isolated_keys,
+            phase_layers,
         })
     }
 
     /// Validates `instance` as data: softly, on a converted copy, with no
     /// template deferred, so a whole-value or nested `{{ … }}` / `$(…)`
     /// string is judged as the text it is. `positions` locates problems.
-    pub(crate) fn validate_data(&self, instance: &Value, positions: &PositionMap) -> ValidationReport {
+    pub fn validate_data(&self, instance: &Value, positions: &PositionMap) -> ValidationReport {
         let _validate = timings::stage(ValidationStage::Validate);
         let templates = simplified_schema::coerce::NestedTemplates::default();
         let positions = ProblemPositions::Built(positions);
@@ -2585,18 +3203,234 @@ impl EffectiveSchema {
         }
     }
 
-    /// This schema projected to `phase`'s presence rules.
+    /// The launch view of `instance` for an agent prompt: `instance` with
+    /// each launch placeholder removed, so the launch verdict treats it as
+    /// absent, and the placeholders' keys.
+    ///
+    /// A top-level key is a placeholder only when all of these hold:
+    ///
+    /// - `authored` names it, meaning the document's own frontmatter
+    ///   supplied the winning value. A value a caller, inherited state, a
+    ///   `with` input, or a default supplied is never a placeholder, so a
+    ///   supplied `null` keeps its ordinary type check;
+    /// - its value is still `null` once this schema's defaults are applied;
+    /// - the layer whose declaration wins the key is SimplifiedSchema (a raw
+    ///   JSON Schema declaration has no placeholders);
+    /// - every still-applicable arm of this schema requires the key and
+    ///   rejects `null` for it. An arm that admits `null` (such as
+    ///   `unknown(required)`) keeps the `null` as a value. Only a literal
+    ///   discriminant with a known, non-`null` value removes an arm from
+    ///   consideration; a pending value, an unknown input, or another
+    ///   placeholder never does.
+    ///
+    /// A `null` below a top-level value is never a placeholder. Nothing here
+    /// mutates `instance`; this schema, already selected from the instance
+    /// with its `null`s in place, stays the schema the candidate is judged
+    /// against.
+    #[must_use]
+    pub fn prompt_launch_instance(&self, instance: &Value, authored: &BTreeSet<String>) -> PromptLaunchInstance {
+        let unchanged = || PromptLaunchInstance { candidate: instance.clone(), placeholders: BTreeSet::new() };
+        let Value::Object(map) = instance else {
+            return unchanged();
+        };
+        if !map.iter().any(|(key, value)| value.is_null() && authored.contains(key)) {
+            return unchanged();
+        }
+        let templates = self.nested_templates(instance);
+        let completed = match self.converted_candidate(instance, &templates) {
+            Ok(prepared) => prepared.candidate,
+            // The verdict reports the refused default; judge the value as written.
+            Err(_) => std::borrow::Cow::Borrowed(instance),
+        };
+        let placeholders: BTreeSet<String> = map
+            .iter()
+            .filter(|(key, value)| value.is_null() && authored.contains(*key))
+            .filter(|(key, _)| completed.get(key.as_str()).is_some_and(Value::is_null))
+            .filter(|(key, _)| self.declares_placeholder(key, &completed))
+            .map(|(key, _)| key.clone())
+            .collect();
+        if placeholders.is_empty() {
+            return unchanged();
+        }
+        let candidate = without_keys(instance, &placeholders);
+        PromptLaunchInstance { candidate, placeholders }
+    }
+
+    /// Whether top-level `key`, `null` in `completed`, is declared as a
+    /// placeholder can stand in for: by a SimplifiedSchema layer, required
+    /// and rejecting `null` in every arm `completed` can still select.
+    fn declares_placeholder(&self, key: &str, completed: &Value) -> bool {
+        if !self.simplified_declaration_wins(key) {
+            return false;
+        }
+        let arms: Vec<(usize, &Validator)> = match &self.validators {
+            CompiledValidators::Object(validator) => vec![(0, validator.as_ref())],
+            CompiledValidators::RootUnion(validators) => {
+                let selected = self
+                    .json_schema
+                    .get("anyOf")
+                    .and_then(Value::as_array)
+                    .and_then(|arms| simplified_schema::select_literal_discriminant_arm(arms, completed));
+                validators
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| selected.is_none_or(|selected| selected == *index))
+                    .map(|(index, validator)| (index, validator.as_ref()))
+                    .collect()
+            }
+        };
+        let absent = without_keys(completed, &BTreeSet::from([key.to_string()]));
+        !arms.is_empty()
+            && arms.iter().all(|(index, validator)| {
+                let problems = |instance: &Value| {
+                    simplified_schema::validate::collect_arm_problems_with_anchors(
+                        validator,
+                        instance,
+                        simplified_schema::validate::FileRefAnchors::Syntax,
+                        *index,
+                    )
+                };
+                let rejects_null = problems(completed).iter().any(|problem| problem.instance_path.segments() == [key]);
+                let requires = problems(&absent).iter().any(|problem| {
+                    problem.code == ValidationProblemCode::MissingRequired
+                        && problem.instance_path.is_empty()
+                        && problem.property.as_deref() == Some(key)
+                });
+                rejects_null && requires
+            })
+    }
+
+    /// Whether the layer whose declaration of top-level `key` wins is a
+    /// SimplifiedSchema one: the document's, else the highest trigger's,
+    /// else the baseline's. `false` when no layer declares it.
+    fn simplified_declaration_wins(&self, key: &str) -> bool {
+        let layers = &self.phase_layers;
+        if layers.document.as_deref().is_some_and(|document| declares_property(document, key)) {
+            return self.simplified.is_some();
+        }
+        layers
+            .triggers
+            .iter()
+            .rev()
+            .chain(layers.baseline.as_ref())
+            .find(|layer| declares_property(&layer.json, key))
+            .is_some_and(|layer| !matches!(layer.source, PhaseSource::Raw))
+    }
+
+    /// The launch verdict of an agent prompt's stored frontmatter: `stored`
+    /// as loaded, literal tokens still encoded (as
+    /// [`Self::validate_stored`] reads it), with its launch placeholders
+    /// ([`Self::prompt_launch_instance`]) treated as absent, judged at
+    /// [`SchemaPhase::Launch`].
+    ///
+    /// A placeholder for a `required; eager` property is therefore reported
+    /// missing, as an absent value is, and one for a deferred property passes;
+    /// any other `null` keeps its type check. Unlike every other phase
+    /// verdict, an eager `file` value must still name an existing file. The
+    /// report's problems are located with `positions`. The completion
+    /// contract is unchanged: [`Self::validate_for_phase`] at
+    /// [`SchemaPhase::Completion`] still rejects the placeholder.
+    ///
+    /// ## Errors
+    ///
+    /// See [`Self::validate_for_phase`].
+    pub fn validate_prompt_launch(
+        &self,
+        stored: &Value,
+        authored: &BTreeSet<String>,
+        positions: &PositionMap,
+    ) -> Result<PromptLaunchReport, SchemaError> {
+        let decoded = crate::markdown::literal_token::decode_literal_tokens(stored).ok();
+        let decoded = decoded.as_ref().unwrap_or(stored);
+        self.judge_prompt_launch(decoded, stored, authored, &ProblemPositions::Built(positions), bound_operands::FlagOrigin::Input)
+    }
+
+    /// [`Self::validate_prompt_launch`] of `completed`, a frontmatter value a
+    /// schema completion already filled, whose lifecycle flags count as
+    /// written only where `authored_flags` holds one, as in
+    /// [`Self::validate_completed`].
+    ///
+    /// ## Errors
+    ///
+    /// See [`Self::validate_for_phase`].
+    pub fn validate_prompt_launch_completed(
+        &self,
+        completed: &Value,
+        authored_flags: &Value,
+        authored: &BTreeSet<String>,
+    ) -> Result<PromptLaunchReport, SchemaError> {
+        let positions = PositionMap::new();
+        self.judge_prompt_launch(
+            completed,
+            completed,
+            authored,
+            &ProblemPositions::Built(&positions),
+            bound_operands::FlagOrigin::Authored(authored_flags),
+        )
+    }
+
+    /// The prompt launch verdict of `frontmatter`, whose literal tokens are
+    /// still encoded in `stored`.
+    fn judge_prompt_launch(
+        &self,
+        frontmatter: &Value,
+        stored: &Value,
+        authored: &BTreeSet<String>,
+        positions: &ProblemPositions<'_>,
+        origin: bound_operands::FlagOrigin<'_>,
+    ) -> Result<PromptLaunchReport, SchemaError> {
+        let PromptLaunchInstance { candidate, placeholders } = self.prompt_launch_instance(frontmatter, authored);
+        let stored = without_keys(stored, &placeholders);
+        let projected = self.phase_projection_with(SchemaPhase::Launch, FileChecks::Canonical)?;
+        let report = projected.validate_converted(&candidate, &stored, positions, origin);
+        Ok(PromptLaunchReport { report, placeholders })
+    }
+
+    /// Converts `instance` as [`Self::coerce_frontmatter_with_pending`] does,
+    /// against the canonical launch candidate of an agent prompt: its
+    /// placeholders ([`Self::prompt_launch_instance`]) are left out, so the
+    /// result never holds them, and a deferred property's absence does not
+    /// keep the other values from converting. Falls back to the unphased
+    /// conversion when the launch projection cannot be assembled; the verdict
+    /// reports that failure.
+    pub(crate) fn coerce_prompt_launch(
+        &self,
+        instance: &Value,
+        authored: &BTreeSet<String>,
+        composition_pending: &HashSet<String>,
+    ) -> simplified_schema::coerce::CoercionOutcome {
+        let PromptLaunchInstance { candidate, .. } = self.prompt_launch_instance(instance, authored);
+        match self.phase_projection_with(SchemaPhase::Launch, FileChecks::Canonical) {
+            Ok(projected) => projected.coerce_frontmatter_with_pending(&candidate, composition_pending),
+            Err(_) => self.coerce_frontmatter_with_pending(instance, composition_pending),
+        }
+    }
+
+    /// This schema projected to `phase`'s presence rules and made passive:
+    /// an eager `file` value is judged as a reference and never probed.
     fn phase_projection(&self, phase: SchemaPhase) -> Result<Self, SchemaError> {
+        self.phase_projection_with(phase, FileChecks::Passive)
+    }
+
+    /// This schema projected to `phase`'s presence rules, its eager `file`
+    /// checks kept or made passive as `files` says. The two candidates are
+    /// compiled under different identities whenever their schemas differ
+    /// ([`phase_json_schema`]).
+    fn phase_projection_with(&self, phase: SchemaPhase, files: FileChecks) -> Result<Self, SchemaError> {
         let _resolve = timings::stage(ValidationStage::Resolve);
         // The projection changes only which properties each object lists in
         // `required`; the AST and definitions keep their authored markers, so
         // later presence and value-type questions read the declaration.
-        let projected_document = match &self.simplified {
-            Some(simplified) => Some(phase::lower(simplified, &self.definitions, phase)?),
-            None => None,
+        let projected_document = match (&self.phase_layers.document, &self.simplified) {
+            (Some(json), Some(simplified)) => {
+                Some(phase::merge_with_effective(json, phase::lower(simplified, &self.definitions, phase)?)?)
+            }
+            (Some(json), None) => Some(json.as_ref().clone()),
+            (None, _) => None,
         };
-        let (json_schema, digest) = phase_json_schema(&self.json_schema, self.digest, projected_document, phase)?;
-        let mut cache = SHARED_VALIDATOR_CACHE.clone().with_caller_origins(self.caller_origins.clone());
+        let (json_schema, digest) =
+            phase_json_schema(&self.json_schema, self.digest, &self.phase_layers, projected_document, phase, files)?;
+        let mut cache = document_validator_cache().with_caller_origins(self.caller_origins.clone());
         if let Some(fallback) = self.file_ref_fallback_dir.as_deref() {
             cache = cache.with_file_ref_fallback_dir(fallback);
         }
@@ -2635,6 +3469,8 @@ impl EffectiveSchema {
             default_plan: OnceLock::new(),
             layered_definitions: OnceLock::new(),
             raw_declarations: OnceLock::new(),
+            isolated_keys: Arc::clone(&self.isolated_keys),
+            phase_layers: Arc::clone(&self.phase_layers),
         };
         Ok(projected)
     }
@@ -2676,6 +3512,97 @@ impl EffectiveSchema {
     /// ([`coerce::nested_templates`]).
     fn nested_templates(&self, authored: &Value) -> simplified_schema::coerce::NestedTemplates {
         coerce::nested_templates(self.conversion(), &self.json_schema, authored)
+    }
+
+    /// `instance` with each eager `file` leaf at or below one of `defaults`
+    /// (a filled default's path in `instance` and the schema file that
+    /// declared it) replaced by the absolute path of the entry it selects
+    /// from that file's folder, the entry composition binds it to. Every
+    /// arm, file check, and `match()` then judges that entry, never the
+    /// default's text looked up from the document. A leaf no selected eager
+    /// `file` alternative reaches ([`rewrite::retain_selected_defaults`])
+    /// keeps its text and stays a string.
+    ///
+    /// A leaf whose text selects no regular file from that folder (nothing
+    /// there, or a directory) keeps its text too, but is still judged from
+    /// the declaring file: its eager `file` check fails there, so the
+    /// verdict reports it at its default, and a same-named file beside the
+    /// document never stands in for it. A string alternative judges the
+    /// text as written. A template or a URL is not a local selection and is
+    /// judged as any value is.
+    ///
+    /// ## Returns
+    ///
+    /// Each replaced or failed leaf's JSON Pointer with the declaring
+    /// file's context, for a [`validate::CallerOrigins::judging`] scope over
+    /// `instance` that judges its file check and `match()` from there.
+    pub(crate) fn select_default_files(
+        &self,
+        instance: &mut Value,
+        defaults: &[(Vec<crate::markdown::compose::ValuePathSegment>, PathBuf)],
+    ) -> Vec<(String, biscuit_file::FileResolutionContext)> {
+        let mut selected = Vec::new();
+        let mut failed: Vec<(String, biscuit_file::FileResolutionContext)> = Vec::new();
+        for (at, declared) in defaults {
+            let context = self.file_resolution_context.for_source(declared);
+            for leaf in rewrite::eager_leaves_below(&self.json_schema, instance, at) {
+                let pointer = crate::markdown::compose::file_values::pointer_of(&leaf);
+                if selected.iter().any(|written: &rewrite::SelectedDefault| written.path == leaf)
+                    || failed.iter().any(|(held, _)| *held == pointer)
+                {
+                    continue;
+                }
+                let Some(slot) = instance.pointer_mut(&pointer) else {
+                    continue;
+                };
+                match slot.as_str().map(|raw| default_file_operand(raw, &context)) {
+                    Some(DefaultFile::Selected(entry)) => {
+                        let original = std::mem::replace(slot, Value::String(entry));
+                        selected.push(rewrite::SelectedDefault { path: leaf, original, context: context.clone() });
+                    }
+                    Some(DefaultFile::Unselected) => failed.push((pointer, context.clone())),
+                    Some(DefaultFile::NotLocal) | None => {}
+                }
+            }
+        }
+        rewrite::retain_selected_defaults(self, instance, self.base_dir.as_deref(), &mut selected);
+        selected
+            .into_iter()
+            .map(|leaf| (crate::markdown::compose::file_values::pointer_of(&leaf.path), leaf.context))
+            .chain(failed)
+            .collect()
+    }
+
+    /// Each of `defaults` a schema file declared, as the path it filled in
+    /// `instance` and that file.
+    fn declared_default_files(
+        &self,
+        instance: &Value,
+        defaults: &[AppliedDefault],
+    ) -> Vec<(Vec<crate::markdown::compose::ValuePathSegment>, PathBuf)> {
+        use crate::markdown::compose::ValuePathSegment;
+        defaults
+            .iter()
+            .filter_map(|default| {
+                let Some(simplified_schema::SchemaSourceId::File(declared)) = default.origin.as_ref()?.source.as_ref() else {
+                    return None;
+                };
+                let mut node = instance;
+                let mut at = Vec::new();
+                for segment in default.path.segments() {
+                    let step = match node {
+                        Value::Array(_) => ValuePathSegment::Index(segment.parse().ok()?),
+                        _ => ValuePathSegment::Key(segment.clone()),
+                    };
+                    node = match &step {
+                        ValuePathSegment::Key(key) => node.get(key)?,
+                        ValuePathSegment::Index(index) => node.get(index)?,
+                    };
+                    at.push(step);
+                }
+                Some((at, declared.clone()))
+            })
+            .collect()
     }
 
     /// Shared validation body over an already-prepared candidate. Callers
@@ -2731,7 +3658,20 @@ impl EffectiveSchema {
                 };
             }
         };
-        let instance = candidate.as_ref();
+        // A default a schema file declared is judged as the file it selects
+        // from that file's folder, as composition binds it.
+        let declared = self.declared_default_files(candidate.as_ref(), &defaults);
+        let mut judged = None;
+        let mut default_origins = validate::CallerOrigins::default();
+        if !declared.is_empty() {
+            let mut selected = candidate.as_ref().clone();
+            let occurrences = self.select_default_files(&mut selected, &declared);
+            if !occurrences.is_empty() {
+                default_origins = default_origins.with_supplied_occurrences(occurrences);
+                judged = Some(selected);
+            }
+        }
+        let instance = judged.as_ref().unwrap_or(candidate.as_ref());
         let bound = self
             .conversion()
             .marks_operands(&self.json_schema)
@@ -2754,14 +3694,20 @@ impl EffectiveSchema {
             context: &self.file_resolution_context,
             excused: (!templates.is_empty()).then_some(&excused as &validate::Excused<'_>),
         };
-        let mut problems = self.validators.collect_problems(&self.json_schema, instance, anchors);
+        // Each value a caller supplied below a property is judged in its own
+        // origin, as an occurrence of this instance.
+        let mut problems =
+            default_origins.judging(instance, || {
+                self.caller_origins.judging(instance, || self.validators.collect_problems(&self.json_schema, instance, anchors))
+            });
         simplified_schema::coerce::annotate_problems(self.conversion(), &self.json_schema, instance, templates, &mut problems);
-        simplified_schema::prepared::describe_problems(&self.json_schema, instance, &mut problems);
+        simplified_schema::prepared::describe_problems_with_authored(&self.json_schema, instance, authored, &mut problems);
         // After the enrichment: a binder's problem names its call, and the
         // description found at its place would be an arbitrary arm's.
         if let Some(bound) = &bound {
             bound.report_malformed(&mut problems);
             bound.report_refused_targets(&mut problems);
+            bound.report_refused_scalars(&mut problems);
             bound.report_rejections(&mut problems);
             bound.report_placements(&mut problems);
         }
@@ -2837,14 +3783,28 @@ impl EffectiveSchema {
         }
     }
 
-    /// Normalizes eager-`file`-typed frontmatter values to their resolved
-    /// document-relative paths.
+    /// Normalizes eager-`file`-typed frontmatter values to portable text.
     ///
     /// Walks the compiled schema for every present, non-null value under an
-    /// eager `format: darkmatter-file` marker and rewrites it to the same
-    /// projection `relative(value)` / `dirname(value)` already produce, using
-    /// the request-scoped resolution context this schema was built with. Pure:
-    /// the caller's `frontmatter` is never mutated.
+    /// eager `format: darkmatter-file` marker, resolves it from the document,
+    /// and rewrites it to the same projection `relative(value)` /
+    /// `dirname(value)` produce, using the request-scoped resolution context
+    /// this schema was built with. Pure: the caller's `frontmatter` is never
+    /// mutated.
+    ///
+    /// The result is text only. Composition binds each eager value to the
+    /// file it selected and spells it from the launch checkout; this method
+    /// keeps no such identity and spells differently in one case:
+    ///
+    /// - inside the context's repository the text is checkout-relative
+    ///   (`sub/mod.md`), the spelling composition shows;
+    /// - outside it, the text is relative to the document's directory or the
+    ///   home (`~/…`), where composition shows the absolute path.
+    ///
+    /// Read back, the text is resolved again from the document, not from the
+    /// file it named; a checkout-relative text a document-relative file
+    /// shadows names that other file. Use the composed report's
+    /// `file_values` when the selected file matters.
     ///
     /// ## Precondition
     ///
@@ -2866,8 +3826,7 @@ impl EffectiveSchema {
     /// ## Examples
     ///
     /// A raw caller-supplied reference under an eager `file(eager)` property is
-    /// rewritten to its document-relative resolved path — the same projection
-    /// `relative(value)` / `dirname(value)` already produce:
+    /// rewritten to the portable text of the file it resolves to:
     ///
     /// ```no_run
     /// use std::collections::HashSet;
@@ -2890,8 +3849,8 @@ impl EffectiveSchema {
     ///
     /// let input = serde_json::json!({ "spec": "./spec.md" });
     /// let outcome = effective.normalize_frontmatter(&input, &HashSet::new());
-    /// // Raw `./spec.md` -> document-relative `spec.md`.
-    /// assert_eq!(outcome.value["spec"], serde_json::json!("spec.md"));
+    /// // Raw `./spec.md` -> checkout-relative `area/spec.md`.
+    /// assert_eq!(outcome.value["spec"], serde_json::json!("area/spec.md"));
     /// // The caller's input is never mutated.
     /// assert_eq!(input["spec"], serde_json::json!("./spec.md"));
     /// ```
@@ -2918,6 +3877,12 @@ impl EffectiveSchema {
             };
         };
         rewrite::rewrite_for_effective(self, frontmatter, base_dir, composition_pending)
+    }
+
+    /// The document directory this schema's eager `file` values resolve
+    /// from; `None` when no document anchor was threaded.
+    pub(crate) fn document_base_dir(&self) -> Option<PathBuf> {
+        self.base_dir.clone()
     }
 }
 
@@ -2965,6 +3930,43 @@ pub struct ValidationReport {
     pub key_advice: Vec<ValidationProblem>,
 }
 
+/// An agent prompt's launch view of its frontmatter
+/// ([`EffectiveSchema::prompt_launch_instance`]).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PromptLaunchInstance {
+    /// The value the launch verdict judges: the instance without its
+    /// placeholders. Defaults are not applied to it; the verdict applies them.
+    pub candidate: Value,
+    /// The top-level keys whose document-authored `null` stands for a value
+    /// a later actor supplies.
+    pub placeholders: BTreeSet<String>,
+}
+
+/// An agent prompt's launch verdict
+/// ([`EffectiveSchema::validate_prompt_launch`]).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct PromptLaunchReport {
+    /// The verdict on the launch candidate. A placeholder for a
+    /// `required; eager` property is a root
+    /// [`ValidationProblemCode::MissingRequired`] problem naming it.
+    pub report: ValidationReport,
+    /// The placeholders the verdict treated as absent.
+    pub placeholders: BTreeSet<String>,
+}
+
+/// `value` without the top-level `keys`; a value that is not a mapping is
+/// returned as it is.
+fn without_keys(value: &Value, keys: &BTreeSet<String>) -> Value {
+    match value {
+        Value::Object(map) if !keys.is_empty() => {
+            Value::Object(map.iter().filter(|(key, _)| !keys.contains(*key)).map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
+        _ => value.clone(),
+    }
+}
+
 /// What preparing a document's effective schema found, returned beside the
 /// [`ValidationReport`] the same preparation produced (see
 /// [`DarkmatterSchemas::validate_summarized`]).
@@ -2997,14 +3999,24 @@ pub struct SchemaLayers {
     /// a file reference or bare name, or a root union), or a YAML document's
     /// claimed definition.
     pub document: bool,
-    /// The matching triggers that layered a payload, in layering order: a
-    /// registered host's first (see [`Self::registered`]), then the schema
-    /// roots'. A matcher-only trigger layers nothing and is absent.
+    /// The matching triggers that layered a payload, in layering order:
+    /// additive registered triggers first (see [`Self::additive`]), then
+    /// the selected registered host's (see [`Self::registered`]), then the
+    /// schema roots'. A matcher-only trigger layers nothing and is absent.
     pub triggers: Vec<TriggerSource>,
     /// The configured baseline applied.
     pub baseline: bool,
     /// The registered host whose triggers layered, when one did.
     pub registered: Option<RegisteredLayers>,
+    /// How many of the first [`Self::triggers`] are additive registered
+    /// triggers (`registration-mode: additive`), which layer below the
+    /// selected host's, whichever host that is.
+    pub additive: usize,
+    /// How many of the [`additive`](Self::additive) layers are templates
+    /// this pass could not resolve (no session, a pins-only pass without a
+    /// pin, a read nobody granted), layered with no suggestions. An editor
+    /// resolves them in the background and serves the result next.
+    pub withheld: usize,
 }
 
 /// [`DarkmatterSchemas::registered_trace`]'s result.
@@ -3033,8 +4045,9 @@ pub struct RegisteredLayers {
     /// The profile's content revision
     /// ([`RegisteredHostProfile::revision`](crate::config::registration::RegisteredHostProfile::revision)).
     pub revision: String,
-    /// The host's trigger files that layered, in manifest order: the first
-    /// entries of [`SchemaLayers::triggers`].
+    /// The host's trigger files that layered, in manifest order: the
+    /// entries of [`SchemaLayers::triggers`] after the
+    /// [`additive`](SchemaLayers::additive) ones.
     pub triggers: Vec<PathBuf>,
 }
 
@@ -3098,6 +4111,39 @@ fn withdraw_default(copy: &mut Value, segments: &[String], written: bool) {
     }
 }
 
+/// What a default's text selects from its declaring file's context
+/// ([`default_file_operand`]).
+enum DefaultFile {
+    /// The absolute path of the existing regular file it selects.
+    Selected(String),
+    /// A local reference that selects no regular file there: nothing at
+    /// its target, a directory, or a resolution failure.
+    Unselected,
+    /// A template, a URL, or text that is no file reference: not a local
+    /// selection at all.
+    NotLocal,
+}
+
+/// What a default's `raw` text selects from `context`, its declaring file's.
+fn default_file_operand(raw: &str, context: &biscuit_file::FileResolutionContext) -> DefaultFile {
+    if crate::markdown::literal_token::holds_pending_syntax(raw) {
+        return DefaultFile::NotLocal;
+    }
+    let normalized = crate::markdown::compose::expression::resolve_ctx::normalize_path_arg(raw);
+    let Ok(reference) = biscuit_file::FileReference::new(&normalized) else {
+        return DefaultFile::NotLocal;
+    };
+    if reference.class().kind == biscuit_file::FileReferenceKind::Url {
+        return DefaultFile::NotLocal;
+    }
+    match reference.resolve_detailed(context).selected_local_target() {
+        Some(target) => DefaultFile::Selected(
+            biscuit_file::faithful_path_text(target.path()).unwrap_or_else(|| target.path().to_string_lossy().into_owned()),
+        ),
+        None => DefaultFile::Unselected,
+    }
+}
+
 /// The problem a default the engine refused becomes: at the property the
 /// default stands in for (the document root when the error names none),
 /// with the default's JSON Pointer in the lowered schema as its
@@ -3118,6 +4164,8 @@ fn default_problem(error: &SchemaError) -> ValidationProblem {
         })
         .unwrap_or_default();
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         instance_path: JsonPointer::parse(&pointer),
         path: pointer,
@@ -3134,6 +4182,7 @@ fn default_problem(error: &SchemaError) -> ValidationProblem {
         offending_properties: Vec::new(),
         file_reference: None,
         caller_file: None,
+        evidence: Some(simplified_schema::ValidationEvidence::DefaultPreparationFailed),
         default: None,
     }
 }
@@ -3196,44 +4245,166 @@ impl Default for ValidationOptions {
 
 
 struct Derivation {
-    effective: Arc<Value>,
-    effective_digest: Option<SchemaDigest>,
-    projected_document: Option<Value>,
+    merged: Arc<Value>,
+    merged_digest: SchemaDigest,
     phase: SchemaPhase,
     derived: Arc<Value>,
-    derived_digest: Option<SchemaDigest>,
+    derived_digest: SchemaDigest,
 }
 const RECENT_DERIVATIONS: usize = 8;
-/// [`phase_json_schema`]'s memo; module-level so [`reset_process_caches_for_bench`] can clear it.
+/// [`passive_derivation`]'s memo; module-level so [`reset_process_caches_for_bench`] can clear it.
 static DERIVATIONS: std::sync::Mutex<Vec<Derivation>> = std::sync::Mutex::new(Vec::new());
 
-/// `effective` judged at `phase`: the phase projection of its document schema
-/// (`projected_document`, when it has one) merged over it, made passive; and
-/// the identity of the result.
+struct LayerProjection {
+    layer: Arc<Value>,
+    digest: SchemaDigest,
+    phase: SchemaPhase,
+    projected: Arc<Value>,
+    projected_digest: SchemaDigest,
+}
+const RECENT_LAYER_PROJECTIONS: usize = 16;
+/// [`project_layer`]'s memo; module-level so [`reset_process_caches_for_bench`] can clear it.
+static LAYER_PROJECTIONS: std::sync::Mutex<Vec<LayerProjection>> = std::sync::Mutex::new(Vec::new());
+
+/// `layer` with `phase`'s presence rules: its SimplifiedSchema declarations
+/// lowered at `phase` and overlaid on its resolved JSON
+/// ([`phase::merge_with_effective`]), identified as the layer's identity
+/// derived through the projection and the projected schema's canonical
+/// digest. A raw layer keeps its authored constraints and its identity.
 ///
-/// A result equal to `effective` is `effective` itself, with its identity
-/// `effective_digest`. A changed result is identified as `effective_digest`
-/// derived through the projection (the phase, the projected document's
-/// canonical digest, and the projection revision), or, when `effective`
-/// has no tracked identity, `None`: it is then found by its canonical hash.
+/// Memoized for the process over recent projections, matched by `Arc`
+/// identity for the layer's JSON (which an entry holds alive) and by its
+/// digest. A baseline or payload is shared across documents, and its
+/// SimplifiedSchema declarations travel with that JSON.
+fn project_layer(layer: &PhaseLayer, phase: SchemaPhase) -> Result<PhaseLayer, SchemaError> {
+    if matches!(layer.source, PhaseSource::Raw) {
+        return Ok(layer.clone());
+    }
+    let same = |entry: &LayerProjection| {
+        Arc::ptr_eq(&entry.layer, &layer.json) && entry.digest == layer.digest && entry.phase == phase
+    };
+    let projected = |json: &Arc<Value>, digest: SchemaDigest| PhaseLayer {
+        json: Arc::clone(json),
+        digest,
+        source: layer.source.clone(),
+    };
+    {
+        let mut entries = LAYER_PROJECTIONS.lock().expect("layer projection memo poisoned");
+        if let Some(index) = entries.iter().position(same) {
+            let hit = entries.remove(index);
+            let result = projected(&hit.projected, hit.projected_digest);
+            entries.push(hit);
+            return Ok(result);
+        }
+    }
+
+    let Some(lowered) = layer.source.lower(phase)? else {
+        return Ok(layer.clone());
+    };
+    let merged = phase::merge_with_effective(&layer.json, lowered)?;
+    let (json, digest) = if merged == *layer.json {
+        (Arc::clone(&layer.json), layer.digest)
+    } else {
+        let digest = LayeredIdentity::derived_from(layer.digest)
+            .phase_projection(phase, Some(SchemaDigest::canonical(&merged)))
+            .finish();
+        (Arc::new(merged), digest)
+    };
+
+    let mut entries = LAYER_PROJECTIONS.lock().expect("layer projection memo poisoned");
+    if entries.len() == RECENT_LAYER_PROJECTIONS {
+        entries.remove(0);
+    }
+    entries.push(LayerProjection {
+        layer: Arc::clone(&layer.json),
+        digest: layer.digest,
+        phase,
+        projected: Arc::clone(&json),
+        projected_digest: digest,
+    });
+    Ok(projected(&json, digest))
+}
+
+/// `effective`, assembled from `layers`, judged at `phase`: every
+/// SimplifiedSchema layer projected to the phase ([`project_layer`]; the
+/// document's projection is `projected_document`), merged again in the
+/// order and root-union pairing that built `effective`
+/// ([`assemble_layers`]), and made passive unless `files` keeps the eager
+/// file checks; with the identity of the result.
 ///
-/// Memoized for the process over a few recent derivations, matched by `Arc`
-/// identity for `effective` (which an entry holds alive) and by value for the
-/// small projected document. A derivation copies and walks the whole
-/// effective schema, and a run judges the same schema at a phase several
-/// times; the shared result also lets the validator cache reuse one compiled
+/// A result identified as `effective` is `effective` itself, with its
+/// identity `effective_digest`. Otherwise the identity is the layered
+/// identity of the projected layers (each changed layer's derived through
+/// its projection), derived again through the passive step when it changed
+/// anything. A passive candidate and a canonical one therefore share a
+/// compiled validator only when their schemas are equal.
+///
+/// Every step is memoized for the process: a layer's projection, the merge
+/// ([`merged_trigger_schema`]), and the passive copy
+/// ([`passive_derivation`]). A run judges the same schema at a phase several
+/// times, and the shared result lets the validator cache reuse one compiled
 /// validator for it.
 fn phase_json_schema(
     effective: &Arc<Value>,
     effective_digest: Option<SchemaDigest>,
+    layers: &PhaseLayers,
     projected_document: Option<Value>,
     phase: SchemaPhase,
+    files: FileChecks,
 ) -> Result<(Arc<Value>, Option<SchemaDigest>), SchemaError> {
+    let baseline = layers.baseline.as_ref().map(|layer| project_layer(layer, phase)).transpose()?;
+    let triggers = layers.triggers.iter().map(|layer| project_layer(layer, phase)).collect::<Result<Vec<_>, _>>()?;
+    let Some((merged, merged_digest)) =
+        assemble_layers(baseline.as_ref().map(|layer| (&layer.json, layer.digest)), &triggers, projected_document)?
+    else {
+        return Ok((Arc::clone(effective), effective_digest));
+    };
+
+    let (derived, derived_digest) = match files {
+        FileChecks::Passive => passive_derivation(merged, merged_digest, phase),
+        FileChecks::Canonical => (merged, merged_digest),
+    };
+    // Nothing to project and no eager file to make passive: the phase judges
+    // the effective schema itself, and shares its compiled validator.
+    if Arc::ptr_eq(&derived, effective) || effective_digest == Some(derived_digest) {
+        return Ok((Arc::clone(effective), effective_digest));
+    }
+    Ok((derived, Some(derived_digest)))
+}
+
+/// How [`DarkmatterSchemas::validate_located`] judges a document.
+#[derive(Clone, Copy)]
+enum Judgment<'k> {
+    /// The unphased authoring contract.
+    Unphased,
+    /// A runtime phase, with passive file checks.
+    Phase(SchemaPhase),
+    /// An agent prompt's launch verdict, the named keys being the document's
+    /// own ([`EffectiveSchema::judge_prompt_launch`]).
+    PromptLaunch(&'k BTreeSet<String>),
+}
+
+/// Whether a phase candidate probes the filesystem for eager `file` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileChecks {
+    /// Every eager `file` value is judged as a reference only
+    /// ([`phase::make_passive`]): analysis and completion candidates.
+    Passive,
+    /// An eager `file` value must name an existing file, as in the unphased
+    /// schema: the canonical prompt launch candidate.
+    Canonical,
+}
+
+/// `merged` made passive ([`phase::make_passive`]) with its identity:
+/// `merged` itself when nothing changed, otherwise `merged_digest` derived
+/// through the passive step.
+///
+/// Memoized for the process over a few recent merges, matched by `Arc`
+/// identity (which an entry holds alive) and digest: the step walks the
+/// whole merged schema, and copies it when it names an eager file.
+fn passive_derivation(merged: Arc<Value>, merged_digest: SchemaDigest, phase: SchemaPhase) -> (Arc<Value>, SchemaDigest) {
     let same = |derivation: &Derivation| {
-        Arc::ptr_eq(&derivation.effective, effective)
-            && derivation.effective_digest == effective_digest
-            && derivation.phase == phase
-            && derivation.projected_document == projected_document
+        Arc::ptr_eq(&derivation.merged, &merged) && derivation.merged_digest == merged_digest && derivation.phase == phase
     };
     {
         let mut derivations = DERIVATIONS.lock().expect("phase schema memo poisoned");
@@ -3241,41 +4412,61 @@ fn phase_json_schema(
             let hit = derivations.remove(index);
             let derived = (Arc::clone(&hit.derived), hit.derived_digest);
             derivations.push(hit);
-            return Ok(derived);
+            return derived;
         }
     }
 
-    let mut json_schema = match projected_document.clone() {
-        Some(document) => phase::merge_with_effective(effective, document)?,
-        None => effective.as_ref().clone(),
-    };
-    phase::make_passive(&mut json_schema);
-    // Nothing to project and no eager file to make passive: the phase judges
-    // the effective schema itself, and shares its compiled validator.
-    let (derived, derived_digest) = if json_schema == **effective {
-        (Arc::clone(effective), effective_digest)
-    } else {
-        let digest = effective_digest.map(|digest| {
-            LayeredIdentity::derived_from(digest)
-                .phase_projection(phase, projected_document.as_ref().map(SchemaDigest::canonical))
-                .finish()
-        });
+    // Read before copying: most merged schemas name no eager file, and
+    // copying and comparing one (hundreds of kilobytes) to learn that
+    // dominated the step.
+    let (derived, derived_digest) = if names_eager_file(&merged) {
+        let mut json_schema = merged.as_ref().clone();
+        phase::make_passive(&mut json_schema);
+        let digest = LayeredIdentity::derived_from(merged_digest).phase_projection(phase, None).finish();
         (Arc::new(json_schema), digest)
+    } else {
+        (Arc::clone(&merged), merged_digest)
     };
-
     let mut derivations = DERIVATIONS.lock().expect("phase schema memo poisoned");
     if derivations.len() == RECENT_DERIVATIONS {
         derivations.remove(0);
     }
-    derivations.push(Derivation {
-        effective: Arc::clone(effective),
-        effective_digest,
-        projected_document,
-        phase,
-        derived: Arc::clone(&derived),
-        derived_digest,
-    });
-    Ok((derived, derived_digest))
+    derivations.push(Derivation { merged, merged_digest, phase, derived: Arc::clone(&derived), derived_digest });
+    (derived, derived_digest)
+}
+
+/// Whether `schema` names the eager file format anywhere, which
+/// [`phase::make_passive`] rewrites: otherwise the passive step changes
+/// nothing.
+fn names_eager_file(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            map.get("format").and_then(Value::as_str) == Some(simplified_schema::format::DARKMATTER_FILE_FORMAT)
+                || map.values().any(names_eager_file)
+        }
+        Value::Array(values) => values.iter().any(names_eager_file),
+        _ => false,
+    }
+}
+
+/// The merge of `baseline`, the trigger `layers` (in order), and the
+/// document schema `doc` with its identity; `None` when there is no layer.
+/// A lone baseline or trigger layer is shared as it is.
+fn assemble_layers(
+    baseline: Option<(&Arc<Value>, SchemaDigest)>,
+    layers: &[PhaseLayer],
+    doc: Option<Value>,
+) -> Result<Option<(Arc<Value>, SchemaDigest)>, SchemaError> {
+    Ok(Some(match (baseline, layers, doc) {
+        (Some((json, digest)), [], None) => {
+            (Arc::clone(json), LayeredIdentity::new().layer(LayerRole::Baseline, digest).finish())
+        }
+        (None, [], None) => return Ok(None),
+        (None, [layer], None) => {
+            (Arc::clone(&layer.json), LayeredIdentity::new().layer(LayerRole::Trigger, layer.digest).finish())
+        }
+        (baseline, layers, doc) => merged_trigger_schema(baseline, layers, doc)?,
+    }))
 }
 
 struct Merge {
@@ -3318,13 +4509,13 @@ static MERGES: std::sync::Mutex<Vec<Merge>> = std::sync::Mutex::new(Vec::new());
 /// and a hit shares the result and skips hashing the document again.
 fn merged_trigger_schema(
     baseline: Option<(&Arc<Value>, SchemaDigest)>,
-    layers: &[TriggerLayer],
+    layers: &[PhaseLayer],
     doc: Option<Value>,
 ) -> Result<(Arc<Value>, SchemaDigest), SchemaError> {
     let same = |merge: &Merge| {
         merge.baseline.as_ref().map(Arc::as_ptr) == baseline.map(|(json, _)| Arc::as_ptr(json))
             && merge.layers.len() == layers.len()
-            && merge.layers.iter().zip(layers).all(|(held, layer)| Arc::ptr_eq(held, &layer.json_schema))
+            && merge.layers.iter().zip(layers).all(|(held, layer)| Arc::ptr_eq(held, &layer.json))
             && merge.layer_digests.iter().eq(layers.iter().map(|layer| &layer.digest))
             && merge.doc == doc
     };
@@ -3352,19 +4543,19 @@ fn merged_trigger_schema(
 
     // A registered host's root union (the top of its checked layer) is
     // merged with everything around it at once.
-    if let Some(union) = layers.iter().position(|layer| layer.json_schema.get("anyOf").is_some()) {
+    if let Some(union) = layers.iter().position(|layer| layer.json.get("anyOf").is_some()) {
         let merged = Arc::new(merge_around_union(baseline.map(|(json, _)| json.as_ref()), layers, union, doc.clone())?);
         return Ok(remember_merge(baseline, layers, doc, merged, digest));
     }
 
     // The lowest layer is borrowed as the first merge base; each higher one
     // is cloned because a merge consumes it.
-    let (lowest, rest): (Option<&Value>, &[TriggerLayer]) = match (baseline, layers.split_first()) {
+    let (lowest, rest): (Option<&Value>, &[PhaseLayer]) = match (baseline, layers.split_first()) {
         (Some((base, _)), _) => (Some(base), layers),
-        (None, Some((first, rest))) => (Some(&first.json_schema), rest),
+        (None, Some((first, rest))) => (Some(&first.json), rest),
         (None, None) => (None, layers),
     };
-    let mut higher = rest.iter().map(|layer| layer.json_schema.as_ref().clone()).chain(doc.clone());
+    let mut higher = rest.iter().map(|layer| layer.json.as_ref().clone()).chain(doc.clone());
     let merged = match (lowest, higher.next()) {
         (Some(lowest), Some(next)) => {
             let mut acc = simplified_schema::resolve::merge_baseline(lowest, next)?;
@@ -3383,7 +4574,7 @@ fn merged_trigger_schema(
 /// Records `merged` in the recent-merge memo and returns it with `digest`.
 fn remember_merge(
     baseline: Option<(&Arc<Value>, SchemaDigest)>,
-    layers: &[TriggerLayer],
+    layers: &[PhaseLayer],
     doc: Option<Value>,
     merged: Arc<Value>,
     digest: SchemaDigest,
@@ -3394,7 +4585,7 @@ fn remember_merge(
     }
     merges.push(Merge {
         baseline: baseline.map(|(json, _)| Arc::clone(json)),
-        layers: layers.iter().map(|layer| Arc::clone(&layer.json_schema)).collect(),
+        layers: layers.iter().map(|layer| Arc::clone(&layer.json)).collect(),
         layer_digests: layers.iter().map(|layer| layer.digest).collect(),
         doc,
         merged: Arc::clone(&merged),
@@ -3418,7 +4609,7 @@ fn remember_merge(
 /// A merge error.
 fn merge_around_union(
     baseline: Option<&Value>,
-    layers: &[TriggerLayer],
+    layers: &[PhaseLayer],
     union: usize,
     doc: Option<Value>,
 ) -> Result<Value, SchemaError> {
@@ -3433,9 +4624,9 @@ fn merge_around_union(
         }
         Ok(acc)
     };
-    let lower = chain(baseline.cloned(), layers[..union].iter().map(|layer| layer.json_schema.as_ref().clone()).collect())?;
-    let higher = chain(None, layers[union + 1..].iter().map(|layer| layer.json_schema.as_ref().clone()).chain(doc).collect())?;
-    let top = layers[union].json_schema.as_ref().clone();
+    let lower = chain(baseline.cloned(), layers[..union].iter().map(|layer| layer.json.as_ref().clone()).collect())?;
+    let higher = chain(None, layers[union + 1..].iter().map(|layer| layer.json.as_ref().clone()).chain(doc).collect())?;
+    let top = layers[union].json.as_ref().clone();
     let with_lower = match lower {
         Some(lower) => merge_baseline(&lower, top)?,
         None => top,
@@ -3549,7 +4740,7 @@ fn scan_pending_values(frontmatter: &Value) -> Vec<PendingValue> {
 /// expression takes precedence over a `{{ ... }}` template it contains (the
 /// shell value is what a later pass resolves first), matching compose's
 /// ordering.
-fn pending_reason(value: &Value) -> Option<PendingValueReason> {
+pub(crate) fn pending_reason(value: &Value) -> Option<PendingValueReason> {
     let shell_candidate = value.as_str().is_some_and(|text| {
         crate::markdown::compose::value_origin::authored_shell_candidate(text)
             && crate::markdown::literal_token::holds_pending_syntax(text)
@@ -3699,6 +4890,19 @@ fn build_origin_map_with_triggers(
 
 /// Whether `schema` declares the top-level property `key`, in its own
 /// properties or in a root-union arm's.
+/// Removes the value at `path` (keys, and list indices as digits), if any.
+fn remove_value_at(value: &mut Value, path: &[String]) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let holder = parents.iter().try_fold(value, |node, step| match node {
+        Value::Array(items) => items.get_mut(step.parse::<usize>().ok()?),
+        Value::Object(object) => object.get_mut(step),
+        _ => None,
+    });
+    if let Some(Value::Object(object)) = holder {
+        object.remove(last);
+    }
+}
+
 fn declares_property(schema: &Value, key: &str) -> bool {
     let declares = |schema: &Value| schema.get("properties").and_then(Value::as_object).is_some_and(|p| p.contains_key(key));
     match schema.get("anyOf").and_then(Value::as_array) {
@@ -3727,24 +4931,38 @@ fn top_level_keys(schema: &Value) -> Vec<String> {
 
 /// The imported-default files of the layer that won each top-level property
 /// (`origins`, see [`build_origin_map_with_triggers`]): the document's, or
-/// the last trigger's that declares it. The baseline imports no file.
+/// the last trigger's that declares it. A root pattern or catch-all key
+/// (`<pattern::RE>`, `<string::RE>`), which `origins` cannot name, keeps the
+/// document's entry, else the last trigger's, so
+/// [`simplified_schema::resolve::default_file_at`] finds it for a key the
+/// pattern matches; each layer's root patterns are kept with the layer, for
+/// a default no import brought. The baseline imports no file.
 fn build_default_files(
     resolved: Option<&simplified_schema::resolve::ResolvedSchema>,
     trigger_layers: &[TriggerLayer],
     origins: &SchemaOriginMap,
-) -> simplified_schema::resolve::DefaultFiles {
+) -> DefaultSites {
     let mut out = simplified_schema::resolve::DefaultFiles::new();
+    let mut contested = simplified_schema::resolve::ContestedDefaults::new();
     for (key, origin) in origins {
         let files = match origin.kind {
-            simplified_schema::SchemaOriginKind::Document | simplified_schema::SchemaOriginKind::ReferencedFile => resolved.map(|document| &document.default_files),
+            simplified_schema::SchemaOriginKind::Document | simplified_schema::SchemaOriginKind::ReferencedFile => {
+                resolved.map(|document| (&document.default_files, &document.contested_defaults))
+            }
             simplified_schema::SchemaOriginKind::Trigger => trigger_layers
                 .iter()
                 .rev()
                 .find(|layer| declares_property(&layer.json_schema, key))
-                .map(|layer| &layer.default_files),
+                .map(|layer| (&layer.default_files, &layer.contested_defaults)),
             simplified_schema::SchemaOriginKind::Baseline => None,
         };
-        let Some(files) = files else { continue };
+        let Some((files, sites)) = files else { continue };
+        contested.extend(
+            sites
+                .iter()
+                .filter(|(path, _)| path.first() == Some(key))
+                .map(|(path, sites)| (path.clone(), sites.clone())),
+        );
         out.extend(
             files
                 .iter()
@@ -3752,7 +4970,208 @@ fn build_default_files(
                 .map(|(path, file)| (path.clone(), file.clone())),
         );
     }
-    out
+    let layers = resolved.map(|document| &document.default_files).into_iter().chain(trigger_layers.iter().rev().map(|layer| &layer.default_files));
+    for files in layers {
+        for (path, file) in files {
+            if path.first().is_some_and(|segment| segment.starts_with('<')) {
+                out.entry(path.clone()).or_insert_with(|| file.clone());
+            }
+        }
+    }
+    let layers = resolved
+        .map(|document| &document.contested_defaults)
+        .into_iter()
+        .chain(trigger_layers.iter().rev().map(|layer| &layer.contested_defaults));
+    for sites in layers {
+        for (path, sites) in sites {
+            if path.first().is_some_and(|segment| segment.starts_with('<')) {
+                contested.entry(path.clone()).or_insert_with(|| sites.clone());
+            }
+        }
+    }
+    let mut root_patterns = Vec::new();
+    let layers = resolved
+        .map(|document| (&document.json_schema, document.origin.clone()))
+        .into_iter()
+        .chain(trigger_layers.iter().rev().map(|layer| (&*layer.json_schema, SchemaOrigin::for_trigger(&layer.source))));
+    for (schema, origin) in layers {
+        let arms: Vec<&Value> = match schema.get("anyOf").and_then(Value::as_array) {
+            Some(arms) => arms.iter().collect(),
+            None => vec![schema],
+        };
+        for arm in arms {
+            for pattern in arm.get("patternProperties").and_then(Value::as_object).into_iter().flat_map(serde_json::Map::keys) {
+                root_patterns.push((pattern.clone(), origin.clone()));
+            }
+        }
+    }
+    DefaultSites { files: out, contested, root_patterns }
+}
+
+/// Where the defaults of an effective schema are declared: the files of
+/// imported defaults ([`build_default_files`]) and, for a default no import
+/// brought, the layer declaring it.
+///
+/// A top-level key one layer (or root-union alternative) declares literally
+/// can also match another's root pattern. Its default is the declaration
+/// the default's schema location names (the alternative the value selects);
+/// when that location does not say, the literal declaration's if it declares
+/// a default at that path, as validation prefers a literal key, and
+/// otherwise the pattern's. Only that declaration's files and layer are
+/// consulted.
+#[derive(Debug, Default)]
+struct DefaultSites {
+    files: simplified_schema::resolve::DefaultFiles,
+    /// The paths union arms default from different files.
+    contested: simplified_schema::resolve::ContestedDefaults,
+    /// Each layer's root pattern expressions with the layer's origin, the
+    /// document's first, then the triggers', last first.
+    root_patterns: Vec<(String, SchemaOrigin)>,
+}
+
+impl DefaultSites {
+    /// The origin of the default at `path`, declared at `pointer`, of the
+    /// effective `schema`, whose top-level literal keys are `origins`'.
+    fn origin(
+        &self,
+        schema: &Value,
+        origins: &SchemaOriginMap,
+        path: &[String],
+        pointer: &str,
+        completed: &Value,
+    ) -> Option<SchemaOrigin> {
+        let first = path.first()?;
+        let literal = origins.get(first);
+        let pattern_declares = literal.is_some()
+            && self.matching_root_pattern(first).is_some()
+            && top_level_declaration(pointer).unwrap_or_else(|| !literal_declares_default(schema, path));
+        let kept = |key: &str| if pattern_declares { key.starts_with('<') } else { literal.is_none() || key == first };
+        let found = match self.contested_among(path, kept, completed) {
+            Some(file) => file,
+            None if pattern_declares || literal.is_some() => self.file_among(path, kept),
+            None => simplified_schema::resolve::default_file_at(&self.files, path).cloned(),
+        };
+        match found {
+            Some(file) => Some(SchemaOrigin::referenced_file(file)),
+            None if pattern_declares || literal.is_none() => {
+                self.matching_root_pattern(first).cloned().or_else(|| literal.cloned())
+            }
+            None => literal.cloned(),
+        }
+    }
+
+    /// [`simplified_schema::resolve::default_file_at`] among the entries
+    /// whose top-level segment `keep` accepts.
+    fn file_among(&self, path: &[String], keep: impl Fn(&str) -> bool) -> Option<PathBuf> {
+        let kept = |key: &Vec<String>| key.first().is_some_and(|segment| keep(segment));
+        if self.files.keys().all(kept) {
+            return simplified_schema::resolve::default_file_at(&self.files, path).cloned();
+        }
+        let kept: simplified_schema::resolve::DefaultFiles =
+            self.files.iter().filter(|(key, _)| kept(key)).map(|(key, file)| (key.clone(), file.clone())).collect();
+        simplified_schema::resolve::default_file_at(&kept, path).cloned()
+    }
+
+    /// [`simplified_schema::resolve::contested_default_at`] among the entries
+    /// whose top-level segment `keep` accepts.
+    fn contested_among(&self, path: &[String], keep: impl Fn(&str) -> bool, completed: &Value) -> Option<Option<PathBuf>> {
+        if self.contested.is_empty() {
+            return None;
+        }
+        let kept: simplified_schema::resolve::ContestedDefaults = self
+            .contested
+            .iter()
+            .filter(|(key, _)| key.first().is_some_and(|segment| keep(segment)))
+            .map(|(key, sites)| (key.clone(), sites.clone()))
+            .collect();
+        simplified_schema::resolve::contested_default_at(&kept, path, completed)
+    }
+
+    /// The origin of the highest layer whose root pattern matches `key`.
+    fn matching_root_pattern(&self, key: &str) -> Option<&SchemaOrigin> {
+        self.root_patterns
+            .iter()
+            .find(|(pattern, _)| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(key).unwrap_or(false)))
+            .map(|(_, origin)| origin)
+    }
+}
+
+/// Whether the `default` keyword at `pointer` of an effective schema lies
+/// under a root pattern (`true`) or a literal top-level property (`false`),
+/// past at most one root-union alternative; `None` when the location says
+/// neither (a definition reached through a reference).
+fn top_level_declaration(pointer: &str) -> Option<bool> {
+    let mut segments = pointer.strip_prefix('/')?.split('/');
+    let mut keyword = segments.next()?;
+    if keyword == "anyOf" {
+        segments.next()?.parse::<usize>().ok()?;
+        keyword = segments.next()?;
+    }
+    match keyword {
+        "patternProperties" => Some(true),
+        "properties" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the literal top-level property `path[0]` of `schema` (or of one
+/// of its root-union arms) declares a default at `path`.
+fn literal_declares_default(schema: &Value, path: &[String]) -> bool {
+    let Some((first, rest)) = path.split_first() else { return false };
+    let arms: Vec<&Value> = match schema.get("anyOf").and_then(Value::as_array) {
+        Some(arms) => arms.iter().collect(),
+        None => vec![schema],
+    };
+    arms.iter()
+        .filter_map(|arm| arm.get("properties").and_then(|properties| properties.get(first)))
+        .any(|node| declares_default_at(schema, node, rest, 0))
+}
+
+/// Whether `node` of the lowered `root` declares a default at `rest`,
+/// following local references and `allOf`/`anyOf`/`oneOf` members.
+fn declares_default_at(root: &Value, node: &Value, rest: &[String], depth: usize) -> bool {
+    const MAX_DEPTH: usize = 64;
+    let Some(map) = node.as_object() else { return false };
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let referenced = map
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| root.pointer(pointer));
+    let members = ["allOf", "anyOf", "oneOf"]
+        .into_iter()
+        .filter_map(|keyword| map.get(keyword).and_then(Value::as_array))
+        .flatten();
+    if referenced.into_iter().chain(members).any(|member| declares_default_at(root, member, rest, depth + 1)) {
+        return true;
+    }
+    let Some((step, more)) = rest.split_first() else { return map.contains_key("default") };
+    let mut children: Vec<&Value> = Vec::new();
+    if let Some(child) = map.get("properties").and_then(|properties| properties.get(step)) {
+        children.push(child);
+    } else {
+        let patterns: Vec<&Value> = map
+            .get("patternProperties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(pattern, _)| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(step).unwrap_or(false)))
+            .map(|(_, child)| child)
+            .collect();
+        if patterns.is_empty() {
+            children.extend(map.get("additionalProperties").filter(|child| child.is_object()));
+        }
+        children.extend(patterns);
+    }
+    if let Ok(index) = step.parse::<usize>() {
+        match map.get("prefixItems").and_then(Value::as_array).and_then(|items| items.get(index)) {
+            Some(item) => children.push(item),
+            None => children.extend(map.get("items").filter(|child| child.is_object())),
+        }
+    }
+    children.into_iter().any(|child| declares_default_at(root, child, more, depth + 1))
 }
 
 /// Collects all dependency edges for an effective schema: the document

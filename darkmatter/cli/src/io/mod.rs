@@ -6,7 +6,7 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::errors::{BlockError, ErrorHeader, StatusBlockExt};
-use color_eyre::eyre::{Context, Result, eyre};
+use color_eyre::eyre::{Context, Report, Result, eyre};
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::expression::{Diagnostic, ReferenceDetails, Severity};
 use darkmatter::markdown::compose::report_diagnostics::INPUT_READ_CODE;
@@ -68,10 +68,66 @@ pub fn load_opened_document(
 /// returned [`Markdown`] is parsed from the same text returned to the caller.
 pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
     let source = std::fs::read_to_string(resolved)
-        .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))?;
-    let markdown = Markdown::try_from_content(source.clone())
+        .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))
+        .map_err(|error| DocumentInputFailure::wrap(error, Some(resolved)))?;
+    let captured = simplified_schema::resolve::buffers::ReadSource {
+        bytes: source.as_bytes().into(), modified: None,
+    };
+    let markdown = Markdown::from_read_source(resolved, &captured)
         .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))?;
     Ok((source, markdown))
+}
+
+/// A read or parse failure from an authored input. The wrapper admits it to
+/// terminal finding delivery while preserving the error chain and the
+/// message the data output projects, including any later caller context.
+#[derive(Debug)]
+pub(crate) struct DocumentInputFailure {
+    error: Report,
+    /// The file that was read; `None` is standard input.
+    path: Option<PathBuf>,
+    diagnostics: std::sync::OnceLock<Vec<darkmatter::findings::Diagnostic>>,
+}
+
+impl DocumentInputFailure {
+    pub(crate) fn wrap(error: Report, path: Option<&Path>) -> Report {
+        Self { error, path: path.map(Path::to_path_buf), diagnostics: std::sync::OnceLock::new() }.into()
+    }
+
+    pub(crate) fn diagnostics(&self, message: &str) -> Vec<darkmatter::findings::Diagnostic> {
+        self.diagnostics.get_or_init(|| {
+            let mut records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(self.error.as_ref());
+            if let Some(io) = self.error.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>()) {
+                for record in &mut records {
+                    if record.event.occurrence().is_none() {
+                        record.message = message.to_owned();
+                        let mut detail = serde_json::json!({
+                            "reason": "document_input_read", "operation": "read",
+                            "io_kind": darkmatter::user_events::execution::io_kind_token(io.kind()), "os_error": io.to_string(),
+                        });
+                        match &self.path {
+                            Some(path) => detail["path"] = biscuit_file::to_forward_slash_string(path).into(),
+                            None => detail["stream"] = "stdin".into(),
+                        }
+                        darkmatter::user_events::document::attach(record, "system/file/not-readable", detail, true);
+                    }
+                }
+            }
+            records
+        }).clone()
+    }
+}
+
+impl std::fmt::Display for DocumentInputFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for DocumentInputFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
 }
 
 /// A source-file argument opened through the reference grammar: the
@@ -187,6 +243,7 @@ pub struct DocumentArgumentError {
     source: Option<FileReferenceError>,
     /// The style setter the argument was probably meant to be.
     setter_hint: Option<String>,
+    event: darkmatter::user_events::catalog::EventAttachment,
 }
 
 impl std::fmt::Display for DocumentArgumentError {
@@ -209,7 +266,7 @@ impl std::error::Error for DocumentArgumentError {
 impl DocumentArgumentError {
     /// The error for `argument`, classed by `source`.
     pub fn new(argument: String, source: FileReferenceError) -> Self {
-        Self { argument, failure: source.resolution_failure(), source: Some(source), setter_hint: None }
+        Self { argument, failure: source.resolution_failure(), source: Some(source), setter_hint: None, event: Default::default() }
     }
 
     /// This error with `setter` suggested: the argument looks like a
@@ -222,7 +279,16 @@ impl DocumentArgumentError {
 
     /// A reference that resolved without error but matched no file.
     pub fn no_match(argument: String) -> Self {
-        Self { argument, failure: ResolutionFailure::NoMatch, source: None, setter_hint: None }
+        Self { argument, failure: ResolutionFailure::NoMatch, source: None, setter_hint: None, event: Default::default() }
+    }
+
+    /// Preserve the resolver verdict when the argument supplies a schema.
+    /// Only a no-match verdict has no underlying resolver error.
+    pub(crate) fn into_schema_error(self) -> simplified_schema::SchemaError {
+        match self.source {
+            Some(source) => simplified_schema::SchemaError::Unresolved { reference: self.argument, source, site: None },
+            None => simplified_schema::SchemaError::NoMatch { reference: self.argument, bare_name: false, site: None },
+        }
     }
 
     /// The failure class.
@@ -238,7 +304,64 @@ impl DocumentArgumentError {
             failure: Some(resolution_failure_name(self.failure).to_string()),
             ..ReferenceDetails::default()
         });
+        let code = match self.failure {
+            ResolutionFailure::NoMatch => "parameters/missing-file",
+            ResolutionFailure::Io => "system/file/not-readable",
+            ResolutionFailure::InvalidReference | ResolutionFailure::MissingContext | ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
+        };
+        self.event.get_or_init(|| {
+            let mut detail = serde_json::json!({
+                "reason": "document_argument", "reference": self.argument,
+                "failure": resolution_failure_name(self.failure), "via": "caller",
+            });
+            // The resolver's refusal as its variant token and the name it
+            // proves, with the operating system's own words quoted.
+            match &self.source {
+                Some(FileReferenceError::MissingEnvironmentVariable { name }) if code != "system/file/not-readable" => {
+                    detail["resolver"] = "missing_environment_variable".into();
+                    detail["variable"] = name.clone().into();
+                }
+                Some(FileReferenceError::Io { source, .. } | FileReferenceError::CurrentDirectory(source)) if code == "system/file/not-readable" => {
+                    detail["os_error"] = source.to_string().into();
+                }
+                _ => {}
+            }
+            // An unreadable file's template words no spelling advice.
+            if code == "system/file/not-readable" {
+            } else if let Some(setter) = &self.setter_hint {
+                detail["setter"] = setter.clone().into();
+            } else if self.failure.glob_hint(&self.argument).is_some() {
+                detail["literal_glob"] = true.into();
+            }
+            darkmatter::user_events::document::attach(&mut diagnostic, code, detail, true);
+            diagnostic.event.occurrence().expect("argument failure captured").clone()
+        });
+        diagnostic.event = self.event.clone();
         diagnostic
+    }
+
+    /// [`Self::diagnostic`] as a terminal entry shows it: the failure class
+    /// as a display note. Only a terminal sees it; a data output reports
+    /// [`Self::diagnostic`].
+    pub fn entry(&self) -> Diagnostic {
+        let mut entry = self.diagnostic();
+        // The class is a note here, so it is not also a resolver row.
+        entry.reference_details = None;
+        entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
+        darkmatter::user_events::document::refresh(&mut entry);
+        entry
+    }
+
+    fn hint(&self) -> String {
+        if let Some(setter) = &self.setter_hint {
+            format!("To set a style, write the setter `{setter}`.")
+        } else if let Some(glob_hint) = self.failure.glob_hint(&self.argument) {
+            glob_hint.to_string()
+        } else if self.failure == ResolutionFailure::InvalidReference {
+            "A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).".to_string()
+        } else {
+            "Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.".to_string()
+        }
     }
 }
 
@@ -252,20 +375,10 @@ impl BlockError for DocumentArgumentError {
             body.push(Prose::new(Prose::escape_text_outside_code_spans(&source.to_string())));
         }
         body.push(resolution_failure_row(self.failure));
-        let setter_hint = self.setter_hint.as_ref().map(|setter| format!("To set a style, write the setter `{setter}`."));
-        let hint = if let Some(setter_hint) = setter_hint.as_deref() {
-            setter_hint
-        } else if let Some(glob_hint) = self.failure.glob_hint(&self.argument) {
-            glob_hint
-        } else if self.failure == ResolutionFailure::InvalidReference {
-            "A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`)."
-        } else {
-            "Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped."
-        };
         StatusBlock::new(StatusState::Error)
             .error_header(ErrorHeader::new("FileReferenceError", "file argument not resolved"))
             .body(body)
-            .hint(hint)
+            .hint(self.hint())
     }
 }
 
@@ -315,11 +428,19 @@ pub fn as_block_error<'a>(
         })
 }
 
-/// Reads markdown content from stdin.
-fn read_from_stdin() -> Result<Markdown> {
+/// Reads an invocation's document text from its accepted stdin input.
+pub(crate) fn read_stdin_text() -> Result<String> {
     let mut buffer = String::new();
     io::stdin()
         .read_to_string(&mut buffer)
-        .wrap_err("Failed to read from stdin")?;
-    Markdown::try_from_content(buffer).map_err(Into::into)
+        .wrap_err("Failed to read from stdin")
+        .map_err(|error| DocumentInputFailure::wrap(error, None))?;
+    Ok(buffer)
 }
+
+fn read_from_stdin() -> Result<Markdown> {
+    Markdown::try_from_content(read_stdin_text()?).map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests;

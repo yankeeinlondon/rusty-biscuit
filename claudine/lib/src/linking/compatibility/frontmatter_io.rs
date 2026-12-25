@@ -53,9 +53,7 @@ fn parse_frontmatter_mapping(raw: &str) -> Result<serde_yaml_ng::Mapping> {
     match value {
         serde_yaml_ng::Value::Mapping(mapping) => Ok(mapping),
         serde_yaml_ng::Value::Null => Ok(serde_yaml_ng::Mapping::new()),
-        _ => Err(ClaudineError::LinkingError(
-            "frontmatter must be a YAML mapping".to_string(),
-        )),
+        _ => Err(ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkFrontmatterNotMapping).text("frontmatter must be a YAML mapping".to_string(),))),
     }
 }
 
@@ -163,9 +161,7 @@ fn frontmatter_bounds(content: &str) -> Result<Option<FrontmatterBounds>> {
         }));
     }
 
-    Err(ClaudineError::LinkingError(
-        "unclosed YAML frontmatter delimiter".to_string(),
-    ))
+    Err(ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkFrontmatterUnclosed).text("unclosed YAML frontmatter delimiter".to_string(),)))
 }
 
 fn yaml_indentation_has_tabs(raw: &str) -> bool {
@@ -222,7 +218,7 @@ pub(super) fn write_markdown_document(path: &Path, parsed: &ParsedMarkdown) -> R
     let indentation = darkmatter::config::write::destination_indentation(path);
     let yaml = biscuit_file::to_yaml_string(&parsed.frontmatter, indentation).map_err(|error| match error {
         YamlError::Serialize(source) => ClaudineError::YamlParse(source),
-        other => ClaudineError::LinkingError(format!("{}: frontmatter could not be laid out: {other}", path.display())),
+        other => ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkFrontmatterLayout).value(biscuit_file::to_forward_slash_string(path)).text(format!("{}: frontmatter could not be laid out: {other}", path.display()))),
     })?;
     let yaml = yaml.strip_prefix("---\n").unwrap_or(&yaml);
     let yaml = yaml.trim_end_matches('\n');

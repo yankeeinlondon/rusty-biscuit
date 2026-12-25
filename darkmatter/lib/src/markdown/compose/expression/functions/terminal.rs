@@ -1,4 +1,5 @@
 use biscuit_terminal::components::prose::Prose;
+use crate::markdown::compose::expression::fault::FunctionFailure;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use serde_json::Value;
 
@@ -10,7 +11,7 @@ pub(super) const BINDINGS: &[FunctionBinding] = &[FunctionBinding::pure("termina
 /// `terminal(content: string | null)`: renders Prose markup to a terminal
 /// string with deterministic, non-interactive terminal settings; null passes
 /// through.
-fn terminal(call: &BoundCall<'_>) -> Result<Value, String> {
+fn terminal(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(call
         .args()
         .text(0)

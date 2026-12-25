@@ -70,12 +70,15 @@ enum Class {
     EnvelopeRejected,
     /// A definition does not parse; `error` is part of the expected message.
     Draft { error: &'static str },
+    /// The standalone loader rejects the header and every definition parses,
+    /// but the inline `$schema` names a type the document does not declare;
+    /// `error` is part of the expected resolution message.
+    Unresolved { error: &'static str },
     /// A `kind: schema-trigger` envelope: never a standalone schema, and its
     /// `$schema` payload parses and resolves inline from its own directory.
     Trigger,
-    /// A global catalog (`kind: schema` with `$schema` declarations) or a
-    /// host namespace (`kind: namespace-schema`), which a host registers
-    /// through its own loader. Its envelope parses as an
+    /// A built-in or host namespace (`kind: namespace-schema`), read only by
+    /// the catalog it declares a global of. Its envelope parses as an
     /// ordinary tagged schema document, and its declarations parse and
     /// resolve inline from its own directory.
     GlobalCatalog,
@@ -124,12 +127,57 @@ const EXCEPTIONS: &[Exception] = &[
         Class::EnvelopeRejected,
         "a draft master sheet whose `$provider` header the envelope does not admit",
     ),
-    // darkmatter/schemas: the global catalog; its partials are libraries.
+    // darkmatter/registration: the built-in globals, one namespace each; the
+    // partials they import are libraries.
+    exception(
+        "darkmatter/registration",
+        "fm.yaml",
+        Class::GlobalCatalog,
+        "the built-in `fm` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "ctx.yaml",
+        Class::GlobalCatalog,
+        "the built-in `ctx` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "current.yaml",
+        Class::GlobalCatalog,
+        "the built-in `current` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "env.yaml",
+        Class::GlobalCatalog,
+        "the built-in `env` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "err.yaml",
+        Class::GlobalCatalog,
+        "the built-in `err` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "timing.yaml",
+        Class::GlobalCatalog,
+        "the built-in `timing` namespace, read only by the built-in catalog",
+    ),
     exception(
         "darkmatter/schemas",
-        "darkmatter.yaml",
-        Class::GlobalCatalog,
-        "Darkmatter's global catalog, registered explicitly",
+        "user-event-template.trigger.yaml",
+        Class::Trigger,
+        "the event-template authoring contract, applied by placement and match",
+    ),
+    // darkmatter/registration: Darkmatter's own shipped `kind: yaml-schema`
+    // definition, shipped after the library's.
+    exception(
+        "darkmatter/registration",
+        "list.yaml",
+        Class::YamlSchemaDefinition,
+        "the definition of a `kind: list` YAML file, applied by `kind`",
     ),
     // simplified-schema/schemas: the shipped `kind: yaml-schema` definitions
     // (the five envelope definitions and the trigger definition). The
@@ -172,37 +220,37 @@ const EXCEPTIONS: &[Exception] = &[
         "the definition of `kind: mutation-schema` callable catalogs, applied by `kind`",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/functions.yaml",
         Class::CallableCatalog,
         "the built-in expression-schema catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/mutations.yaml",
         Class::CallableCatalog,
         "the built-in mutation-schema catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_line_separated.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_ordered_list.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_tsv.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_unordered_list.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
@@ -225,6 +273,36 @@ const EXCEPTIONS: &[Exception] = &[
         "sequence-document.yaml",
         Class::Trigger,
         "the sequence document's catalog, applied by trigger",
+    ),
+    exception(
+        "claudine/registration",
+        "task-document.yaml",
+        Class::Trigger,
+        "selects the task contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-document.yaml",
+        Class::Trigger,
+        "selects the group contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "group-catalog-document.yaml",
+        Class::Trigger,
+        "selects the group catalog contract for Markdown frontmatter",
+    ),
+    exception(
+        "claudine/registration",
+        "blast-radius.yaml",
+        Class::Trigger,
+        "types the `blast-radius` list additively, applied by trigger",
+    ),
+    exception(
+        "claudine/registration",
+        "current.yaml",
+        Class::GlobalCatalog,
+        "Claudine's extension of `current`, read only by its registered catalog",
     ),
     exception(
         "claudine/registration",
@@ -302,10 +380,10 @@ const EXCEPTIONS: &[Exception] = &[
     exception(
         "claudine/docs/schemas",
         "action.yaml",
-        Class::Draft {
-            error: "found `Ident(\"action\")`",
+        Class::Unresolved {
+            error: "unknown named type `shell_command`",
         },
-        "prose inside a `$description` expression",
+        "draft listing its types under `library:`, not `types:`",
     ),
     exception(
         "claudine/docs/schemas",
@@ -341,9 +419,15 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     // operand is `unknown` (or `null`) where its catalog parameter is, the
     // deprecated untyped verb values are `unknown`, and `shell` types the
     // shell command.
-    ("darkmatter/schemas/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
+    ("darkmatter/registration/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
+    // The `blast-radius-report` type: a report's base has no commit on an unborn `HEAD`.
+    ("darkmatter/registration/partials/functions.yaml", &["null"]),
     // The md profile's open keys and loose bodies.
-    ("darkmatter/schemas/partials/md-lifecycle.yaml", &["unknown"]),
+    ("darkmatter/registration/partials/md-lifecycle.yaml", &["unknown"]),
+    // A list's rows are open here; the list checker judges each one.
+    ("darkmatter/registration/list.yaml", &["unknown"]),
+    // A public error record admits any member before its code decides.
+    ("darkmatter/registration/partials/user-event.yaml", &["unknown"]),
     // `cancelled-stop`'s short forms; the rest is referenced from Darkmatter.
     ("claudine/registration/action.yaml", &["null", "unknown"]),
     // Loose bodies and loop-action values.
@@ -354,10 +438,14 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("claudine/registration/inline-composition.yaml", &["null"]),
     // The hash payload, which both metadata triggers import.
     ("claudine/registration/document.yaml", &["unknown"]),
+    // The agent PID is `null` before a successful spawn.
+    ("claudine/registration/current.yaml", &["null"]),
     // Step outputs, loop results, and leg payloads are any value.
     ("claudine/registration/group.yaml", &["unknown"]),
     ("claudine/registration/loop.yaml", &["unknown"]),
     ("claudine/registration/seq.yaml", &["unknown"]),
+    // Markdown rows carry arbitrary authored state.
+    ("claudine/registration/markdown-sequence-state.yaml", &["unknown"]),
     // The parser-checked task and step fields.
     ("claudine/registration/sequence.yaml", &["unknown"]),
     // `set_frontmatter.value` has a native null arm; the undefined actions are
@@ -366,7 +454,7 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
         "claudine/docs/schemas/partials/side-effect.yaml",
         &["null", "unknown"],
     ),
-    ("darkmatter/schemas/partials/fm.yaml", &["unknown"]),
+    ("darkmatter/registration/partials/fm.yaml", &["unknown"]),
 ];
 
 struct Artifact {
@@ -615,6 +703,13 @@ fn is_function_definition(definition: &PropertyDef) -> bool {
     }
 }
 
+/// Whether the artifact's own `types` mapping declares `name`.
+fn declares_local_type(document: &YamlValue, name: &str) -> bool {
+    yaml_key(document, "types")
+        .and_then(YamlValue::as_mapping)
+        .is_some_and(|types| types.contains_key(YamlValue::String(name.into())))
+}
+
 fn is_named_type_error(error: &SchemaError) -> bool {
     match error {
         SchemaError::UnknownNamedType { .. }
@@ -732,6 +827,7 @@ fn shipped_schema_artifacts_parse_passively() {
             root.join("darkmatter/docs/schemas"),
         ),
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
         (
             "content-policy/schemas",
@@ -854,10 +950,10 @@ fn shipped_schema_artifacts_parse_passively() {
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
             }
-            Class::EnvelopeRejected => {
+            Class::EnvelopeRejected | Class::Unresolved { .. } => {
                 let message =
                     outcome.expect_err(&format!("{label} now loads; remove its exception"));
-                assert!(message.contains("was unexpected"), "{label}: {message}");
+                assert!(message.contains(" unexpected)"), "{label}: {message}");
                 let parsed = bodies.unwrap_or_else(|failures| panic!("{label}: {failures:#?}"));
                 definitions += parsed.len();
                 record_core_types(&mut core_type_users, &label, &parsed);
@@ -937,6 +1033,7 @@ fn loadable_shipped_schemas_resolve_and_lower() {
             root.join("darkmatter/docs/schemas"),
         ),
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
         (
             "content-policy/schemas",
@@ -1012,6 +1109,16 @@ fn loadable_shipped_schemas_resolve_and_lower() {
                 types_only_files += 1;
                 with_definitions += usize::from(stores_definitions);
             }
+            Class::Unresolved { error } => {
+                let rejected = resolve_schema_with_roots(&reference, dir, &[], &context)
+                    .expect_err(&format!("{label} now loads; remove its exception"));
+                assert!(matches!(rejected, SchemaError::SchemaDocument { .. }), "{label}: {rejected}");
+                let body = yaml_key(&document, "$schema").unwrap_or_else(|| panic!("{label} declares `$schema`"));
+                let failure = resolve_yaml_schema(body, dir, &context)
+                    .expect_err(&format!("{label} `$schema` now resolves; reclassify it"));
+                assert!(failure.to_string().contains(error), "{label}: expected `{error}`, got {failure}");
+                inline_bodies += 1;
+            }
             Class::EnvelopeRejected | Class::NotASchema | Class::Trigger | Class::GlobalCatalog => {
                 if artifact.class == Class::EnvelopeRejected {
                     let error = resolve_schema_with_roots(&reference, dir, &[], &context)
@@ -1027,6 +1134,10 @@ fn loadable_shipped_schemas_resolve_and_lower() {
                     };
                     match resolve_yaml_schema(body, dir, &context) {
                         Ok(resolved) => assert_lowered(&resolved, &format!("{label} `{key}`")),
+                        // A trigger's `$schema` may name a type its own `types`
+                        // declares, which resolving the body alone cannot see.
+                        Err(SchemaError::UnknownNamedType { name, .. })
+                            if key == "$schema" && declares_local_type(&document, &name) => {}
                         Err(error) => assert!(
                             !is_named_type_error(&error),
                             "{label} `{key}` resolved inline must not fail on a named type: {error}",
@@ -1920,7 +2031,7 @@ fn shipped_catalog_narrows_clauses_compile_facts_passively() {
     use darkmatter::markdown::compose::expression::call_binding::{FactKind, FactType, FunctionRegistration};
     use darkmatter::markdown::compose::expression::expression_function_descriptors;
 
-    let path = repo_root().join("darkmatter/schemas/partials/functions.yaml");
+    let path = repo_root().join("darkmatter/registration/partials/functions.yaml");
     let before = fingerprint([path.as_path()]);
     let counters = effect_counters();
 
@@ -2092,7 +2203,7 @@ fn every_shipped_yaml_schema_definition_is_in_the_shipped_table() {
     let root = repo_root();
     let mut on_disk = Vec::new();
     for (dir, path) in [
-        ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
     ] {
         for file in files_below(&path, "yaml") {
@@ -2103,7 +2214,11 @@ fn every_shipped_yaml_schema_definition_is_in_the_shipped_table() {
         }
     }
     on_disk.sort();
-    let mut shipped = simplified_schema::yaml_documents::shipped_kind_definition_paths();
+    let mut shipped: Vec<PathBuf> = darkmatter::markdown::schemas::kind_host()
+        .shipped
+        .iter()
+        .map(|definition| PathBuf::from(definition.path()))
+        .collect();
     shipped.sort();
     assert_eq!(on_disk, shipped);
 }
@@ -2125,6 +2240,7 @@ fn every_kinded_schema_artifact_passes_its_definition_through_the_registry() {
     let root = repo_root();
     let areas = [
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("darkmatter/docs/schemas", root.join("darkmatter/docs/schemas")),
         ("darkmatter/example-docs/schemas", root.join("darkmatter/example-docs/schemas")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
@@ -2141,7 +2257,10 @@ fn every_kinded_schema_artifact_passes_its_definition_through_the_registry() {
         EXCEPTIONS.iter().any(|exception| {
             exception.dir == dir
                 && exception.file == file
-                && matches!(exception.class, Class::Draft { .. } | Class::EnvelopeRejected | Class::Placeholder)
+                && matches!(
+                    exception.class,
+                    Class::Draft { .. } | Class::EnvelopeRejected | Class::Unresolved { .. } | Class::Placeholder
+                )
         })
     };
     // Every folder is in this one checkout, so one repository discovery serves

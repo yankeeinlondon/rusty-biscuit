@@ -87,8 +87,9 @@ Here's a non-exhaustive list of the kinds of errors we could expect from this op
 
 - Unresolved Target
     - no target in the chain resolved to a file, and the chain does not end with `| false`
-    - the error reports the failure class of the **first** target, the one you wrote, as a `failure:` row: `failure: no-match` when no such file exists, `failure: invalid-reference` when the reference is malformed or climbs out of the file tree (for example `../../outside.md` above the repository root)
-    - by default composition tolerates it: the directive is replaced by `` _Could not link headings from `./missing.md`_ `` and a warning carrying the same `failure:` row is reported; with `fail_fast` it is an error
+    - `md compose` reports it from its reference check as a missing file at the first target (`detail.reference`); composition's own error, which a library caller sees, lists every target the chain tried, in order, in its message and in `detail.targets`
+    - `detail.failure` is the failure class of the **first** target, the one you wrote: `no-match` when no such file exists, `invalid-reference` when the reference is malformed or climbs out of the file tree (for example `../../outside.md` above the repository root)
+    - by default composition tolerates it: the directive is replaced by `` _Could not link headings from `./missing.md`_ `` and a warning with the same `detail.failure` is reported; with `fail_fast` it is an error
 - Invalid Cleanup Service
     - if the `service={service}` parameter is found with a service that is invalid then this is an error
     - similarly if a list of services is provided and any one of these services is invalid this is an error

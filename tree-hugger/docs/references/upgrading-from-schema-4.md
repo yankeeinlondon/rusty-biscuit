@@ -28,10 +28,12 @@ fn walk(w: &W) { w.walk(); }
 | `walk.semantics.is_recursive` | `Unknown` | `Unknown` (`w.walk()` is a receiver call) |
 
 Schema 5.0 also lets a file index carry `occurrences` and
-`reference_coverage` (only under `Capability::Occurrences`). Schema 5.1, the
-current version, adds an occurrence's optional `import_span` (see
+`reference_coverage` (only under `Capability::Occurrences`). Schema 5.1
+adds an occurrence's optional `import_span` (see
 [Selected import provenance](identity-and-written-names.md#selected-import-provenance)).
-The `--json` envelopes report `schema_version` `{"major":5,"minor":1}`.
+Later minor versions only add fields; the current version is 5.4, and the
+`--json` envelopes report `schema_version` `{"major":5,"minor":4}`. Every
+version is listed in [Schema Versions](../symbol-records/versions.md).
 
 Nothing has to be migrated by hand. The schema version is part of the
 persistent cache's key, so an analysis stored by an earlier version, 5.0

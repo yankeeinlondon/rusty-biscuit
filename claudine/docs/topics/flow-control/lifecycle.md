@@ -20,18 +20,54 @@ success:
   - effect: "confirmation"
   - say: "release notes written"
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       - warn: "transient failure; trying once more"
       - retry: 1
     else:
-      - notify: "release notes failed: {{ err.msg }}"
+      - notify: "release notes failed: {{ err.message }}"
 ---
 ```
 
 This page covers every event, how to write its actions, and what each action
 can read. [Flow Control](flow-control.md) explains the directives (`retry`,
 `proxy`, …) in depth.
+
+A Markdown sequence can handle a computed row refusal with the registered
+error code and its typed property detail. In this example `initialize` supplies
+a row whose `shell` key is refused during preflight. The `blocked` handler
+reports `shell` and no row action starts.
+
+```markdown
+---
+sequence: '{{ rows }}'
+initialize:
+    - set: { rows: [{ name: review, shell: null }] }
+blocked:
+    - when: "err.code == 'sequence/not-allowed'"
+      then:
+          - warn: "Move {{ err.detail.property }} to a YAML task."
+---
+Review {{ seq.name }}.
+```
+
+Save the Markdown as `review.md` to catch the same refusal in a YAML caller.
+The child computes its rows when called. The caller handles the child's
+preflight refusal in its `failure` event.
+
+```yaml
+kind: sequence
+sequence:
+    - name: review
+      sequence: ./review.md
+failure:
+    - when: "err.code == 'sequence/not-allowed'"
+      then:
+          - warn: "The review row cannot declare {{ err.detail.property }}."
+```
+
+See [Markdown sequence checks](sequences.md#run-one-markdown-action-for-each-state)
+for when Claudine can refuse an authored key before entering the lifecycle.
 
 ## Claudine Is a Lifecycle Host
 
@@ -59,7 +95,7 @@ document's `start:`, `success:`, or `loop:` key is ordinary frontmatter data.
 start:                    # Darkmatter's `composed`
   - say: "starting the review"
 blocked:                  # Darkmatter's `failed`
-  - warn: "review could not start: {{ err.msg }}"
+  - warn: "review could not start: {{ err.message }}"
 ```
 
 What you write in a Claudine document is unchanged by this split. Claudine's
@@ -152,7 +188,7 @@ The verdict asks two questions — did the body change meaningfully (inline only
 and does the document satisfy the schema that was resolved at launch (its
 `$schema` plus Claudine's [trigger schemas](../schemas.md))? A
 failed verdict fires `failure` with a typed `err`
-(`composition.body_unchanged` or `composition.completion_schema`, the latter
+(`output/empty`, `output/unchanged` or `output/invalid-value`, the latter
 carrying `err.detail.properties[]`), so `success` cannot have fired first. It
 then enters ordinary `failure` recovery: `retry`, `resume`, and `proxy` recover
 it exactly as they recover a provider failure, and the process exits non-zero
@@ -206,8 +242,8 @@ fires `failure`.
 | Composition, preflight, or an in-run Claudine check: a denied shell audit, the launch schema verdict, agent resolution, an include missing after `initialize` | `blocked` |
 | Internal setup before the provider launched, such as materializing the document or parsing a proxy target's lifecycle | `blocked` |
 | A refused proxy handoff (a cycle, a target that does not resolve, no owning coordinator) before the provider launched, **even when `start` already fired** | `blocked` |
-| Launch construction, the part of an attempt before the provider is spawned, after `start` | `failure` |
-| A `resume` refused as session-incompatible after the attempt re-entered at `start` | `failure` |
+| Launch construction, the part of an attempt before the provider is spawned, after `start`, including a spawn that fails | `failure` |
+| A `resume` refused after the attempt re-entered at `start`: the session is incompatible, or the provider cannot carry one of its launch settings | `failure` |
 | The provider fails, or the completion verdict fails | `failure` |
 | A refused handoff after the provider launched | `failure` |
 
@@ -218,7 +254,7 @@ The third row means `blocked` can follow `start`. Under `md compose`, the
 start:
   - proxy: "./missing.md"   # the target does not resolve
 blocked:
-  - warn: "{{ err.code }}"  # composition.invalid_file_reference
+  - warn: "{{ err.code }}"  # parameters/malformed-path
 ```
 
 This runs `initialize`, `start`, `blocked`, then `finalize`, and exits `1`
@@ -270,7 +306,7 @@ An action can fail after its values evaluated: a write refused because its
 target is outside the mutation root, a message that could not be sent, an
 editor that could not run. Where it fails decides what happens to the run,
 but Claudine always tells you which action failed and why; you do not need a
-`failure` stack that prints `err.msg`.
+`failure` stack that prints `err.message`.
 
 | Where the action failed | The run | What is reported |
 |---|---|---|
@@ -286,11 +322,13 @@ finalize:
 This run still exits `0`, and prints:
 
 ```text
-⚠ `finalize` action failed: refusing to write outside the mutation root: /etc/notes.md (root: /work/project)
+■ Warning: File Operation Is Not Allowed: /etc/notes.md (system/file/not-allowed)
+┃ `/etc/notes.md` is outside the folder this run may change (`/work/project`),
+┃ so nothing was written. Name a file inside that folder.
 ```
 
-The report is the whole message, however long the target and root paths
-are, and `err.msg` carries the same complete text (see [`err.msg`](#errmsg)).
+The report names the whole target and root, however long the paths
+are, and `err.message` carries the same complete text (see [`err.message`](#errmsg)).
 
 `no_error: true` on the action silences both the failure and its report.
 Containers fail on a failed action in any event; see
@@ -325,14 +363,19 @@ omission does not opt into sibling cancellation, an empty list or dictionary
 opts in without actions, and null is invalid.
 
 **A list** runs its items in the order written. Each item is one verb, a
-dictionary of several verbs (a *bundle*), or a guarded `when` item:
+dictionary of several verbs (a *bundle*), a guarded `when` item, or one
+action written as a [call](#actions-written-as-calls):
 
 ```yaml
 success:
   - message: "build complete"
   - shell: "git status --short"
+  - info('checked ' + fm.title)   # a call: its argument is an expression
   - stop
 ```
+
+**One call** can also be the whole event when the event does one thing:
+`finalize: info('review closed')`.
 
 **A dictionary** is a compact spelling for a short, unguarded event. It runs
 in the fixed [canonical order](#dictionary-bundles-and-canonical-order), not
@@ -383,9 +426,12 @@ The rules:
   `- else:` item, and `then` or `else` without `when` is an error.
 - `else` requires `then`. A `when` item has either `then` (optionally with
   `else`) or sibling verbs, never both.
-- A `then` or `else` body accepts exactly what an event accepts: a list or a
-  dictionary of verbs. An explicitly written body must contain at least one
+- A `then` or `else` body accepts a list or a dictionary of verbs, as an
+  event does, but not a single call: write `then: ["info('ready')"]`, never
+  `then: info('ready')`. An explicitly written body must contain at least one
   action; `then: []`, `then: {}`, and `then: null` are errors.
+- An action written beside `when` is a mapping (`info: ready`); a call is
+  never a key, so put a call under `then`.
 - An item holding only `when` (or only `when` and `no_error`) is an error.
 
 All of these shape errors are `LifecycleStackInvalidShape`, naming the authored
@@ -398,15 +444,17 @@ an else-if chain is a `when` inside `else`:
 
 ```yaml
 failure:
-  - when: "err.code == 'cap.rate_limit'"
+  - when: "err.code == 'agent/rate-limited'"
     then:
       - retry: 3
     else:
-      - when: "err.category == 'cap'"
+      - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
         then:
-          - proxy: "@prompts/feature-codex.md"
+          - proxy:
+              target: "@prompts/feature-codex.md"   # authors agent: codex
+              with: { model: null }                 # keep this document's model off Codex
         else:
-          - warn: "unrecoverable: {{ err.msg }}"
+          - warn: "unrecoverable: {{ err.message }}"
 ```
 
 A `when` in the event's own list is level one, and each `when` inside a body
@@ -599,12 +647,12 @@ in a directive, so an item after it is legal:
 
 ```yaml
 failure:
-  - when: "err.is_throttled"
+  - when: "err.disposition == 'throttled'"
     then:
       - info: "throttled; retrying"
       - retry: 3
     else:
-      - warn: "not a throttle: {{ err.msg }}"
+      - warn: "not a throttle: {{ err.message }}"
   - message: "failure handled"   # legal: the when item is conditional
 ```
 
@@ -699,11 +747,13 @@ Lifecycle strings keep their authored `{{{ … }}}` spans through the prepare st
 
 ### The `shell` exception
 
-`shell` commands (short form `shell: "…"` and long-form `command:`) are the single early-binding exception, and so are the commands inside a `set` value written as a whole-value `$( … )` (see [Reading a Command's Result](#reading-a-commands-result)). They are approved during pre-flight, so they are resolved **then**, against early-binding surfaces only (`fm.*`, `ctx.*`, `env.*`, document properties, read-side functions, and inside a loop the iteration's `loop` values). A command approved as its bytes is byte-identical to the executed command, including sequence task commands, which run the bytes sequence approval fixed. Sequence approval resolves those under the launch environment; a task whose own captured environment would change the text is refused before it runs (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)). A `shell` action's child process starts from the document's environment, so `$X` in the command reads the value `{{ env.X }}` resolved. A read of `err`, `timing`, or `current` inside a shell command is rejected at prepare time, even in a branch that would never run: these values cannot be approved before their event. `group` outside a group is also refused. Within a sequence group, `group.*` is instead a late value approved only by a typed template and checked at execution; `fm.group` still reads the document's own property. A command approved by its shape instead keeps its placeholders and reads them when it runs; see [Shell actions approved by their shape](#shell-actions-approved-by-their-shape).
+`shell` commands (short form `shell: "…"` and long-form `command:`) are the single early-binding exception, and so are the commands inside a `set` value written as a whole-value `$( … )` (see [Reading a Command's Result](#reading-a-commands-result)). They are approved during pre-flight, so they are resolved **then**, against early-binding surfaces only (`fm.*`, `ctx.*`, `env.*`, document properties, read-side functions, and inside a loop the iteration's `loop` values). A command approved as its bytes is byte-identical to the executed command, including sequence task commands, which run the bytes sequence approval fixed. Sequence approval resolves those under the launch environment; a task whose own captured environment would change the text is refused before it runs (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)). A `shell` action's child process starts from the document's environment, so `$X` in the command reads the value `{{ env.X }}` resolved. A read of `err`, `timing`, or `current` inside a shell command is rejected at prepare time, even in a branch that would never run: these values cannot be approved before their event. `group` outside a group is also refused. Within a sequence group, `group.*` is instead a late value approved only by a typed template and checked at execution; `fm.group` still reads the document's own property. A command approved by its shape instead keeps its placeholders and reads them when it runs; see [Shell actions approved by their shape](#shell-actions-approved-by-their-shape). A `shell(…)` call is resolved at pre-flight too, but it has no shape: it always runs the bytes approved then, and a read it cannot resolve then is refused before launch (see [`set` and `shell` calls](#set-and-shell-calls)).
 
-Lifecycle YAML accepts only `set: {property: value}`; the positional
-`set(key, value)` spelling belongs to the separate capability and loop-control
-API. Mapping-based lifecycle `set` evaluates every value against one pre-write snapshot. Its
+A lifecycle `set` is written as a mapping, `set: {property: value}`, or as a
+call with one quoted property name, `set('ready', true)` (see
+[`set` and `shell` calls](#set-and-shell-calls)). The loop's `action:` has a
+`set(prop, value)` operation of its own grammar (see
+[Looping](looping.md#actions)). Mapping-based lifecycle `set` evaluates every value against one pre-write snapshot. Its
 destination keys are declared bindings: an absent destination reads as null,
 while an existing value is retained for evaluation. A whole-value expression
 preserves null; null embedded in text renders empty. Any other absent property
@@ -776,7 +826,7 @@ success:
   - effect: "chime"
   - say: "{{ fm.title }} is done"      # known now: pre-warmed
 failure:
-  - say: "failed: {{ err.msg }}"       # needs err: synthesized when failure fires
+  - say: "failed: {{ err.message }}"       # needs err: synthesized when failure fires
 ```
 
 Pre-warm is an optimization only. It never changes what is spoken, the order
@@ -879,7 +929,11 @@ the phrase text.
 
 Inside a sequence, values that a step receives from the sequence are treated as
 late: the lexical `seq`, `group`, and `loop` roots, keys set by the
-caller with `--set`, and a prompt task's `with`. A phrase reading a lexical
+caller with `--set`, and keys supplied through a task's `with`. Ordinary
+inherited values and a called document's own values are available in its
+scope. For example, a child can prepare speech that reads an inherited `topic`
+before launch, while an isolated caller value such as `title` never crosses
+the call. A phrase reading a lexical
 root, or reading a late property by bare name, `fm.key`, or `fm['key']`, is not
 pre-warmed; nor is a phrase
 whose computed index (`fm[name]`) or whole-`fm` read could reach one. During
@@ -947,10 +1001,25 @@ ends. See [Messaging → Delivery tracking](../messaging.md#delivery-tracking).
 
 ## Action Forms
 
-Every action is a verb and its value, written in **short form** or **long
-form**. Both follow one evaluation rule:
+Every action is a verb and its arguments, written in **short form**, **long
+form**, or as a **call**:
 
-> **Every value in a lifecycle action is literal text. Use `{{ … }}` to inject a variable or expression, and `{{{ … }}}` to write the literal text `{{ … }}`. The only expression-evaluated keys in the entire lifecycle surface are the boolean predicates `when`, `until`, and `while`.**
+```yaml
+spec: ./review.md
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])            # call
+  - set_frontmatter: ["{{ spec }}", "status", "draft"]   # short form
+  - info:                                                # long form
+      text: "Updated {{ spec }}"
+```
+
+The short and long forms follow one evaluation rule:
+
+> **Every value in a short- or long-form action is literal text. Use `{{ … }}` to inject a variable or expression, and `{{{ … }}}` to write the literal text `{{ … }}`. Besides a call's arguments, the only expression-evaluated keys in the entire lifecycle surface are the boolean predicates `when`, `until`, and `while`.**
+
+A call's arguments are expressions instead, evaluated once to typed values
+and never interpolated (see
+[Actions written as calls](#actions-written-as-calls)).
 
 **Short form** — `verb: value`. The value carries the verb's required
 argument(s):
@@ -1033,7 +1102,7 @@ configuration lives in `~/.claudine/config.yaml`.
 
 #### Typed argument values
 
-A value whose trimmed content is exactly one `{{ expr }}` span resolves to the expression's **typed** value, matching Darkmatter's whole-value frontmatter rule — so `set_frontmatter: ["s.md", "ready", "{{ true }}"]` writes boolean `true`, `"{{ 3 }}"` writes number `3`, and `"3"` writes the string `"3"`. A bare token is always literal text, never a variable: `set_frontmatter: ["s.md", "status", "done"]` writes the literal string `done`.
+In the short and long forms, a value whose trimmed content is exactly one `{{ expr }}` span resolves to the expression's **typed** value, matching Darkmatter's whole-value frontmatter rule — so `set_frontmatter: ["s.md", "ready", "{{ true }}"]` writes boolean `true`, `"{{ 3 }}"` writes number `3`, and `"3"` writes the string `"3"`. A bare token is always literal text, never a variable: `set_frontmatter: ["s.md", "status", "done"]` writes the literal string `done`.
 
 #### Braces inside a quoted literal are inert
 
@@ -1049,7 +1118,7 @@ Darkmatter's document body and mixed frontmatter strings are single-pass too: th
 
 #### Object-valued arguments
 
-Some side-effect verbs take an object argument (`merge_frontmatter`, `append_jsonl`, `http_post`). Direct nested YAML maps are **not** accepted as argument values. Place the object in frontmatter or context and pass it through a whole-value `{{ … }}` span:
+Some side-effect verbs take an object argument (`merge_frontmatter`, `append_jsonl`, `http_post`). Direct nested YAML maps are **not** accepted as argument values. Write the action as a call with an object literal (`- "merge_frontmatter('state.md', {owner: 'ken'})"`), or place the object in frontmatter or context and pass it through a whole-value `{{ … }}` span:
 
 ```yaml
 payload:
@@ -1065,9 +1134,218 @@ success:
 
 A literal nested map used as an argument value (`merge_frontmatter: { file: "state.md", obj: { owner: ken } }`) is a typed object-data-through-interpolation error. The one mapping-valued parameter is `with`, on `proxy`, `retry`, and `prep`.
 
-#### The removed `verb(args)` spelling
+### Actions written as calls
 
-The `verb(args)` spelling (`say(All done)`, `shell(git push)`, `set_frontmatter('a','b','c')`) is **removed**. A document still using it fails with a typed did-you-mean error that prints the short-form rewrite (`success("x")` → `success: "x"`; `set_frontmatter('a','b','c')` → `set_frontmatter: ["a","b","c"]`). The error highlights the offending frontmatter line in TTY output and stays escape-free in non-color output. A bare verb name with no parentheses (`- stop`) is unaffected: it is the zero-argument short form.
+A call writes an action the way `claudine context --side-effects` prints its
+signature: the verb, then its arguments in parentheses.
+
+```yaml
+spec: ./review.md
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])
+```
+
+`spec` reads the document's `spec` property, `'open-rulings'` is a string, and
+`[]` is an empty array, so `review.md` gets `open-rulings: []`. The arguments
+are ordinary Darkmatter expressions, parsed like a `when:` condition. The
+host-neutral rules, with a diagram of how a call is parsed, approved, and run,
+are in Darkmatter's
+[Writing an action as a call](darkmatter/docs/topics/lifecycle/index.md#writing-an-action-as-a-call);
+this section covers what you need for Claudine documents.
+
+#### Where a call can stand
+
+A call is one YAML string holding exactly one call. Write it as a list item
+anywhere a list item is accepted, including inside a `then:` or `else:` list,
+or as the whole value of a stack root: an event, a `loop:` block's `gate:`,
+and a sequence's or group's own events.
+
+```yaml
+finalize: info('review closed')     # a whole event
+loop:
+  max: 3
+  until: "fm.done"
+  gate: info('again')               # a whole gate
+success:
+  - when: "fm.ready"
+    then: ["say('Ready')"]          # a call as an item of a branch list
+```
+
+A call is refused as a whole `then:` or `else:` body (write it as a list item),
+beside `when:` in the same item (a call is never a key), and as an operator
+expression around a call (`info('a') + 1`). At a root every string is read as
+a call, so `finalize: stop` is refused: write `finalize: stop()` or
+`finalize: [stop]`. A bare verb name as a list item (`- stop`) is still the
+zero-argument short form.
+
+A sequence's `side_effect:` task is not a stack: it keeps its one-verb
+mapping (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`)
+and refuses a call. See [Sequences](sequences.md#steps-and-tasks).
+
+#### Quoting and typed values
+
+Quote the whole YAML value when it contains `: ` or ` #`, and use double
+quotes outside so the expression's single quotes stay as they are. A block
+scalar holds a long call:
+
+```yaml
+start:
+  - say('All done')                                        # the argument is quoted for the expression
+  - "merge_frontmatter(spec, {status: 'ready', labels: ['review']})"
+  - |-
+    info('Review: ' + spec)
+```
+
+An old spelling that relied on implicit text, such as `say(All done)`, is now
+a malformed expression (`expression/malformed`): quote the argument.
+
+- **Each argument is evaluated once, when the action runs,** against the live
+  state, so an earlier action's write is visible, and it reads the event's
+  globals as a mapping does (`err` in `failure`).
+- **The value keeps its type:** `[]` is an array, `{status: 'ready'}` an
+  object, `true` a boolean.
+- **An argument is never interpolated.** `say('$(whoami)')` speaks that text
+  and runs nothing. A `{{ … }}` inside a string literal is refused while the
+  document is prepared
+  ([`LifecycleNestedSpanInLiteral`](#lifecyclenestedspaninliteral)); build
+  the text with `+`.
+- **A bare name reads a property.** `edit(fqn)` opens the file `fqn` names;
+  `edit: fqn` opens a file called `fqn`.
+- A function inside an argument is an ordinary expression function; an action
+  verb or a side effect cannot run there.
+
+Preparation checks every call in both branches of every conditional, against
+the document's declared types, and runs nothing: `merge_frontmatter(spec, 5)`
+is refused even under `when: "false"`, while `info(err.code)` in `failure`
+is left to the event. `--dry-run`, the launch schema verdict, and the editor
+make the same checks. Claudine refuses a call to an unknown verb
+(`lifecycle/unknown`); `md compose` skips one with a warning.
+
+#### Positional arguments only
+
+A call passes the arguments the verb's short form takes. Options that exist
+only as named parameters stay in the long form:
+
+| Call | Long-form-only options |
+|---|---|
+| `say(text)`, `speak(text)`, `effect(name)`, `message(text)`, `notify(text)`, `stdout(text)`, `stderr(text)`, `info(text)`, `warn(text)`, `success(text)` | none |
+| `set('name', value)` | none |
+| side effects and expression functions, such as `append_line(file, line)` | none |
+| `stop()`, `skip()`, `error(reason)` | none |
+| `shell(command)` | `on_error` |
+| `edit(file)` | `create_new`, `gui` |
+| `proxy(target)`, `prep(target)` | `with` |
+| `retry(max_attempts)` | `delay`, `backoff`, `with` |
+| `resume(message)` | `max_attempts`, `delay`, `backoff` |
+| `break(reason)` | `code` |
+| every verb but `set` | `no_error` |
+
+```yaml
+failure:
+  - when: "err.code == 'agent/rate-limited'"
+    then:
+      - proxy('./review-codex.md')           # no inputs to pass
+  - proxy:                                   # `with` needs the long form
+      target: ./review-codex.md
+      with: { model: null }
+```
+
+An extra argument fails with `expression/arguments/too-many`; for a verb with
+long-form-only options, `err.detail.mapping_options` lists them (`proxy('./a.md',
+{spec: 1})` lists `with`), and the message points to the long form.
+
+#### `set` and `shell` calls
+
+`set('ready', true)` is the same single write as `set: { ready: true }`. Its
+first argument must be the property name as a quoted string; `set(key, true)`
+is refused before launch (`lifecycle/invalid-value/set-destination`). Each
+`set` call is a separate write, so a second call reads what the first wrote,
+while one mapping computes every value from the state before it writes:
+
+```yaml
+count: 1
+start:
+  - set('count', count + 1)    # count is 2
+  - set('double', count * 2)   # reads 2: double is 4
+```
+
+```yaml
+count: 1
+start:
+  - set:                       # both values read count 1
+      count: "{{ count + 1 }}"     # count is 2
+      double: "{{ count * 2 }}"    # double is 2
+```
+
+A string a `set` call produces is stored as text: `set('note', '$(whoami)')`
+stores `$(whoami)`, never runs it, and is allowed in `initialize`. To store a
+command's output, use the mapping's whole-value `$( … )` (see
+[Reading a Command's Result](#reading-a-commands-result)).
+
+A `shell` call's command is resolved **once**, at pre-flight, from the values
+available then, and runs exactly those bytes even if a later `set` changes a
+value it read. It needs an approval of those bytes (an `exact` or `prefix`
+rule, or the exact, prefix, or once choice). A `template` rule or the
+"command shape" choice never covers it, because a string built with `+` has
+no argument boundaries to check. A read that has no value at approval is
+refused before anything runs with `lifecycle/not-allowed/shell-call`, in every
+branch: a sequence value such as `seq.index`, `err`, `timing`, `current`, or a
+value missing then that an enclosing `when:` proves present. For a value known
+only when the action runs, use the mapping, which is approved by its shape and
+filled when it runs:
+
+```yaml
+start:
+  - shell('echo ' + ctx.current_package_area)   # approved and run as its bytes
+  - shell: "echo {{ seq.index }}"               # approved by shape, filled when it runs
+```
+
+A value missing at approval with no guard is refused like a missing mapping
+placeholder, unless the expression handles the absence (`x || 'none'`). A
+command that is not a string is `expression/arguments/invalid-type`. A
+`shell` call in `initialize` is refused like any shell. In a sequence, the
+bytes are fixed at the sequence's pre-flight for every task, not only the
+first (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)).
+
+#### Errors in a call
+
+A call that does not parse, is not one call, names an unknown verb, has the
+wrong number of arguments, a literal argument of the wrong type, or a computed
+`set` name is refused while the document is prepared, before any event fires,
+so the document's own handlers never see it. `compose`, `inline-compose`,
+`sequence`, and `--dry-run` all report it with its code, its property (such
+as `start[0]`), and the call quoted with the offending argument marked. The
+codes are listed in the [Validation](#validation) table.
+
+A document that `prep` runs is prepared when the `prep` is reached, and a
+failure with a code of its own reaches the caller's handler with that code
+(see [Flow Control — `prep`](flow-control.md#prep)). That is where a handler
+can match these codes:
+
+```yaml
+start:
+  - prep('./setup.md')    # setup.md writes `- set(key, true)` in its own stack
+failure:
+  - when: "err.code == 'lifecycle/invalid-value/set-destination'"
+    warn: "{{ err.detail.property }} in the prep target must name its property as a quoted string."
+  - when: "err.code == 'lifecycle/invalid-value/call-shape'"
+    warn: "{{ err.detail.property }} in the prep target is not one action call."
+  - when: "err.code == 'lifecycle/not-allowed/shell-call'"
+    warn: "{{ err.detail.property }} reads {{ err.detail.name }}; write it as a shell: mapping."
+```
+
+A call that passes preparation runs as its mapping does, and its run-time
+failures carry the same codes and detail, routed like any error in that
+event. A handler matches them exactly as it matches the mapping's:
+
+```yaml
+log: /tmp/review.log
+start:
+  - append_line(log, 'started ' + fm.title)   # /tmp is outside the working tree
+failure:
+  - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+    warn: "{{ err.detail.path }} is outside {{ err.detail.root }}; nothing was logged."
+```
 
 ### Flow Control Actions
 
@@ -1553,7 +1831,7 @@ shell commands, so an `edit` waits as long as you keep the file open.
 A failure stops the event like any action failure unless `no_error: true`
 tolerates it. It reads
 `` `initialize[0].edit` could not edit the file: <reason> ``, and its error
-code is `composition.lifecycle_edit_failed`. The reasons are: no editor
+code is `lifecycle/failed`. The reasons are: no editor
 matches (including one that cannot wait), the host cannot run the chosen
 editor, the target is refused or already exists under `create_new: true`, the
 editor fails to start or exits nonzero, or the file was deleted or replaced
@@ -1626,7 +1904,7 @@ Lifecycle expressions have access to late-binding roots in addition to frontmatt
 | `err` | `blocked`, `failure`, `finalize`, `cancelled` | faceted fields below (`code`, `category`, `disposition`, `origin`, `detail.*`, plus promoted conveniences) |
 | `timing` | every event | `document_ms`, `total_ms`, `step_ms` (all optional) |
 | `loop` | inside a loop: the loop gate and the events of an iteration | `count`, `is_first`, `is_last`, `last_output`, `last_exit_code`; see [Looping — Loop values](looping.md#loop-values) |
-| `current` | every event | `current.<key>` for every `ctx.<key>`, observed once per event: every read in one event's actions agrees |
+| `current` | every event | `current.<key>` for every `ctx.<key>`, observed once per event: every read in one event's actions agrees; plus `claudine_pid` and `agent_pid` (see [Process IDs in events](#process-ids-in-events)) |
 
 `err`, `timing`, and `loop` are Claudine globals. `current` is a Darkmatter
 **reserved root**: Claudine supplies the invocation's refresh
@@ -1637,132 +1915,118 @@ bounded by the request: Repository metadata and topology (`repo`, `repo_root`, `
 
 `err` is only meaningful in events that can carry an error. Using bare `err` (or `err.*`) in `initialize`, `start`, `success`, or `loop` is rejected at parse time, in every branch.
 
+### Process IDs in events
+
+`current.claudine_pid` is the Claudine process's ID in every event.
+`current.agent_pid` is the ID of the provider process the current attempt
+started, so it is `null` until the provider has started and in any event of
+an attempt where it never did. The event's name does not tell you which: a
+`failure` can follow `start` because the provider could not be spawned, and
+then it reads `null`. Guard on the value itself when an action only makes
+sense after a launch:
+
+```yaml
+---
+finalize:
+  - when: "current.agent_pid != null"
+    then:
+      - say: "agent finished"
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }}, agent {{ current.agent_pid }}"]
+    else:
+      - append_line: ["runs.log", "claudine {{ current.claudine_pid }}, no agent started"]
+---
+```
+
+| Where the expression runs | `current.agent_pid` |
+|---|---|
+| `initialize`, `start` | `null`: the provider has not started |
+| `blocked`, and a `finalize` after it | `null`: `blocked` fires only before any provider launched |
+| `failure` or `cancelled`, and the `finalize` after it, when no provider started (the spawn failed, or the run was cancelled first) | `null` |
+| `success`, `failure`, `cancelled`, `finalize` after the provider started | the provider's process ID, even after it exited or failed |
+| a [controlled launch](../signal-handling.md#controlled-launches-pi-rpc-codex-app-server) whose provider never became ready | with no fallback, the process ID of the provider that never became ready; once its fallback starts, the fallback's ID; if the fallback cannot start, `null`, and the run still ends in `failure`, not `blocked`, because a provider did start |
+| the document's `loop:` gate and `while`/`until` condition | the process ID of the pass that just finished, or `null` if it started none |
+| a sequence's or group's own events and loop | `null`: a container starts no provider |
+| a new attempt: `retry`, `resume`, a `proxy` or `prep` target, the next loop pass | `null` again until that attempt starts its own provider |
+
+```mermaid
+flowchart TD
+    I["initialize<br/>agent_pid = null"] --> P{"preflight passes?"}
+    P -->|no| B["blocked, then finalize<br/>agent_pid = null"]
+    P -->|yes| S["start<br/>agent_pid = null"]
+    S --> L{"provider spawned?"}
+    L -->|no| X["failure, then finalize<br/>agent_pid = null"]
+    L -->|yes| R["provider runs<br/>agent_pid = its process ID"]
+    R -. "controlled launch not ready:<br/>fallback replaces it" .-> FB{"fallback spawned?"}
+    FB -->|yes| R
+    FB -->|no| X
+    R --> T["success / failure / cancelled<br/>agent_pid = its process ID"]
+    T --> F["finalize<br/>agent_pid = its process ID"]
+    F --> G["loop gate and condition<br/>agent_pid = this pass's process ID"]
+    X -. "retry / resume" .-> N["new attempt<br/>agent_pid = null"]
+    T -. "retry / resume / proxy" .-> N
+    G -. "next pass" .-> N
+    N --> S
+```
+
+A new attempt re-enters at `start` (a `proxy` target first runs its own
+`initialize`), and it never sees the process an earlier attempt or its caller
+started. After a `prep` target returns, the caller reads its own value again,
+and legs of a group running at the same time each read their own provider.
+The value is a record of which process ran, not a sign that it is still
+running. [Context Variables — Process IDs in `current`](../state-management/context-variables.md#process-ids-in-current)
+covers the types, the fallback for arithmetic, and where the members do not
+exist.
+
 ### `err` Fields
 
-Match handlers on these **faceted** fields — a stable, versioned contract (see [error-architecture.md](../error-architecture.md) for the catalog of facets and how a failure's facets are selected). Matching on these instead of human prose is what makes a lifecycle handler portable across providers and codes.
+A failure handler reads the same classified occurrence that the command
+reports and renders. Match its structured fields rather than its message.
+See [Error Architecture](../error-architecture.md) for selection and transport.
 
-Every field below describes the **effective diagnostic** — the one error in the failure's cause chain selected to speak for it. The terminal block you see, the `err.*` you match on, and the serialized machine output are all projected from that same selection, so what you match can never be a different error than what was rendered.
+| Field | Value |
+| --- | --- |
+| `err.code` | exact raisable code, such as `agent/plan-capped/weekly` |
+| `err.type`, `err.subtype`, `err.kind` | classification segments; `kind` is absent for a two-segment code |
+| `err.severity` | `error`, `warn`, `info` or `debug`, independent of the run verdict |
+| `err.title`, `err.message` | prepared title and Markdown explanation |
+| `err.at`, `err.retry_at` | UTC observation time and optional advised retry bound |
+| `err.origin`, `err.disposition` | who can act and how the problem can resolve |
+| `err.location` | proven file and optional one-based line, column and section |
+| `err.trail`, `err.related` | always-present lists of run context and other relevant locations |
+| `err.detail` | object checked against the selected template's closed detail declaration |
+| `err.cause` | optional immediate classified cause with its own fields and no nested cause |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `err.code` | string | Stable dotted code, e.g. `composition.invalid_file_reference`, `cap.plan_limit`, `timeout.step_silence`. The most specific handle. |
-| `err.category` | string | Coarse domain — the dotted prefix of `code` (`composition`, `cap`, `timeout`, `provider`, `document`, `vcs`, `io`, `config`, `usage`, `runaway`, `auth`, `internal`). |
-| `err.disposition` | string | Generic remediation strategy: `transient`, `throttled`, `correctable`, `needs_input`, or `unrecoverable`. |
-| `err.origin` | string | Who remediates: `provider`, `author`, `caller`, `environment`, or `internal`. |
-| `err.severity` | string | Operator-facing severity: `info`, `warning`, or `error`. Defaulted from `disposition` (`transient`/`throttled`/`needs_input` → `warning`, `correctable`/`unrecoverable` → `error`) and overridable per code. |
-| `err.detail.*` | typed | Per-instance payload — the fields that vary per occurrence (`err.detail.reference`, `err.detail.property`, `err.detail.reset_at`, …). Shape depends on `code`; an absent field reads as `null`. |
-| `err.msg` | string | The complete, single-line, escape-free message of the selected error; never shortened — see [below](#errmsg). |
-| `err.cause.*` | typed | The next registered diagnostic below the selected one — see [below](#errcause). |
-
-#### A registered code always carries a detail object
-
-If `err.code` names a code in the catalog, `err.detail` is **always an object**, with **every field that code declares present as a key**. A value the run could not determine reads as `null`.
-
-This matters for two things that look alike but are not:
-
-- `err.detail.reset_at == null` — the catalog says `cap.rate_limit` has a `reset_at`, and this occurrence did not carry one. Honest, and matchable.
-- `err.detail.reset_at` against a *scalar* `err.detail` — a bug. It cannot happen: a code with no per-instance data available still projects the full all-`null` object rather than a bare `null`.
-
-So `err.detail.<field>` is always a safe read for a registered code, and the value — not the shape — is what tells you whether the field was known. Only bare `when: "err.detail"` sees a difference, and it is a truthiness test on a container that no handler should be making.
-
-Promoted conveniences (sugar over the canonical fields, present only when the error is classifiable):
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `err.is_transient` / `err.is_throttled` / `err.is_correctable` | bool | Predicate sugar derived from `err.disposition`. |
-| `err.reset_at` | string | RFC 3339 timestamp lifted from `err.detail.reset_at` (cap codes); `null` otherwise. |
-| `err.retry_after_ms` | number | Suggested wait lifted from `err.detail.retry_after_ms` (cap codes); `null` otherwise. |
+Unavailable optional values are omitted in data and read as `null` in an
+expression. They are not fabricated from another occurrence. Narrow a detail
+object by proving its code, or prove `type` and optionally `subtype`/`kind`
+to access fields common to all reachable events. Narrow a cause separately.
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.shell_expansion'"
-    notify: "Shell command was denied"
+  - when: "err.code == 'agent/plan-capped/weekly'"
+    warn: "Weekly limit: {{ err.message }}"
+  - when: "err.type == 'agent' && err.subtype == 'plan-capped'"
+    warn: "Account limit; retry no earlier than {{ err.retry_at }}"
+  - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+    warn: "The command failed: {{ err.cause.message }}"
 ```
 
-#### `err.msg`
+Use `err.disposition == 'transient'` or `err.disposition == 'throttled'`
+for retry decisions. Match all provider timeouts with
+`err.type == 'session' && err.subtype == 'timed-out'`; exact codes distinguish
+`session/timed-out/wall-clock` and `session/timed-out/step-silence`.
 
-The selected diagnostic's complete message, normalized to one line: escape sequences are stripped and line breaks, tabs, and other control characters are folded into single spaces. It is **never shortened**, so a long explanation stays whole and can be long. The same text reaches the run's error, a step's failure line, an `action failed` warning, the diagnostic snapshot's `message`, and `err.msg`.
+#### Messages and compatibility
 
-It is deliberately **not** the multi-line rendered block — that block is for a terminal. It is also not a classifier input: match on `err.code`, never on this text.
+`err.message` is the prepared Markdown explanation, shared with machine
+reports and human entries. Speech and notification channels decide how much
+they display. For a short announcement, supply fixed text or `err.title`.
+Never branch on message text.
 
-A delivery channel with its own size limit (a speech engine, a chat message, a desktop notification) fits the text itself; Claudine submits the whole message, which is not a promise that a notification center or remote service displays all of it. To announce a failure briefly, write a fixed message or use `err.code`:
-
-```yaml
-failure:
-  - say: "The run failed. Check the terminal for the full explanation."
-  - notify: "Run failed: {{ err.code }}"
-```
-
-For a provider attempt failure, `err.msg` keeps the established `harness::failure_message` precedence (the provider's explicit error, kept whole, then the guard, timeout, last-useful-stderr-line, and exit-code fallbacks, plus the `(attempt N)` suffix) rather than being replaced by a typed error's `Display`. Both producers pass through the same hygiene stage, so a typed error and a provider failure cannot reach a notification under different rules.
-
-#### `err.cause`
-
-The **next registered diagnostic** below the selected one, when the chain has one. Unregistered prose causes are walked through, so `err.cause` is the next thing with facets — not merely the next `source()`.
-
-| Field | Type |
-|-------|------|
-| `err.cause.code` / `err.cause.category` / `err.cause.disposition` / `err.cause.origin` / `err.cause.severity` | string |
-| `err.cause.detail.*` | typed |
-| `err.cause.msg` | string |
-
-It is a strict **one-level** projection. **`err.cause.cause` is not exposed in v1** — it is unrepresentable in the underlying type rather than merely undocumented, so it cannot quietly start working. `err.cause` is `null` when the selected error has no registered cause, and always `null` for a facet-less failure.
-
-```yaml
-failure:
-  # the write failed; the cause says why
-  - when: "err.code == 'io.write_failed' && err.cause.code == 'io.permission_denied'"
-    notify: "Cannot write {{ err.detail.path }} — check permissions"
-```
-
-#### Planned: delayed-completion diagnostic
-
-**Planned, not yet implemented:** `ClaudineCompletionDelayed` will use
-`err.code == 'timeout.claudine_completion_delayed'` when Claudine reaches its
-cleanup deadline without a confirmed provider completion verdict. Its
-`err.detail` will retain available response data and the observed cleanup
-state, with explicit completeness flags. `err.msg` will remain the one-line
-selected message and will not include the response body.
-
-For example, a failure handler will be able to print an identified answer:
-
-```yaml
-failure:
-  - when: "err.code == 'timeout.claudine_completion_delayed' && err.detail.response_text != null"
-    stdout: "{{ err.detail.response_text }}"
-```
-
-Printing the answer will not repair the failed transaction. Existing recovery
-directives and enclosing container failure policy will govern subsequent work.
-A confirmed successful provider result with delayed presentation will remain
-success and will not fire this failure handler. See
-[planned completion behavior](../timeouts.md#planned-delayed-claudine-completion).
-
-The planned diagnostic's `transient` disposition means another attempt may
-succeed. It does not mean the provider did nothing: edits, commits, or messages
-may already have completed before Claudine lost confirmation. Read the retained
-answer and inspect the resulting state before choosing `retry`, which repeats
-the transaction. Retained provider text is data; do not execute it as a shell
-command or treat it as authored lifecycle instructions.
-
-A sequence stops on an unhandled failure. To continue, wrap optional work in
-a one-leg group with `fail_fast: false`; that group handles its leg failure
-and publishes its result, allowing later sequence steps to run. The group can
-report the failed leg through `group.failed`. A loop has no `fail_fast`: a
-failed iteration is an unhandled failure unless a `failure` event handles it. `no_error` only covers lifecycle side-effect failures;
-it does not repair an unconfirmed provider transaction. The diagnostic-specific
-sequence example and recovery checks remain planned until populated detail
-reaches both `failure` and `finalize`.
-
-#### Deprecated aliases
-
-The original `err` fields remain available for backward compatibility but are **deprecated** — new documents should match the faceted fields above.
-
-`err.kind` and `err.variant` are the deprecated *spellings* of `err.category` and `err.code`: for a classifiable error they carry exactly those facet values, so prefer the faceted names directly. They fall back to Claudine's internal Rust error labels **only** for a facet-less action failure (a generic `shell`/`set_frontmatter` verb that maps to no diagnostic code), where there is no faceted equivalent — those residual values describe the internal shape, drift, and are not portable.
-
-| Deprecated field | Type | Description |
-|------------------|------|-------------|
-| `err.kind` | string | Deprecated alias of `err.category`. Mirrors the category for a classifiable error; falls back to the internal Rust error *type* name (`ClaudineError`, `HarnessError`, `CompositionError`) only for a facet-less action failure. |
-| `err.variant` | string | Deprecated alias of `err.code`. Mirrors the code for a classifiable error; falls back to the internal Rust enum *arm* name (`Io`, `ShellCommandDenied`, `SchemaLoad`) only for a facet-less action failure. |
+The old `msg`, `category`, `variant`, boolean conveniences, `reset_at` and
+`retry_after_ms` top-level fields are removed. `kind` now means the third
+classification segment. Use `retry_at` for a usable absolute retry bound.
+Internal diagnostic snapshots keep their persistence contract.
 
 ### `fm.err` Escape Hatch
 
@@ -1872,7 +2136,7 @@ finalize:
 ```yaml
 ---
 failure:
-  - when: "err.category == 'composition'"
+  - when: "err.origin == 'author' || err.origin == 'caller'"
     then:
       - notify: "Composition failed"
     else:
@@ -1925,21 +2189,85 @@ This runs three times and reports `finished iteration 1 of 3`, then `2 of 3`, th
 
 ### Recover from a usage cap by switching providers
 
-When a provider hits a usage cap or rate limit, the failure surfaces in the `failure` event classified into the locked `cap.*` codes — `cap.rate_limit`, `cap.plan_limit`, or `cap.billing`. The classifier folds each provider's raw label into one of these, so the guard matches the **contract**, not provider-specific strings. There is no in-place "switch provider" action; instead `proxy` hands the same task off to a sibling prompt that pins a different agent.
+When a provider hits a usage cap or rate limit, the failure surfaces in the `failure` event with an agent classification such as `agent/rate-limited`, `agent/plan-capped`, `agent/plan-capped/5-hour`, `agent/plan-capped/weekly`, or `agent/out-of-credit`. Claudine classifies each provider's report, so the guard can match a shared code. There is no in-place "switch provider" action; instead `proxy` hands the same task off to a sibling prompt that pins a different agent.
 
 ```yaml
 ---
 agent: claude
+model: opus
 prompt: "Implement the feature described in @spec.md"
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Claude usage cap reached — handing off to Codex"
-      - proxy: "@prompts/feature-codex.md"
+      - proxy:
+          target: "@prompts/feature-codex.md"
+          with: { model: null }
 ---
 ```
 
-`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter; `proxy` starts it fresh at its own `initialize`. Matching `err.category == 'cap'` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.is_throttled` instead; to target one code, use `err.code == 'cap.rate_limit'`.
+`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter and no `model:`; `proxy` starts it fresh at its own `initialize`. The target inherits whatever it leaves unset from this document, and its own `agent: codex` beats the inherited `agent: claude`. The model is a separate key, though: without the `with:`, the target would inherit `model: opus` and launch Codex with a Claude model. `with: { model: null }` clears the model for this handoff, so Codex falls back to the environment (`CODEX_MODEL`, `MODEL`) or its configured default. A target that authors its own `model:` needs no `with:` at all. An invocation model setter (`model=…` on the command line) still applies to both providers. See [Flow Control Reference — Provider and model](flow-control-reference.md#provider-and-model). Matching `(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.disposition == 'throttled'` instead; to target one code, use `err.code == 'agent/rate-limited'`.
+
+### Hand a router's state to its target
+
+A `proxy` or `prep` target starts with its own frontmatter and inherits the source's current values wherever it leaves a key unset. The source does not have to name them. Given `router/route.md`:
+
+```yaml
+---
+agent: claude
+topic: auth
+inputs:
+  spec: ./spec.md          # an ordinary string here
+initialize:
+  - set: { stage: review }
+  - prep: "../tasks/check.md"
+  - proxy: "../tasks/review.md"
+---
+```
+
+and `tasks/review.md`:
+
+```yaml
+---
+$schema:
+  inputs:
+    spec: file(required)
+    notes: file
+inputs:
+  notes: ./notes.md
+---
+Review {{ topic }} at {{ stage }}: {{ inputs.spec }} with {{ inputs.notes }}.
+```
+
+- **Inheritance.** `review.md` runs on Claude and reads `topic` as `auth`. It also reads `stage` as `review`: a `set` made earlier in the same event is part of the router's live state when the directive fires. `prep` hands `check.md` the same values; when it returns, the router continues with its own state, and nothing `check.md` wrote with `set` comes back.
+- **One mapping, two suppliers.** `review.md` authors `inputs.notes` and inherits `inputs.spec`, so its `inputs` holds both leaves. Each file leaf resolves beside the document that supplied it: `inputs.spec` is `router/spec.md`, because the router wrote it, and `inputs.notes` is `tasks/notes.md`. It does not matter that the router typed `spec` as a plain string; the value keeps its supplier. A value the router had itself inherited would resolve beside the document that first wrote it.
+- **Retained state.** The inherited values are captured once, when the `proxy` fires, and `review.md` keeps them for every read it makes: its first read, the reread after its own `initialize`, and every retry, resume, and loop iteration. Nothing is written to either file.
+- **Retry.** If `review.md` retries with `retry: { with: { hint: … } }`, the hint applies to that attempt alone and is not part of what `review.md` passes on.
+- **Chained handoff.** If `review.md` hands on to a third document without a `with:`, that document inherits `topic`, `stage`, and `inputs` in turn, beneath its own frontmatter. A value the router passed in `with:` would arrive there as an ordinary inherited value, not an explicit one.
+
+To keep a value with the router, mark it `isolated` in the router's `$schema`; to make a value beat the target's own, name it in `with:`. See [Flow Control Reference — What a called document receives](flow-control-reference.md#what-a-called-document-receives).
+
+### Catch a `prep` target that cannot launch
+
+A `prep` target chooses its provider like any document: its own `agent` and `model`, else the caller's, else the fallbacks and environment. When that still leaves no usable provider or model, the call fails with the target's own code, `agent/missing`, and the caller's `failure` event can match it. `err.detail.reason` says which part was missing: `no_agent` or `model_required`.
+
+```yaml
+---
+agent: claude
+start:
+  - prep: "@prompts/_tools/summarize.md"   # authors agent: opencode, which needs a model
+failure:
+  - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
+    then:
+      - warn: "{{ err.detail.provider }} needs a model; set one of {{ err.detail.env_vars }}"
+  - when: "err.code == 'agent/missing'"
+    then:
+      - warn: "the summary helper has no provider to run on"
+---
+Summarize the change.
+```
+
+The caller has no `model:` to pass down, so unless the environment names one (`OPENCODE_MODEL`, `MODEL`), the OpenCode target has none and fails before it launches. Inspect `err.trail` to see the `prep` call that wrapped it; see [Flow Control — `prep`](flow-control.md#prep).
 
 ### Verify an artifact on success, then retry once from `finalize`
 
@@ -1976,7 +2304,7 @@ finalize:
       - retry:
           max_attempts: 1
           with:
-            reason: "The previous attempt failed: {{ err.msg }}"
+            reason: "The previous attempt failed: {{ err.message }}"
 ---
 ```
 
@@ -2013,65 +2341,13 @@ loop:
 ---
 ```
 
-The repository's phase driver, `prompts/_implement/implement-plan.md`, works
-this way. Run or restart it with the plan file:
-
-```sh
-claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md"
-```
-
-The driver starts at the plan's `phase` and works like this:
-
-- **Before each phase**, it removes any `phase-result` from the implementation
-  log. If the plan is already past its last phase, it exits successfully
-  without launching a provider. If the plan sets `stop-before-phase` (a hold)
-  and this phase has reached it, the run fails before launching a provider;
-  remove the hold from the plan to continue.
-- **The agent** finishes the phase and writes the result as its last edit, for
-  example:
-
-  ```yaml
-  phase-result:
-    phase: 1
-    status: complete
-    checks:
-      - command: just test
-        outcome: passed
-        evidence: "84 tests passed, zero slow tests"
-  ```
-
-  If something outside the repository is missing (a credential, an
-  unreachable host, or an action only the author can take), the agent writes
-  `status: blocked` with `reason`, `prerequisite`, and `completed-work`. The
-  run then fails with that reason and prerequisite. Work the agent can do in
-  the checkout, such as a failing test or an unmigrated fixture, never counts
-  as blocked.
-- **After the agent exits**, the driver advances only when `phase-result`
-  names this phase as a number, is `complete`, and lists its `checks`. It then
-  sets the plan's `phase` to the next phase and `completed-phase` in the log.
-  After the last phase it also sets `implemented: true` on the plan, log, and
-  spec, and `implemented-by` on the spec.
-
-A failed phase leaves the plan on that phase, so rerunning the same command
-starts it again. Nothing outside the plan, log, and spec records progress.
-
-By default the driver never touches Git. Pass `commit-phase=true` to make one
-signed commit per verified phase, which includes the next-phase pointer. A
-`commit-message` replaces the default message. If the commit fails, the plan
-goes back to the current phase and the work stays in the worktree.
-
-```sh
-claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md" \
-  commit-phase=true "commit-message=Implement the verified phase"
-```
-
 For Goose, Claudine sends large headless prompts through Goose's standard
 input to keep the launch within Windows' command-line limit.
 [Goose task guide](https://goose-docs.ai/docs/guides/running-tasks/#with-stdin)
 
 ### Resume after a timeout
 
-Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `timeout.wall_clock` and `timeout.step_silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).
+Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `session/timed-out/wall-clock` and `session/timed-out/silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).
 
 ```yaml
 ---
@@ -2079,12 +2355,12 @@ prompt: "Refactor @src/engine.rs and make the test suite pass"
 timeout: 20m
 step_timeout: 5m
 failure:
-  - when: "err.category == 'timeout'"
+  - when: "err.type == 'session' && err.subtype == 'timed-out'"
     resume: "You were stopped by a timeout. Continue from where you left off and finish the task."
 ---
 ```
 
-`err.category == 'timeout'` matches both kinds; to distinguish them, match `err.code == 'timeout.wall_clock'` or `err.code == 'timeout.step_silence'`.
+`err.type == 'session' && err.subtype == 'timed-out'` matches both kinds; to distinguish them, match `err.code == 'session/timed-out/wall-clock'` or `err.code == 'session/timed-out/silence'`.
 
 `failure` is the natural home for this recovery, but it is not the only legal one: `resume` is valid in every event except `cancelled`, and needs only a live provider session (pre-launch it surfaces `ResumeWithoutSession`). A `success` event can resume the agent just as well when the run finished cleanly but left something undone. `resume` defaults to a single attempt (`max_attempts: 1`), and its short-form value binds to the required `message` parameter.
 
@@ -2133,6 +2409,7 @@ Code using the guard can:
 - Call `emit_blocked_or_failure()` to emit `Blocked` (pre-launch) or `Failure` (post-launch)
 - Call `emit_finalize_once()` to emit `finalize` once after a terminal signal
 - Call `reset_for_next_iteration()` to reset per-iteration state for the next loop iteration
+- Call `admit_recovery_cancellation()` when the run is cancelled while a `retry` or `resume` waits: it lets `cancelled` take the already-taken terminal slot once in that iteration, while `start` keeps shells unlocked and a `finalize` that already ran stays closed
 - Call `defuse()` to suppress the drop safety-net without emitting anything
 
 ## Validation
@@ -2150,7 +2427,8 @@ the parser below is the authority. The most common errors:
 |-------|-------|
 | `RemovedGrammar` | An [old spelling](#removed-spellings), such as `stack:`, `- action:`, `say_first`, or a `_loop_*` read |
 | `LifecycleStackInvalidShape` | A malformed event, item, or body: wrong type, empty explicit `then`/`else`, orphan `then`/`else`, a sixth nesting level, a misplaced `no_error`, long form in a several-verb bundle, `when` in a root dictionary or at the `loop:` root, loose loop verbs beside `gate:` |
-| `LifecycleUnknownVerb` | A key that is not a verb (`- sya: "hi"`); suggests a spelling when one is close |
+| `LifecycleUnknownVerb` | A key that is not a verb (`- sya: "hi"`), or a call to one (`- sya('hi')`); suggests a spelling when one is close |
+| `LifecycleCall` | An [action written as a call](#actions-written-as-calls) that does not parse (`expression/malformed`), is not one call (`lifecycle/invalid-value/call-shape`), has missing, extra, or mistyped arguments (`expression/arguments/missing`, `too-many`, `invalid-type`), or names a `set` property it computes (`lifecycle/invalid-value/set-destination`); at pre-flight, a `shell` call that reads a value it cannot have yet (`lifecycle/not-allowed/shell-call`) |
 | `LifecycleActionInvalidLongForm` | An unknown or ill-typed long-form parameter (`shell: { command: "x", cwd: "/tmp" }`), or an operand whose `{{ … }}` span does not parse, whole value or inside mixed text (`info: "status {{ fm. }}"` names `start[0].info.text`) |
 | `LifecycleActionOrder` | An action follows an unconditional directive in the same list |
 | `LifecycleMultipleLifecycleActions` | Two directives in one bundle |
@@ -2285,7 +2563,8 @@ lifecycle again.
 A container's events read the same frontmatter its children do. A referenced
 sequence document's events read that document's own properties, under the
 invocation's `--set` values and runtime writes, exactly as when it runs
-directly; inline containers and groups read the frontmatter of the document
+directly, with the state its caller passed down filling the keys it leaves
+unset; inline containers and groups read the frontmatter of the document
 that authored them ([Sequences](sequences.md#what-a-referenced-sequence-reads)).
 
 ```mermaid
@@ -2316,8 +2595,13 @@ that ran it, the root sequence's own as `sequence failed: …`. When a
 failures are reported, and the child's is not repeated.
 
 ```text
-⤫ step 1/1 failed: refusing to write outside the mutation root: /work/other/a.md (root: /work/project)
-⤫ sequence failed: refusing to write outside the mutation root: /work/other/b.md (root: /work/project)
+⤫ step 1/1 failed
+■ Error: File Operation Is Not Allowed: /work/other/a.md (system/file/not-allowed)
+┃ `/work/other/a.md` is outside the folder this run may change
+┃ (`/work/project`), so nothing was written. Name a file inside that folder.
+■ Error: File Operation Is Not Allowed: /work/other/b.md (system/file/not-allowed)
+┃ `/work/other/b.md` is outside the folder this run may change
+┃ (`/work/project`), so nothing was written. Name a file inside that folder.
 ```
 
 A `proxy` transfers the container's place to a target without any remaining

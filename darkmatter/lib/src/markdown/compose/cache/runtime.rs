@@ -267,6 +267,9 @@ impl RunLocalCache {
                         SlotState::InFlight => {
                             let slot = Arc::clone(&existing);
                             drop(state);
+                            // A computing child can reenter this shard for a
+                            // descendant lookup.
+                            drop(entry);
                             return self.wait_for_compose_slot(key, &slot, compute);
                         }
                         SlotState::Failed(_) => {
@@ -357,6 +360,8 @@ impl RunLocalCache {
                         SlotState::InFlight => {
                             let slot = Arc::clone(&existing);
                             drop(state);
+                            // Failure recovery can look up this key again.
+                            drop(entry);
                             return self.wait_for_operation_slot(key, &slot, compute);
                         }
                         SlotState::Failed(_) => {

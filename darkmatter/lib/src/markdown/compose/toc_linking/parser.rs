@@ -3,7 +3,8 @@
 use super::types::{
     CleanupService, HeadingGlob, TocLinkingDirective, TocLinkingError, TocLinkingOptions,
 };
-use crate::markdown::compose::parse_utils::{Cursor, find_code_regions, is_in_code_region};
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
+use crate::markdown::compose::parse_utils::{Cursor, CursorError, find_code_regions, is_in_code_region};
 use crate::markdown::normalize::HeadingLevel;
 
 /// Parses all `::toc-linking` directives from markdown content.
@@ -157,11 +158,12 @@ fn parse_directive_line(
     cursor.skip_ws();
 
     // Read the target value — may be quoted (for pipe syntax) or bare
-    let raw_target = cursor.read_value(line)?;
+    let raw_target = cursor.read_value(line).map_err(CursorError::for_target)?;
     if raw_target.is_empty() {
         return Err(TocLinkingError::ParseDirective {
             line,
             message: "Directive target cannot be empty".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::MissingTarget),
             document: None,
             authored: None,
         });
@@ -200,7 +202,7 @@ fn parse_directive_line(
 
 fn parse_target_chain(raw: &str, line: usize) -> Result<(Vec<String>, bool), TocLinkingError> {
     let (alternatives, suppress) = crate::markdown::compose::target_chain::split_target_chain(raw)
-        .map_err(|error| TocLinkingError::ParseDirective { line, message: error.0, document: None, authored: None })?;
+        .map_err(|error| TocLinkingError::ParseDirective { line, message: error.0, failure: error.1, document: None, authored: None })?;
     Ok((
         alternatives.into_iter().map(|(value, _)| value.to_string()).collect(),
         suppress,
@@ -264,6 +266,7 @@ fn apply_toc_linking_option(
             return Err(TocLinkingError::ParseDirective {
                 line,
                 message: format!("Unknown option '{}'", key),
+                failure: DirectiveFailure::of(DirectiveRule::UnknownOption).option(key),
                 document: None,
                 authored: None,
             });

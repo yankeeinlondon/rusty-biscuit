@@ -42,6 +42,7 @@ mod claude;
 mod cli_sensitivity;
 mod cli_switch;
 mod codex;
+pub mod default_model;
 mod display_policy;
 mod errors;
 mod event_mapping;
@@ -78,6 +79,11 @@ pub use behavior::{
 };
 pub use billing_model::BillingModel;
 pub use cap_policy::CapPolicy;
+pub use default_model::{
+    ConfigPlatform, DefaultModelCache, DefaultModelContext, DefaultModelLookup, DefaultModelOutcome,
+    DefaultModelSource, DefaultModelSpec, UnreadableConfig, UnreadableConfigKind, get_default_model,
+    project_config_included, project_config_included_in_format,
+};
 pub use cli_sensitivity::CliSensitiveAxes;
 pub use cli_switch::{
     CliSwitch, CliSwitchCatalog, SwitchAttachment, SwitchLookup, SwitchScope, SwitchToken,

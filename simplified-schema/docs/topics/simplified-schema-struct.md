@@ -167,6 +167,24 @@ names another file, or different defaults for one property across union
 arms) fails every validation with `ValidationFailure::Unprepared`, carrying
 the one shared error.
 
+By default the preparation compiles its validators through the process-wide
+validator cache. That cache is bounded (`DEFAULT_CACHE_SIZE`, 64 entries,
+unless `DARKMATTER_SCHEMA_CACHE_SIZE` sets another; see the validator cache in
+`darkmatter/docs/topics/schemas/definition.md`), so a host can evict and
+recompile document schemas as they change. A schema
+compiled into a program, which lives as long as the process, should not take
+those entries: `with_private_validator_cache()` returns the schema with its
+validators compiled into a private cache of its own instead. Darkmatter does
+this for its ~150 user-event template schemas, so preparing them never evicts
+a document's validator:
+
+```rust
+let schema = SimplifiedSchema::try_from(text)?.with_private_validator_cache();
+schema.validate_strict(&detail)?; // compiles outside the shared cache
+```
+
+Clones keep the choice, and nothing else about validation changes.
+
 A [template](./language/slots.md), a schema holding `{{ … }}` slots, is
 accepted by every factory and inspected and exported as authored, but it is
 not concrete: `is_resolved()` is `false`, `pending_slots()` lists its slots,
@@ -213,6 +231,15 @@ receiver.override_with(&overrides)?;   // layer_over with one schema
 - A declaration is replaced whole, never intersected: the existing resolver
   merge (`resolve::merge_baseline`) does the work, with its restrictions (a
   lower layer must be a plain object schema, not a root union).
+- A lower layer that stores definitions cannot merge into a higher layer
+  whose root union has a raw JSON Schema arm with its own `$id`. Every
+  structured named type a schema reaches is
+  [stored once](./language/objects-and-named-types.md#shared-named-types)
+  in its root `$defs`, even when it is used only once, and inside an arm
+  with its own `$id` a `#/$defs/…` reference would resolve against the arm
+  instead of the merged root. The call fails with
+  `SchemaError::UnsupportedMergeReference` at the arm (`/anyOf/1` for the
+  second arm), and the receiver is unchanged.
 - [Closure](./language/objects-and-named-types.md#closed-roots-closed)
   follows the winning layer and is never copied from a lower one. The merged
   root is closed exactly when the higher-priority side is closed: the
@@ -232,6 +259,44 @@ receiver.override_with(&overrides)?;   // layer_over with one schema
 | --- | --- | --- | --- |
 | closed | open | closed | open |
 | open | closed | open | closed |
+
+A lower layer that uses the structured type `point` once:
+
+```yaml
+# types.yaml
+kind: schema
+types:
+    point: "{ x: number(required) }"
+```
+
+```yaml
+# lower layer
+$schema:
+    at: point@./types.yaml    # stored in the layer's $defs, referenced here
+```
+
+merged under a receiver whose second root-union arm is raw JSON Schema with
+its own `$id`:
+
+```yaml
+$schema:
+    - kind: literal(a)
+    - ./scoped.json    # { "$id": "urn:example:scoped", "type": "object" }
+```
+
+is refused, with `UnsupportedMergeReference` at `/anyOf/1`. There are two
+ways around it:
+
+- **Write the property inline.** `at: "{ x: number(required) }"` in the
+  lower layer names no type, so the layer stores no definitions and merges
+  into the arm. Declaring the property in the arm itself works too: the
+  arm's own declaration wins and nothing is moved into it.
+- **Remove the `$id`** when the arm does not need its own scope. Without it,
+  the lower layer's `$defs` join the merged root and every arm reaches
+  `#/$defs/point`.
+
+A lower layer whose types are all scalars stores no definitions and merges
+into such an arm as before.
 
 Each call is atomic. It stages the merge in its own working data and commits
 with one assignment; on `Err` the receiver's definition, revision, and

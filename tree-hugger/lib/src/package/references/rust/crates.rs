@@ -9,12 +9,18 @@
 //! supply modules, but unavailable sources still participate in root selection.
 //! One file can supply separate modules within and across selected crates.
 //! An inline path redirects child files without changing the module's position.
+//!
+//! Each selected root also keeps the Cargo targets it builds
+//! ([`TargetDescriptor`]): explicit targets that share a root file stay
+//! distinct targets of one crate, so test placement can tell them apart
+//! without adding graph nodes or ambiguity to ordinary resolution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use super::facts::{FileFacts, ModFacts, ModulePath, Vis};
-use crate::package::manifest::{CargoBuildScript, CargoManifest, RustEdition};
+use crate::blast_radius::UnplacedReason;
+use crate::package::manifest::{CargoBuildScript, CargoManifest, CargoTarget, CargoTargetKind, RustEdition};
 use crate::package::references::inventory::CARGO_TARGET_DIRS;
 use crate::package::references::resolver::ResolutionLimit;
 
@@ -80,11 +86,70 @@ pub(super) struct CrateRoot {
     pub edition: RustEdition,
     /// Whether the package's library is reachable by its crate name.
     pub sees_lib: bool,
+    /// The Cargo targets built from this root, as indices into
+    /// [`Graph::targets`]; empty for a build script.
+    pub targets: Vec<usize>,
+}
+
+/// One Cargo target built from a selected root, with Cargo's defaults
+/// applied to omitted settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TargetDescriptor {
+    pub kind: CargoTargetKind,
+    /// The target name as Cargo spells it (a library's with `-` replaced);
+    /// `None` when it would come from a missing package name.
+    pub name: Option<String>,
+    pub test: bool,
+    pub harness: bool,
+    /// The features Cargo requires to build it (none for a library).
+    pub required_features: Vec<String>,
+    pub proc_macro: bool,
+}
+
+impl TargetDescriptor {
+    fn declared(target: &CargoTarget, name: Option<String>) -> Self {
+        Self {
+            kind: target.kind,
+            name,
+            test: target.test,
+            harness: target.harness,
+            required_features: target.effective_required_features().to_vec(),
+            proc_macro: target.proc_macro,
+        }
+    }
+
+    /// A conventionally discovered target: Cargo builds every kind but an
+    /// example or a bench for `cargo test`.
+    fn inferred(kind: CargoTargetKind, name: Option<String>) -> Self {
+        Self {
+            kind,
+            name,
+            test: !matches!(kind, CargoTargetKind::Example | CargoTargetKind::Bench),
+            harness: true,
+            required_features: Vec::new(),
+            proc_macro: false,
+        }
+    }
+}
+
+/// A route that may mount `file` in crate `krate` but was not followed: a
+/// competing or recursive module declaration, or a conditional path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LimitedMount {
+    pub krate: usize,
+    pub file: usize,
+    pub reason: UnplacedReason,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Graph {
     pub crates: Vec<CrateRoot>,
+    /// Every selected Cargo target; see [`CrateRoot::targets`].
+    pub targets: Vec<TargetDescriptor>,
+    /// `package.name` as written.
+    pub package_name: Option<String>,
+    /// Module routes into a file that no placement follows, per crate.
+    pub limited_mounts: Vec<LimitedMount>,
     pub mods: Vec<ModNode>,
     /// Module nodes by `(input, local module)`.
     pub at: HashMap<(usize, usize), Vec<usize>>,
@@ -134,11 +199,13 @@ enum RootKind {
     BuildScript,
 }
 
-#[derive(PartialEq, Eq)]
+/// A root to mount. Inputs with the same path, kind and edition share one
+/// crate in the graph and merge their targets.
 struct RootInput {
     path: Vec<String>,
     kind: RootKind,
     edition: RustEdition,
+    targets: Vec<TargetDescriptor>,
 }
 
 /// Selects among the snapshot's package-relative source paths. Explicit path
@@ -153,11 +220,22 @@ fn roots(
     let Some(package) = &manifest.package else { return Vec::new() };
     let listed: HashSet<&[String]> = relative.iter().map(Vec::as_slice).collect();
     let exists = |path: &[String]| listed.contains(path);
-    let mut out = Vec::new();
-    let add = |path: Vec<String>, kind, edition, out: &mut Vec<RootInput>| {
-        let root = RootInput { path, kind, edition };
-        if exists(&root.path) && !out.contains(&root) {
-            out.push(root);
+    let mut out: Vec<RootInput> = Vec::new();
+    let add = |path: Vec<String>, kind, edition, target: Option<TargetDescriptor>, out: &mut Vec<RootInput>| {
+        if !exists(&path) {
+            return;
+        }
+        let at = match out.iter().position(|root| root.path == path && root.kind == kind && root.edition == edition) {
+            Some(at) => at,
+            None => {
+                out.push(RootInput { path, kind, edition, targets: Vec::new() });
+                out.len() - 1
+            }
+        };
+        if let Some(target) = target
+            && !out[at].targets.contains(&target)
+        {
+            out[at].targets.push(target);
         }
     };
     let default_lib = split("src/lib.rs");
@@ -173,7 +251,12 @@ fn roots(
     };
     let has_library = library.is_some();
     if let Some(path) = library {
-        add(path, RootKind::Library, lib.and_then(|lib| lib.edition).unwrap_or(edition), &mut out);
+        let name = library_name.map(str::to_owned);
+        let target = match lib {
+            Some(lib) => TargetDescriptor::declared(lib, name),
+            None => TargetDescriptor::inferred(CargoTargetKind::Lib, name),
+        };
+        add(path, RootKind::Library, lib.and_then(|lib| lib.edition).unwrap_or(edition), Some(target), &mut out);
     }
     let kinds = [
         (manifest.bins.as_deref(), package.autobins),
@@ -181,7 +264,8 @@ fn roots(
         (manifest.examples.as_deref(), package.autoexamples),
         (manifest.benches.as_deref(), package.autobenches),
     ];
-    for ((declared, auto), dir) in kinds.into_iter().zip(CARGO_TARGET_DIRS) {
+    let target_kinds = [CargoTargetKind::Bin, CargoTargetKind::Test, CargoTargetKind::Example, CargoTargetKind::Bench];
+    for (((declared, auto), dir), target_kind) in kinds.into_iter().zip(CARGO_TARGET_DIRS).zip(target_kinds) {
         let discover = auto.unwrap_or(edition != RustEdition::Rust2015 || declared.is_none());
         let declared = declared.unwrap_or_default();
         let prefix = split(dir);
@@ -202,7 +286,9 @@ fn roots(
         }
         let mut claimed_names = HashSet::new();
         let mut claimed_paths = HashSet::new();
-        let mut explicit: BTreeMap<&str, Vec<(Vec<String>, RustEdition)>> = BTreeMap::new();
+        // A declared target's selected path, its edition and its settings.
+        type Choice<'a> = (Vec<String>, RustEdition, &'a CargoTarget);
+        let mut explicit: BTreeMap<&str, Vec<Choice<'_>>> = BTreeMap::new();
         let mut unresolved_bins = HashSet::new();
         for target in declared {
             let Some(name) = target.name.as_deref() else { continue };
@@ -228,17 +314,18 @@ fn roots(
                 legacy
             };
             if let Some(path) = selected {
-                explicit.entry(name).or_default().push((path, target.edition.unwrap_or(edition)));
+                explicit.entry(name).or_default().push((path, target.edition.unwrap_or(edition), target));
             }
         }
         // Cargo can discard an uninferable example, test, or benchmark
         // before checking for duplicate names. An uninferable bin is an error.
         for (name, mut choices) in explicit {
             if choices.len() == 1 && !unresolved_bins.contains(name) {
-                let (path, target_edition) = choices.pop().expect("one selected path");
-                add(path, RootKind::Target, target_edition, &mut out);
+                let (path, target_edition, target) = choices.pop().expect("one selected path");
+                let descriptor = TargetDescriptor::declared(target, Some(name.to_owned()));
+                add(path, RootKind::Target, target_edition, Some(descriptor), &mut out);
             } else {
-                ambiguous.extend(choices.into_iter().map(|(path, _)| path));
+                ambiguous.extend(choices.into_iter().map(|(path, _, _)| path));
             }
         }
         if discover {
@@ -252,7 +339,8 @@ fn roots(
                         ambiguous.extend([first.clone(), second.clone()]);
                         ambiguous.extend(paths.cloned());
                     } else {
-                        add(first.clone(), RootKind::Target, edition, &mut out);
+                        let descriptor = TargetDescriptor::inferred(target_kind, Some(name.to_owned()));
+                        add(first.clone(), RootKind::Target, edition, Some(descriptor), &mut out);
                     }
                 }
             }
@@ -264,7 +352,7 @@ fn roots(
         CargoBuildScript::Disabled | CargoBuildScript::Unsupported(_) => None,
     };
     if let Some(path) = build {
-        add(split(path), RootKind::BuildScript, edition, &mut out);
+        add(split(path), RootKind::BuildScript, edition, None, &mut out);
     }
     out
 }
@@ -346,6 +434,7 @@ pub(super) fn build(
         .or(package_name)
         .map(|name| name.replace('-', "_"));
     graph.lib_name = lib_name;
+    graph.package_name = manifest.package.as_ref().and_then(|package| package.name.clone());
     let by_relative = |path: &[String]| {
         let mut full = scope_root.to_path_buf();
         full.extend(path);
@@ -365,7 +454,7 @@ pub(super) fn build(
         Enter(usize),
         LeaveExternal(usize),
     }
-    for RootInput { path, kind, edition } in selected {
+    for RootInput { path, kind, edition, targets } in selected {
         let Some(file) = by_relative(&path) else { continue };
         let krate = graph.crates.len();
         let dir = ModuleDirectory::Definite(paths[file].parent().map(Path::to_path_buf).unwrap_or_default());
@@ -374,7 +463,10 @@ pub(super) fn build(
         let root = push(&mut graph, ModNode {
             krate, parent: None, gated_by, implicit_prelude, file, local: 0, possible: false, decl: None, children: BTreeMap::new(), dir,
         });
-        graph.crates.push(CrateRoot { root, edition, sees_lib: kind == RootKind::Target });
+        let first_target = graph.targets.len();
+        graph.targets.extend(targets);
+        let targets = (first_target..graph.targets.len()).collect();
+        graph.crates.push(CrateRoot { root, edition, sees_lib: kind == RootKind::Target, targets });
         if kind == RootKind::Library {
             graph.lib = Some(root);
         }
@@ -469,6 +561,9 @@ pub(super) fn build(
                         hits.dedup();
                         if !possible && hits.len() > 1 {
                             graph.ambiguous.extend(hits.iter().map(|&(file, _)| file));
+                            graph.limited_mounts.extend(hits.iter().map(|&(file, _)| LimitedMount {
+                                krate, file, reason: UnplacedReason::AmbiguousModuleRoute,
+                            }));
                             if hits.iter().any(|&(file, _)| facts[file].modules.iter().any(has_trait_impl)) {
                                 graph.unmodeled_trait_crates.insert(node.krate);
                             }
@@ -487,6 +582,7 @@ pub(super) fn build(
                             for (file, path_loaded) in hits {
                                 if let Some(&ancestor) = ancestry.get(&file) {
                                     cycle_roots.insert(ancestor);
+                                    graph.limited_mounts.push(LimitedMount { krate, file, reason: UnplacedReason::AmbiguousModuleRoute });
                                     graph.may_reach_unmounted = true;
                                     if !possible {
                                         child = Child::Limit(ResolutionLimit::AmbiguousModuleRoute);
@@ -591,6 +687,10 @@ fn push(graph: &mut Graph, node: ModNode) -> usize {
     let at = graph.mods.len();
     if node.possible {
         graph.ambiguous.insert(node.file);
+        let mount = LimitedMount { krate: node.krate, file: node.file, reason: UnplacedReason::ConditionalModulePath };
+        if !graph.limited_mounts.contains(&mount) {
+            graph.limited_mounts.push(mount);
+        }
     } else {
         graph.at.entry((node.file, node.local)).or_default().push(at);
     }

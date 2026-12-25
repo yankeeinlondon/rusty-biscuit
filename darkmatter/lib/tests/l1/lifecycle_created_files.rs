@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use darkmatter::lifecycle::{LifecycleSignal, created_files, md_host, parse_lifecycle_config_with};
+use darkmatter::lifecycle::{LifecycleSignal, created_files, md_host, parse_lifecycle_config_with, writes_unknown_files};
 use darkmatter::markdown::compose::passive::{DeferralReason, DeferredConstruct, InitializerChange, PassiveSession};
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
 use darkmatter::markdown::{Markdown, MarkdownError};
@@ -26,6 +26,39 @@ fn initialize(stack: serde_json::Value) -> Vec<darkmatter::lifecycle::CreatedFil
 
 fn created(path: &str) -> DeferralReason {
     DeferralReason::CreatedAtLaunch { path: path.to_string() }
+}
+
+/// Whether a `composed` stack holds a writer `created_files` cannot list,
+/// parsed strictly so `prep` and `proxy` are not kept opaque.
+fn composed_writes_unknown(stack: serde_json::Value) -> bool {
+    let options = darkmatter::lifecycle::LifecycleParseOptions {
+        unknown_verbs: darkmatter::lifecycle::UnknownVerbPolicy::Reject,
+        ..md_host::parse_options(None)
+    };
+    let config = parse_lifecycle_config_with(&json!({ "composed": stack }), Path::new("doc.md"), &options).unwrap();
+    writes_unknown_files(config.stack(LifecycleSignal::Start))
+}
+
+#[test]
+fn a_command_editor_or_called_target_is_an_unknown_writer_and_a_listed_write_is_not() {
+    let unknown = [
+        json!([{ "shell": "publish ./doc.md" }]),
+        json!([{ "set": { "summary": "$(publish ./doc.md)" } }]),
+        json!([{ "edit": "./doc.md" }]),
+        json!([{ "prep": "./writer.md" }]),
+        json!([{ "proxy": "./writer.md" }]),
+        json!([{ "when": "flag", "then": [{ "shell": "publish ./doc.md" }] }]),
+    ];
+    for stack in unknown {
+        assert!(composed_writes_unknown(stack.clone()), "{stack}");
+    }
+
+    let known = json!([
+        { "set_frontmatter": ["doc.md", "summary", "ready"] },
+        { "ensure_file": "notes.md" },
+        { "set": { "summary": "ready" } },
+    ]);
+    assert!(!composed_writes_unknown(known.clone()), "every write is listed: {known}");
 }
 
 #[test]
@@ -309,7 +342,7 @@ existing_content_readers! {
     a_data_read_of_an_appended_file: "Rows {{ length(load_data('rows.jsonl')) }}.\n", DeferredConstruct::Interpolation;
 }
 
-/// `file_exists` of an existing file stays proven whatever appends to it;
+/// `file_exists` of an existing file stays proven whatever changes it;
 /// a listing changes only when a declared file is still absent.
 #[test]
 fn existence_of_an_appended_file_is_proven_and_a_listing_waits_for_a_new_file() {
@@ -480,8 +513,9 @@ fn every_file_writing_effect_in_the_catalog_is_listed_with_its_change() {
         let found = initialize(json!([{ verb: args }]));
         assert_eq!(found.len(), 1, "{verb}");
         assert_eq!(found[0].change(), InitializerChange::ChangesExisting, "{verb}");
-        let expected = (verb != "merge_frontmatter").then(|| "k".to_string());
-        assert_eq!(found[0].property, expected, "{verb}");
+        // A merged object named by a value is known only when it runs.
+        let expected = (verb != "merge_frontmatter").then(|| vec!["k".to_string()]);
+        assert_eq!(found[0].properties, expected, "{verb}");
         assert_eq!(darkmatter::lifecycle::file_change(verb), Some(InitializerChange::ChangesExisting));
     }
     // Every catalogued verb is classified; only these write no file.
@@ -493,13 +527,47 @@ fn every_file_writing_effect_in_the_catalog_is_listed_with_its_change() {
     assert_eq!(silent, ["set(key, value)", "ensure_dir(dir)", "http_post(url, body)"]);
 }
 
+/// The keys a frontmatter verb writes are listed when its operands name
+/// them; a templated key or a merged value is known only when it runs, and
+/// a verb that writes no frontmatter writes no key.
+#[test]
+fn a_frontmatter_write_lists_the_keys_its_operands_name() {
+    let properties = |stack: serde_json::Value| initialize(stack).remove(0).properties;
+    let keys = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(properties(json!([{ "merge_frontmatter": ["g.md", "{{ {ready: true, dest: 'x'} }}"] }])), keys(&["ready", "dest"]));
+    assert_eq!(properties(json!([{ "merge_frontmatter": ["g.md", "{{ {...patch} }}"] }])), None);
+    assert_eq!(properties(json!([{ "set_frontmatter": ["g.md", "{{ key }}", "v"] }])), None);
+    assert_eq!(properties(json!([{ "ensure_file": "g.md" }])), keys(&[]));
+}
+
+/// A session forked from another keeps the declarations made so far and
+/// takes later ones of its own: a declaration made on the fork never
+/// reaches the original, nor one made on the original the fork.
+#[test]
+fn a_forked_session_keeps_its_own_later_declarations() {
+    let dir = TempDir::new().unwrap();
+    let original = PassiveSession::new();
+    original.defer_created(&dir.path().join("root.md"), created("root.md"));
+    let fork = original.forking_declarations();
+    fork.defer_created(&dir.path().join("later.md"), created("later.md"));
+    original.defer_created(&dir.path().join("after.md"), created("after.md"));
+
+    assert_eq!(fork.created_file(&dir.path().join("root.md")), Some(created("root.md")));
+    assert_eq!(fork.sharing_observations().created_file(&dir.path().join("later.md")), Some(created("later.md")));
+    assert_eq!(fork.created_file(&dir.path().join("after.md")), None);
+    assert_eq!(original.created_file(&dir.path().join("later.md")), None);
+    assert!(fork.observations().same_observations(original.observations()));
+}
+
 /// Two writes to one destination keep both effects.
 #[test]
 fn two_writes_to_one_destination_combine_their_effects() {
-    use InitializerChange::{ChangesExisting, CreatesIfAbsent, CreatesOrAppends};
+    use InitializerChange::{ChangesExisting, CreatesIfAbsent, CreatesOrAppends, CreatesOrRewrites};
     assert_eq!(CreatesIfAbsent.combine(CreatesIfAbsent), CreatesIfAbsent);
     assert_eq!(CreatesIfAbsent.combine(CreatesOrAppends), CreatesOrAppends);
-    assert_eq!(CreatesIfAbsent.combine(ChangesExisting), CreatesOrAppends);
+    assert_eq!(CreatesIfAbsent.combine(ChangesExisting), CreatesOrRewrites);
+    assert_eq!(ChangesExisting.combine(CreatesIfAbsent), CreatesOrRewrites);
+    assert_eq!(CreatesOrAppends.combine(CreatesIfAbsent), CreatesOrAppends);
     assert_eq!(ChangesExisting.combine(ChangesExisting), ChangesExisting);
     assert_eq!(CreatesOrAppends.combine(ChangesExisting), CreatesOrAppends);
 }
@@ -616,6 +684,44 @@ fn the_reference_graph_leaves_a_created_toc_target_to_launch() {
     assert_eq!(issues("gen/other.md"), 1);
 }
 
+/// Approval discovery (`compose_preflight`) selects a `::toc-linking` chain
+/// by the same rule as composition and the reference graph: a primary the
+/// run creates first is left to launch, ahead of an existing fallback; an
+/// unrelated creation keeps the missing-target error, the fallback, and a
+/// trailing `false`'s suppression.
+#[test]
+fn approval_discovery_leaves_a_created_toc_target_to_launch() {
+    let preflight = |text: &str, declared: &str| {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("fallback.md"), "## Old\n").unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, text).unwrap();
+        let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), ""))
+            .with_source_file(path.clone())
+            .with_dry_run();
+        let session = options.passive_session().cloned().unwrap();
+        session.declare_initializer_write(&dir.path().join(declared), ENSURES, created(declared));
+        let request = crate::request_support::request(options);
+        Markdown::try_from(path.as_path()).unwrap().compose_preflight(&request).map(|report| report.approval_set())
+    };
+    let single = "::toc-linking ./gen/facts.md\n";
+    let chained = "::toc-linking \"./gen/facts.md | ./fallback.md\"\n";
+    let optional = "::toc-linking \"./gen/facts.md | false\"\n";
+
+    for text in [single, chained, optional] {
+        assert!(preflight(text, "gen/facts.md").is_ok(), "{text}: the created primary is selected at launch");
+    }
+    assert!(preflight(single, "gen/other.md").is_err(), "an unrelated creation leaves the target missing");
+    assert!(preflight(chained, "gen/other.md").is_ok(), "the existing fallback is still selected");
+    assert!(preflight(optional, "gen/other.md").is_ok(), "a trailing `false` still suppresses the miss");
+    // A malformed directive is proven before any target is selected.
+    let malformed = preflight("::toc-linking ./gen/facts.md level=h9\n", "gen/facts.md");
+    assert!(
+        matches!(malformed, Err(MarkdownError::TocLinking(darkmatter::markdown::compose::TocLinkingError::InvalidLevel { .. }))),
+        "a syntax error stays an error: {malformed:?}"
+    );
+}
+
 /// A `::file-links` listing the run may add a file to first is left
 /// unchecked, in either listing form; appending to a listed file or
 /// creating one elsewhere keeps the listing.
@@ -636,4 +742,287 @@ fn a_file_listing_the_run_may_extend_is_left_unchecked() {
         assert!(listing(&[("gen/old.md", APPENDS)]).is_empty(), "{text}");
         assert!(listing(&[("gen/new.json", ENSURES)]).is_empty(), "{text}: not a listed extension");
     }
+}
+
+/// Two frontmatter values holding the same span each read the declared
+/// file, so each is deferred, whichever key a later read names. The session's report
+/// holds the repeated deferral once; whether a key deferred is its own
+/// evaluation's record (`PassiveSession::recording_scope`).
+macro_rules! repeated_frontmatter_value_cases {
+    ($($name:ident: $second:literal, $read:literal, $deferred:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            let dir = TempDir::new().unwrap();
+            let text = format!(
+                "---\nother: \"{{{{ file_exists('gen/facts.md') }}}}\"\nready: \"{}\"\n---\n::block when=\"{}\"\nReady.\n::end-block\n",
+                $second, $read
+            );
+
+            let (composed, session) = dry_compose(dir.path(), &text, &["gen/facts.md"]);
+            let body = composed.unwrap();
+            let block_deferred = session
+                .deferrals()
+                .iter()
+                .any(|deferral| deferral.construct == DeferredConstruct::BlockCondition);
+            assert_eq!(block_deferred, $deferred, "{body}");
+            assert_eq!(body.contains("::block when="), $deferred, "{body}");
+        }
+    )*};
+}
+
+repeated_frontmatter_value_cases! {
+    a_second_value_holding_the_same_span_is_deferred_too: "found: {{ file_exists('gen/facts.md') }}", "ready == 'found: true'", true;
+    a_second_value_holding_it_in_parentheses_is_deferred_too: "found: {{ (file_exists('gen/facts.md')) }}", "ready == 'found: true'", true;
+    a_second_value_on_an_unrelated_path_is_settled_false: "found: {{ file_exists('gen/other.md') }}", "ready == 'found: true'", false;
+}
+
+/// A document's own `prologue`/`epilogue` the host declares rewritten
+/// before it composes (`declare_rewritten_field`) names no target in
+/// composition, the pre-flight walk, or the reference graph; a rewrite of
+/// another document's field, or of another field, keeps the miss.
+#[test]
+fn a_section_rewritten_in_the_document_itself_names_no_target() {
+    use darkmatter::markdown::reference::ReferenceGraphOptions;
+    use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
+
+    // (composition succeeded, the walk succeeded, graph issues).
+    let observe = |key: &str, declared_in: &str, field: Option<&str>| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, format!("---\n{key}: ./missing.md\n---\n\nBody.\n")).unwrap();
+        std::fs::write(dir.path().join("other.md"), "Other.\n").unwrap();
+        let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), ""))
+            .with_source_file(path.clone())
+            .with_dry_run();
+        let session = options.passive_session().cloned().unwrap();
+        let reason = DeferralReason::WrittenAtLaunch { name: key.to_string() };
+        session.declare_rewritten_field(&dir.path().join(declared_in), field, reason.clone());
+        let request = crate::request_support::request(options);
+        let markdown = Markdown::try_from(path.as_path()).unwrap();
+        let composed = markdown.compose_with(&request).is_ok();
+        let walked = markdown.compose_preflight(&request).is_ok();
+        let issues = markdown
+            .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)))
+            .unwrap()
+            .issues
+            .len();
+        if composed {
+            assert!(deferred(&session).contains(&(DeferredConstruct::Transclusion, reason)), "{:?}", session.deferrals());
+        }
+        (composed, walked, issues)
+    };
+
+    for key in ["prologue", "epilogue"] {
+        assert_eq!(observe(key, "doc.md", Some(key)), (true, true, 0), "{key}");
+        assert_eq!(observe(key, "./doc.md", None), (true, true, 0), "{key}: any key");
+        assert_eq!(observe(key, "other.md", Some(key)), (false, false, 1), "{key}: another document");
+        assert_eq!(observe(key, "doc.md", Some("ready")), (false, false, 1), "{key}: another field");
+    }
+}
+
+#[test]
+fn a_body_append_is_distinct_from_ensuring_and_rewriting_frontmatter() {
+    let dir = TempDir::new().unwrap();
+    let document = dir.path().join("doc.md");
+    let other = dir.path().join("other.md");
+    std::fs::write(&document, "Body.").unwrap();
+    std::fs::write(&other, "Other.").unwrap();
+
+    for second in [APPENDS, REWRITES] {
+        for ordered in [[ENSURES, second], [second, ENSURES]] {
+            let session = PassiveSession::new();
+            for change in ordered {
+                session.declare_initializer_write(&document, change, created("doc.md"));
+            }
+            let dot_spelling = dir.path().join("./doc.md");
+            assert_eq!(session.initializer_changes(&dot_spelling), Some(changed("doc.md")));
+            let expected_append = (second == APPENDS).then(|| changed("doc.md"));
+            assert_eq!(session.appended_body(&dot_spelling), expected_append);
+            assert_eq!(session.appended_body(&other), None);
+        }
+    }
+}
+
+#[test]
+fn absent_empty_and_malformed_rewritten_sections_are_unknown_before_parsing() {
+    use darkmatter::markdown::reference::ReferenceGraphOptions;
+    use darkmatter::markdown::reference::validate::ReferenceValidationOptions;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("doc.md");
+    let context = ComposeContext::capture_for_content(dir.path(), "");
+    for old in ["", "prologue: []\n", "prologue: false\n", "prologue: [1, ./missing.md]\n"] {
+        for (field, matching) in [("prologue", true), ("unrelated", false)] {
+            std::fs::write(&path, format!("---\n{old}epilogue: 'Known epilogue.'\n---\n\nBody.\n")).unwrap();
+            let options = ComposeOptions::new_with_context(context.clone())
+                .with_source_file(path.clone()).with_dry_run();
+            let session = options.passive_session().cloned().unwrap();
+            let reason = DeferralReason::WrittenAtLaunch { name: field.to_string() };
+            session.declare_rewritten_field(&path, Some(field), reason.clone());
+            let request = crate::request_support::request(options);
+            let markdown = Markdown::try_from(path.as_path()).unwrap();
+            let composed = markdown.compose_with(&request);
+            let walked = markdown.compose_preflight(&request);
+            let graph = markdown.validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)));
+            let transclusions = markdown.transclusions_with_options(&request);
+            let should_parse = matching || old.is_empty() || old.contains("[]");
+            assert_eq!(composed.is_ok(), should_parse, "{old:?} {field}");
+            assert_eq!(walked.is_ok(), should_parse, "{old:?} {field}");
+            let deferrals = session.deferrals();
+            assert_eq!(deferrals.iter().filter(|item| item.key.as_deref() == Some("prologue")).count(), usize::from(matching), "{deferrals:?}");
+            if should_parse {
+                let (composed, _) = composed.unwrap();
+                assert!(composed.content().contains("Body.") && composed.content().contains("Known epilogue."));
+                assert!(graph.unwrap().issues.is_empty());
+                let transclusions = transclusions.unwrap();
+                assert_eq!(transclusions.len(), 1);
+                assert_eq!(transclusions[0].raw_target, "Known epilogue.");
+            } else {
+                assert!(transclusions.is_err());
+                assert!(graph.is_err(), "{old:?} {field}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_templated_rewrite_is_scoped_to_its_matching_document_and_field() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("source.md");
+    let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+    let found = initialize(json!([{ "set_frontmatter": ["notes-{{ suffix }}.md", "prologue", "./section.md"] }]));
+    let document = dir.path().join("notes-day.md");
+    let other = dir.path().join("summary-day.md");
+    std::fs::write(&document, "Body.").unwrap();
+    std::fs::write(&other, "Other.").unwrap();
+    let pattern = found[0].pattern(&source, &context, dir.path()).unwrap();
+    let reason = DeferralReason::WrittenAtLaunch { name: "prologue".into() };
+    let session = PassiveSession::new();
+    session.declare_unresolved_rewrite(pattern, Some("prologue"), reason.clone());
+
+    assert_eq!(session.rewritten_field(&document, "prologue"), Some(reason.clone()));
+    assert_eq!(session.named_rewrites(&document), vec![("prologue".into(), reason)]);
+    assert_eq!(session.rewritten_field(&document, "epilogue"), None);
+    assert_eq!(session.rewritten_field(&other, "prologue"), None);
+    assert!(session.named_rewrites(&other).is_empty());
+}
+
+/// A write's verb, change, reference, template flag, properties, and
+/// conditional flag.
+type ListedWrite = (String, InitializerChange, String, bool, Option<Vec<String>>, bool);
+
+/// What a listing says about each write, beside the authored path that
+/// differs between a call and its mapping.
+fn listed_writes(found: &[darkmatter::lifecycle::CreatedFile]) -> Vec<ListedWrite> {
+    found
+        .iter()
+        .map(|file| (file.verb.clone(), file.change(), file.reference.clone(), file.template, file.properties.clone(), file.conditional))
+        .collect()
+}
+
+/// A call's string literal is the destination its mapping writes as plain
+/// text: listed as a literal, resolved by the same target resolver, and
+/// with the same frontmatter keys. Only the authored path differs, since a
+/// call has no verb key.
+#[test]
+fn lifecycle_call_form_a_literal_call_operand_is_listed_like_its_mapping() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("doc.md");
+    let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+    let mappings = initialize(json!([
+        { "ensure_file": "./generated.md" },
+        { "ensure_file": ["./b.md", "content"] },
+        { "append_line": ["c.yaml", "kind: task"] },
+        { "set_frontmatter": ["g.md", "ready", true] },
+        { "merge_frontmatter": ["g.md", "{{ {ready: true, dest: 'x'} }}"] },
+        { "when": "flag", "then": [{ "ensure_file": "e.md" }] },
+    ]));
+    let calls = initialize(json!([
+        "ensure_file('./generated.md')",
+        "ensure_file('./b.md', 'content')",
+        "append_line('c.yaml', 'kind: task')",
+        "set_frontmatter('g.md', 'ready', true)",
+        "merge_frontmatter('g.md', {ready: true, dest: 'x'})",
+        { "when": "flag", "then": ["ensure_file('e.md')"] },
+    ]));
+
+    assert_eq!(listed_writes(&calls), listed_writes(&mappings));
+    assert!(calls.iter().all(|file| !file.template));
+    assert_eq!(calls[3].properties, Some(vec!["ready".to_string()]));
+    for (call, mapping) in calls.iter().zip(&mappings) {
+        assert_eq!(call.target(&source, &context, dir.path()), mapping.target(&source, &context, dir.path()));
+    }
+    assert_eq!(calls[0].target(&source, &context, dir.path()), Some(dir.path().join("generated.md")));
+    assert_eq!(calls[0].path.to_string(), "initialize[0]");
+    assert_eq!(mappings[0].path.to_string(), "initialize[0].ensure_file");
+}
+
+/// A computed call operand names no file before the event runs: it is
+/// listed as the whole-value expression it equals, bounded by the same
+/// pattern, and a computed frontmatter key or spread object leaves its keys
+/// unknown, as the mapping's does.
+#[test]
+fn lifecycle_call_form_a_computed_call_operand_is_deferred_like_a_whole_value_expression() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("doc.md");
+    let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+    let mappings = initialize(json!([
+        { "ensure_file": "{{ target }}" },
+        { "set_frontmatter": ["g.md", "{{ key }}", true] },
+        { "merge_frontmatter": ["g.md", "{{ {...patch} }}"] },
+    ]));
+    let calls = initialize(json!([
+        "ensure_file(target)",
+        "set_frontmatter('g.md', key, true)",
+        "merge_frontmatter('g.md', {...patch})",
+    ]));
+
+    assert_eq!(listed_writes(&calls), listed_writes(&mappings));
+    assert!(calls[0].template && calls[0].reference == "{{ target }}", "{:?}", calls[0]);
+    assert_eq!(calls[0].target(&source, &context, dir.path()), None, "a computed operand names no file before it runs");
+    assert_eq!(calls[1].properties, None);
+    assert_eq!(calls[2].properties, None);
+    let pattern = calls[0].pattern(&source, &context, dir.path()).unwrap();
+    assert!(pattern.matches(&dir.path().join("any/where.md")));
+    assert!(!pattern.matches(&dir.path().parent().unwrap().join("elsewhere.md")), "the effect writes only below its mutation root");
+
+    // A concatenation is one computed operand, never a file named by its text.
+    let concatenated = initialize(json!(["ensure_file('gen/' + day + '.md')"]));
+    assert!(concatenated[0].template, "{:?}", concatenated[0]);
+    assert_eq!(concatenated[0].target(&source, &context, dir.path()), None);
+}
+
+/// A dry run declares the file a call creates in `initialize` before the
+/// body's read of it, exactly as it declares the mapping's: the read is left
+/// for launch with the same reason, and nothing is written.
+#[test]
+fn lifecycle_call_form_an_initialized_call_leaves_a_dependent_read_unchecked_and_writes_nothing() {
+    let outcome = |initialize: &str| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, format!("---\ninitialize:\n  - {initialize}\n---\n\nRead:\n\n::file ./generated.md\n")).unwrap();
+        let markdown = Markdown::try_from(path.as_path()).unwrap();
+        let options = md_host::parse_options(None);
+        let frontmatter = serde_json::to_value(markdown.frontmatter().as_map()).unwrap();
+        let config = parse_lifecycle_config_with(&frontmatter, &path, &options).unwrap();
+        let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+        let compose = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), ""))
+            .with_source_file(path.clone())
+            .with_dry_run();
+        let session = compose.passive_session().cloned().unwrap();
+        for write in created_files(config.stack(LifecycleSignal::Initialize)) {
+            let target = write.target(&path, &context, dir.path()).expect("a literal destination resolves");
+            session.declare_initializer_write(&target, write.change(), created(&write.reference));
+        }
+        let composed = markdown.compose_with(&crate::request_support::request(compose)).map(|(composed, _)| composed.content().to_string());
+        let body = composed.unwrap();
+        assert!(body.contains("::file ./generated.md"), "{body}");
+        assert!(!dir.path().join("generated.md").exists(), "a dry run creates no file");
+        deferred(&session)
+    };
+
+    let mapping = outcome("ensure_file: ./generated.md");
+    let call = outcome("\"ensure_file('./generated.md')\"");
+    assert_eq!(call, mapping);
+    assert!(call.contains(&(DeferredConstruct::Transclusion, created("./generated.md"))), "{call:?}");
 }

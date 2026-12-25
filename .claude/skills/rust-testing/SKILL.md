@@ -57,15 +57,17 @@ the wrong thing.
 9. **No retries, no fixed sleeps, no leaked children.** Both nextest profiles
    use `retries = 0` and fail on `LEAK`. Synchronize on the condition you
    assert. → [test-design.md](test-design.md), [recipes.md](recipes.md)
-10. **Scope final gates by blast radius**, never by a workspace-wide run, and
-    do not add `--no-fail-fast`: CI already passes it. When work is split
+10. **Scope final gates by blast radius**, never by a workspace-wide run.
+    CI already passes `--no-fail-fast`, so do not add it there; locally, the
+    first run after a change that can break many tests goes to completion
+    ([recipes.md](recipes.md)). When work is split
     across agents, each runs only its slice's tests and the full suite runs
     once, after merging. → [verification-scope.md](verification-scope.md)
-11. **An L1 test over 5 s is a failing test.** It passes on a development host
-    and times out on a 2-core CI runner. On a host under load the allowance is
-    10 s: a test between 5 and 10 s in a loaded run must be re-measured alone
-    before it counts, and one at 10 s or longer fails regardless. Make it fast; a `slow_` prefix or a
-    nextest `slow-timeout` override is not a fix. → [test-speed.md](test-speed.md)
+11. **An L1 test at 5 s or longer is slow, on every OS, and gets two attempts.**
+    It passes on a development host and times out on a 2-core CI runner.
+    Make a best effort to bring it under 5 s; after two attempts on a test
+    (or on a group with one cause), report what is still slow and stop. A
+    `slow_` prefix or a nextest `slow-timeout` override is not an attempt. → [test-speed.md](test-speed.md)
 12. **A green run on your host proves nothing about text the host supplies.**
     Pull requests run only Linux and macOS, so an assertion on spawned output
     that embeds the program name, a path, a line ending, a wrap point, or
@@ -152,6 +154,15 @@ and in 2026-09 stopped resolving, failing every nightly fuzz run.
 
 To narrow a recipe to one module, pass a positional filter:
 `just test-cli context_command::` — see [tier-filters.md](tier-filters.md).
+
+While iterating, especially from a subagent, use `just test-slice '<filterset>'`
+(shared, from `just/devops.just`) instead of an ad hoc `cargo nextest run -p …
+--features …`. It is the area's `just test` narrowed by `BISCUIT_TEST_NARROW`,
+so it reuses the full suite's build instead of compiling another feature set. It
+holds a host-wide lock, so only one slice runs at a time, and it refuses an
+empty selection, one over 200 tests, and `--no-fail-fast`. Anchor filters
+(`test(/^module::/)`, `test(=path::name)`): `test(word)` matches module names too
+([testing-strategy](../../../docs/testing-strategy.md#running-a-slice-while-you-work)).
 
 ## Key Crates
 

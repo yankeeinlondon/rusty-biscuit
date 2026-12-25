@@ -90,7 +90,7 @@ pub(crate) fn own_caller_arguments(
 pub(crate) fn candidates(shared: &SharedComposeArgs, source: &ResolvedCompositionSource) -> Vec<OwnershipCandidate> {
     let frontmatter = source.markdown.frontmatter();
     let hints = parse_selection_hints_from_frontmatter(frontmatter).ok();
-    let providers: Vec<Provider> = match shared.explicit_provider() {
+    let providers: Vec<Provider> = match shared.provider.filter(|_| claudine::composition::classify_document(&source.resolved_path, None) != Some(claudine::composition::DocumentClass::DataSequence)) {
         Some(provider) => vec![provider],
         None if agent_is_templated(frontmatter.as_map().get("agent")) => PROVIDERS_DISPLAY_ORDER.to_vec(),
         None => match hints.as_ref().and_then(|hints| hints.agent.as_ref()) {

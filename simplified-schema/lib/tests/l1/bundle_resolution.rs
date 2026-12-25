@@ -143,7 +143,8 @@ fn nested_composition_extends_a_type_imported_from_another_member() {
     let (resolved, reads) = fixture.resolve("item: derived@./lib/derived.yaml\n");
 
     let resolved = resolved.expect("composition resolves");
-    let item = resolved.json_schema["properties"]["item"].to_string();
+    assert_eq!(resolved.json_schema["properties"]["item"]["anyOf"][1], json!({ "$ref": "#/$defs/derived" }));
+    let item = resolved.json_schema["$defs"]["derived"].to_string();
     assert!(item.contains("\"id\"") && item.contains("\"extra\""), "{item}");
     let mut served = reads.served.clone();
     served.sort();
@@ -368,7 +369,8 @@ fn an_embedded_bundle_resolves_like_the_installed_one_without_any_file() {
     });
     let resolved = resolved.expect("embedded bundle resolves");
     assert_eq!(owner_type(&resolved), json!("number"));
-    let item = resolved.json_schema["properties"]["item"].to_string();
+    assert_eq!(resolved.json_schema["properties"]["item"]["anyOf"][1], json!({ "$ref": "#/$defs/derived" }));
+    let item = resolved.json_schema["$defs"]["derived"].to_string();
     assert!(item.contains("\"number\"") && !item.contains("\"string\""), "{item}");
     assert_eq!(reads.served.len(), 3, "{reads:?}");
     assert!(std::fs::read_dir(dir.path()).expect("tempdir").next().is_none(), "no file was created");

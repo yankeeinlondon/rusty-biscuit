@@ -1,0 +1,13 @@
+■ Error: Missing Parameter: /topic (parameters/missing)
+┃ The schema requires `/topic`, but no value was given for it. Supply a value,
+┃ or give its declaration a default.
+┃
+┃ The value was expected from the document's frontmatter.
+┃
+┃ doc.md:4
+┃   agent: goose
+┃   $schema:
+┃ ▶   topic: string(required)
+┃   ---
+┃
+┃ property: topic

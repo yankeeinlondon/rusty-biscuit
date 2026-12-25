@@ -20,7 +20,7 @@ use biscuit_file::{FileReference, FileResolutionContext};
 
 use super::actions::{LifecycleActionKind, LifecycleNode, LifecyclePath};
 use super::executor::is_template_operand;
-use crate::markdown::compose::expression::{Expr, ExpressionFinder};
+use crate::markdown::compose::expression::{Expr, ExpressionFinder, ObjectEntry};
 use crate::markdown::compose::passive::{InitializerChange, WritePattern};
 
 /// What the side effect `verb` does to the file its first operand names, as
@@ -42,16 +42,23 @@ pub struct CreatedFile {
     /// What the effect does to its file.
     change: InitializerChange,
     /// The file operand as written (`generated/notes.md`, `{{ target }}`).
+    /// A computed call operand is written as the equivalent whole-value
+    /// span (`ensure_file(target)` → `{{ target }}`), a call literal as its
+    /// text (`ensure_file('./generated.md')` → `./generated.md`).
     pub reference: String,
-    /// Whether the operand is a template, resolved only when the event
-    /// runs: [`Self::target`] is `None` for one.
+    /// Whether the operand is a template or a computed call operand,
+    /// resolved only when the event runs: [`Self::target`] is `None` for
+    /// one.
     pub template: bool,
-    /// The frontmatter key a single-key frontmatter verb writes
-    /// (`set_frontmatter: [doc.md, ready, true]` → `ready`), when written
-    /// as literal text. `None` for every other effect, for a templated
-    /// key, and for `merge_frontmatter`, whose keys are known only when it
-    /// runs.
-    pub property: Option<String>,
+    /// The frontmatter keys the write changes in its file: the key a
+    /// single-key frontmatter verb names as literal text
+    /// (`set_frontmatter: [doc.md, ready, true]` → `[ready]`), or the
+    /// fields of a `merge_frontmatter` object literal
+    /// (`merge_frontmatter: [doc.md, "{{ {ready: true} }}"]`); empty for an
+    /// effect that writes no frontmatter. `None` when they are known only
+    /// when the event runs: a templated key, or a merged object that is not
+    /// a literal of plain fields.
+    pub properties: Option<Vec<String>>,
     /// Whether the action sits under a `when:` branch, so the run may skip it.
     pub conditional: bool,
     /// The action's authored path (`initialize[0].ensure_file`).
@@ -141,10 +148,13 @@ impl CreatedFile {
     }
 }
 
-/// Every file-writing side effect in `nodes` ([`file_change`]) whose
-/// file operand is text, in authored order, through both branches of every
-/// conditional. A `{{ … }}` operand is listed as a
-/// [`CreatedFile::template`]; a whole-value expression operand is left out.
+/// Every file-writing side effect in `nodes` ([`file_change`]), in authored
+/// order, through both branches of every conditional. A mapping operand
+/// holding a `{{ … }}` span, a whole-value expression, and a computed call
+/// operand (`ensure_file(target)`) are each listed as a
+/// [`CreatedFile::template`]; a call's string literal
+/// (`ensure_file('./generated.md')`) is data, so it is listed as a literal
+/// like the plain mapping text it equals.
 ///
 /// The walk is structural: no guard is evaluated, so an action under a
 /// `when:` is listed, marked [`CreatedFile::conditional`].
@@ -153,6 +163,49 @@ pub fn created_files(nodes: &[LifecycleNode]) -> Vec<CreatedFile> {
     let mut found = Vec::new();
     collect(nodes, false, &mut found);
     found
+}
+
+/// Whether `nodes` hold an action whose writes [`created_files`] cannot
+/// list: a shell command (a `shell` action, or a `set` holding a
+/// whole-value `$( … )`, [`runs_a_shell`](super::runs_a_shell)), an `edit`
+/// (the user changes any file), or a `prep` or `proxy` (the target runs
+/// its own events). A host that summarizes what a stack writes before a
+/// later read must treat such a stack as writing anything. Structural, like
+/// [`created_files`]: an action under a `when:` counts.
+#[must_use]
+pub fn writes_unknown_files(nodes: &[LifecycleNode]) -> bool {
+    let mut found = false;
+    super::actions::for_each_action(nodes, &mut |action| {
+        found |= super::runs_a_shell(action)
+            || matches!(
+                &action.kind,
+                LifecycleActionKind::Edit(_)
+                    | LifecycleActionKind::LifecycleControl(
+                        super::actions::LifecycleControlAction::Prep { .. } | super::actions::LifecycleControlAction::Proxy { .. }
+                    )
+            );
+    });
+    found
+}
+
+/// The keys a frontmatter verb whose key (or, for `merge_frontmatter`,
+/// object) operand is `operand` writes, when the operand names them without
+/// running ([`CreatedFile::properties`]). A `call` operand's string literal
+/// is never a template.
+fn written_properties(verb: &str, operand: Option<&Expr>, call: bool) -> Option<Vec<String>> {
+    match operand? {
+        Expr::ObjectLiteral(entries) if verb == "merge_frontmatter" => entries
+            .iter()
+            .map(|entry| match entry {
+                ObjectEntry::Field { key, .. } => Some(key.clone()),
+                ObjectEntry::Spread { .. } => None,
+            })
+            .collect(),
+        key @ Expr::StringLiteral(text) if verb != "merge_frontmatter" && (call || !is_template_operand(key)) => {
+            Some(vec![text.clone()])
+        }
+        _ => None,
+    }
 }
 
 fn collect(nodes: &[LifecycleNode], conditional: bool, found: &mut Vec<CreatedFile>) {
@@ -165,28 +218,27 @@ fn collect(nodes: &[LifecycleNode], conditional: bool, found: &mut Vec<CreatedFi
                     _ => continue,
                 };
                 let Some(change) = file_change(verb) else { continue };
+                let call = action.call.is_some();
                 let (reference, template) = match args.first() {
-                    Some(Expr::StringLiteral(reference)) => (reference.clone(), is_template_operand(&args[0])),
+                    Some(Expr::StringLiteral(reference)) => (reference.clone(), !call && is_template_operand(&args[0])),
                     // A whole-value `{{ … }}` operand reaches the stack
-                    // parsed; its text is that one span again.
+                    // parsed, as every computed call operand does; its text
+                    // is that one span again.
                     Some(expr) => (format!("{{{{ {expr} }}}}"), true),
                     None => continue,
                 };
                 if reference.trim().is_empty() {
                     continue;
                 }
-                let property = match args.get(1) {
-                    Some(Expr::StringLiteral(key))
-                        if change == InitializerChange::ChangesExisting && verb != "merge_frontmatter" && !is_template_operand(&args[1]) =>
-                    {
-                        Some(key.clone())
-                    }
-                    _ => None,
+                let properties = if change != InitializerChange::ChangesExisting {
+                    Some(Vec::new())
+                } else {
+                    written_properties(verb, args.get(1), call)
                 };
                 found.push(CreatedFile {
                     verb: verb.to_string(),
                     change,
-                    property,
+                    properties,
                     reference,
                     template,
                     conditional,
@@ -198,5 +250,40 @@ fn collect(nodes: &[LifecycleNode], conditional: bool, found: &mut Vec<CreatedFi
                 collect(&branch.otherwise, true, found);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::actions::{LifecycleAction, LifecycleCall, SideEffectAction};
+
+    fn effect(verb: &str, args: &[&str], call: bool) -> LifecycleNode {
+        LifecycleNode::Action(LifecycleAction {
+            kind: LifecycleActionKind::SideEffect(SideEffectAction {
+                verb: verb.to_string(),
+                args: args.iter().map(|text| Expr::StringLiteral((*text).to_string())).collect(),
+            }),
+            no_error: false,
+            path: LifecyclePath::root("initialize"),
+            call: call.then(|| {
+                Box::new(LifecycleCall { verb: verb.to_string(), authored: String::new(), span: 0..0, name_span: 0..0, close: 0, operands: Vec::new() })
+            }),
+        })
+    }
+
+    /// The parser refuses a `{{` span inside a call literal, so this pins
+    /// the contract below it: a call's string literal is data, whatever its
+    /// text, while the same mapping text is a template.
+    #[test]
+    fn lifecycle_call_form_a_call_literal_is_never_a_template() {
+        let mapping = created_files(&[effect("set_frontmatter", &["{{ name }}.md", "{{ key }}", "v"], false)]);
+        let call = created_files(&[effect("set_frontmatter", &["{{ name }}.md", "{{ key }}", "v"], true)]);
+
+        assert!(mapping[0].template);
+        assert_eq!(mapping[0].properties, None);
+        assert!(!call[0].template);
+        assert_eq!(call[0].reference, "{{ name }}.md");
+        assert_eq!(call[0].properties, Some(vec!["{{ key }}".to_string()]));
     }
 }

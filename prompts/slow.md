@@ -31,7 +31,7 @@ initialize:
           - success: "🐢 no slow tests in the {{ frontmatter(summary, 'tiers') }} runs of this working tree ({{ frontmatter(summary, 'tests') }} tests); nothing to fix"
           - message: "🐢 no slow tests in the recorded runs of {{ ctx.area_description || ctx.repo }}; nothing to fix"
           - skip
-    - ensure_dir: "{{ dirname(report) }}"
+    - ensure_dir: "{{ dirname(absolute(report)) }}"
     - ensure_file: "{{ report }}"
     - set_frontmatter: ["{{ report }}", "status", "pending"]
     - set_frontmatter: ["{{ report }}", "baseline-state", "{{ baseline-state }}"]
@@ -84,12 +84,12 @@ success:
     - say: "The slow tests were not proven fixed."
     - error: "the agent did not prove that no slow tests remain"
 failure:
-    stderr: "❌ fixing slow tests failed ({{ ctx.agent }}/{{ ctx.model }}): {{ err.msg }}"
-    message: "❌ fixing slow tests in {{ ctx.area_description || ctx.repo }} failed: {{ err.msg }}"
+    stderr: "❌ fixing slow tests failed ({{ ctx.agent }}/{{ ctx.model }}): {{ err.message }}"
+    message: "❌ fixing slow tests in {{ ctx.area_description || ctx.repo }} failed: {{ err.message }}"
     say: "Fixing the slow tests failed."
 blocked:
-    stderr: "💥 fixing slow tests was blocked before the agent started: {{ err.msg }}"
-    message: "💥 fixing slow tests in {{ ctx.area_description || ctx.repo }} was blocked before it started: {{ err.msg }}"
+    stderr: "💥 fixing slow tests was blocked before the agent started: {{ err.message }}"
+    message: "💥 fixing slow tests in {{ ctx.area_description || ctx.repo }} was blocked before it started: {{ err.message }}"
     say: "Fixing the slow tests was blocked."
 ---
 

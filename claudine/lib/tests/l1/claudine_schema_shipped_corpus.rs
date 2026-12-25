@@ -12,7 +12,8 @@
 //! schedules exactly its test; `every_shipped_document_has_one_test` fails
 //! when a document is added to one of those folders without a test.
 //!
-//! The schema verdict is the passive one: frontmatter is judged as written,
+//! Whole YAML sequences select the registered sequence kind. The Markdown
+//! schema verdict is the passive one: frontmatter is judged as written,
 //! before interpolation. So a whole-value `{{ … }}` template under an
 //! authored `$schema` parameter, and a caller-supplied required parameter
 //! that is absent, are problems here even though a launch supplies or renders
@@ -30,13 +31,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use claudine::composition::{
-    CompositionError, parse_lifecycle_config, resolve_composition_source_in_context, resolve_loop_config,
-    resolve_sequence_plan,
+    CompositionError, CompositionMode, PrepareOptions, ResolvedCompositionSource, parse_lifecycle_config,
+    resolve_composition_source_in_context, resolve_loop_config, resolve_sequence_plan,
 };
 use darkmatter::markdown::Markdown;
 use serde_json::Value;
 
 use crate::claudine_schemas::{SchemaRepo, frontmatter_json, problems, shipped_bundle};
+use crate::sequence_schema::{yaml_contract, yaml_sequence};
 
 /// Which shipped triggers select a document.
 struct Selects {
@@ -105,12 +107,54 @@ fn parser_rejection(repo: &SchemaRepo, path: &Path) -> Option<CompositionError> 
     let context = repo.context();
     let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context)
         .expect("the document resolves");
+    parse_document(&source, &context)
+}
+
+fn parse_document(
+    source: &ResolvedCompositionSource,
+    context: &biscuit_file::FileResolutionContext,
+) -> Option<CompositionError> {
     let frontmatter = frontmatter_json(&source.markdown);
     let inline_sequence = frontmatter.get("sequence").is_some_and(Value::is_array);
-    parse_lifecycle_config(&frontmatter, path)
+    parse_lifecycle_config(&frontmatter, &source.resolved_path)
         .err()
-        .or_else(|| resolve_loop_config(&source).err())
-        .or_else(|| inline_sequence.then(|| resolve_sequence_plan(&source, &context).err()).flatten())
+        .or_else(|| resolve_loop_config(source).err())
+        .or_else(|| inline_sequence.then(|| resolve_sequence_plan(source, context).err()).flatten())
+}
+
+fn assert_shipped_sequence(label: &str, text: &str, missing: &[&str]) {
+    use claudine::composition::sequence::document::prepare_sequence_document_values;
+    use darkmatter::config::load::{ConfigLoadMode, ConfigSnapshot};
+    use darkmatter::markdown::compose::{RequestSnapshot, capture_resolution_context};
+
+    let repo = SchemaRepo::new(&shipped_bundle!());
+    let discovered = repo.discover().expect("the shipped bundle loads");
+    let path = repo.write_document(&label.replace('/', "--"), text);
+    let verdict = yaml_contract(&discovered, &path, text);
+    assert!(verdict.report.valid, "{label}: {:?}", problems(&verdict.report));
+    assert!(verdict.list_findings.is_empty(), "{label}: {:?}", verdict.list_findings);
+
+    let context = repo.context();
+    let source = yaml_sequence(&path);
+    let rejection = parse_document(&source, &context);
+    assert!(rejection.is_none(), "{label}: lifecycle and task parser verdict: {rejection:?}");
+    let request = RequestSnapshot::new(context.cwd()).with_home(context.home_dir().map(Path::to_path_buf));
+    let (_, tree) = capture_resolution_context(&request).expect("capture fixture repository");
+    let config = ConfigSnapshot::load_captured(&context, tree.as_ref(), ConfigLoadMode::Passive)
+        .expect("fixture configuration");
+    let options = PrepareOptions {
+        config_snapshot: Some(std::sync::Arc::new(config)),
+        ..PrepareOptions::new(context)
+    };
+    let prepared = prepare_sequence_document_values(&source, options, CompositionMode::ChainedDocument);
+    if missing.is_empty() {
+        assert!(prepared.is_ok(), "{label}: {:?}", prepared.err());
+    } else {
+        let Err(CompositionError::MissingProperties { missing: found, .. }) = prepared else {
+            panic!("{label}: expected missing inputs {missing:?}, got {:?}", prepared.err());
+        };
+        assert_eq!(found.iter().map(|property| property.name.as_str()).collect::<Vec<_>>(), missing, "{label}");
+    }
 }
 
 fn assert_shipped(shipped: &Shipped) {
@@ -198,6 +242,10 @@ fn every_shipped_document_has_one_test() {
     let mut listed = markdown_below(manifest.join("../docs/examples"));
     listed.extend(markdown_below(manifest.join("tests/fixtures/frozen_prompts")));
     listed.extend(markdown_below(manifest.join("../cli/tests/fixtures/frozen_prompts")));
+    listed.extend([
+        manifest.join("../docs/examples/sequence-containers.yaml"),
+        manifest.join("../cli/tests/fixtures/frozen_prompts/prompts/review-loop.yaml"),
+    ]);
     // A research topic is a folder of `docs/research/` or of one of its
     // subject areas (`providers/`, `local-ai/`, …).
     let research = manifest.join("../docs/research");
@@ -223,7 +271,9 @@ fn every_shipped_document_has_one_test() {
         .skip(1)
         .filter_map(|rest| rest.trim_start().strip_prefix('"'))
         .map(|rest| rest.split_once('"').expect("a closed literal").0)
-        .filter(|literal| literal.ends_with(".md"))
+        .filter(|literal| literal.ends_with(".md")
+            || literal.ends_with("/sequence-containers.yaml")
+            || literal.ends_with("/review-loop.yaml"))
         .map(|literal| canonical(&tests.join(literal)))
         .collect();
     declared.sort();
@@ -236,13 +286,11 @@ fn every_shipped_document_has_one_test() {
 
 #[test]
 fn example_sequence_containers() {
-    assert_shipped(&Shipped {
-        label: "docs/examples/sequence-containers.md",
-        text: include_str!("../../../docs/examples/sequence-containers.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
+    assert_shipped_sequence(
+        "docs/examples/sequence-containers.yaml",
+        include_str!("../../../docs/examples/sequence-containers.yaml"),
+        &[],
+    );
 }
 
 // ── Frozen prompt copies (claudine) ────────────────────────────────────────
@@ -293,24 +341,13 @@ fn frozen_lib_set_spec_schema() {
 
 // ── Frozen prompt copies (claudine-cli) ────────────────────────────────────
 
-/// The problems of the frozen `implement-plan.md` copies: whole-value
+/// The problems of both frozen `implement-plan.md` copies: whole-value
 /// templates under authored `file` and `number` parameters, judged as written.
 const IMPLEMENT_PLAN_PROBLEMS: &[(&str, &str)] = &[
     ("/plan", "is not a valid file reference"),
     ("/phase", "is not of type \"number\""),
     ("/total_phases", "is not of type \"number\""),
     ("/spec", "is not a valid file reference"),
-    ("/log", "is not a valid file reference"),
-];
-
-/// The shipped route's copy spells its keys in kebab-case and carries the
-/// `stop-before-phase` hold.
-const SHIPPED_ROUTE_IMPLEMENT_PLAN_PROBLEMS: &[(&str, &str)] = &[
-    ("/plan", "is not a valid file reference"),
-    ("/phase", "is not of type \"number\""),
-    ("/total-phases", "is not of type \"number\""),
-    ("/spec", "is not a valid file reference"),
-    ("/stop-before-phase", "is not of type \"number\""),
     ("/log", "is not a valid file reference"),
 ];
 
@@ -333,7 +370,48 @@ fn frozen_cli_shipped_implement_route_implement_plan() {
             "../../../cli/tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md"
         ),
         selects: CLAUDINE,
-        schema: Invalid(SHIPPED_ROUTE_IMPLEMENT_PLAN_PROBLEMS),
+        schema: Invalid(IMPLEMENT_PLAN_PROBLEMS),
+        parser: ACCEPTS,
+    });
+}
+
+/// The three eager inputs the caller supplies at launch; the stored
+/// document leaves all three unset.
+const PR_DIRTY_PROBLEMS: &[(&str, &str)] = &[
+    ("", "\"uncommitted\" is a required property"),
+    ("", "\"base\" is a required property"),
+    ("", "\"report\" is a required property"),
+];
+
+#[test]
+fn frozen_cli_pr_dirty_dirty() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md"),
+        selects: CLAUDINE,
+        schema: Invalid(PR_DIRTY_PROBLEMS),
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_pr_dirty_push() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_pr_dirty_commit() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md"),
+        selects: NONE,
+        schema: Valid,
         parser: ACCEPTS,
     });
 }
@@ -384,13 +462,11 @@ fn frozen_cli_plan() {
 
 #[test]
 fn frozen_cli_review_loop() {
-    assert_shipped(&Shipped {
-        label: "cli/tests/fixtures/frozen_prompts/prompts/review-loop.md",
-        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/review-loop.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Invalid(&[("", "\"spec\" is a required property")]),
-        parser: ACCEPTS,
-    });
+    assert_shipped_sequence(
+        "cli/tests/fixtures/frozen_prompts/prompts/review-loop.yaml",
+        include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/review-loop.yaml"),
+        &["spec"],
+    );
 }
 
 #[test]
@@ -400,28 +476,6 @@ fn frozen_cli_review() {
         text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/review.md"),
         selects: NONE,
         schema: Invalid(&[("", "\"spec\" is a required property")]),
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn frozen_cli_finish_before_exit() {
-    assert_shipped(&Shipped {
-        label: "cli/tests/fixtures/frozen_prompts/prompts/_finish-before-exit.md",
-        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_finish-before-exit.md"),
-        selects: NONE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn frozen_cli_frontmatter_edits() {
-    assert_shipped(&Shipped {
-        label: "cli/tests/fixtures/frozen_prompts/prompts/_frontmatter_edits.md",
-        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_frontmatter_edits.md"),
-        selects: NONE,
-        schema: Valid,
         parser: ACCEPTS,
     });
 }
@@ -475,28 +529,6 @@ fn frozen_cli_set_spec_schema() {
     assert_shipped(&Shipped {
         label: "cli/tests/fixtures/frozen_prompts/prompts/_set_spec_schema.md",
         text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_set_spec_schema.md"),
-        selects: NONE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn frozen_cli_slow_tests_fail() {
-    assert_shipped(&Shipped {
-        label: "cli/tests/fixtures/frozen_prompts/prompts/_slow-tests-fail.md",
-        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_slow-tests-fail.md"),
-        selects: NONE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn frozen_cli_test_scope() {
-    assert_shipped(&Shipped {
-        label: "cli/tests/fixtures/frozen_prompts/prompts/_test-scope.md",
-        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_test-scope.md"),
         selects: NONE,
         schema: Valid,
         parser: ACCEPTS,

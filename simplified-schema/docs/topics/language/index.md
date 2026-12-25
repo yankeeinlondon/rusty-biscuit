@@ -97,8 +97,8 @@ assert!(page.validate_strict(&json!({ "tags": ["changelog"] })).is_err()); // `t
 - [Types and Constraints](./types.md): every type, the constraints each
   accepts, and how each lowers to Draft 2020-12 JSON Schema.
 - [Objects and Named Types](./objects-and-named-types.md): inline objects,
-  named types, cross-file imports, recursive and shared types, pattern keys,
-  key-count constraints, and object composition with `...name` and
+  named types, cross-file imports, recursive and shared (stored) types,
+  pattern keys, key-count constraints, and object composition with `...name` and
   `$extends`.
 - [Local Type References](./local-type-references.md): bare local names,
   where they resolve, and how reused types inherit constraints.
@@ -131,9 +131,10 @@ These are limits of the language itself; a host built on it may add its own.
 - **No authored `$ref`.** Reuse a definition through
   [named types](./objects-and-named-types.md#cross-file-named-type-imports-namefile).
   [Recursive](./objects-and-named-types.md#recursive-named-types) and
-  [repeated structured](./objects-and-named-types.md#shared-named-types) named
-  types lower to generated `$ref`s into the root `$defs`; every other use is
-  copied in place. Which types are stored is decided automatically and
+  [structured](./objects-and-named-types.md#shared-named-types) named types
+  (objects, dictionaries, tuples, and lists or unions holding one) lower to
+  generated `$ref`s into the root `$defs`, even when used once; a scalar type
+  is copied in place. Which types are stored is decided automatically and
   cannot be requested or prevented.
 - **Inline objects always reject extra keys.** There is no lenient opt-out
   for an inline object's `additionalProperties: false`. For looser typing use

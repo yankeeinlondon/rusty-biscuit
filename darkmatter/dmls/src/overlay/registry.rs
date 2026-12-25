@@ -41,10 +41,12 @@
 //! resolution searched (present or absent) through the selected file. A
 //! changed path is re-read and compared with its recorded hash; an unchanged
 //! file invalidates nothing. A creation or deletion in a recorded folder, at
-//! a searched candidate, or of a folder above a candidate invalidates without
-//! a hash. A failed scope is invalidated by any change, since its error may
-//! name a file that does not exist yet, and keeps the candidates and folders
-//! of the scope it replaced so their watches survive until it recovers.
+//! a searched candidate, or of a folder above a candidate or a root folder
+//! invalidates without a hash, as does any change that could move what a
+//! recursive (`%`) reference selected. A failed scope is invalidated by any change, since its error may
+//! name a file that does not exist yet, and keeps the candidates, folders, and
+//! recursively searched folders of the scope it replaced so their watches
+//! survive until it recovers.
 //!
 //! A scan that skips invalid triggers succeeds: the scope installs the valid
 //! subset, and its findings record the skipped envelopes as dependencies and
@@ -68,6 +70,8 @@ use simplified_schema::triggers::{InvalidTriggerFinding, SchemaRootSource, Trigg
 use simplified_schema::yaml_documents::{KindRegistry, RegistryScope};
 use simplified_schema::roots::{SchemaRootKind, SchemaRootState, SchemaRoots};
 use simplified_schema::resolve::buffers::{self, SourceBuffers};
+use simplified_schema::resolve::observed;
+use simplified_schema::resolve::presentation::with_legacy_sharing;
 use simplified_schema::{SchemaError, StandaloneSchemaEnvelope, parse_standalone_schema_document};
 
 use super::TriggerDiagnosticTransition;
@@ -157,7 +161,9 @@ struct RootContents {
 impl RootContents {
     /// Applies a change at `path`. A known file is re-read and compared; a
     /// changed or missing file is dropped, a missing one with its folder's
-    /// listing. An unknown YAML file in a listed folder drops that listing.
+    /// listing. An unknown YAML file in a listed folder drops that listing. A
+    /// folder drops every listing at or below it, and its files are compared
+    /// with disk before reuse.
     ///
     /// ## Returns
     ///
@@ -182,6 +188,8 @@ impl RootContents {
         {
             self.listings.remove(parent);
         }
+        self.listings.retain(|folder, _| !folder.starts_with(path));
+        self.unverified.extend(self.files.keys().filter(|file| file.starts_with(path)).cloned());
         None
     }
 
@@ -347,6 +355,10 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
 pub struct InstalledRegistry {
     /// The registry discovery produced.
     pub registry: TriggerRegistry,
+    /// The same discovery under the editor's compatibility projection
+    /// ([`with_legacy_sharing`]), which hover reads; `None` when no payload
+    /// stores a definition, so the projection would be the same registry.
+    pub presentation: Option<TriggerRegistry>,
     /// Distinct for every installed registry, so a cached effective schema
     /// re-assembles when its registry is replaced.
     pub version: u64,
@@ -358,6 +370,12 @@ pub struct InstalledRegistry {
 pub struct InstalledKinds {
     /// The kinds the document's context can select.
     pub registry: Arc<KindRegistry>,
+    /// The same discovery under the editor's compatibility projection
+    /// ([`with_legacy_sharing`]), from the same root texts and imports,
+    /// which a YAML document's hover reads; `None` when no discovered
+    /// definition stores a definition, so the projection would be the same
+    /// registry.
+    pub presentation: Option<Arc<KindRegistry>>,
     /// Distinct for every installed registry.
     pub version: u64,
 }
@@ -392,6 +410,8 @@ struct Dependencies {
     /// absent. A change at a candidate, or at a folder above one, can change
     /// which file resolution selects.
     searched: Vec<PathBuf>,
+    /// [`super::keyed_roots`] of the folders recursive references searched.
+    search_roots: Vec<PathBuf>,
     /// Absent root folders and absent searched-candidate folders, each with
     /// its nearest existing ancestor, from which the folder's creation is
     /// watched.
@@ -494,10 +514,10 @@ pub struct Preparation {
     /// The change epoch when the copy was taken.
     epoch: u64,
     seq: u64,
-    /// The previous scope's searched candidates and dependency folders, kept
-    /// when this preparation fails: the failing file may be one of them, and
-    /// its repair must still be watched.
-    carried: (Vec<PathBuf>, HashSet<PathBuf>),
+    /// The previous scope's searched candidates, dependency folders, and
+    /// recursively searched folders, kept when this preparation fails: the
+    /// failing file may be one of them, and its repair must still be watched.
+    carried: (Vec<PathBuf>, HashSet<PathBuf>, Vec<PathBuf>),
     /// Whether the document is a YAML document, whose scope also prepares
     /// a [`KindRegistry`].
     kinds: bool,
@@ -514,8 +534,12 @@ pub struct Prepared {
     epoch: u64,
     seq: u64,
     result: Result<TriggerRegistry, SchemaError>,
+    /// [`InstalledRegistry::presentation`] of a registry that loaded.
+    presentation: Option<TriggerRegistry>,
     deps: Dependencies,
     kinds: Option<Arc<KindRegistry>>,
+    /// [`InstalledKinds::presentation`] of `kinds`.
+    kinds_presentation: Option<Arc<KindRegistry>>,
 }
 
 impl Prepared {
@@ -531,7 +555,26 @@ impl Preparation {
     pub fn run(mut self) -> Prepared {
         let _scan = work_counters::record_registry_scan();
         let mut deps = Dependencies::default();
-        let result = scan_with_source(&self.context, &[], &mut self.roots);
+        // WHY one retained-read scope around both scans: the projection must
+        // describe the bytes diagnostics judge. It reads the root contents
+        // the ordinary scan filled and, retained, each payload import the
+        // ordinary scan read, so a save between the scans (an import outside
+        // every root included) never reaches only one view. A failed
+        // projection leaves hover on the ordinary registry. Payload
+        // dependencies are hashed from these same texts (`read`).
+        let (((result, presentation), read), observed) = observed::collect(|| buffers::with_reads_retained(|| buffers::recording(|| {
+            let result = scan_with_source(&self.context, &[], &mut self.roots);
+            let presentation = match &result {
+                Ok(registry) if stores_definitions(registry) => {
+                    with_legacy_sharing(|| scan_with_source(&self.context, &[], &mut self.roots)).ok()
+                }
+                _ => None,
+            };
+            (result, presentation)
+        })));
+        let mut search_roots = observed.search_roots;
+        let read: HashMap<PathBuf, u64> =
+            read.into_iter().map(|(path, text)| (normalized(&path), work_counters::hash_bytes(text.as_bytes()))).collect();
         if let Ok(roots) = SchemaRoots::for_document(&self.context) {
             record_roots(&roots, &mut deps);
         }
@@ -540,9 +583,10 @@ impl Preparation {
             // A failed resolution reports no candidates; keep the previous
             // scope's, so recovery is watched where it was.
             Err(_) => {
-                let (searched, folders) = std::mem::take(&mut self.carried);
+                let (searched, folders, roots) = std::mem::take(&mut self.carried);
                 deps.record_searched(searched.iter().map(PathBuf::as_path));
                 deps.folders.extend(folders);
+                search_roots.extend(roots);
             }
         }
         if let Ok(registry) = &result {
@@ -550,26 +594,49 @@ impl Preparation {
                 deps.files.insert(file, Some(hash));
             }
             // Envelopes and payloads inside a root already carry the hash the
-            // root contents recorded; only files elsewhere are read.
+            // root contents recorded; a file elsewhere carries the hash of
+            // the text the scans read, and is read again only when they did
+            // not read it.
             for dependency in registry.dependencies() {
                 let key = normalized(dependency);
                 if let Some(folder) = key.parent() {
                     deps.folders.insert(folder.to_path_buf());
                 }
+                let hash = read.get(&key).copied();
                 deps.files.entry(key).or_insert_with(|| {
-                    work_counters::read(dependency)
-                        .ok()
-                        .map(|bytes| work_counters::hash_bytes(&bytes))
+                    hash.or_else(|| {
+                        work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes))
+                    })
                 });
             }
         }
+        let mut kinds_presentation = None;
         let kinds = self.kinds.then(|| {
             let mut source = BufferedRoots { roots: &mut self.roots, buffers: &self.buffers, read: HashMap::new() };
             // A definition's imports are read through the context, from the
-            // open buffers where one is open at the imported path.
-            let registry = buffers::with(&self.buffers, || {
-                KindRegistry::build(&self.context, &mut source, RegistryScope::WithRoots, darkmatter::markdown::schemas::kind_host())
-            });
+            // open buffers where one is open at the imported path. The
+            // projection is built in the same scope, so it reads the texts
+            // the ordinary registry read: the root files from the root
+            // contents it filled, and each import as retained.
+            let ((registry, imported), observed) = buffers::with(&self.buffers, || observed::collect(|| {
+                buffers::with_reads_retained(|| {
+                    buffers::recording(|| {
+                        let build = |source: &mut BufferedRoots<'_>| {
+                            KindRegistry::build(&self.context, source, RegistryScope::WithRoots, darkmatter::markdown::schemas::kind_host())
+                        };
+                        let registry = build(&mut source);
+                        if kinds_store_definitions(&registry) {
+                            kinds_presentation = Some(Arc::new(with_legacy_sharing(|| build(&mut source))));
+                        }
+                        registry
+                    })
+                })
+            }));
+            search_roots.extend(observed.search_roots);
+            let imported: HashMap<PathBuf, u64> = imported
+                .into_iter()
+                .map(|(path, text)| (normalized(&path), work_counters::hash_bytes(text.as_bytes())))
+                .collect();
             deps.kind_sources = source.read;
             // Root files already carry the hash the root contents recorded.
             for (file, hash) in roots_read(&self.roots, &deps) {
@@ -580,8 +647,10 @@ impl Preparation {
                 if let Some(folder) = key.parent() {
                     deps.folders.insert(folder.to_path_buf());
                 }
+                // An import carries the hash of the text both builds read.
+                let hash = imported.get(&key).copied();
                 deps.files.entry(key.clone()).or_insert_with(|| {
-                    work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes))
+                    hash.or_else(|| work_counters::read(dependency).ok().map(|bytes| work_counters::hash_bytes(&bytes)))
                 });
                 // An import's buffer edit changes the registry as a root
                 // file's does, so it is a kind source too.
@@ -598,6 +667,7 @@ impl Preparation {
             deps.record_searched(registry.searched_locations().iter().map(PathBuf::as_path));
             Arc::new(registry)
         });
+        deps.search_roots = super::keyed_roots(search_roots);
         Prepared {
             path: self.path,
             boundary: self.boundary,
@@ -606,10 +676,31 @@ impl Preparation {
             epoch: self.epoch,
             seq: self.seq,
             result,
+            presentation,
             deps,
             kinds,
+            kinds_presentation,
         }
     }
+}
+
+/// Whether a definition discovered in a schema root stores a definition:
+/// only then can the compatibility projection differ from `registry`.
+/// Shipped definitions are prepared once per process and never projected.
+fn kinds_store_definitions(registry: &KindRegistry) -> bool {
+    registry.claims().any(|(_, claim)| match claim {
+        simplified_schema::yaml_documents::Claim::Healthy(definition) => {
+            matches!(definition.source(), simplified_schema::yaml_documents::DefinitionSource::File(_))
+                && !definition.resolved().definitions.is_empty()
+        }
+        _ => false,
+    })
+}
+
+/// Whether any payload of `registry` stores a definition: only then can the
+/// compatibility projection differ from it.
+fn stores_definitions(registry: &TriggerRegistry) -> bool {
+    registry.payloads().iter().any(|payload| !payload.definitions.is_empty())
 }
 
 /// A failure scope: the workspace boundary and the document's folder.
@@ -637,6 +728,8 @@ pub struct TriggerRegistries {
     warnings: HashMap<TriggerSource, InvalidTriggerFinding>,
     transitions: Vec<TriggerDiagnosticTransition>,
     next_version: u64,
+    /// How many results have installed, failures included.
+    installs: u64,
     /// Bumped by every invalidation.
     epoch: u64,
     /// The next [`Preparation`] sequence number.
@@ -701,7 +794,7 @@ impl TriggerRegistries {
         let carried = self
             .scopes
             .get(path)
-            .map(|scope| (scope.deps.searched.clone(), scope.deps.folders.clone()))
+            .map(|scope| (scope.deps.searched.clone(), scope.deps.folders.clone(), scope.deps.search_roots.clone()))
             .unwrap_or_default();
         Some(Preparation {
             path: path.to_path_buf(),
@@ -723,6 +816,11 @@ impl TriggerRegistries {
         self.scopes.get(path)?.kinds.clone()
     }
 
+    /// Advances with every install, whatever its result.
+    pub fn installs(&self) -> u64 {
+        self.installs
+    }
+
     /// Every open buffer, whatever its extension: a snapshot a YAML
     /// document's schema resolution and a slot job read through
     /// ([`buffers::with`]).
@@ -736,7 +834,11 @@ impl TriggerRegistries {
     /// opens at a path no registry read, every kind registry it could join:
     /// a buffer directly inside one of its roots, or at a location its
     /// resolution searched.
-    pub fn set_buffer(&mut self, path: &Path, text: Option<Arc<str>>) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether a fresh registry went stale.
+    pub fn set_buffer(&mut self, path: &Path, text: Option<Arc<str>>) -> bool {
         let key = normalized(path);
         let hash = text.as_ref().map(|text| work_counters::hash_bytes(text.as_bytes()));
         let previous = match text {
@@ -744,20 +846,27 @@ impl TriggerRegistries {
             None => self.buffers.remove(&key),
         };
         if previous.is_none() && hash.is_none() {
-            return;
+            return false;
         }
         self.record_change(Change::Path(key.clone()));
+        let mut staled = false;
         for scope in self.scopes.values_mut() {
+            if scope.stale {
+                continue;
+            }
             let Some(&(recorded, from_buffer)) = scope.deps.kind_sources.get(&key) else {
-                scope.stale |= scope.kinds.is_some() && hash.is_some() && joins_kind_sources(&scope.deps, &key);
+                scope.stale = scope.kinds.is_some() && hash.is_some() && joins_kind_sources(&scope.deps, &key);
+                staled |= scope.stale;
                 continue;
             };
             // A closed buffer the registry did not read leaves it as it was.
-            scope.stale |= match hash {
+            scope.stale = match hash {
                 Some(hash) => hash != recorded,
                 None => from_buffer,
             };
+            staled |= scope.stale;
         }
+        staled
     }
 
     /// Installs a finished preparation in one step, records its failure or
@@ -784,13 +893,14 @@ impl TriggerRegistries {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let Prepared { path, boundary, context, roots, seq, result, deps, kinds, .. } = prepared;
+        let Prepared { path, boundary, context, roots, seq, result, presentation, deps, kinds, kinds_presentation, .. } = prepared;
         if self.scopes.get(&path).is_some_and(|scope| scope.seq > seq) {
             return self.is_fresh(&path, &context);
         }
         if changes.is_empty() {
             self.roots.adopt(roots);
         }
+        self.installs += 1;
         let failure_key = (
             boundary.to_path_buf(),
             path.parent().unwrap_or(&path).to_path_buf(),
@@ -800,7 +910,7 @@ impl TriggerRegistries {
         let outcome = match result {
             Ok(registry) => {
                 self.next_version += 1;
-                installed = Some(InstalledRegistry { registry, version: self.next_version });
+                installed = Some(InstalledRegistry { registry, presentation, version: self.next_version });
                 self.record_recovery(&failure_key);
                 Outcome::Ready
             }
@@ -817,7 +927,7 @@ impl TriggerRegistries {
         };
         let kinds = kinds.map(|registry| {
             self.next_version += 1;
-            InstalledKinds { registry, version: self.next_version }
+            InstalledKinds { registry, presentation: kinds_presentation, version: self.next_version }
         });
         let mut scope = Scope { context, outcome, installed, deps, stale: false, seq, kinds };
         // No hash comparison here (it would read under the lock): a change
@@ -883,7 +993,12 @@ impl TriggerRegistries {
 
     /// Marks stale every registry that a change at one of `paths` affects,
     /// after comparing each known file with its recorded hash.
-    pub fn invalidate_paths(&mut self, paths: &[PathBuf]) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether a fresh registry went stale.
+    pub fn invalidate_paths(&mut self, paths: &[PathBuf]) -> bool {
+        let mut staled = false;
         for path in paths {
             let path = normalized(path);
             self.record_change(Change::Path(path.clone()));
@@ -893,9 +1008,11 @@ impl TriggerRegistries {
                 if scope.stale {
                     continue;
                 }
-                scope.stale |= scope_affected(scope, &path, Some(&mut dependency_hash));
+                scope.stale = scope_affected(scope, &path, Some(&mut dependency_hash));
+                staled |= scope.stale;
             }
         }
+        staled
     }
 
     /// Marks every registry stale and every root file for comparison with
@@ -984,6 +1101,11 @@ impl TriggerRegistries {
     /// nearest existing ancestor its preparation observed. A lookup only.
     pub fn watch_folders(&self) -> BTreeSet<WatchedFolder> {
         self.scopes.values().flat_map(|scope| scope.deps.watched_folders()).collect()
+    }
+
+    /// Every folder a prepared registry searched recursively.
+    pub fn search_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.scopes.values().flat_map(|scope| &scope.deps.search_roots)
     }
 
     /// Counts the distinct root folders and files the prepared registries
@@ -1091,6 +1213,13 @@ fn scope_affected(scope: &Scope, path: &Path, current: Option<&mut Option<Option
     // A candidate created, deleted, or replaced, or a folder above one
     // (a client may report only the directory of a folder-and-file creation).
     if scope.deps.searched.iter().any(|candidate| candidate.starts_with(path)) {
+        return true;
+    }
+    if super::found_by_search(path, &scope.deps.search_roots, scope.deps.files.keys().map(PathBuf::as_path)) {
+        return true;
+    }
+    let mut roots = scope.deps.roots.iter().map(|(folder, _)| folder).chain(&scope.deps.absent);
+    if roots.any(|folder| folder.starts_with(path)) {
         return true;
     }
     let Some(parent) = path.parent() else {
@@ -1370,6 +1499,64 @@ mod tests {
         let prepared = preparation.run();
         registries.invalidate_paths(&[fixture.repo.join("unrelated/notes.txt")]);
         assert!(registries.install(prepared));
+    }
+
+    /// A trigger payload that imports through a recursive search, and the
+    /// library it selects below the folder `shared/`.
+    fn searching_fixture() -> (Fixture, PathBuf) {
+        let fixture = Fixture::new();
+        let library = "kind: schema\ntypes:\n  label: string\n";
+        write(&fixture.repo.join("shared/deep/types.yaml"), library);
+        write(&fixture.repo.join("schemas/tree-payload.yaml"), "$schema:\n  tree_model: \"label@%../types.yaml\"\n");
+        (fixture, PathBuf::from("shared/types.yaml"))
+    }
+
+    #[test]
+    fn a_report_that_moves_a_search_during_a_preparation_leaves_its_result_stale() {
+        for report in ["shared/types.yaml", "shared"] {
+            let (fixture, nearer) = searching_fixture();
+            let mut registries = TriggerRegistries::default();
+            let doc = fixture.tree_doc();
+            let prepared = registries.begin(&doc, &fixture.repo, &fixture.context(&doc)).unwrap().run();
+            write(&fixture.repo.join(nearer), "kind: schema\ntypes:\n  label: number\n");
+            registries.invalidate_paths(&[fixture.repo.join(report)]);
+            assert!(!registries.install(prepared), "{report}");
+        }
+    }
+
+    /// The repair of a failed registry may be a nearer file, so its searches
+    /// stay watched.
+    #[test]
+    fn a_failed_preparation_keeps_the_searched_folders() {
+        let (fixture, _) = searching_fixture();
+        let mut registries = TriggerRegistries::default();
+        let doc = fixture.tree_doc();
+        fixture.ready(&mut registries, &doc);
+        let searched: Vec<PathBuf> = registries.search_roots().cloned().collect();
+        assert_eq!(searched, std::slice::from_ref(&fixture.repo));
+
+        std::fs::write(fixture.repo.join("schemas/unreadable.yaml"), [0xff]).unwrap();
+        registries.invalidate_all();
+        assert!(fixture.lookup(&mut registries, &doc).is_err(), "a root file could not be read");
+        assert_eq!(registries.search_roots().cloned().collect::<Vec<_>>(), searched);
+    }
+
+    /// A report naming only the schema root lists it again.
+    #[test]
+    fn a_reported_root_folder_is_listed_and_read_again() {
+        for up in [0, 1] {
+            let fixture = Fixture::new();
+            let mut registries = TriggerRegistries::default();
+            let doc = fixture.tree_doc();
+            fixture.ready(&mut registries, &doc);
+            let schemas = fixture.repo.join("schemas");
+            write(&schemas.join("new.trigger.yaml"), &trigger("fresh", "tree-payload.yaml"));
+            write(&schemas.join("tree.trigger.yaml"), &trigger("headline", "tree-payload.yaml"));
+            registries.invalidate_paths(&[schemas.ancestors().nth(up).unwrap().to_path_buf()]);
+            let reloaded = fixture.ready(&mut registries, &doc);
+            assert!(names(&reloaded.registry).contains(&"new.trigger.yaml".to_string()), "{:?}", names(&reloaded.registry));
+            assert_eq!(reloaded.registry, scan(&fixture.context(&doc).for_source(&doc)).unwrap());
+        }
     }
 
     #[test]

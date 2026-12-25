@@ -877,7 +877,7 @@ Runtime operation-file recovery distinguishes three outcomes for
    characters literally.
 3. **Unresolved explicit reference** — a typed path or reference such as
    `./docs/access.md`, `~/access.md`, or `@access.md` reports the existing
-   `composition.invalid_file_reference` typed no-match diagnostic without
+   `parameters/malformed-path`, `parameters/missing-file`, `system/file/not-readable` typed no-match diagnostic without
    opening a picker. Repository-local basename suggestions, when present,
    are advisory and do not select or retry another file. Their repository walk
    examines at most 20,000 entries: unreadable entries and other per-entry

@@ -22,6 +22,10 @@ pub(super) struct CodexProvider;
 pub(super) static CODEX_PROVIDER: CodexProvider = CodexProvider;
 
 impl ProviderBehavior for CodexProvider {
+    fn default_model_spec(&self) -> &'static crate::provider::DefaultModelSpec {
+        &crate::provider::default_model::specs::CODEX
+    }
+
     fn detect_from_payload(&self, raw: &serde_json::Value) -> bool {
         <Self as AdapterBehavior>::detect(self, raw)
     }

@@ -18,9 +18,10 @@
 //!   discovered trigger schema could not be resolved or compiled.
 //! - [`CompositionError::SchemaValidation`] when one or more **required**
 //!   properties or Claudine controls have the wrong type.
-//! - [`CompositionError::MissingProperties`] when one or more **required**
-//!   properties are missing. Carries the property metadata Phase 3 needs
-//!   to drive the interactive TUI.
+//! - [`CompositionError::MissingProperties`] when one or more properties
+//!   due now are missing: for an agent prompt a `required; eager` one, for a
+//!   container any `required` one ([`SchemaUse`]). Carries the property
+//!   metadata Phase 3 needs to drive the interactive TUI.
 //!
 //! Invalid **optional** values are dropped from the markdown's frontmatter
 //! and composition is retried once, except a Claudine control (a property
@@ -73,6 +74,41 @@ pub use status_render::{
 };
 pub(in crate::composition) use translate::schema_error_to_composition_error;
 use translate::*;
+
+/// What a schema-validated read of a document is for, which decides when its
+/// `required` properties are due.
+///
+/// One container can be invoked inline or referenced from a file, and one
+/// prompt can run as `compose` or `inline-compose`; the verdict depends on
+/// the use alone, never on the composition mode or on how the document was
+/// reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaUse {
+    /// An agent prompt in either composition mode. Judged at
+    /// [`SchemaPhase::Launch`]: a supplied value must be valid, an absent
+    /// `required; eager` property is missing (and collectable), and an absent
+    /// required-but-not-eager property is deferred to the completion verdict.
+    /// A top-level `null` the document itself wrote for such a property is a
+    /// placeholder, treated as absent
+    /// ([`EffectiveSchema::validate_prompt_launch`]).
+    Prompt,
+    /// A sequence or group container's own inputs, which it reads to build
+    /// and feed its children. No provider completes it, so it is judged by
+    /// the unphased authoring contract: every `required` property is due
+    /// when the container is prepared.
+    Container,
+}
+
+impl SchemaUse {
+    /// The schema phase this use's launch verdict is judged at.
+    #[must_use]
+    pub const fn phase(self) -> Option<SchemaPhase> {
+        match self {
+            Self::Prompt => Some(SchemaPhase::Launch),
+            Self::Container => None,
+        }
+    }
+}
 
 /// Inputs controlling whether interactive collection of missing required
 /// properties is permitted for this run.
@@ -231,21 +267,23 @@ pub fn prepare_inline_with_schema_selecting(
     prepare_with_schema(source, options, PrepareMode::Inline(Some(select)))
 }
 
-/// The document values of a sequence owner, judged with the same
-/// categorization and drop-and-retry rules as a full preparation in `mode`,
-/// without reading the body or running a shell
-/// ([`crate::composition::sequence::document::prepare_sequence_document_values`]).
+/// A document's values alone, judged for `schema_use` with the same
+/// categorization and drop-and-retry rules as a full preparation, without
+/// reading the body or running a shell: a sequence owner's
+/// ([`crate::composition::sequence::document::prepare_sequence_document_values`])
+/// or a prompt's
+/// ([`crate::composition::sequence::document::prepare_prompt_values_with_schema`]).
 ///
 /// ## Errors
 ///
-/// As [`prepare_direct_with_schema`] (or [`prepare_inline_with_schema`] for an
-/// inline `mode`), minus the body-only failures.
+/// As [`prepare_direct_with_schema`], minus the body-only failures.
 pub(crate) fn prepare_values_with_schema(
     source: &ResolvedCompositionSource,
     options: PrepareOptions,
     mode: CompositionMode,
+    schema_use: SchemaUse,
 ) -> Result<PreparedComposition, CompositionError> {
-    prepare_with_schema(source, options, PrepareMode::Values(mode))
+    prepare_with_schema(source, options, PrepareMode::Values(mode, schema_use))
 }
 
 /// A dry run's [`prepare_direct_with_schema`] (or
@@ -317,16 +355,19 @@ pub fn prepare_passive_with_schema(
 pub(super) enum PrepareMode<'s> {
     Direct(PromptSource, Option<&'s ResolvedIdentitySelector<'s>>),
     Inline(Option<&'s ResolvedIdentitySelector<'s>>),
-    /// A sequence owner's document values in this composition mode: the
+    /// A document's values in this composition mode, for this use: the
     /// frontmatter surface only, with shells left unexpanded.
-    Values(CompositionMode),
+    Values(CompositionMode, SchemaUse),
 }
 
 impl PrepareMode<'_> {
-    /// Whether this preparation judges at the inline launch phase rather
-    /// than as a direct compose.
-    pub(super) fn is_inline(&self) -> bool {
-        matches!(self, Self::Inline(_) | Self::Values(CompositionMode::InlineFrontmatterPrompt))
+    /// What this preparation's verdict is for: a full preparation always
+    /// prepares a prompt.
+    pub(super) fn schema_use(&self) -> SchemaUse {
+        match self {
+            Self::Direct(..) | Self::Inline(_) => SchemaUse::Prompt,
+            Self::Values(_, schema_use) => *schema_use,
+        }
     }
 }
 
@@ -347,8 +388,8 @@ fn prepare_with_schema_verdict(
     mode: PrepareMode<'_>,
 ) -> Result<PreparedComposition, CompositionError> {
     let mut dropped: Vec<DroppedOptional> = Vec::new();
-    let file_ref_fallback_dir = options.file_ref_fallback_dir.clone();
     let authored = super::prepare::authored_lifecycle_values(source, &options);
+    let document_keys = document_authored_keys(source, &options.supplied_keys(), options.inherited.as_ref());
     let prepared = match run_prepare(source, options.clone(), &mode) {
         Ok(prepared) => prepared,
         Err(err) => handle_compose_error(source, options, &mode, err, &mut dropped)?,
@@ -357,7 +398,47 @@ fn prepare_with_schema_verdict(
     // the same typed error / drop-and-retry rules so values that became
     // invalid (or now satisfy the schema) after `$(...)` expansion are
     // judged on their final form.
-    post_shell_validate(source, prepared, dropped, &mode, file_ref_fallback_dir.as_deref(), &authored)
+    post_shell_validate(source, prepared, dropped, &authored, document_keys)
+}
+
+/// The top-level keys of `source` whose value is the document's own
+/// ([`document_owned_keys`]). Only these can hold a prompt launch placeholder
+/// ([`SchemaUse::Prompt`]).
+fn document_authored_keys(
+    source: &ResolvedCompositionSource,
+    supplied: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
+) -> std::collections::BTreeSet<String> {
+    let authored = source.markdown.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    document_owned_keys(&authored, supplied, inherited)
+}
+
+/// The keys of `authored` whose winning value is the document's own, decided
+/// before composition records a winner: a key no caller layer in `supplied`
+/// (setters, `with`, data overrides, a retry overlay) replaces, and not a
+/// literal `null` that `inherited` state also holds, since the caller's value
+/// wins beneath a document `null` (and a caller's `null` is its own). A
+/// document expression wins over inherited state whatever it resolves to, so
+/// it stays the document's.
+pub(crate) fn document_owned_keys(
+    authored: &serde_json::Map<String, serde_json::Value>,
+    supplied: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
+) -> std::collections::BTreeSet<String> {
+    authored
+        .iter()
+        .filter(|(key, _)| !supplied.contains(*key))
+        .filter(|(key, value)| !value.is_null() || inherited.is_none_or(|inherited| !inherited.values.contains_key(*key)))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The top-level keys of `set_overrides`.
+fn override_keys(set_overrides: Option<&serde_json::Value>) -> std::collections::BTreeSet<String> {
+    set_overrides
+        .and_then(serde_json::Value::as_object)
+        .map(|overrides| overrides.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn run_prepare(
@@ -370,46 +451,69 @@ fn run_prepare(
             prepare_direct_with_prompt_selecting(source, options, prompt_source.clone(), *select)
         }
         PrepareMode::Inline(select) => prepare_inline_selecting(source, options, *select),
-        PrepareMode::Values(mode) => super::prepare::prepare_values_on(source, options, *mode),
+        PrepareMode::Values(mode, schema_use) => super::prepare::prepare_values_on(source, options, *mode, *schema_use),
     }
 }
 
 /// Re-validate the post-shell-expanded effective frontmatter against the
-/// schema retained on the prepared composition, at that preparation's launch
-/// phase, and record the launch report.
+/// schema retained on the prepared composition, for that preparation's
+/// [`SchemaUse`], and record the launch report.
 ///
 /// The categorization mirrors the compose-time translator: invalid required
 /// values fail, droppable invalid optionals are removed and re-judged, and
 /// missing launch-required values surface as [`CompositionError::MissingProperties`].
+/// A prompt's verdict treats a placeholder among `document_keys` (the keys
+/// whose value the document wrote; a key the composition credits to another
+/// supplier is dropped from them here) as absent.
 fn post_shell_validate(
     source: &ResolvedCompositionSource,
     mut prepared: PreparedComposition,
     mut dropped: Vec<DroppedOptional>,
-    _mode: &PrepareMode<'_>,
-    _file_ref_fallback_dir: Option<&std::path::Path>,
     authored: &serde_json::Value,
+    mut document_keys: std::collections::BTreeSet<String>,
 ) -> Result<PreparedComposition, CompositionError> {
     // No `$schema` (or a deferred read that could not prepare it) → no
     // validation work to do. The retained launch schema is the one resolved
     // during preparation; nothing here resolves the declaration again.
-    let Some((effective, phase)) = prepared
+    let Some((effective, schema_use)) = prepared
         .launch_schema
         .as_ref()
-        .map(|launch| (launch.effective.clone(), launch.phase))
+        .map(|launch| (launch.effective.clone(), launch.schema_use))
     else {
         prepared.dropped_optionals = dropped;
         return Ok(prepared);
     };
+    let phase = schema_use.phase();
+    document_keys.retain(|key| {
+        prepared
+            .value_winners
+            .source_of(key)
+            .is_none_or(|source| source.tier() == darkmatter::markdown::compose::SourceTier::Document)
+    });
     // An authored raw JSON Schema has no per-property metadata to categorize,
     // and Darkmatter's compose-time stage already applied its `required`
     // fail-fast; only the properties a trigger declares are judged here.
     let trigger_declared_only = effective.simplified.is_none()
         && source.markdown.frontmatter().as_map().contains_key("$schema");
 
+    let files = prepared.file_values.clone();
+    // A selected file is judged as the entry its preparation selected (its
+    // spelling looked up again from this document would name another), and
+    // its `match()` from the context that selected it: an imported default's
+    // glob reads its declaring file's folder.
+    let effective = effective.with_file_values(&files);
     let judge = |instance: &serde_json::Value| -> Result<ValidationReport, CompositionError> {
+        let instance = files.operands(instance);
+        let instance = instance.as_ref();
         // The instance is completed; its lifecycle flags count as written
         // only where the author wrote them, as the lifecycle parser reads them.
-        let mut report = effective.validate_completed(instance, authored, phase).map_err(|error| {
+        let judged = match schema_use {
+            SchemaUse::Prompt => effective
+                .validate_prompt_launch_completed(instance, authored, &document_keys)
+                .map(|launch| launch.report),
+            SchemaUse::Container => effective.validate_completed(instance, authored, phase),
+        };
+        let mut report = judged.map_err(|error| {
             schema_error_to_composition_error(&source.resolved_path, error.to_string(), Some(&error))
         })?;
         if trigger_declared_only {
@@ -435,8 +539,13 @@ fn post_shell_validate(
             instance_map(&prepared.effective_frontmatter),
             validation,
         );
+        let placeholders = match schema_use {
+            SchemaUse::Prompt => effective.prompt_launch_instance(&prepared.effective_frontmatter, &document_keys).placeholders,
+            SchemaUse::Container => Default::default(),
+        };
         if let Some(launch) = prepared.launch_schema.as_mut() {
             launch.report = report;
+            launch.placeholders = placeholders;
         }
         prepared.dropped_optionals = dropped;
         prepared
@@ -448,10 +557,11 @@ fn post_shell_validate(
     }
 
     let mut categorized = categorize_problems(&report.problems, Some(&effective), phase);
-    if phase.is_none() {
-        // Direct compose judges the authored contract: a required property whose
-        // own expression resolved to `null` is a gap the caller fills at launch
-        // (interactive collection), not a wrong-type value.
+    if schema_use == SchemaUse::Container {
+        // A container judges the authored contract: a required property whose
+        // own expression resolved to `null` is a gap the caller fills before
+        // it runs, not a wrong-type value. A prompt's verdict already treats
+        // the document's own `null` as a placeholder.
         promote_null_required_to_missing(
             &mut categorized,
             Some(&effective),
@@ -494,18 +604,14 @@ fn post_shell_validate(
                 continue;
             };
             if map.remove(&name).is_some() {
+                prepared.file_values.remove_subtree(&[darkmatter::markdown::compose::ValuePathSegment::Key(name.clone())]);
                 tracing::warn!(
                     property = %name,
                     pointer = %problem.path,
                     message = %problem.message,
                     "dropping optional schema property with invalid value (post-shell expansion)",
                 );
-                dropped.push(DroppedOptional {
-                    property: name,
-                    source: DroppedOptionalSource::Composed,
-                    stage: DroppedOptionalStage::PostShellExpansion,
-                    reason: drop_reason(problem),
-                });
+                dropped.push(dropped_optional(name, DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion, problem));
             }
         }
 
@@ -515,7 +621,7 @@ fn post_shell_validate(
         if !report2.valid {
             let mut categorized2 =
                 categorize_problems(&report2.problems, Some(&effective), phase);
-            if phase.is_none() {
+            if schema_use == SchemaUse::Container {
                 promote_null_required_to_missing(
                     &mut categorized2,
                     Some(&effective),
@@ -555,25 +661,187 @@ fn post_shell_validate(
         message: "post-shell schema validation failed".to_string(),
         problems: report.problems.iter().map(|p| p.path.clone()).collect(),
         failures: translate::resolution_failures(&report.problems),
+        violations: report.problems,
     })
+}
+
+/// The refusal a real launch's post-shell verdict makes of a Claudine
+/// control, judged on `prepared`'s completed frontmatter: every problem on
+/// a top-level property whose winning declaration is Claudine's
+/// ([`bundle::is_claudine_owned`]: `exit_expressions: 5`, `mode: true`,
+/// `timeout: ""`, a lifecycle action's operand), which a launch never drops.
+///
+/// The composition stage judges no Claudine control (its schema has no
+/// Claudine registration, and the lifecycle events are excluded from it),
+/// and a passive preparation makes no post-shell pass
+/// ([`prepare_passive_with_schema`]), so these are exactly the launch
+/// verdict's problems a dry run's preview cannot report. `authored` is what
+/// the author wrote (the source frontmatter under the caller's values), so
+/// a lifecycle flag the schema filled counts as written only where the
+/// author wrote it, as the launch judges it. A property `judged` refuses
+/// (one whose value is known only at launch) is never judged. `None` when
+/// no schema was retained or no judged control is refused.
+#[must_use]
+pub fn launch_control_refusal(
+    prepared: &PreparedComposition,
+    authored: &serde_json::Value,
+    judged: impl Fn(&str) -> bool,
+) -> Option<CompositionError> {
+    let launch = prepared.launch_schema.as_ref()?;
+    let instance = prepared.file_values.operands(&prepared.effective_frontmatter);
+    // Each bound leaf is judged as composition judged it: its entry, from
+    // the context that selected it.
+    let effective = launch.effective.clone().with_file_values(&prepared.file_values);
+    let report = match effective.validate_completed(&instance, authored, launch.phase()) {
+        Ok(report) => report,
+        Err(error) => {
+            return Some(schema_error_to_composition_error(&prepared.resolved_path, error.to_string(), Some(&error)));
+        }
+    };
+    let refused: Vec<ValidationProblem> = report
+        .problems
+        .into_iter()
+        .filter(|problem| {
+            top_level_pointer_segment(&problem.path)
+                .is_some_and(|name| judged(&name) && bundle::is_claudine_owned(&launch.effective, &name))
+        })
+        .collect();
+    (!refused.is_empty()).then(|| build_schema_validation_error(&prepared.resolved_path, &refused))
+}
+
+/// Whether `property` is a Claudine control of `prepared`: its winning
+/// declaration is Claudine's ([`bundle::is_claudine_owned`]), so the
+/// launch's own verdict, never the composition's, judges it
+/// ([`launch_control_refusal`]). `false` when no schema was retained.
+#[must_use]
+pub fn is_launch_control(prepared: &PreparedComposition, property: &str) -> bool {
+    prepared.launch_schema.as_ref().is_some_and(|launch| bundle::is_claudine_owned(&launch.effective, property))
+}
+
+/// The launch controls whose authored values can be judged without a prompt
+/// preview. One refusal per top-level property, alongside the controls
+/// whose values still need rendering.
+#[derive(Default)]
+pub struct AuthoredLaunchControls {
+    /// Claudine-owned properties refused by the early launch schema.
+    pub refusals: Vec<(String, CompositionError)>,
+    /// Controls or requested value keys whose inputs or rendering are pending.
+    pub pending: Vec<String>,
+    /// Values supplied by schema defaults, including authored declarations.
+    pub defaults: Vec<simplified_schema::AppliedDefault>,
+    /// The stored validator could not finish applying defaults.
+    pub defaults_unavailable: bool,
+}
+
+/// Check the authored values with the launch's stored-value validator.
+///
+/// `judged` excludes properties the invocation will replace before launch.
+/// The validator can still report a literal problem beside a template in
+/// the same collection. Only Claudine-owned refusals are projected because
+/// input discovery and composition own the other schema findings.
+/// `value_keys` identifies launch settings the caller consumes even when
+/// another schema layer owns their declaration.
+///
+/// ## Errors
+///
+/// Returns the effective schema's preparation or validation error when no
+/// control verdict can be established.
+pub fn authored_launch_controls(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    schema_use: SchemaUse,
+    value_keys: &[&str],
+    judged: impl Fn(&str) -> bool,
+) -> Result<AuthoredLaunchControls, CompositionError> {
+    authored_launch_verdict(source, options, schema_use, bundle::is_claudine_owned, value_keys, judged)
+}
+
+/// The early schema's refusal of a selection hint, wherever its winning
+/// declaration comes from. Other properties have their own verdicts.
+///
+/// ## Errors
+///
+/// Returns the effective schema's preparation or validation error.
+pub fn authored_launch_hint_refusal(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    schema_use: SchemaUse,
+    key: &str,
+) -> Result<Option<CompositionError>, CompositionError> {
+    let verdict = authored_launch_verdict(source, options, schema_use, |_, name| name == key, &[], |_| true)?;
+    Ok(verdict.refusals.into_iter().next().map(|(_, refusal)| refusal))
+}
+
+fn authored_launch_verdict(
+    source: &ResolvedCompositionSource,
+    options: &PrepareOptions,
+    schema_use: SchemaUse,
+    includes: impl Fn(&EffectiveSchema, &str) -> bool,
+    value_keys: &[&str],
+    judged: impl Fn(&str) -> bool,
+) -> Result<AuthoredLaunchControls, CompositionError> {
+    let session = options.passive.as_ref();
+    let _scope = session.map(|session| super::passive_scope::enter(session.clone()));
+    let slots = session.map(|session| {
+        super::passive_slot_session(options.invocation_context.as_ref(), &options.file_resolution_context, session.observations())
+    }).transpose()?;
+    let instance = build_effective_instance(source, options.set_overrides.as_ref());
+    let Some(effective) = load_effective_schema(
+        source,
+        Some(&instance),
+        options.file_ref_fallback_dir.as_deref(),
+        &options.file_resolution_context,
+        &options.schema_caller_records(),
+        &options.trigger_findings(),
+        slots.as_ref(),
+    )? else {
+        return Ok(AuthoredLaunchControls::default());
+    };
+    let is_control = |name: &str| includes(&effective, name);
+    let document_keys = document_authored_keys(source, &options.supplied_keys(), options.inherited.as_ref());
+    let (_, report) = validate_authored_values(source, &effective, &instance, schema_use, &document_keys)?;
+    let defaults_unavailable = report.problems.iter().any(|problem| {
+        problem.evidence == Some(simplified_schema::ValidationEvidence::DefaultPreparationFailed)
+    });
+    let defaults = report.defaults.into_iter().filter(|applied| {
+        let key = &applied.path.segments()[0];
+        value_keys.contains(&key.as_str())
+            && judged(key)
+            && !report.problems.iter().any(|problem| applied.holds(&problem.instance_path))
+    }).collect();
+    let pending_inputs = report.problems.iter()
+        .filter(|problem| problem.kind == ValidationProblemKind::Missing && problem.instance_path.is_empty())
+        .filter_map(|problem| problem.property.as_ref())
+        .filter(|key| value_keys.contains(&key.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let inherited_instance = options.inherited.as_ref()
+        .map(|inherited| instance_over_inherited(source, options.set_overrides.as_ref(), inherited));
+    let mut problems_by_key = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for problem in report.problems.into_iter().filter(|problem| {
+        !takes_inherited(problem, &instance, inherited_instance.as_ref())
+            && is_composition_independent(problem, &instance, &options.data_override_keys, &report.deferred)
+    }) {
+        if let Some(name) = top_level_pointer_segment(&problem.path).filter(|name| is_control(name) && judged(name)) {
+            problems_by_key.entry(name).or_default().push(problem);
+        }
+    }
+    let pending = instance.as_object().into_iter().flatten()
+        .filter(|(key, value)| {
+            (is_control(key) || value_keys.contains(&key.as_str())) && (!judged(key)
+                || (!options.data_override_keys.contains(*key) && value_needs_composition(Some(value))))
+        })
+        .map(|(key, _)| key.clone())
+        .chain(pending_inputs)
+        .collect();
+    let refusals = problems_by_key.into_iter()
+        .map(|(key, problems)| (key, build_schema_validation_error(&source.resolved_path, &problems)))
+        .collect();
+    Ok(AuthoredLaunchControls { refusals, pending, defaults, defaults_unavailable })
 }
 
 fn instance_map(instance: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     instance.as_object().cloned().unwrap_or_default()
-}
-
-/// The runtime phase a composition mode judges its launch verdict at.
-///
-/// `inline-compose` launches at [`SchemaPhase::Launch`], where a
-/// required-but-not-eager property may still be absent for the agent to
-/// supply. Direct compose has no later producing actor for frontmatter, so its
-/// launch verdict is the unphased authoring contract (`None`), which keeps the
-/// existing `generated` exemption.
-pub fn launch_phase_for_mode(mode: CompositionMode) -> Option<SchemaPhase> {
-    match mode {
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-        CompositionMode::ChainedDocument => None,
-    }
 }
 
 /// What the document's authored `$schema` establishes about parameter names,
@@ -675,6 +943,38 @@ pub(super) fn load_effective_schema(
     prepare_effective_schema(source, snapshot, &schemas)
 }
 
+/// The top-level keys `markdown` (the document at `path`) never passes to a
+/// child implicitly: its effective schema's isolated keys under Claudine's
+/// registration and its triggers, joined with Darkmatter's baseline ones and,
+/// for a whole YAML document, those of the registered sequence contract.
+///
+/// Passive: a template `$schema` contributes what its template declares and
+/// no slot is evaluated. A trigger scan that fails leaves the baseline's keys
+/// alone; the document's own preparation reports that failure.
+pub(crate) fn document_isolated_keys(
+    markdown: &darkmatter::markdown::Markdown,
+    path: &std::path::Path,
+    file_resolution_context: &biscuit_file::FileResolutionContext,
+) -> std::sync::Arc<std::collections::BTreeSet<String>> {
+    let baseline = darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys();
+    let schemas = bundle::with_claudine_registration(DarkmatterSchemas::new(file_resolution_context.for_source(path)))
+        .with_trigger_discovery();
+    let Ok(schemas) = schemas else { return std::sync::Arc::clone(baseline) };
+    let keys = schemas.with_file_resolution_context(file_resolution_context.clone()).isolated_keys_for(markdown);
+    // A whole YAML sequence is governed by the registered contract no
+    // frontmatter trigger selects.
+    let registered = (!super::sequence::data::is_markdown(path)).then(|| {
+        darkmatter::markdown::schemas::isolated_keys_in_json(&shipped::formal_sequence_kind().json_schema)
+    });
+    if baseline.is_subset(&keys) && registered.as_ref().is_none_or(|registered| registered.is_subset(&keys)) {
+        return keys;
+    }
+    let mut union = keys.as_ref().clone();
+    union.extend(baseline.iter().cloned());
+    union.extend(registered.into_iter().flatten());
+    std::sync::Arc::new(union)
+}
+
 /// Discover the document's trigger schemas once, record the triggers it
 /// skipped as invalid in `trigger_findings`, and own the result for the
 /// caller's passes.
@@ -772,8 +1072,13 @@ pub(in crate::composition) fn load_authored_schema_types(
 }
 
 /// The source document carrying `values` as its frontmatter, for trigger
-/// matching. The document keeps its file (so `$path` conditions judge it) and
-/// its own `$schema`, which a value overlay never replaces.
+/// matching and the effective `$schema`. The document keeps its file (so
+/// `$path` conditions judge it, and a relative `$schema` resolves from it).
+///
+/// A `$schema` among `values` is the one composition applies (a caller's
+/// override replaces the authored declaration whole, as `md compose` does),
+/// so an authored one it replaces is never loaded; `values` without one keep
+/// the authored declaration.
 fn matching_markdown(
     source: &ResolvedCompositionSource,
     values: &serde_json::Map<String, serde_json::Value>,
@@ -782,7 +1087,7 @@ fn matching_markdown(
     let authored_schema = source.markdown.frontmatter().as_map().get("$schema").cloned();
     let frontmatter = markdown.frontmatter_mut().as_map_mut();
     frontmatter.clear();
-    if let Some(schema) = authored_schema {
+    if let Some(schema) = values.get("$schema").cloned().or(authored_schema) {
         frontmatter.insert("$schema".to_string(), schema);
     }
     for (key, value) in values {
@@ -824,7 +1129,8 @@ pub struct PreValidatedSchema {
     pub dropped_optionals: Vec<DroppedOptional>,
 }
 
-/// Pre-prepare schema validation. Detects missing required properties in
+/// Pre-prepare schema validation of an agent prompt ([`SchemaUse::Prompt`]).
+/// Detects missing launch-required properties in
 /// the raw frontmatter (plus `set_overrides`) BEFORE Darkmatter's compose
 /// pipeline runs, so the CLI can drive interactive collection of those
 /// values before the (potentially slow) compose phase begins.
@@ -856,8 +1162,8 @@ pub struct PreValidatedSchema {
 /// - **Invalid required** (non-template) → returned as
 ///   [`CompositionError::SchemaValidation`].
 /// - **Invalid required** (template) → returned unchanged; deferred.
-/// - **Missing required** → returned as
-///   [`CompositionError::MissingProperties`].
+/// - **Missing required** (due now: for a prompt, a `required; eager`
+///   property) → returned as [`CompositionError::MissingProperties`].
 /// - **Schema load failure** → returned as
 ///   [`CompositionError::SchemaLoad`].
 ///
@@ -882,20 +1188,19 @@ pub fn pre_validate_schema(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        CompositionMode::ChainedDocument,
+        SchemaUse::Prompt,
         trigger_findings,
         None,
     )
 }
 
-/// [`pre_validate_schema`] judged at the launch phase of `mode`.
+/// [`pre_validate_schema`] judged for `schema_use`.
 ///
-/// `inline-compose` validates at [`SchemaPhase::Launch`]: a missing
-/// `required; eager` property is reported (and collected) exactly as for
-/// direct compose, while eager-only properties remain optional and a missing
-/// required-but-not-eager property is deferred to completion. Present eager
-/// values are type-checked at launch. Direct compose keeps the unphased
-/// authoring verdict.
+/// A prompt, in either composition mode, validates at [`SchemaPhase::Launch`]:
+/// a missing `required; eager` property is reported (and collected), while
+/// eager-only properties remain optional and a missing required-but-not-eager
+/// property is deferred to completion. Present values are type-checked at
+/// launch. A container keeps the unphased authoring verdict.
 ///
 /// A `$schema` template's `{{ … }}` slots resolve through `slot_session`,
 /// the session the launch then composes with ([`super::launch_slot_session`]),
@@ -910,7 +1215,7 @@ pub fn pre_validate_schema_for_mode(
     set_overrides: Option<&serde_json::Value>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -918,9 +1223,10 @@ pub fn pre_validate_schema_for_mode(
         source,
         set_overrides,
         &std::collections::BTreeSet::new(),
+        None,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -931,17 +1237,24 @@ pub fn pre_validate_schema_for_mode(
 /// A data override (a runtime value, never typed by a person) is final, so a
 /// value holding `{{` or `$(` is judged rather than deferred to composition.
 ///
+/// `inherited` is the calling scope's live state the document composes over.
+/// A value it supplies where the document wrote none (or `null`) is not
+/// judged here, missing or typed; composition judges it, naming the parent
+/// as its supplier.
+///
 /// `slot_session` as for [`pre_validate_schema_for_mode`].
 ///
 /// ## Errors
 ///
 /// See [`pre_validate_schema`].
+#[allow(clippy::too_many_arguments)]
 pub fn pre_validate_layered_for_mode(
     source: &ResolvedCompositionSource,
     overrides: &crate::composition::LayeredOverrides,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -949,9 +1262,10 @@ pub fn pre_validate_layered_for_mode(
         source,
         Some(&overrides.to_value()),
         overrides.data_keys(),
+        inherited,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -962,9 +1276,10 @@ fn pre_validate_with_origin(
     source: &ResolvedCompositionSource,
     set_overrides: Option<&serde_json::Value>,
     data_keys: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -972,9 +1287,10 @@ fn pre_validate_with_origin(
         source,
         set_overrides,
         data_keys,
+        inherited,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -985,6 +1301,17 @@ fn pre_validate_with_origin(
 /// replacement, rather than as the schema mismatch it also is: the schema
 /// knows only the current grammar, so its verdict on a retired spelling names
 /// no migration.
+///
+/// An action written as a call is likewise reported under its registered
+/// code rather than as the `parameters/*` problem the schema's string arm
+/// raises for it, so a `prep` caller's handler can match the same code `md`
+/// and DMLS report: the parser's own refusal (`expression/malformed`,
+/// `lifecycle/invalid-value/call-shape`, a missing or surplus operand,
+/// `lifecycle/unknown`, …), else the passive call check's rejection of a
+/// lifecycle call ([`super::lifecycle::reject_incompatible_calls`]: an
+/// operand of the wrong type, or a nested expression's own code), which `md`
+/// also runs before composition. The check runs without a schema, so it
+/// rejects only what no declared type could excuse.
 fn prefer_removed_grammar(
     source: &ResolvedCompositionSource,
     instance: &serde_json::Value,
@@ -995,8 +1322,42 @@ fn prefer_removed_grammar(
     }
     match super::lifecycle::parse_lifecycle_config(instance, &source.resolved_path) {
         Err(removed @ CompositionError::RemovedGrammar { .. }) => removed,
+        Err(call @ (CompositionError::LifecycleCall(_) | CompositionError::LifecycleCallRejected { .. })) => call,
+        Err(unknown @ CompositionError::LifecycleUnknownVerb { .. }) if names_an_unknown_call(instance, &unknown) => {
+            unknown
+        }
+        Ok(lifecycle) => match super::lifecycle::reject_incompatible_calls(
+            instance,
+            &lifecycle,
+            &source.resolved_path,
+            Some(&source.original_text),
+            None,
+        ) {
+            Err(rejected @ CompositionError::LifecycleCallRejected { .. }) => rejected,
+            _ => err,
+        },
         _ => err,
     }
+}
+
+/// Whether `unknown` names the verb of an action written as a call: the
+/// value at its property is a string other than the bare verb. A bare verb
+/// or a mapping key stays the schema's finding, as it was before calls.
+fn names_an_unknown_call(instance: &serde_json::Value, unknown: &CompositionError) -> bool {
+    let CompositionError::LifecycleUnknownVerb { property, verb, .. } = unknown else {
+        return false;
+    };
+    let mut value = Some(instance);
+    for segment in property.split('.') {
+        let mut parts = segment.split('[');
+        let key = parts.next().unwrap_or_default();
+        value = value.and_then(|value| value.get(key));
+        for index in parts {
+            let index = index.trim_end_matches(']').parse::<usize>().ok();
+            value = value.zip(index).and_then(|(value, index)| value.get(index));
+        }
+    }
+    value.and_then(serde_json::Value::as_str).is_some_and(|text| text.trim() != verb && text.contains('('))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1004,13 +1365,14 @@ fn pre_validate_verdict(
     source: &ResolvedCompositionSource,
     set_overrides: Option<&serde_json::Value>,
     data_keys: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
-    let phase = launch_phase_for_mode(mode);
+    let phase = schema_use.phase();
 
     // First pass: drop non-template invalid optionals so the prepare-time
     // pipeline (and the preflight Darkmatter pass) sees a clean slate.
@@ -1051,19 +1413,12 @@ fn pre_validate_verdict(
         }
         Err(err) => return Err(err),
     };
-    // Darkmatter decodes the stored tokens itself, so it judges their text
-    // without ever deferring it as a template.
-    let mut instance = raw_instance.clone();
-    normalize_file_array_values(&mut instance, Some(&effective));
-    let report = effective
-        .validate_stored(&instance, &PositionMap::new(), phase)
-        .map_err(|error| {
-            schema_error_to_composition_error(
-                &source.resolved_path,
-                error.to_string(),
-                Some(&error),
-            )
-        })?;
+    let document_keys = document_authored_keys(
+        &source,
+        &override_keys(set_overrides.as_ref()),
+        inherited,
+    );
+    let (instance, report) = validate_authored_values(&source, &effective, &raw_instance, schema_use, &document_keys)?;
     if report.valid {
         return Ok(PreValidatedSchema {
             source,
@@ -1087,10 +1442,13 @@ fn pre_validate_verdict(
     // preparation, but only after the literal reference resolves there. An
     // unresolved partial must remain visible so the CLI can offer completion.
     // Missing verdicts are composition-independent (no template or provenance
-    // can conjure a key absent from both raw frontmatter and overrides).
+    // can conjure a key absent from both raw frontmatter and overrides),
+    // except for a value the inherited state supplies beneath the document.
+    let inherited_instance = inherited.map(|inherited| instance_over_inherited(&source, set_overrides.as_ref(), inherited));
     let composition_independent: Vec<_> = report
         .problems
         .iter()
+        .filter(|p| !takes_inherited(p, &raw_instance, inherited_instance.as_ref()))
         .filter(|p| {
             let caller_resolved = !matches!(p.kind, ValidationProblemKind::Missing)
                 && top_level_pointer_segment(&p.path)
@@ -1162,6 +1520,7 @@ fn pre_validate_verdict(
             .map(|p| p.path.clone())
             .collect(),
         failures: translate::resolution_failures(&composition_independent),
+        violations: composition_independent,
     })
 }
 
@@ -1182,6 +1541,70 @@ pub(super) fn build_effective_instance(
         }
     }
     serde_json::Value::Object(map)
+}
+
+/// Whether the value `problem` judges is one composition takes from inherited
+/// state: absent or `null` in `raw` (the document under its overrides) and
+/// non-null in `inherited_instance` ([`instance_over_inherited`]). Composition
+/// judges it, naming the parent as its supplier.
+fn takes_inherited(
+    problem: &ValidationProblem,
+    raw: &serde_json::Value,
+    inherited_instance: Option<&serde_json::Value>,
+) -> bool {
+    // A missing property's `path` is its parent object; the judged value is
+    // the property below it.
+    let pointer = match (&problem.kind, &problem.property) {
+        (ValidationProblemKind::Missing, Some(property)) => {
+            format!("{}/{}", problem.path, property.replace('~', "~0").replace('/', "~1"))
+        }
+        _ => problem.path.clone(),
+    };
+    inherited_instance.and_then(|instance| instance.pointer(&pointer)).is_some_and(|value| !value.is_null())
+        && raw.pointer(&pointer).is_none_or(serde_json::Value::is_null)
+}
+
+/// [`build_effective_instance`] with the calling scope's live state beneath
+/// the document's own values, merged as composition merges it.
+fn instance_over_inherited(
+    source: &ResolvedCompositionSource,
+    set_overrides: Option<&serde_json::Value>,
+    inherited: &crate::composition::InheritedInputs,
+) -> serde_json::Value {
+    let authored = build_effective_instance(source, None);
+    let merged = darkmatter::markdown::compose::inherit_beneath(&authored, &serde_json::Value::Object(inherited.values.as_ref().clone()));
+    let mut map = merged.as_object().cloned().unwrap_or_default();
+    if let Some(serde_json::Value::Object(overrides)) = set_overrides {
+        map.extend(overrides.clone());
+    }
+    serde_json::Value::Object(map)
+}
+
+/// Darkmatter decodes stored literal tokens itself so it never defers them
+/// as templates. Both the early launch check and passive fallback use this
+/// representation and normalize schema-defined file arrays before judging.
+///
+/// A prompt is judged by its launch verdict, where a placeholder among
+/// `document_keys` (the keys whose value the document wrote) counts as
+/// absent; `effective` was prepared from the values as written, so dropping a
+/// placeholder never selects a different trigger.
+fn validate_authored_values(
+    source: &ResolvedCompositionSource,
+    effective: &EffectiveSchema,
+    authored: &serde_json::Value,
+    schema_use: SchemaUse,
+    document_keys: &std::collections::BTreeSet<String>,
+) -> Result<(serde_json::Value, ValidationReport), CompositionError> {
+    let mut instance = authored.clone();
+    normalize_file_array_values(&mut instance, Some(effective));
+    let report = match schema_use {
+        SchemaUse::Prompt => effective
+            .validate_prompt_launch(&instance, document_keys, &PositionMap::new())
+            .map(|launch| launch.report),
+        SchemaUse::Container => effective.validate_stored(&instance, &PositionMap::new(), None),
+    }
+    .map_err(|error| schema_error_to_composition_error(&source.resolved_path, error.to_string(), Some(&error)))?;
+    Ok((instance, report))
 }
 
 /// Normalize scalar string values into single-element arrays for `file[]`
@@ -1319,9 +1742,8 @@ fn drop_invalid_optionals_with_schemas(
         _ => None,
     };
 
-    // Property name → first reason seen, so we can attribute the warning
-    // when the drop actually happens below.
-    let mut to_drop: Vec<(String, String)> = Vec::new();
+    // Keep the first validator verdict per property through the drop boundary.
+    let mut to_drop: Vec<(String, &ValidationProblem)> = Vec::new();
     for problem in &report.problems {
         match problem.kind {
             ValidationProblemKind::Type | ValidationProblemKind::Invalid => {
@@ -1353,7 +1775,7 @@ fn drop_invalid_optionals_with_schemas(
                     continue;
                 }
                 if !to_drop.iter().any(|(n, _)| n == &name) {
-                    to_drop.push((name, drop_reason(problem)));
+                    to_drop.push((name, problem));
                 }
             }
             // Missing → required gap surfaced later. Invalid optional
@@ -1366,35 +1788,30 @@ fn drop_invalid_optionals_with_schemas(
         return (source, set_overrides, dropped);
     }
 
+    let overridden = |name: &str| {
+        set_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|map| map.contains_key(name))
+    };
     let fm = source.markdown.frontmatter_mut().as_map_mut();
-    for (name, reason) in &to_drop {
-        if fm.shift_remove(name).is_some() {
+    for (name, problem) in &to_drop {
+        // A supplied value was judged, not the document's value it displaced:
+        // that one is removed too, but only the override's drop is reported.
+        if fm.shift_remove(name).is_some() && !overridden(name) {
             tracing::warn!(
                 property = %name,
                 "dropping optional schema property with invalid value (pre-preflight)",
             );
-            dropped.push(DroppedOptional {
-                property: name.clone(),
-                source: DroppedOptionalSource::Frontmatter,
-                stage: DroppedOptionalStage::PreValidation,
-                reason: reason.clone(),
-            });
+            dropped.push(dropped_optional(name.clone(), DroppedOptionalSource::Frontmatter, DroppedOptionalStage::PreValidation, problem));
         }
     }
 
     if let Some(serde_json::Value::Object(map)) = &mut set_overrides {
-        for (name, reason) in &to_drop {
+        for (name, problem) in &to_drop {
             if map.remove(name).is_some() {
                 tracing::warn!(
                     property = %name,
                     "dropping optional schema override with invalid value (pre-preflight)",
                 );
-                dropped.push(DroppedOptional {
-                    property: name.clone(),
-                    source: DroppedOptionalSource::Override,
-                    stage: DroppedOptionalStage::PreValidation,
-                    reason: reason.clone(),
-                });
+                dropped.push(dropped_optional(name.clone(), DroppedOptionalSource::Override, DroppedOptionalStage::PreValidation, problem));
             }
         }
     }

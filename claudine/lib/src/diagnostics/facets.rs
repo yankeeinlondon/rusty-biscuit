@@ -1,17 +1,8 @@
-//! The four closed facet enums of the diagnostic contract.
+//! Closed facets retained by the diagnostic snapshot contract.
 //!
-//! These are the ratified, locked sets from
-//! `claudine/features/_completed/2026-06-28-real-errors/error-catalog.md` §1 — 12
-//! categories, 5 dispositions, 5 origins, and the operator-facing severity
-//! (reusing [`BadgeSeverity`] as [`Severity`]). Each enum carries a stable
-//! `snake_case` string projection: it is what an author matches on in a
-//! `when:` clause, so the strings are a versioned public contract and may
-//! only evolve additively (new variants are non-breaking; renames are
-//! breaking).
-//!
-//! The `as_str` methods mirror the stability discipline already used by
-//! [`crate::stream::semantic::SemanticErrorKind::as_str`] and exercised by its
-//! stability test, so a string projection cannot silently drift.
+//! Their snake_case projections remain stable for stored snapshots and wire
+//! consumers. Public user events use the shared classification and record types
+//! from Darkmatter.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +10,7 @@ pub use crate::stream::badges::BadgeSeverity as Severity;
 
 /// Coarse problem domain — the dotted prefix of every [`code`](super::Diagnostic::code).
 ///
-/// `err.category == "cap"` is exactly `err.code` starting with `"cap."`, so a
+/// A snapshot category of `cap` corresponds to a code starting with `cap.`, so a
 /// category is always derivable from a code. Category is pure *domain*; it
 /// does **not** imply a strategy (a `cap` may be `throttled` *or*
 /// `correctable`). Strategy lives in [`Disposition`].

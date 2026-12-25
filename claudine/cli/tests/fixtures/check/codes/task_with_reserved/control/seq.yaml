@@ -1,0 +1,6 @@
+kind: sequence
+initialize: [{append_line: [started.log, initialized]}]
+sequence:
+  - name: review
+    compose: ./ask.md
+    with: { agent: claude, topic: parsing }
