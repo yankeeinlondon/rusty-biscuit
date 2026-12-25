@@ -4,8 +4,8 @@
 connect to, and which topics to subscribe to. This page shows a small working
 file, how to check it, and then every key.
 
-Collecting from the brokers (`mqttd run`) is **planned**. Checking a
-configuration works today.
+The service that collects from the brokers (`mqttd run`) is **planned**. Checking
+a configuration works today, and so does [collecting from Rust](./collection.md).
 
 ## A minimal configuration
 

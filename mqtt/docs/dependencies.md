@@ -7,7 +7,7 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 | Package | Links |
 | --- | --- |
 | `mqtt`, default features | Types and validation only: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror |
-| `mqtt`, `engine` feature | The above, two MQTT clients, and SQLx with bundled SQLite |
+| `mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tokio, tracing, futures-util, fs4 (free disk space), and `biscuit-hash` (ties a cursor to its query) |
 | `mqtt-daemon` | `mqtt` with `engine`, clap |
 | `mqtt-cli` | clap |
 | `mqtt-mcp` | `mqtt` without `engine`, clap, rmcp |
@@ -24,10 +24,25 @@ their library `rumqttc`, so `mqtt/lib/Cargo.toml` renames them `mqtt5` and
 Both are used in manual acknowledgement mode, so that a message can be stored
 before the broker is told it arrived. A test pins that mode for each.
 
-Their default TLS feature selects rustls with `aws-lc-rs`. When a build also
-compiles rustls's `ring` provider, rustls cannot pick one by itself, so the
-**daemon** must install a provider at startup. The library must not: a
-process-wide provider is the host program's choice.
+Their TLS support uses rustls, which takes its cryptography from a separate
+crate called a provider. The clients default to `aws-lc-rs`; this package turns
+that off and selects `ring`. On native Windows, `aws-lc-rs` can abort the whole
+process the first time it needs random bytes while the CPU is saturated, and a
+collector must not disappear that way. The cost is that `ring` cannot verify a
+broker certificate, or use a client key, on the P-521 curve.
+
+When a build compiles both providers, rustls cannot pick one by itself and
+panics. The library therefore builds each TLS configuration with an explicit
+provider: the process-wide one if the host program installed it, and `ring`
+otherwise. It never installs one, because that is the host program's choice.
+
+An upgrade of the clients must keep these in step:
+
+- `async-tungstenite` must be the version the clients use, or a refused
+  WebSocket is no longer recognized. A test covers this.
+- The clients write whole packets, payloads included, to the `log` crate under
+  the target `rumqttc` when a packet is invalid. A program that prints logs must
+  silence that target.
 
 ## One SQLite
 
