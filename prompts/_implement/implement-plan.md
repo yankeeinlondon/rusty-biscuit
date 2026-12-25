@@ -6,7 +6,8 @@ description: |-
 $schema:
     phase: number(required;default(1)) -> the phase of the plan to start with
     total-phases: number(required) -> the total number of phases the plan has
-    plan: file(eager; required; match(**/*plan*.md)) -> the _plan file_ which is being implemented
+    # complete.yaml can create the plan after sequence preflight.
+    plan: file(required; match(**/*plan*.md)) -> the _plan file_ which is being implemented
     spec: file(eager; match(**/*spec*.md)) -> the _specification file_ which the plan was based on
     commit-message: string -> if you pass in a git commit message then it will be used as the git message instead of using AI to calcuate it
     log: file -> the implementation's log file
@@ -35,28 +36,45 @@ spec: |-
 stop-before-phase: "{{ file_exists(plan) ? frontmatter(plan, 'stop-before-phase') : null }}"
 # The implementation's log file
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-# `depends-on` entries are `{date}-{name}` directories beside the spec or under
-# its `_completed/` folder. The expression language has no list iteration, so
-# the first three are checked explicitly; a longer list only warns.
-dependency-dir: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
+# Resolve names within the owning package area, regardless of the launch directory.
+# Keep the spec's own category first, including when it has moved to _completed.
+spec-container: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
+dependency-dir: "{{ basename(spec-container) == '_completed' ? dirname(spec-container) : spec-container }}"
+sibling-dir: |-
+    {{
+        basename(dependency-dir) == 'features' ? dirname(dependency-dir) + '/fixes'
+        : basename(dependency-dir) == 'fixes' ? dirname(dependency-dir) + '/features'
+        : null
+    }}
+dependency-roots: |-
+    {{
+        sibling-dir
+            ? [dependency-dir, dependency-dir + '/_completed', sibling-dir, sibling-dir + '/_completed']
+            : [dependency-dir, dependency-dir + '/_completed']
+    }}
 dependencies: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
-dependency-0: "{{ length(dependencies) > 0 ? (file_exists(dependency-dir + '/' + dependencies[0] + '/spec.md') ? dependency-dir + '/' + dependencies[0] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[0] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[0] + '/spec.md' : null) : null }}"
-dependency-1: "{{ length(dependencies) > 1 ? (file_exists(dependency-dir + '/' + dependencies[1] + '/spec.md') ? dependency-dir + '/' + dependencies[1] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[1] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[1] + '/spec.md' : null) : null }}"
-dependency-2: "{{ length(dependencies) > 2 ? (file_exists(dependency-dir + '/' + dependencies[2] + '/spec.md') ? dependency-dir + '/' + dependencies[2] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[2] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[2] + '/spec.md' : null) : null }}"
-unimplemented-dependencies: "{{ (dependency-0 && frontmatter(dependency-0, 'implemented') != true ? '- `' + dependencies[0] + '`\n' : '') + (dependency-1 && frontmatter(dependency-1, 'implemented') != true ? '- `' + dependencies[1] + '`\n' : '') + (dependency-2 && frontmatter(dependency-2, 'implemented') != true ? '- `' + dependencies[2] + '`\n' : '') }}"
+dependency-files: |-
+    {{
+        map(is_string(dependencies) ? [dependencies] : dependencies, dep =>
+            first(filter(map(dependency-roots, root => root + '/' + dep + '/spec.md'), path => file_exists(path)))
+        )
+    }}
+unimplemented-dependencies: |-
+    {{
+        map(filter(dependency-files, path => path && frontmatter(path, 'implemented') != true),
+            path => parent_dir(path))
+    }}
 initialize:
-    # A spec built on unimplemented work would stop at its own prerequisite
-    # gate only after a full Phase 1; refuse before launching an agent.
+    - when: "!file_exists(plan)"
+      then:
+          - error: "The implementation plan `{{plan}}` is missing. Create it before starting implementation."
     - when: "unimplemented-dependencies"
       then:
           - message: |-
                 ⏸️  `{{parent_dir(spec)}}` depends on work that is not implemented yet:
 
-                {{unimplemented-dependencies}}
-          - error: "the spec {{spec}} lists `depends-on` entries that are not `implemented: true`; implement them first"
-    - when: "length(dependencies) > 3"
-      then:
-          - warn: "`{{parent_dir(spec)}}` lists {{length(dependencies)}} dependencies; only the first three were checked for `implemented: true`"
+                {{ as_unordered_list(unimplemented-dependencies) }}
+          - error: "implement {{ as_csv(unimplemented-dependencies) }} before {{ parent_dir(spec) }}. Each of these `depends-on` entries needs `implemented: true`."
     # Fail before Phase 1 rather than discover the open rulings an hour into it.
     - when: "spec && frontmatter(spec, 'needs-rulings') == true"
       then:
@@ -350,7 +368,7 @@ Set this property on the implementation log ({{log}}), never on the spec or plan
 The following Frontmatter properties must be set on the spec file ({{spec}}):
 
 ::block when="!frontmatter(spec, '$schema')"
-::file ../_set_spec_schema.md 
+::file ../_set_spec_schema.md
 ::end-block
 ::end-block
 
@@ -375,7 +393,7 @@ The pipeline reads these flags to decide what runs next, so the plan is not
 complete until they are saved to disk.
 ::end-block
 
-**IMPORTANT:** 
+**IMPORTANT:**
 
 ::block when="ctx.area && has_skill(ctx.area)"
 - use the '{{area}}' skill during the implementation

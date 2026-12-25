@@ -23,7 +23,7 @@ initialize:
           - error: "`{{parent_dir(spec)}}` has no review to repair: no `review-1.md` exists beside the spec"
     - when: "review && file_exists(review) && !is_empty(frontmatter(review, 'human-in-the-loop')) && frontmatter(review, 'human-resolved') != true"
       then:
-          - warn: "{{basename(review)}} is waiting on a human: run `just fix {{spec}}` in a terminal to record the rulings before repairing it"
+          - warn: "{{basename(review)}} is waiting on a human: run `just fix spec='{{spec}}'` in a terminal to record the rulings before repairing it"
           - error: "{{basename(review)}} is waiting on a human"
 
 start:

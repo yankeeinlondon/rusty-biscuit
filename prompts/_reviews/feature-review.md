@@ -55,7 +55,7 @@ initialize:
     # about to change.
     - when: "previous-review && file_exists(previous-review) && !is_empty(frontmatter(previous-review, 'human-in-the-loop')) && frontmatter(previous-review, 'human-resolved') != true"
       then:
-          - warn: "{{basename(previous-review)}} is waiting on a human: run `just fix {{spec}}` in a terminal to record the rulings"
+          - warn: "{{basename(previous-review)}} is waiting on a human: run `just fix spec='{{spec}}'` in a terminal to record the rulings"
           - error: "{{basename(previous-review)}} is waiting on a human"
 start:
     message: "🏃‍♂️ starting review #{{iteration}} of `{{parent_dir(spec)}}` (_{{feature-or-fix}} in the **{{ctx.area || ctx.repo}}**_)"

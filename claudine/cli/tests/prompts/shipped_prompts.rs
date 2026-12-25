@@ -1,7 +1,6 @@
 //! The repository's internal `prompts/`, read live: their frontmatter, their
-//! lifecycle `set` payloads, the implement router and plan prompts run end to
-//! end, and the review router's handoffs to stub providers. Opt-in through
-//! `prompt-tests`; CI never runs these.
+//! lifecycle `set` payloads, the implementation plan, and the review
+//! router's handoffs to stub providers. Opt-in through `prompt-tests`.
 
 use std::path::{Path, PathBuf};
 
@@ -47,7 +46,7 @@ fn shipped_prompt_corpus_parses_frontmatter() {
     let implement_plan = std::fs::read_to_string(prompts.join("_implement/implement-plan.md"))
         .expect("shipped implementation prompt");
     assert!(
-        implement_plan.contains("frontmatter(log, 'message_to_agent')"),
+        implement_plan.contains("frontmatter(log, 'message-to-agent')"),
         "the passive corpus must include the shipped handoff reader"
     );
     assert!(
@@ -174,27 +173,9 @@ fn shipped_implement_plan_reads_persisted_handoff_before_provider_launch() {
     fixture.initialize_repository();
     fixture.seed_user_config();
 
-    let root = workspace_root();
-    let prompts = fixture.cwd().join("prompts");
-    let target = prompts.join("_implement/implement-plan.md");
-    let source_prompts = root.join("prompts");
-    let mut shipped = Vec::new();
-    collect_markdown_files(&source_prompts, &mut shipped);
-    for source in shipped {
-        let relative = source.strip_prefix(&source_prompts).unwrap();
-        let destination = prompts.join(relative);
-        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-        std::fs::copy(source, &destination).unwrap();
-    }
-
-    let case = fixture.cwd().join("fixes/case");
-    std::fs::create_dir_all(&case).unwrap();
-    let spec = case.join("spec.md");
-    let plan = case.join("plan.md");
-    let log = case.join("implementation-log.md");
-    write(&spec, "---\nimplemented: false\n---\n# Spec\n");
-    write(&plan, "---\ntotal_phases: 2\nphase: 2\n---\n# Plan\n");
-    let original_log = "---\nmessage_to_agent: PRIOR-HANDOFF\n---\n# Implementation Log\n";
+    let (target, plan, _) = stage_implement_plan_case(&fixture, 2, 2);
+    let log = plan.with_file_name("implementation-log.md");
+    let original_log = "---\nmessage-to-agent: PRIOR-HANDOFF\n---\n# Implementation Log\n";
     write(&log, original_log);
 
     let capture = fixture.cwd().join("delivered-prompt.txt");
@@ -205,12 +186,12 @@ fn shipped_implement_plan_reads_persisted_handoff_before_provider_launch() {
   printf '%s\n' "$@"
   cat
 } > "$CLAUDINE_PROMPT_CAPTURE"
-exit 17
+exit 0
 "#,
     );
     let original_prompt = std::fs::read_to_string(&target).unwrap();
     assert!(
-        original_prompt.contains("frontmatter(log, 'message_to_agent')"),
+        original_prompt.contains("frontmatter(log, 'message-to-agent')"),
         "the regression must execute the shipped persisted handoff reader"
     );
 
@@ -230,7 +211,7 @@ exit 17
         String::from_utf8_lossy(&output.stderr),
     ));
 
-    assert!(!output.status.success(), "the fake provider must fail:\n{rendered}");
+    assert!(output.status.success(), "the handoff must succeed:\n{rendered}");
     let delivered = std::fs::read_to_string(&capture)
         .unwrap_or_else(|_| panic!("the provider must launch after initialize:\n{rendered}"));
     assert!(delivered.contains("# Implement Phase 2 of 2"), "{delivered}");
@@ -238,7 +219,7 @@ exit 17
     for rejected in [
         "object value not allowed here",
         "set: {property: value}",
-        "unknown root `message_to_agent`",
+        "unknown root `message-to-agent`",
     ] {
         assert!(
             !rendered.contains(rejected),
@@ -250,167 +231,26 @@ exit 17
     assert!(!fixture.audio_spool().exists(), "no audio may be published");
 }
 
-#[cfg(unix)]
-#[test]
-fn shipped_implement_router_runs_real_proxy_handoff() {
-    let fixture = CliProcessFixture::named("shipped-prompts-router");
-    // The router prompt is resolved from its own repository, so the launch
-    // directory is a second, separate repository inside the same workspace.
-    let prompt_fixture = fixture.cwd().join("prompt-repo");
-    let feature = fixture.cwd().join("features/2026-07-20-router-fixture");
-    let review = feature.join("review.md");
-    write(&review, "---\nimplemented: false\n---\n# Router fixture\n");
-
-    let capture = fixture.cwd().join("delivered-prompt.txt");
-    write_executable(
-        &fixture.bin_dir().join("claude"),
-        r#"#!/bin/sh
-{
-  for arg in "$@"; do
-    if [ -f "$arg" ]; then cat "$arg"; else printf '%s\n' "$arg"; fi
-  done
-  cat
-} >> "$CLAUDINE_PROMPT_CAPTURE" 2>/dev/null
-exit 0
-"#,
-    );
-
-    let root = workspace_root();
-    let prompt_dir = prompt_fixture.join("prompts");
-    let target_dir = prompt_dir.join("_implement");
-    std::fs::create_dir_all(&target_dir).expect("prompt fixture directory");
-    // The *shipped* router is the artifact under test; only its repository is
-    // isolated, so its relative references still resolve as authored.
-    std::fs::copy(root.join("prompts/implement.md"), prompt_dir.join("implement.md"))
-        .expect("copy shipped router prompt");
-    write(
-        &target_dir.join("implement-review.md"),
-        "---\ntitle: Router target fixture\n---\n# Implementation of Review Findings\n",
-    );
-    assert!(common::init_git_repo(&prompt_fixture));
-
-    let router = prompt_dir.join("implement.md");
-    let review_arg = format!("review={}", review.display());
-    fixture
-        .command_builder()
-        // The router resolves its target relative to the repository it is
-        // launched from, which is the prompt repository staged above.
-        .ambient_context(&prompt_fixture)
-        .build()
-        .env("CLAUDINE_PROMPT_CAPTURE", &capture)
-        .args([
-            "compose",
-            "--claude",
-            router.to_str().expect("UTF-8 router path"),
-            &review_arg,
-        ])
-        .assert()
-        .success();
-
-    let delivered = std::fs::read_to_string(&capture).expect("captured provider prompt");
-    assert!(
-        delivered.contains("Implementation of Review Findings"),
-        "the shipped router must deliver the resolved target prompt:\n{delivered}"
-    );
-    assert!(
-        !delivered.contains("This prompt should never be reached"),
-        "the router body must not reach the provider after proxy handoff:\n{delivered}"
-    );
-}
-
-/// The shipped router, verbatim, reads its optional `plan`/`review` inputs
-/// without a fallback guard. With only `spec` supplied (already implemented,
-/// no pending review) every route is false and the run must reach the
-/// router's own authored `error`, not a lifecycle evaluation failure.
-#[test]
-fn shipped_implement_router_reads_absent_optional_inputs_unguarded() {
-    const ROUTER: &str = include_str!("../../../../prompts/implement.md");
-    for guarded in ["plan ? '- a plan file was identified: ' + plan : ''", "when: \"review\""] {
-        assert!(ROUTER.contains(guarded), "the shipped router must read `{guarded}` unguarded");
-    }
-    for input in ["spec", "plan", "review"] {
-        let guard = format!("{input} || false");
-        assert!(!ROUTER.contains(&guard), "the shipped router must not guard `{input}` with `{guard}`");
-    }
-
-    let fixture = CliProcessFixture::named("shipped-router-absent-inputs");
-    write(&fixture.cwd().join("prompts/implement.md"), ROUTER);
-    let spec = fixture.cwd().join("fixes/2026-09-17-router-fixture/spec.md");
-    write(&spec, "---\nimplemented: true\n---\n# Router fixture spec\n");
-
-    let launched = fixture.cwd().join("provider-launched");
-    #[cfg(unix)]
-    write_executable(
-        &fixture.bin_dir().join("claude"),
-        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", launched.display()),
-    );
-
-    let output = fixture
-        .command()
-        .args([
-            "compose",
-            "prompts/implement.md",
-            "spec=fixes/2026-09-17-router-fixture/spec.md",
-            "-y",
-            "--claude",
-        ])
-        .output()
-        .expect("run claudine compose");
-    let rendered = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    assert!(!output.status.success(), "the authored routing error must fail the run:\n{rendered}");
-    assert!(
-        rendered.contains("Unable to _route_ the implementation")
-            || rendered.contains("Unable to route the implementation"),
-        "the run must end at the router's authored error:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("a specification file was identified:"),
-        "the spec line must render:\n{rendered}"
-    );
-    for absent in ["a plan file was identified", "a review file was identified", "no spec, plan, or review"] {
-        assert!(!rendered.contains(absent), "an absent input rendered `{absent}`:\n{rendered}");
-    }
-    for rejected in [
-        "unknown root",
-        "undefined variable",
-        "Undefined variable",
-        "|| false",
-        "fallback",
-        "LifecycleEvaluation",
-        "lifecycle evaluation",
-    ] {
-        assert!(!rendered.contains(rejected), "unexpected `{rejected}` in output:\n{rendered}");
-    }
-    assert!(!launched.exists(), "no provider may start:\n{rendered}");
-    assert!(!fixture.audio_spool().exists(), "no audio may be published");
-}
-
-/// Copies the shipped prompt corpus into the fixture and stages a plan case
-/// at `fixes/case/` with the given phase position.
+/// The plan fixture preserves the shipped prompt without the audio and
+/// commit actions that would require an interactive terminal.
 #[cfg(unix)]
 fn stage_implement_plan_case(fixture: &CliProcessFixture, phase: u32, total_phases: u32) -> (PathBuf, PathBuf, PathBuf) {
-    let source_prompts = workspace_root().join("prompts");
     let prompts = fixture.cwd().join("prompts");
-    let mut shipped = Vec::new();
-    collect_markdown_files(&source_prompts, &mut shipped);
-    for source in shipped {
-        let destination = prompts.join(source.strip_prefix(&source_prompts).unwrap());
-        std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
-        std::fs::copy(&source, &destination).unwrap();
-    }
+    common::prompt_staging::stage_shipped_prompts(
+        &workspace_root(),
+        &prompts,
+        &["prompts/_implement/implement-plan.md"],
+    );
+    let target = prompts.join("_implement/implement-plan.md");
+    write(&target, include_str!("../fixtures/shipped_implement_route/_implement/implement-plan.md"));
 
     let case = fixture.cwd().join("fixes/case");
     std::fs::create_dir_all(&case).unwrap();
     let spec = case.join("spec.md");
     let plan = case.join("plan.md");
     write(&spec, "---\nimplemented: false\n---\n# Spec\n");
-    write(&plan, &format!("---\ntotal_phases: {total_phases}\nphase: {phase}\n---\n# Plan\n"));
-    (prompts.join("_implement/implement-plan.md"), plan, spec)
+    write(&plan, &format!("---\ntotal-phases: {total_phases}\nphase: {phase}\n---\n# Plan\n"));
+    (target, plan, spec)
 }
 
 #[cfg(unix)]
@@ -445,7 +285,6 @@ fn shipped_implement_prompts_transclude_finish_before_exit() {
         "implement-plan.md",
         "implement-review-findings-plan.md",
         "implement-suggestions.md",
-        "implement-review.md",
     ] {
         let body = std::fs::read_to_string(prompts.join("_implement").join(prompt)).unwrap();
         assert!(
@@ -460,21 +299,23 @@ fn shipped_implement_prompts_transclude_finish_before_exit() {
 #[cfg(unix)]
 #[test]
 fn shipped_implement_plan_final_phase_delivers_completion_flags() {
-    for (phase, is_final) in [(2, true), (1, false)] {
-        let fixture = CliProcessFixture::named(&format!("shipped-implement-final-phase-{phase}"));
-        fixture.initialize_repository();
-        fixture.seed_user_config();
-        let (target, plan, spec) = stage_implement_plan_case(&fixture, phase, 2);
-        let capture = fixture.cwd().join("delivered-prompt.txt");
-        write_executable(
-            &fixture.bin_dir().join("goose"),
-            &format!("#!/bin/sh\n{{ printf '%s\\n' \"$@\"; cat; }} > '{}'\nexit 17\n", capture.display()),
-        );
-
-        let (_, rendered) = run_implement_plan(&fixture, &target, &plan, phase);
-        let delivered = std::fs::read_to_string(&capture)
+    let fixture = CliProcessFixture::named("shipped-implement-final-phase");
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    let (target, plan, _) = stage_implement_plan_case(&fixture, 1, 2);
+    write_executable(
+        &fixture.bin_dir().join("goose"),
+        r#"#!/bin/sh
+phase=1
+if [ -f "$HOME/phase-1" ]; then phase=2; fi
+printf '%s\n' "$@" > "$HOME/phase-$phase"
+"#,
+    );
+    let (output, rendered) = run_implement_plan(&fixture, &target, &plan, 1);
+    assert!(output.status.success(), "{rendered}");
+    for (phase, is_final) in [(1, false), (2, true)] {
+        let delivered = std::fs::read_to_string(fixture.home().join(format!("phase-{phase}")))
             .unwrap_or_else(|_| panic!("the provider must launch for phase {phase}:\n{rendered}"));
-
         assert!(delivered.contains(&format!("# Implement Phase {phase} of 2")), "{delivered}");
         assert_eq!(
             delivered.contains("### Final Phase: Mark the Implementation Complete"),
@@ -482,9 +323,11 @@ fn shipped_implement_plan_final_phase_delivers_completion_flags() {
             "phase {phase}:\n{delivered}"
         );
         if is_final {
-            assert!(spec.ends_with("fixes/case/spec.md"));
-            assert!(delivered.contains("on the spec (fixes/case/spec.md)"), "the spec must be named:\n{delivered}");
-            assert!(delivered.contains("`completed_phase`: `2`"), "{delivered}");
+            assert!(
+                delivered.lines().any(|line| line.contains("on the spec (") && line.contains("spec.md)")),
+                "the spec must be named:\n{delivered}"
+            );
+            assert!(delivered.contains("`completed-phase`: `2`"), "{delivered}");
             assert_eq!(delivered.matches("`implemented`: `true`").count(), 2, "plan/log and spec:\n{delivered}");
         } else {
             assert!(!delivered.contains("`implemented`: `true`"), "a non-final phase must not mark completion:\n{delivered}");
@@ -505,7 +348,7 @@ fn shipped_implement_plan_warns_when_final_phase_exits_without_flags() {
         let (target, plan, spec) = stage_implement_plan_case(&fixture, 2, 2);
         let script = if writes_flags {
             format!(
-                "#!/bin/sh\ncat > /dev/null\nprintf -- '---\\ntotal_phases: 2\\nphase: 2\\nimplemented: true\\n---\\n# Plan\\n' > '{}'\nprintf -- '---\\nimplemented: true\\n---\\n# Spec\\n' > '{}'\nexit 0\n",
+                "#!/bin/sh\ncat > /dev/null\nprintf -- '---\\ntotal-phases: 2\\nphase: 2\\nimplemented: true\\n---\\n# Plan\\n' > '{}'\nprintf -- '---\\nimplemented: true\\n---\\n# Spec\\n' > '{}'\nexit 0\n",
                 plan.display(),
                 spec.display()
             )

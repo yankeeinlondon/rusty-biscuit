@@ -249,7 +249,7 @@ fn shipped_implement_plan_launches_without_a_sibling_spec() {
     copy_shipped_prompts(&prompts);
     let implement_plan = fs::read_to_string(prompts.join("_implement/implement-plan.md")).unwrap();
     assert!(
-        implement_plan.contains("frontmatter(log, 'message_to_agent')"),
+        implement_plan.contains("frontmatter(log, 'message-to-agent')"),
         "the normal invocation must exercise the shipped persisted handoff reader"
     );
     let feature_dir = fixture.home().join("features/no-spec-here");
@@ -257,7 +257,7 @@ fn shipped_implement_plan_launches_without_a_sibling_spec() {
     write_executable(&fixture.bin_dir().join("codex"), "#!/bin/sh\nexit 0\n");
 
     let plan = feature_dir.join("plan.md");
-    fs::write(&plan, "---\ntotal_phases: 3\nphase: 1\n---\n# Plan\n").unwrap();
+    fs::write(&plan, "---\ntotal-phases: 3\nphase: 1\n---\n# Plan\n").unwrap();
     assert!(
         !feature_dir.join("spec.md").exists(),
         "the regression needs a plan with no sibling spec"
@@ -279,7 +279,8 @@ fn shipped_implement_plan_launches_without_a_sibling_spec() {
         String::from_utf8_lossy(&output.stderr)
     ));
     assert!(
-        rendered.contains("spec: null"),
+        rendered.contains("# Implement Phase 1 of 3")
+            && !rendered.contains("this plan is based on the specification file"),
         "the run must actually reach the null branch this regression is about: {rendered}"
     );
     for marker in ["is not of type", "schema validation", "MissingProperties"] {
@@ -722,7 +723,7 @@ fn deliver_implement_plan_prompt(
     write(&case.join("spec.md"), "---\nstatus: draft\n---\n# Spec\n");
     write(
         &case.join("plan.md"),
-        &format!("---\ntotal_phases: {phase}\nphase: {phase}\n---\n# Plan\n"),
+        &format!("---\ntotal-phases: {phase}\nphase: {phase}\n---\n# Plan\n"),
     );
     let delivered = fixture.cwd().join("delivered.txt");
     let _ = std::fs::remove_file(&delivered);
@@ -735,7 +736,7 @@ fn deliver_implement_plan_prompt(
         .command()
         .env("CLAUDINE_PROMPT_CAPTURE", &delivered)
         .arg("compose")
-        .arg(prompts.join(if phase == 3 { "implement.md" } else { "_implement/implement-plan.md" }))
+        .arg(prompts.join("_implement/implement-plan.md"))
         .arg(format!("phase={phase}"))
         .arg(format!("spec={}", case.join("spec.md").display()))
         .args(["--goose", "-y"])
@@ -757,10 +758,10 @@ const IMPLEMENT_LOG_CASES: &[(Option<&str>, u32)] = &[
     (None, 1),
     (Some(""), 1),
     (Some("\n  \n"), 1),
-    (Some("---\nmessage_to_agent: Phase 2 is complete; begin Phase 3.\n---\n# Implementation Log\n"), 3),
+    (Some("---\nmessage-to-agent: Phase 2 is complete; begin Phase 3.\n---\n# Implementation Log\n"), 3),
     (Some("---\nspec: fixes/case/spec.md\n---\n"), 2),
     (Some("# Implementation Log\n\n## Phase 1\n\n- did things\n"), 2),
-    (Some("---\nstarted_phase: 1\n---\n# Implementation Log\n\n## Phase 1\n"), 1),
+    (Some("---\nstarted-phase: 1\n---\n# Implementation Log\n\n## Phase 1\n"), 1),
 ];
 
 /// Initialization creates missing logs and preserves existing bytes; the body
@@ -783,7 +784,7 @@ fn assert_implement_plan_logging_instructions(row: usize) {
     assert_eq!(prompt.contains("the log file for this implementation has not been started yet"), !started, "{prompt}");
     assert_eq!(prompt.contains("# Implementation Log for"), !started, "{prompt}");
     if started {
-        assert_eq!(prompt.contains(&format!("we do have the log entries for {}", phase - 1)), phase > 1, "{prompt}");
+        assert_eq!(prompt.contains("do not read the entries of earlier phases"), phase > 1, "{prompt}");
     }
 }
 
@@ -806,7 +807,7 @@ implement_log_tests! {
     implement_plan_logging_starts_missing_log => 0,
     implement_plan_logging_starts_empty_log => 1,
     implement_plan_logging_starts_whitespace_log => 2,
-    implement_plan_logging_preserves_handoff_and_routes => 3,
+    implement_plan_logging_preserves_handoff => 3,
     implement_plan_logging_preserves_frontmatter_only => 4,
     implement_plan_logging_preserves_body_only => 5,
     implement_plan_logging_preserves_first_phase => 6,

@@ -199,10 +199,10 @@ for how flags and setters affect this walk.
 # No document `agent`: every task names its own, so the run just starts.
 sequence:
     - name: implement
-      prompt: "@prompts/implement.md"
+      prompt: "./write-code.md"
       with: { agent: codex }          # runs on Codex
     - name: review
-      prompt: "@prompts/review.md"    # declares agent: opencode, so it runs on OpenCode
+      prompt: "./review.md"           # declares agent: opencode, so it runs on OpenCode
     - name: stage
       shell: git add .                # launches no provider, needs none
 ```
@@ -412,11 +412,11 @@ and its name:
 ```yaml
 sequence:
     - name: implement
-      prompt: "@prompts/implement.md"   # row "1 implement", editable
+      prompt: "./write-code.md"         # row "1 implement", editable
     - name: stage
       shell: git add .                  # no row
     - name: review
-      prompt: "@prompts/review.md"      # declares agent: codex: row "3 review" shows Codex, read-only
+      prompt: "./review.md"             # declares agent: codex: row "3 review" shows Codex, read-only
 ```
 
 Before the screen opens, Claudine explains the first task left without a

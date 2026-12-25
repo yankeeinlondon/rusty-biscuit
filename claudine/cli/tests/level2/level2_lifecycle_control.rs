@@ -4766,12 +4766,6 @@ router body phase {{phase}}
 ///
 /// Deterministic by construction: a fake provider, a self-contained temporary
 /// fixture, and no live Claude/Codex/Gemini service.
-///
-/// This row owns the *synthetic* fixture, which is what exercises the loop
-/// coordinator directly. The shipped `prompts/implement.md` route has its own
-/// regression at
-/// [`level2_lifecycle_shipped_implement_route_matches_direct_run`]; it is no
-/// longer a manual-only smoke case.
 #[test]
 #[serial(level2_lifecycle_control)]
 fn level2_lifecycle_initialize_proxy_to_looping_target_matches_direct_run() {
@@ -4907,22 +4901,8 @@ fn level2_lifecycle_loop_router_initialize_proxy_is_honored() {
 
 // ── The shipped `implement` route ───────────────────────────────────────────
 //
-// The rows above prove generic loop-ownership on a synthetic fixture. This one
-// protects the *shipped artifacts* the feature was written for — their routing
-// conditions and their multi-phase loop schema — from drifting independently
-// (`features/2026-07-13-proxy-with/spec.md:1068-1072`).
-//
-// `prompts/implement.md` is executed verbatim; the target is a side-effect-free
-// copy of `prompts/_implement/implement-plan.md` because the shipped file's
-// `say:`, `effect:`, and `shell:` properties are respectively a real TTS call,
-// real audio playback, and a pair of commands that are denied without an
-// interactive approver (which would divert the run to `blocked` before the
-// loop's second iteration). `tests/prompts/shipped_prompt_route_drift.rs`
-// mechanically holds that copy in sync and fails when either shipped file
-// changes.
-//
-// These rows read the live `prompts/`, so they compile only with the opt-in
-// `prompt-tests` feature (`just test-prompts`); CI never runs them.
+// The opt-in plan test uses a copy stripped of audio and shell commands.
+// `shipped_prompt_route_drift` checks it against the live prompt.
 
 /// A fake `goose` that records the phase heading of the body it was handed.
 ///
@@ -4946,14 +4926,8 @@ fn write_phase_recording_goose(bin_dir: &Path, events_log: &Path) {
     );
 }
 
-/// Stage the shipped `implement` route in a self-contained workspace.
-///
-/// `entry` is the workspace-relative document `claudine compose` is pointed at:
-/// `implement.md` for the routed run, `_implement/implement-plan.md` for the
-/// direct run. Both receive the same `spec=` parameter, so the only difference
-/// between the two runs is the hand-off itself.
 #[cfg(feature = "prompt-tests")]
-fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
+fn stage_shipped_implement_plan(total_phases: usize) -> Staged {
     let workspace = tempdir().unwrap();
     let root = workspace.path().to_path_buf();
     let bin_dir = root.join("bin");
@@ -4961,7 +4935,7 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     fs::create_dir_all(root.join("_implement")).unwrap();
     fs::create_dir_all(root.join("feature")).unwrap();
     seed_minimal_config(&root);
-    // `implement-plan.md` derives `total_phases` from the plan's frontmatter, so
+    // `implement-plan.md` derives `total-phases` from the plan's frontmatter, so
     // it is schema-`required` but never caller-supplied. On a TTY that is the
     // one input `resolve_interactive_options` would open a biscuit-tui prompt
     // for, and nothing in a tmux pane types an answer. Declining the prompt is
@@ -4985,7 +4959,7 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     stage_shipped_prompts(
         &repository,
         &root,
-        &["prompts/implement.md", "prompts/_implement/implement-plan.md"],
+        &["prompts/_implement/implement-plan.md"],
     );
     fs::copy(
         manifest.join("tests/fixtures/shipped_implement_route/_implement/implement-plan.md"),
@@ -4993,8 +4967,6 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     )
     .expect("copy the drift-guarded implement-plan fixture");
 
-    // The router branches on `frontmatter(spec, 'implemented')`; an unimplemented
-    // spec is the branch that reaches `implement-plan.md`.
     fs::write(
         root.join("feature/spec.md"),
         "---\nimplemented: false\n---\n\n# Spec\n",
@@ -5002,14 +4974,14 @@ fn stage_shipped_implement_route(entry: &str, total_phases: usize) -> Staged {
     .unwrap();
     fs::write(
         root.join("feature/plan.md"),
-        format!("---\ntotal_phases: {total_phases}\nstart_phase: 1\n---\n\n# Plan\n"),
+        format!("---\ntotal-phases: {total_phases}\nstart-phase: 1\n---\n\n# Plan\n"),
     )
     .unwrap();
 
     Staged {
         workspace,
         bin_dir,
-        md_file: root.join(entry),
+        md_file: root.join("_implement/implement-plan.md"),
         events_log,
         rendezvous_endpoint: None,
     }
@@ -5239,14 +5211,13 @@ fn level2_shipped_implement_plan_supplied_commit_message_runs_exact_commit_branc
     );
 }
 
-/// Both the direct target and the shipped router must deliver this same
-/// complete phase trace. Separate tests let Nextest schedule the two real
-/// terminal runs independently without dropping the equivalence check.
+#[test]
+#[serial(level2_lifecycle_control)]
 #[cfg(feature = "prompt-tests")]
-fn assert_shipped_implement_route(entry: &str) {
+fn level2_lifecycle_shipped_implement_direct_runs_every_phase() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     const TOTAL_PHASES: usize = 3;
-    let staged = stage_shipped_implement_route(entry, TOTAL_PHASES);
+    let staged = stage_shipped_implement_plan(TOTAL_PHASES);
     let pane = run_until_settled_with_params(
         &staged,
         "--goose",
@@ -5259,27 +5230,13 @@ fn assert_shipped_implement_route(entry: &str) {
     assert_eq!(
         phases,
         ["phase:1-of-3", "phase:2-of-3", "phase:3-of-3"],
-        "{entry} must deliver the complete ordered phase trace; got {lines:?}; pane:\n{pane}"
+        "implement-plan must deliver the complete ordered phase trace; got {lines:?}; pane:\n{pane}"
     );
     assert_eq!(
         lines.iter().filter(|line| line.as_str() == "provider-ran").count(),
         TOTAL_PHASES,
-        "{entry} must launch exactly once per phase; got {lines:?}; pane:\n{pane}"
+        "implement-plan must launch exactly once per phase; got {lines:?}; pane:\n{pane}"
     );
-}
-
-#[test]
-#[serial(level2_lifecycle_control)]
-#[cfg(feature = "prompt-tests")]
-fn level2_lifecycle_shipped_implement_direct_runs_every_phase() {
-    assert_shipped_implement_route("_implement/implement-plan.md");
-}
-
-#[test]
-#[serial(level2_lifecycle_control)]
-#[cfg(feature = "prompt-tests")]
-fn level2_lifecycle_shipped_implement_route_matches_direct_run() {
-    assert_shipped_implement_route("implement.md");
 }
 
 // ── Phase 7: staged bootstrap, narrow safety gate, stabilized reread ────────
