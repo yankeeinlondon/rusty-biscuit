@@ -5371,6 +5371,21 @@ def declared_source_inputs(policy: dict[str, dict[str, Any]]) -> dict[str, froze
     return {path: frozenset(names) for path, names in declared.items()}
 
 
+def is_internal_prompt(path: str) -> bool:
+    """Research workflows share a tree with provider data and schema inputs."""
+    if path.startswith(INTERNAL_PROMPT_PREFIXES):
+        return True
+    research = "claudine/docs/research/"
+    if not path.startswith(research):
+        return False
+    relative = path.removeprefix(research)
+    return (
+        relative in {"_TEMPLATE.md", "_provider-tasks.yaml", "_local-runner-tasks.yaml"}
+        or relative.endswith(("/_fleet.md", "/_research.md"))
+        or (relative.startswith("summary/") and relative.endswith(".md"))
+    )
+
+
 def test_input_references(
     paths: Sequence[str],
     root: Path,
@@ -5389,9 +5404,7 @@ def test_input_references(
     declaration names the cross-package couplings that are worth a narrowed
     cell — a contract suite that executes another package's script.
 
-    A file under one of the internal prompt folders is never a test input: the
-    folders are tools, possibly drafts, and CI never tests them
-    (`INTERNAL_PROMPT_PREFIXES`).
+    Internal prompts and live research workflows are opt-in tests only.
 
     A Markdown document that transcludes a changed path (`::file`, directly or
     through other documents) is searched too, and a test reading it is
@@ -5402,7 +5415,7 @@ def test_input_references(
     candidates = [
         path
         for path in normalized_paths(paths)
-        if not path.startswith(INTERNAL_PROMPT_PREFIXES)
+        if not is_internal_prompt(path)
         and (not is_package_source_path(PurePosixPath(path)) or path in source_inputs)
     ]
     if not candidates:

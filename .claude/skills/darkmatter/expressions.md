@@ -4,7 +4,7 @@ Detail behind the "Testing and verification" section of [SKILL.md](SKILL.md): th
 
 The expression-grammar corpus gate is
 `lib/tests/prompts/dasherized_identifier_corpus.rs`, opt-in through the
-`prompt-tests` feature and run by `just test-prompts`, never by CI. It walks
+`prompt-tests` feature and run by `just test-prompts all`, never by CI. It walks
 root `prompts/`, `.claude/commands/`, `darkmatter/prompts/`, and
 `claudine/prompts/` through the library's own extractors: `ExpressionFinder`,
 `scan_darkmatter_directives`, `parse_frontmatter_shell_value_spanned`, and

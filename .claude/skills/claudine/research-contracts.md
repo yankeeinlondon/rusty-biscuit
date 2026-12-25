@@ -9,6 +9,12 @@ topic. Copy its files when starting or narrowing another topic. Agent CLI
 (`agent-cli/`) is the reference for a topic the generator reads: its
 relations gate also runs the generator over the document.
 
+Run `just test-prompts research_sequence_artifacts::` to check the live
+rosters, lifecycle graphs, and CLI previews. `just test-prompts all` also
+checks research document schemas and the agent-errors recovery policy.
+The normal source suites exercise freshness and recovery with frozen
+examples. They still read provider data and the schemas used by generators.
+
 ## What a topic consists of
 
 | File | Holds |

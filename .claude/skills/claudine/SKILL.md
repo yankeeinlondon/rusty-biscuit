@@ -7,6 +7,15 @@ description: Use when working in the claudine/ package area or with the Claudine
 
 Claudine is a universal event handler, shared-resource linker, MCP catalog manager, and composition harness for agentic CLIs. It normalizes **16 lifecycle events** across **10 providers** (Claude Code, Codex CLI, Gemini CLI, Goose, Kimi Code, OpenCode, Qwen Code, Kilo, Pi, and Antigravity) into a single configuration model, fires **6 action types** — TTS, sound effects, logging, shell commands, reports, and blocking calls — when those events fire, synchronizes skills/commands/agents/scripts between providers, manages a provider-agnostic MCP catalog plus provider-specific import/sync/runtime behavior, and provides three Markdown composition commands (`compose`, `inline-compose`, `sequence`) that flow through the same wrapper-grade execution pipeline as the provider wrappers.
 
+For this repository's spec workflows, see
+[Implementation and review](./implementation-and-review.md). Use
+`prompts/complete.yaml` to start from a reviewed spec that needs a plan,
+`prompts/implement.yaml` to execute a plan through review and summary, or
+`prompts/fix.yaml` to review and repair an implemented spec. The matching
+recipes are `just complete`, `just implement` and `just fix`. Each forwards
+`spec=` and other Claudine arguments. Only the author uses `just archive`
+to move reviewed work to `_completed`.
+
 ## Golden rule: CLI arguments are order independent
 
 Claudine parses and consumes **all** of a command line (options, key-value
@@ -2739,6 +2748,7 @@ Wrapper behavior: `--mcp` launches with effective defaults; `--use id-or-alias[,
 
 - [Architecture](architecture.md) — module structure, event matrix, key types, provider adapters, dispatch, stream parsing, composition, linking, exit codes
 - [CLI Reference](cli-reference.md) — full per-command documentation, flags, output system, exit codes, file locations, env vars
+- [Implementation and review](./implementation-and-review.md) — choose, resume, and test the `complete`, `implement`, and `fix` sequences
 - [Change Timeline](timeline.md) — condensed history of significant features and refactors
 - [Supported Platforms](supported-platforms.md)
 - [Unified Hook/Event Model](unified-hooks.md)

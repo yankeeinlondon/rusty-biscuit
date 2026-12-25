@@ -1093,6 +1093,7 @@ fn no_doc_or_skill_names_the_singular_schema_variable() {
     );
     let offenders: Vec<_> = files
         .iter()
+        .filter(|file| !crate::shipped_schema_corpus::is_research_workflow(&root, file))
         .filter(|file| std::fs::read_to_string(file).is_ok_and(|text| names_singular_variable(&text)))
         .map(|file| file.strip_prefix(&root).unwrap_or(file).display().to_string())
         .collect();

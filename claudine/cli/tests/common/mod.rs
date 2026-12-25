@@ -167,6 +167,7 @@ pub(crate) mod review_router;
 pub(crate) mod review_screen;
 #[cfg(unix)]
 pub(crate) mod signal;
+pub(crate) mod sequence_bindings;
 pub(crate) mod site_identity;
 pub(crate) mod source_scan;
 #[cfg(unix)]

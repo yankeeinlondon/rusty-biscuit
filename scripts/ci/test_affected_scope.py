@@ -8507,6 +8507,8 @@ class TestInputSelectionTests(unittest.TestCase):
                     "#[test]\nfn internal_prompt_composes() {\n"
                     "    let _ = repo_root().join(\"prompts/plan.md\");\n"
                     "    let _ = repo_root().join(\"claudine/prompts/plan.md\");\n}\n"
+                    "#[test]\nfn research_contracts_hold() {\n"
+                    "    let _ = repo_root().join(\"claudine/docs/research\");\n}\n"
                 ),
                 "other/lib/src/lib.rs": "",
                 "docs/guide.md": "# Guide\n",
@@ -8621,6 +8623,19 @@ class TestInputSelectionTests(unittest.TestCase):
                 plan = self.plan([changed])
                 self.assertEqual([], plan["cells"])
                 self.assertEqual([], plan["builds"])
+
+    def test_research_walks_select_provider_data_but_skip_live_workflows(self) -> None:
+        for name in (
+            "hooks/_fleet.md", "providers/agent-errors/_research.md", "summary/hooks.md",
+            "_TEMPLATE.md", "_provider-tasks.yaml", "_local-runner-tasks.yaml",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual([], self.plan([f"claudine/docs/research/{name}"])["cells"])
+        for name in ("hooks/codex.md", "providers/agent-errors/_schema.yaml", "_types.yaml"):
+            with self.subTest(name=name):
+                cells = self.plan([f"claudine/docs/research/{name}"])["cells"]
+                self.assertEqual(1, len(cells))
+                self.assertIn("research_contracts_hold", cells[0]["test_filter"])
 
     def test_a_fragment_of_an_embedded_document_is_not_source(self) -> None:
         # The embed holds the document's text, not the files it transcludes.

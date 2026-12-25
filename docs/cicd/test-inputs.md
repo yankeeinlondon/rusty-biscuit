@@ -69,19 +69,39 @@ Two spellings look like reads but are not counted:
 repository's internal prompts. They are tools, they may be drafts or
 deliberately broken, and CI never tests them. A change under one of them
 schedules nothing, even where a test names the file
-(`INTERNAL_PROMPT_PREFIXES` in `affected_scope.py`).
+(`is_internal_prompt` in `affected_scope.py`).
 
-Their tests are opt-in. Each package that has them declares a `prompt-tests`
-feature, which no CI configuration and no `just test` recipe enables, and
-`just test-prompts` runs them and reports failures without failing. A test
-whose subject is a package's own behavior, and that only needs a realistic
-prompt as input, reads a frozen copy instead: `tests/fixtures/frozen_prompts/`
-holds it byte-for-byte at its repository-relative path, and the copy is
-deliberately not kept in step with the live prompt.
+Claudine stores its research workflows alongside the data they produce.
+Under `claudine/docs/research/` the opt-in files are `_fleet.md`,
+`_research.md`, `_TEMPLATE.md`, Markdown files in `summary/`, and the
+`_provider-tasks.yaml` and `_local-runner-tasks.yaml` rosters. Editing
+`hooks/_research.md` skips CI. Editing `hooks/codex.md` or a schema still
+selects the source tests that read it.
+
+CI, `just test`, and `just test-l2` leave the `prompt-tests` feature off.
+Run the shared recipe at the repository root or in any package area that
+imports `just/ai.just`.
+
+| Command | What it checks |
+|---|---|
+| `just test-prompts` | Plan prerequisites, phase handoffs, completion flags, and resuming the review and repair cycle |
+| `just test-prompts all` | The broader opt-in suite, including research workflows, Markdown schema validation, Claudine terminal checks, and Darkmatter expression checks |
+| `just test-prompts research_sequence_artifacts::` | Claudine CLI research rosters, lifecycle graphs, and previews |
+| `just test-prompts shipped_implementation::` | Only matching tests in Claudine's `prompts` test binary |
+
+The default and `all` runs report failures and exit successfully because
+prompts can be drafts. Pass `all` by itself. Any other arguments go to
+Nextest for the Claudine CLI prompt binary. For example, `just test-prompts
+-j 2 shipped_implementation::` limits parallelism to two tests. Filtered
+runs return the test runner's status.
+
+For a source behavior test that needs a realistic prompt, put a frozen
+copy under `tests/fixtures/frozen_prompts/` at its repository-relative
+path. Leave it unchanged when editing the live prompt.
 
 | A test that… | Lives in | Reads |
 |---|---|---|
-| asserts what a prompt says or does (`prompts/implement.md` routes a reviewed case) | the package's opt-in `prompts` binary, or behind `#[cfg(feature = "prompt-tests")]` | the live prompt |
+| asserts what a prompt says or does (`prompts/implement.yaml` skips completed phases) | the package's opt-in `prompts` binary, or behind `#[cfg(feature = "prompt-tests")]` | the live prompt |
 | proves package behavior using a prompt as input (a proxy target resolves a supplied partial) | its normal tier | `tests/fixtures/frozen_prompts/prompts/…` |
 
 ### Files a read document transcludes

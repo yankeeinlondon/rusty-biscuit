@@ -54,7 +54,7 @@ cache-test-hooks = []
 terminal-tests = ["dep:image"]
 browser-tests = ["dep:biscuit-browser-harness", "dep:chromiumoxide", "dep:futures-util"]
 # Opt-in tests of the repository's internal `prompts/`; run by
-# `just test-prompts`, never by CI.
+# `just test-prompts all`, never by CI.
 prompt-tests = []
 
 [dependencies]

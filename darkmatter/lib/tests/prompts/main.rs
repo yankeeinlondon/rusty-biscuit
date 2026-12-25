@@ -1,5 +1,5 @@
 //! Opt-in tests of the repository's internal `prompts/`, built only with the
-//! `prompt-tests` feature and run by `just test-prompts`, never by CI.
+//! `prompt-tests` feature and run by `just test-prompts all`, never by CI.
 //!
 //! A prompt may be a draft or deliberately broken, and editing one must never
 //! fail the normal suite.

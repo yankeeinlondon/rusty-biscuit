@@ -78,7 +78,7 @@ required-features = ["test-fixtures"]
 daemon-tests = ["dep:rendezvous-daemon"]
 terminal-tests = []
 real-tests = []
-# Opt-in tests of the repository's internal `prompts/`; run by
+# Opt-in tests of internal prompts and live research workflows, run by
 # `just test-prompts`, never by CI.
 prompt-tests = []
 # Test-only fixture binaries and process-level seams (the library's included):

@@ -37,8 +37,8 @@ harness = false
 # drive them from outside the process. Darkmatter's writer hooks back the seam
 # that shortens a `claudine doctor` child's lock wait.
 test-fixtures = ["darkmatter/effects-instrumentation"]
-# Opt-in tests of the repository's internal `prompts/`; run by
-# `just test-prompts`, never by CI.
+# Opt-in tests of internal prompts and live research workflows, run by
+# `just test-prompts all`, never by CI.
 prompt-tests = []
 # Test-only instrumentation. Exposes the process-wide `work_counters` module
 # (and Darkmatter's) that measurement benches and complexity regressions read.

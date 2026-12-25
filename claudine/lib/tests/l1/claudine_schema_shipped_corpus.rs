@@ -4,13 +4,10 @@
 //! `md schema validate` take) and Claudine's lifecycle parser
 //! (`2026-10-30-claudine-recursive-schemas`, Phase 5).
 //!
-//! The corpus is the shipped examples under `claudine/docs/examples/`, the
-//! research fleet coordinators and row prompts under
-//! `claudine/docs/research/<topic>/`, and the frozen prompt copies under
-//! both Claudine packages' `tests/fixtures/frozen_prompts/`. Each document
-//! has its own test, which reads it with `include_str!`, so an edit to one
-//! schedules exactly its test; `every_shipped_document_has_one_test` fails
-//! when a document is added to one of those folders without a test.
+//! L1 checks shipped examples and frozen fixtures. Each document has its
+//! own test with an `include_str!` read so CI can select that test alone.
+//! The opt-in `prompt-tests` suite also checks live research coordinators
+//! and row prompts. Both suites check that their document lists are complete.
 //!
 //! Whole YAML sequences select the registered sequence kind. The Markdown
 //! schema verdict is the passive one: frontmatter is judged as written,
@@ -64,10 +61,10 @@ use Schema::{Invalid, Valid};
 const ACCEPTS: bool = true;
 
 /// One shipped document and its declared verdicts.
-struct Shipped {
+struct Shipped<'a> {
     /// The document's path below `claudine/`, for messages.
     label: &'static str,
-    text: &'static str,
+    text: &'a str,
     selects: Selects,
     schema: Schema,
     parser: bool,
@@ -157,7 +154,7 @@ fn assert_shipped_sequence(label: &str, text: &str, missing: &[&str]) {
     }
 }
 
-fn assert_shipped(shipped: &Shipped) {
+fn assert_shipped(shipped: &Shipped<'_>) {
     let Shipped { label, text, selects, schema, parser } = shipped;
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
@@ -246,22 +243,6 @@ fn every_shipped_document_has_one_test() {
         manifest.join("../docs/examples/sequence-containers.yaml"),
         manifest.join("../cli/tests/fixtures/frozen_prompts/prompts/review-loop.yaml"),
     ]);
-    // A research topic is a folder of `docs/research/` or of one of its
-    // subject areas (`providers/`, `local-ai/`, …).
-    let research = manifest.join("../docs/research");
-    let children = |dir: &Path| -> Vec<PathBuf> {
-        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
-        entries.map(|entry| entry.expect("directory entry").path()).filter(|path| path.is_dir()).collect()
-    };
-    for area in children(&research) {
-        for topic in std::iter::once(area.clone()).chain(children(&area)) {
-            for name in ["_fleet.md", "_research.md"] {
-                if topic.join(name).is_file() {
-                    listed.push(topic.join(name));
-                }
-            }
-        }
-    }
     let mut listed: Vec<PathBuf> = listed.iter().map(|path| canonical(path)).collect();
     listed.sort();
 
@@ -278,7 +259,7 @@ fn every_shipped_document_has_one_test() {
         .collect();
     declared.sort();
 
-    assert!(listed.len() > 40, "listed only {} documents", listed.len());
+    assert!(listed.len() >= 29, "listed only {} documents", listed.len());
     assert_eq!(declared, listed, "each shipped document is read by exactly one test");
 }
 
@@ -592,28 +573,11 @@ fn frozen_cli_sequence_state_schema_spec() {
     });
 }
 
-// ── Research fleets and row prompts ────────────────────────────────────────
-// A fleet coordinator references its roster and names its row prompt; the
-// ones that also set `agent` and `model` select Claudine's trigger too. A row
-// prompt carries lifecycle stacks, agent, and model, except
-// `model-serving-api-standards`, whose only control is an inline `sequence`.
-
 #[test]
-fn research_acp_fleet() {
+fn frozen_agent_errors_research() {
     assert_shipped(&Shipped {
-        label: "docs/research/providers/acp/_fleet.md",
-        text: include_str!("../../../docs/research/providers/acp/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_acp_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/acp/_research.md",
-        text: include_str!("../../../docs/research/providers/acp/_research.md"),
+        label: "tests/fixtures/frozen_prompts/claudine/docs/research/providers/agent-errors/_research.md",
+        text: include_str!("../../tests/fixtures/frozen_prompts/claudine/docs/research/providers/agent-errors/_research.md"),
         selects: CLAUDINE,
         schema: Valid,
         parser: ACCEPTS,
@@ -621,10 +585,10 @@ fn research_acp_research() {
 }
 
 #[test]
-fn research_agent_cli_fleet() {
+fn frozen_hooks_fleet() {
     assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-cli/_fleet.md",
-        text: include_str!("../../../docs/research/providers/agent-cli/_fleet.md"),
+        label: "../cli/tests/fixtures/frozen_prompts/claudine/docs/research/hooks/_fleet.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/claudine/docs/research/hooks/_fleet.md"),
         selects: CLAUDINE_AND_SEQUENCE,
         schema: Valid,
         parser: ACCEPTS,
@@ -632,464 +596,118 @@ fn research_agent_cli_fleet() {
 }
 
 #[test]
-fn research_agent_cli_research() {
+fn frozen_hooks_research() {
     assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-cli/_research.md",
-        text: include_str!("../../../docs/research/providers/agent-cli/_research.md"),
+        label: "../cli/tests/fixtures/frozen_prompts/claudine/docs/research/hooks/_research.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/claudine/docs/research/hooks/_research.md"),
         selects: CLAUDINE,
         schema: Valid,
         parser: ACCEPTS,
     });
 }
 
-#[test]
-fn research_agent_errors_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-errors/_fleet.md",
-        text: include_str!("../../../docs/research/providers/agent-errors/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
+#[cfg(feature = "prompt-tests")]
+mod research {
+    use super::*;
 
-#[test]
-fn research_agent_errors_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-errors/_research.md",
-        text: include_str!("../../../docs/research/providers/agent-errors/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
+    fn research_root() -> PathBuf {
+        // The L1 input index treats a literal directory read as a dependency
+        // on every provider report, even inside an opt-in module.
+        const WORKFLOWS: &str = "../docs/research";
+        biscuit_test_harness::manifest_dir!().join(WORKFLOWS)
+    }
 
-#[test]
-fn research_agent_logging_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-logging/_fleet.md",
-        text: include_str!("../../../docs/research/providers/agent-logging/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
+    macro_rules! documents {
+        ($($case:ident, $path:literal, $selects:ident;)*) => {
+            const DOCUMENTS: &[&str] = &[$($path,)*];
 
-#[test]
-fn research_agent_logging_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-logging/_research.md",
-        text: include_str!("../../../docs/research/providers/agent-logging/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
+            $(#[test]
+            fn $case() {
+                let label = concat!("docs/research/", $path);
+                let path = research_root().join($path);
+                let text = std::fs::read_to_string(path).expect(label);
+                assert_shipped(&Shipped {
+                    label,
+                    text: &text,
+                    selects: $selects,
+                    schema: Valid,
+                    parser: ACCEPTS,
+                });
+            })*
+        };
+    }
 
-#[test]
-fn research_agent_models_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-models/_fleet.md",
-        text: include_str!("../../../docs/research/providers/agent-models/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
+    #[test]
+    fn every_research_document_has_one_test() {
+        let mut listed = Vec::new();
+        // A research topic is a folder of `docs/research/` or of one of its
+        // subject areas (`providers/`, `local-ai/`, …).
+        let research = research_root();
+        let children = |dir: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+            entries.map(|entry| entry.expect("directory entry").path()).filter(|path| path.is_dir()).collect()
+        };
+        for area in children(&research) {
+            for topic in std::iter::once(area.clone()).chain(children(&area)) {
+                for name in ["_fleet.md", "_research.md"] {
+                    if topic.join(name).is_file() {
+                        listed.push(topic.join(name));
+                    }
+                }
+            }
+        }
+        let mut declared: Vec<_> = DOCUMENTS.iter().map(|path| research.join(path)).collect();
+        declared.sort();
+        listed.sort();
+        assert!(listed.len() > 40, "listed only {} documents", listed.len());
+        assert_eq!(declared, listed);
+    }
 
-#[test]
-fn research_agent_models_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-models/_research.md",
-        text: include_str!("../../../docs/research/providers/agent-models/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
+    documents! {
+        acp_fleet, "providers/acp/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        acp_research, "providers/acp/_research.md", CLAUDINE;
+        agent_cli_fleet, "providers/agent-cli/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        agent_cli_research, "providers/agent-cli/_research.md", CLAUDINE;
+        agent_errors_fleet, "providers/agent-errors/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        agent_errors_research, "providers/agent-errors/_research.md", CLAUDINE;
+        agent_logging_fleet, "providers/agent-logging/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        agent_logging_research, "providers/agent-logging/_research.md", CLAUDINE;
+        agent_models_fleet, "providers/agent-models/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        agent_models_research, "providers/agent-models/_research.md", CLAUDINE;
+        agent_permissions_fleet, "providers/agent-permissions/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        agent_permissions_research, "providers/agent-permissions/_research.md", CLAUDINE;
+        hooks_fleet, "hooks/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        hooks_research, "hooks/_research.md", CLAUDINE;
+        local_runners_fleet, "local-ai/local_runners/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        local_runners_research, "local-ai/local_runners/_research.md", CLAUDINE;
+        mcp_fleet, "providers/mcp/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        mcp_research, "providers/mcp/_research.md", CLAUDINE;
+        memory_fleet, "providers/memory/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        memory_research, "providers/memory/_research.md", CLAUDINE;
+        model_config_fleet, "providers/model-config/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        model_config_research, "providers/model-config/_research.md", CLAUDINE;
+        model_serving_api_standards_research, "model-serving-api-standards/_research.md", CLAUDINE_AND_SEQUENCE;
+        non_interactive_sessions_fleet, "providers/non-interactive-sessions/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        non_interactive_sessions_research, "providers/non-interactive-sessions/_research.md", CLAUDINE;
+        plugins_fleet, "providers/plugins/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        plugins_research, "providers/plugins/_research.md", CLAUDINE;
+        reasoning_level_fleet, "providers/reasoning-level/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        reasoning_level_research, "providers/reasoning-level/_research.md", CLAUDINE;
+        resume_fleet, "providers/resume/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        resume_research, "providers/resume/_research.md", CLAUDINE;
+        signals_fleet, "providers/signals/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        signals_research, "providers/signals/_research.md", CLAUDINE;
+        skills_fleet, "providers/skills/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        skills_research, "providers/skills/_research.md", CLAUDINE;
+        slash_commands_fleet, "providers/slash-commands/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        slash_commands_research, "providers/slash-commands/_research.md", CLAUDINE;
+        steering_fleet, "providers/steering/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        steering_research, "providers/steering/_research.md", CLAUDINE;
+        subagents_fleet, "providers/subagents/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        subagents_research, "providers/subagents/_research.md", CLAUDINE;
+        system_prompt_fleet, "providers/system-prompt/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        system_prompt_research, "providers/system-prompt/_research.md", CLAUDINE;
+        usage_fleet, "providers/usage/_fleet.md", CLAUDINE_AND_SEQUENCE;
+        usage_research, "providers/usage/_research.md", CLAUDINE;
+    }
 }
-
-#[test]
-fn research_agent_permissions_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-permissions/_fleet.md",
-        text: include_str!("../../../docs/research/providers/agent-permissions/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_agent_permissions_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/agent-permissions/_research.md",
-        text: include_str!("../../../docs/research/providers/agent-permissions/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_hooks_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/hooks/_fleet.md",
-        text: include_str!("../../../docs/research/hooks/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_hooks_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/hooks/_research.md",
-        text: include_str!("../../../docs/research/hooks/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_local_runners_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/local-ai/local_runners/_fleet.md",
-        text: include_str!("../../../docs/research/local-ai/local_runners/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_local_runners_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/local-ai/local_runners/_research.md",
-        text: include_str!("../../../docs/research/local-ai/local_runners/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_mcp_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/mcp/_fleet.md",
-        text: include_str!("../../../docs/research/providers/mcp/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_mcp_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/mcp/_research.md",
-        text: include_str!("../../../docs/research/providers/mcp/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_memory_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/memory/_fleet.md",
-        text: include_str!("../../../docs/research/providers/memory/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_memory_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/memory/_research.md",
-        text: include_str!("../../../docs/research/providers/memory/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_model_config_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/model-config/_fleet.md",
-        text: include_str!("../../../docs/research/providers/model-config/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_model_config_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/model-config/_research.md",
-        text: include_str!("../../../docs/research/providers/model-config/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_model_serving_api_standards_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/model-serving-api-standards/_research.md",
-        text: include_str!("../../../docs/research/model-serving-api-standards/_research.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_non_interactive_sessions_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/non-interactive-sessions/_fleet.md",
-        text: include_str!("../../../docs/research/providers/non-interactive-sessions/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_non_interactive_sessions_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/non-interactive-sessions/_research.md",
-        text: include_str!("../../../docs/research/providers/non-interactive-sessions/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_plugins_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/plugins/_fleet.md",
-        text: include_str!("../../../docs/research/providers/plugins/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_plugins_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/plugins/_research.md",
-        text: include_str!("../../../docs/research/providers/plugins/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_reasoning_level_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/reasoning-level/_fleet.md",
-        text: include_str!("../../../docs/research/providers/reasoning-level/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_reasoning_level_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/reasoning-level/_research.md",
-        text: include_str!("../../../docs/research/providers/reasoning-level/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_resume_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/resume/_fleet.md",
-        text: include_str!("../../../docs/research/providers/resume/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_resume_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/resume/_research.md",
-        text: include_str!("../../../docs/research/providers/resume/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_signals_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/signals/_fleet.md",
-        text: include_str!("../../../docs/research/providers/signals/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_signals_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/signals/_research.md",
-        text: include_str!("../../../docs/research/providers/signals/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_skills_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/skills/_fleet.md",
-        text: include_str!("../../../docs/research/providers/skills/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_skills_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/skills/_research.md",
-        text: include_str!("../../../docs/research/providers/skills/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_slash_commands_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/slash-commands/_fleet.md",
-        text: include_str!("../../../docs/research/providers/slash-commands/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_slash_commands_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/slash-commands/_research.md",
-        text: include_str!("../../../docs/research/providers/slash-commands/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_steering_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/steering/_fleet.md",
-        text: include_str!("../../../docs/research/providers/steering/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_steering_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/steering/_research.md",
-        text: include_str!("../../../docs/research/providers/steering/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_subagents_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/subagents/_fleet.md",
-        text: include_str!("../../../docs/research/providers/subagents/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_subagents_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/subagents/_research.md",
-        text: include_str!("../../../docs/research/providers/subagents/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_system_prompt_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/system-prompt/_fleet.md",
-        text: include_str!("../../../docs/research/providers/system-prompt/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_system_prompt_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/system-prompt/_research.md",
-        text: include_str!("../../../docs/research/providers/system-prompt/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_usage_fleet() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/usage/_fleet.md",
-        text: include_str!("../../../docs/research/providers/usage/_fleet.md"),
-        selects: CLAUDINE_AND_SEQUENCE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-
-#[test]
-fn research_usage_research() {
-    assert_shipped(&Shipped {
-        label: "docs/research/providers/usage/_research.md",
-        text: include_str!("../../../docs/research/providers/usage/_research.md"),
-        selects: CLAUDINE,
-        schema: Valid,
-        parser: ACCEPTS,
-    });
-}
-

@@ -24,7 +24,7 @@ fn make_source(dir: &TempDir, document: &str) -> ResolvedCompositionSource {
 
 // These helpers and the two `shipped_implement_plan_*` tests read the live
 // `prompts/` tree, so they compile only with the opt-in `prompt-tests` feature
-// (`just test-prompts`); CI never runs them.
+// (`just test-prompts all`). CI never runs them.
 #[cfg(feature = "prompt-tests")]
 fn shipped_implement_plan() -> PathBuf {
     biscuit_test_harness::manifest_dir!()
@@ -57,7 +57,6 @@ fn copy_tree(from: &Path, to: &Path) {
 /// list and topology cost seconds and decided nothing the test asserts.
 #[cfg(feature = "prompt-tests")]
 fn prepare_shipped_implement_plan(
-    plan: &Path,
     commit_message: Option<&str>,
 ) -> PreparedComposition {
     let shipped = shipped_implement_plan();
@@ -71,8 +70,13 @@ fn prepare_shipped_implement_plan(
         .expect("git must be available for repository-context tests");
     assert!(status.success(), "git init failed for {}", repo.path().display());
 
+    let plan = repo.path().join("plan.md");
+    fs::write(&plan, "---\ntotal-phases: 1\nstart-phase: 1\n---\n\n# Plan\n").unwrap();
     let prompt = repo.path().join("prompts/_implement/implement-plan.md");
-    let context = crate::test_support::context_for(&prompt);
+    use darkmatter::config::load::{ConfigLoadMode, ConfigSnapshot};
+    let request = crate::test_support::snapshot_at(prompt.parent().unwrap());
+    let (context, tree) = darkmatter::markdown::compose::capture_resolution_context(&request).unwrap();
+    let config = ConfigSnapshot::load_captured(&context, tree.as_ref(), ConfigLoadMode::Passive).unwrap();
     let source = resolve_composition_source_in_context(prompt.to_str().unwrap(), &context).unwrap();
     let mut overrides = serde_json::json!({
         "plan": plan,
@@ -81,7 +85,7 @@ fn prepare_shipped_implement_plan(
         overrides
             .as_object_mut()
             .unwrap()
-            .insert("commit_message".to_string(), message.into());
+            .insert("commit-message".to_string(), message.into());
     }
 
     // The caller names the source's repository, as a canonical route derives
@@ -89,6 +93,7 @@ fn prepare_shipped_implement_plan(
     prepare_direct_with_schema(
         &source,
         PrepareOptions {
+            config_snapshot: Some(std::sync::Arc::new(config)),
             set_overrides: Some(overrides),
             source_repo_root: context.repository_root().map(Path::to_path_buf),
             ..PrepareOptions::new(context)
@@ -166,20 +171,12 @@ fn no_schema_passes_through_unchanged() {
 #[cfg(feature = "prompt-tests")]
 #[test]
 fn shipped_implement_plan_prepares_with_unset_optional_commit_message() {
-    let dir = TempDir::new().unwrap();
-    let plan = dir.path().join("plan.md");
-    fs::write(
-        &plan,
-        "---\ntotal_phases: 1\nstart_phase: 1\n---\n\n# Plan\n",
-    )
-    .unwrap();
-
-    let prepared = prepare_shipped_implement_plan(&plan, None);
+    let prepared = prepare_shipped_implement_plan(None);
     let frontmatter = prepared.effective_frontmatter.as_object().unwrap();
-    // The shipped prompt declares `commit_message: ""`; absent/null bindings
+    // The shipped prompt declares `commit-message: ""`; absent/null bindings
     // are covered by the CLI's `implement_plan_commit_message` fixture tests.
     assert_eq!(
-        frontmatter.get("commit_message"),
+        frontmatter.get("commit-message"),
         Some(&serde_json::Value::String(String::new())),
         "an unsupplied message must keep the shipped prompt's empty-string default",
     );
@@ -203,19 +200,11 @@ fn shipped_implement_plan_prepares_with_unset_optional_commit_message() {
 #[cfg(feature = "prompt-tests")]
 #[test]
 fn shipped_implement_plan_preserves_supplied_commit_message_in_preflight_command() {
-    let dir = TempDir::new().unwrap();
-    let plan = dir.path().join("plan.md");
-    fs::write(
-        &plan,
-        "---\ntotal_phases: 1\nstart_phase: 1\n---\n\n# Plan\n",
-    )
-    .unwrap();
-
-    let prepared = prepare_shipped_implement_plan(&plan, Some("chore: x"));
+    let prepared = prepare_shipped_implement_plan(Some("chore: x"));
     assert_eq!(
         prepared
             .effective_frontmatter
-            .get("commit_message")
+            .get("commit-message")
             .and_then(serde_json::Value::as_str),
         Some("chore: x"),
     );

@@ -4,8 +4,8 @@
 //! and findings; a separate retry budget handles transient provider failures.
 //! Infrastructure and protocol failures stay fail-closed, and a clean-only
 //! `finalize` guard prevents exhausted remediation from turning a durable
-//! failing outcome into fleet success. These tests parse and execute the real
-//! committed lifecycle through the production machinery.
+//! failing outcome into fleet success. L1 runs the recovery logic on frozen frontmatter.
+//! The prompt suite checks the current workflow against the same contract.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,12 +22,14 @@ use darkmatter::effects::EffectEngine;
 use darkmatter::markdown::Markdown;
 use serde_json::json;
 
-/// The committed fleet prompt under the claudine package area.
 fn fleet_path() -> PathBuf {
-    biscuit_test_harness::manifest_dir!()
-        .parent()
-        .expect("lib crate lives under the claudine package area")
-        .join("docs/research/providers/agent-errors/_research.md")
+    let manifest = biscuit_test_harness::manifest_dir!();
+    let area = if cfg!(feature = "prompt-tests") {
+        manifest.join("..")
+    } else {
+        manifest.join("tests/fixtures/frozen_prompts/claudine")
+    };
+    area.join("docs/research/providers/agent-errors/_research.md")
 }
 
 /// Reads the fleet prompt's raw frontmatter as a JSON value (interpolation
@@ -104,28 +106,21 @@ fn fleet_lifecycle_config_parses() {
         "the gate shell must fail closed on report persistence errors"
     );
 
-    let conditions: Vec<String> = success.iter().filter_map(guard).collect();
-    for status in ["clean", "findings", "gate_error"] {
-        assert!(
-            conditions
-                .iter()
-                .any(|condition| condition.contains("frontmatter(findings")
-                    && condition.contains("status")
-                    && condition.contains("==")
-                    && condition.contains(status)),
-            "success stack must branch explicitly on {status}; got {conditions:?}"
-        );
-    }
-    assert!(
-        conditions.iter().any(|condition| condition == "!file_exists(findings)"),
-        "a missing report must be an explicit failure branch"
-    );
-    assert!(conditions.iter().any(|condition| {
-        condition.contains("error_scope") && condition.contains("research_document")
-    }));
-    assert!(conditions
-        .iter()
-        .any(|condition| condition.contains("error_scope") && condition.contains("gate_input")));
+    // Check authored expressions before the parser normalizes string quotes.
+    let conditions: Vec<_> = frontmatter["success"].as_array().unwrap().iter()
+        .filter_map(|item| item["when"].as_str())
+        .collect();
+    let clean_condition = "frontmatter(findings, 'status') == 'clean'";
+    let findings_condition = "frontmatter(findings, 'status') == 'findings'";
+    let repairable_gate_error_condition = "frontmatter(findings, 'status') == 'gate_error' && frontmatter(findings, 'error_scope') == 'research_document'";
+    let gate_input_condition = "frontmatter(findings, 'status') == 'gate_error' && frontmatter(findings, 'error_scope') == 'gate_input'";
+    let unknown_scope_condition = "frontmatter(findings, 'status') == 'gate_error' && frontmatter(findings, 'error_scope') != 'research_document' && frontmatter(findings, 'error_scope') != 'gate_input'";
+    assert!(conditions.contains(&clean_condition));
+    assert!(conditions.contains(&findings_condition));
+    assert!(conditions.contains(&repairable_gate_error_condition));
+    assert!(conditions.contains(&gate_input_condition));
+    assert!(conditions.contains(&unknown_scope_condition));
+    assert!(conditions.contains(&"!file_exists(findings)"));
 
     let missing_report_item = success
         .iter()

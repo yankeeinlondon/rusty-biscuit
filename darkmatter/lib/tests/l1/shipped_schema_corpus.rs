@@ -1363,6 +1363,18 @@ fn authored_schema_value(frontmatter: &str) -> Option<String> {
     Some(authored)
 }
 
+/// Live workflow tests are opt-in. Provider reports and schema sidecars
+/// in the same directories remain inputs to the documentation checks.
+pub(super) fn is_research_workflow(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root).and_then(|p| p.strip_prefix("claudine/docs/research")) else {
+        return false;
+    };
+    matches!(relative.to_str(), Some("_TEMPLATE.md" | "_provider-tasks.yaml" | "_local-runner-tasks.yaml"))
+        || relative.ends_with("_fleet.md")
+        || relative.ends_with("_research.md")
+        || (relative.starts_with("summary") && relative.extension().is_some_and(|ext| ext == "md"))
+}
+
 /// The `$schema` value of every Markdown file below `dirs` whose frontmatter
 /// declares one. A regular file Git reports free of the `$schema` needle is
 /// never opened (a link always is), and a frontmatter without it is never YAML-decoded.
@@ -1377,7 +1389,7 @@ fn inline_schemas(root: &Path, dirs: &[PathBuf]) -> Vec<InlineSchema> {
     for dir in dirs {
         for (path, kind) in typed_files_below(dir, "md") {
             let label = relative(&path, root);
-            if skippable.skips(&label, kind) {
+            if skippable.skips(&label, kind) || is_research_workflow(root, &path) {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&path) else {
@@ -1416,8 +1428,8 @@ fn has_named_reference(declaration: &SchemaDeclaration) -> bool {
 
 /// One slice of the inline-schema scope: every shipped documentation tree,
 /// and the darkmatter, claudine, and messenger planning trees (where every
-/// inline named-type reference lives). The internal `prompts/` folders and
-/// fixture directories are outside the scope.
+/// inline named-type reference lives). The internal `prompts/` folders, live
+/// research workflows, and fixture directories are outside the scope.
 ///
 /// Each group is checked by one test in each of the
 /// `shipped_markdown_inline_schemas_parse_passively` and
