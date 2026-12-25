@@ -422,10 +422,12 @@ document that carries `components` is refused.
 
 ## Whole-run reuse
 
-`ci.yml` no longer calls this: a push to `main` is a scoped request that
-plans from the anchors and reuses per-cell evidence instead. The rules
-below are what the library and the `reuse` commands still decide, for the
-frozen parity cases.
+`ci.yml` does not call this library. While the evidence authority is `notes`,
+its Python counterpart (`scripts/ci/reuse_validation.py check`) applies the
+rules below, and also requires that the previous merge's run finished, before
+a push leaves out the environments its pull request tested. Under `r2` a push
+plans from the anchors and reuses per-cell evidence instead. The library and
+the `reuse` commands decide the same rules for the frozen parity cases.
 
 A push to `main` reuses its pull request's run only when:
 

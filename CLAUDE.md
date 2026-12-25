@@ -40,7 +40,8 @@
   That queue plans Linux, Windows, and WSL2 (never macOS, which hosted
   runners cannot supply: its proof is the pull request's local evidence)
   from the evidence available when
-  scope resolves (it never waits for the pull request's run), carries
+  scope resolves (while the authority is `notes`, a push also omits Linux when
+  its pull request's run passed on the identical tree and base), carries
   unproved coverage forward from each environment's anchor, and certifies
   each environment on its own results on R2. Explicit `mode: full`
   validates the selected revision in full, without reuse. Windows and WSL2

@@ -5252,40 +5252,56 @@ fn release_guard_verdict_and_summary_follow_the_projection() {
     }
 }
 
-/// A push to `main` and a main re-check plan their own scope. No job reuses a
-/// pull request's run as a whole, waits for it, or narrows the plan by the
-/// environments it proved: a replaced request's changes lie between the
-/// coverage anchor and the admitted head, which one pull request's run never
-/// covered. Only an ordinary pull request looks up a shared selection; the
-/// scope receipt it once consulted is retired.
+/// A push may leave out Linux, and only Linux, when its pull request's run
+/// already tested this exact tree on this exact base (`reuse_validation.py`),
+/// and only on the Git-note path, where every push environment is otherwise
+/// planned in full. A re-check, a full dispatch, and every request on the R2
+/// path plan their own scope. Only an ordinary pull request looks up a shared
+/// selection; the scope receipt it once consulted is retired.
 #[test]
-fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
-    let ci = executable_lines(&workflow("ci.yml"));
-    for retired in [
-        "reuse_validation.py check",
-        "reuse_validation.py record",
-        "--wait-minutes",
-        "needs.validation.outputs.reuse",
-        "steps.reuse.",
-        "PROVEN_BY_PULL_REQUEST",
-        "--proven-event",
-        "VALIDATED_RUN",
-        "steps.receipt.outputs.receipt",
-    ] {
-        assert!(
-            !ci.contains(retired),
-            "ci.yml must not carry the retired pull-request reuse path `{retired}`"
-        );
-    }
+fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments() {
     let validation = named_job("ci.yml", "validation");
     assert!(
-        step_with_id(&steps(&validation), "reuse").is_none(),
-        "admission has no reuse step"
-    );
-    assert!(
-        !executable_lines(&validation).contains("pull-requests:"),
+        !executable_lines(&validation).contains("reuse_validation.py")
+            && !executable_lines(&validation).contains("pull-requests:"),
         "admission reads no pull request"
     );
+    let ci = workflow("ci.yml");
+    let scope_steps = steps(&named_job("ci.yml", "scope"));
+    let reuse = step_with_id(&scope_steps, "reuse").expect("the reuse step");
+    assert_eq!(1, executable_lines(&ci).matches("reuse_validation.py check").count());
+    assert_eq!(
+        step_guard(reuse).as_deref(),
+        Some("github.event_name == 'push' && needs.validation.outputs.authority == 'notes'")
+    );
+    assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
+    assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
+
+    let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
+    assert!(plan.contains(
+        "PULL_REQUEST_PROOF: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.proof || '' }}"
+    ));
+    let position = |id: &str| scope_steps.iter().position(|step| step_with_id(std::slice::from_ref(step), id).is_some());
+    assert!(position("reuse") < position("scope"), "the proof is read before planning");
+    let plan = executable_lines(plan);
+    assert_eq!(1, executable_lines(&ci).matches("--proven-event").count());
+    let narrowed = plan.find("event_args+=(--proven-event pull_request)").expect("the narrowing");
+    let guard = &plan[plan[..narrowed].rfind("\n          if ").expect("a guard")..narrowed];
+    for condition in [
+        r#""$MODE" == "push""#,
+        r#""$anchors_reason" == "policy-uncertified""#,
+        r#""$AUTHORITY" == "notes""#,
+        r#""${EVIDENCE_CREDIT:-}" == "true""#,
+        r#""${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$"#,
+    ] {
+        assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
+    }
+
+    let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
+    assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
+    let upload = step_named(&scope_steps, "Upload the tested pull request tree").expect("the receipt upload");
+    assert_eq!(step_guard(upload).as_deref(), Some("github.event_name == 'pull_request'"));
+    assert!(position("plan_published") < position("receipt"), "a run that planned nothing records nothing");
 
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
@@ -5318,11 +5334,10 @@ fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
         gate.contains("      - validation\n") && gate.contains("if: always()"),
         "the required gate folds admission, so a refused admission blocks"
     );
-    // The historical reuse tooling stays for its frozen tests, owned by a
-    // package like every other suite; no workflow job runs a CI suite.
+    // The suite is owned by a package like every other; no workflow job runs one.
     assert!(
         suite_registry().contains_key("test_reuse_validation.py"),
-        "the retained reuse suite must stay registered to an owning package"
+        "the reuse suite must be registered to an owning package"
     );
     for job in ["  preflight:", "  ci-gate:"] {
         assert!(
@@ -15453,8 +15468,17 @@ fn the_shared_download_action_anchors_then_normalizes() {
     let anchor = position("artifact_dirs.py\" anchor");
     let upload = position("uses: actions/upload-artifact@");
     let download = position("uses: actions/download-artifact@");
+    let listed = position("artifact_dirs.py\" listed");
     let normalize = position("artifact_dirs.py\" normalize");
-    assert!(anchor < upload && upload < download && download < normalize, "anchor, upload, download, normalize");
+    assert!(
+        anchor < upload && upload < download && download < listed && listed < normalize,
+        "anchor, upload, download, check the listing, normalize"
+    );
+    let again = action
+        .split("    - name: ")
+        .find(|step| step.starts_with("Download again after a stale listing\n"))
+        .expect("the second download");
+    assert!(again.contains("if: inputs.run-wide != 'true' && steps.listing.outputs.listed != 'true'"));
     for fragment in [
         "ANCHOR: ci-download-anchor-${{ inputs.key }}-${{ github.run_attempt }}",
         "name: ${{ steps.anchor.outputs.name }}",
@@ -15468,7 +15492,7 @@ fn the_shared_download_action_anchors_then_normalizes() {
         assert!(action.contains(fragment), "the action must contain `{fragment}`");
     }
     assert!(!action.contains("run-id:"), "the run-wide form is `fetch`, never download-artifact's `run-id`");
-    assert_eq!(1, action.matches("uses: actions/download-artifact@").count());
+    assert_eq!(2, action.matches("uses: actions/download-artifact@").count(), "the download and its one retry");
     let record = executable_lines(&job_block("ci.yml", "  post-merge-record:"));
     assert!(
         record.contains("            .github/actions/download-artifacts\n"),

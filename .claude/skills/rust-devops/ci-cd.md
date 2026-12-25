@@ -44,8 +44,10 @@ and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
 **Cadence and recovery.** `ci.yml` has no schedule trigger; the former nightly
 is retired, and its durations say nothing about a scoped post-merge run. A
 scoped request (a push, or a main dispatch in the default `mode: recheck`)
-plans every environment but macOS from current evidence without waiting on the
-pull request's run, carries coverage forward from each environment's R2
+plans every environment but macOS from current evidence. Under `notes` alone, a
+push omits Linux when `reuse_validation.py check` finds its pull request's
+successful run on the same tree and base and the previous merge's run finished
+(`--proven-event pull_request` beside `--full-recovery-anchors`). It carries coverage forward from each environment's R2
 anchor, keeps a same-input qualifying failure as a `known-failure` cell
 instead of executing it again, and ends with the advisory `post-merge-record`
 (`ci-post-merge-record-<attempt>`), outside `ci-gate`. `mode: full` validates
@@ -1230,7 +1232,9 @@ area count × artifact count before adding it.
 not `path/<name>/`, so every reader that finds artifacts by directory name
 (audit, run report, run record, binding verifier, runner-loss, rollup) missed a
 run's only slice or status. The composite action anchors in-run downloads with
-a per-job artifact so zero, one, and many matches all land as `<name>/`, and
+a per-job artifact so zero, one, and many matches all land as `<name>/`
+(the in-run listing can lag that upload, seen 2026-12-25, so a download without
+the anchor is cleared and repeated once), and
 reads run-wide downloads itself (`scripts/ci/artifact_dirs.py fetch`);
 `ci_workflow_contracts::every_pattern_download_places_each_artifact_in_its_own_directory`
 refuses a direct one.

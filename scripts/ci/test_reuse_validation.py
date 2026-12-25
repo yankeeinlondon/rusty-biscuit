@@ -16,7 +16,7 @@ import reuse_validation
 import schema
 from reuse_validation import (
     certification_document, check_validation, count_audits, find_validation, main,
-    nightly_anchors_summary, pending_waiter, record_receipt, resolve_anchors,
+    nightly_anchors_summary, pending_waiter, proof_digest, record_receipt, resolve_anchors, superseded,
 )
 
 REPO = "owner/repo"
@@ -224,11 +224,37 @@ class ReceiptTests(unittest.TestCase):
             }
             with patch.dict(os.environ, env), patch("sys.argv", ["reuse_validation.py", "check"]), \
                     patch("reuse_validation.check_validation", return_value=("295", "Matched.")), \
+                    patch("reuse_validation.superseded", side_effect=["", "Replaced.", OSError("no API")]), \
                     patch("reuse_validation.git_revision", return_value=TREE):
                 main()
-            self.assertEqual(output.read_text(encoding="utf-8"), "reuse=true\nrun_id=295\n")
-            self.assertIn("https://github.com/owner/repo/actions/runs/295",
-                          summary.read_text(encoding="utf-8"))
+                proof = proof_digest(TREE, BASE, "295")
+                self.assertRegex(proof, r"^[0-9a-f]{64}$")
+                self.assertEqual(output.read_text(encoding="utf-8"), f"reuse=true\nrun_id=295\nproof={proof}\n")
+                self.assertIn("https://github.com/owner/repo/actions/runs/295",
+                              summary.read_text(encoding="utf-8"))
+                for case in ("the previous merge was replaced", "its run could not be read"):
+                    with self.subTest(case):
+                        output.unlink()
+                        main()
+                        self.assertEqual(output.read_text(encoding="utf-8"), "reuse=false\nrun_id=\nproof=\n")
+
+    def test_only_a_finished_run_of_the_previous_merge_vouches_for_it(self) -> None:
+        def run(identifier: int, status: str = "completed", conclusion: str | None = "success") -> dict:
+            return {"id": identifier, "event": "push", "head_sha": BASE, "status": status, "conclusion": conclusion}
+
+        cases = (
+            ("success", [run(1)], True),
+            ("a failure was still tested", [run(1, conclusion="failure")], True),
+            ("replaced while pending", [run(1, conclusion="cancelled")], False),
+            ("the newest run decides", [run(1), run(2, conclusion="cancelled")], False),
+            ("still running", [run(1, "in_progress", None)], False),
+            ("no run", [], False),
+            ("another commit's run", [{**run(1), "head_sha": MERGE}], False),
+        )
+        for name, runs, vouched in cases:
+            with self.subTest(name):
+                reason = superseded(REPO, BASE, lambda _endpoint: {"workflow_runs": runs})
+                self.assertEqual(vouched, reason == "", reason)
 
 
 WINDOWS, WSL2, LINUX = "windows-latest", "wsl2-ubuntu", "ubuntu-latest"

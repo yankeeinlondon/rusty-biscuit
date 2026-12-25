@@ -12,6 +12,7 @@ Only a completed, successful run of this repository's ci.yml can supply it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -143,6 +144,30 @@ def check_validation(
         # Missing permissions, rate limits, timeouts, malformed API data, or
         # unavailable Git objects must schedule normal CI, never skip it.
         return "", "Validation evidence could not be verified; running normal CI."
+
+
+def superseded(repo: str, before: str, api: Callable[[str], Any] = github_api) -> str:
+    """Why the merge before this one may be untested, or "" when its run finished.
+
+    The post-merge queue replaces a pending request, which GitHub records as a
+    cancelled run. This push's receipt covers only its own pull request, so it
+    must not excuse the replaced merge as well.
+    """
+    runs = api(
+        f"repos/{repo}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={before}&per_page=20"
+    )["workflow_runs"]
+    runs = [run for run in runs if run.get("event") == "push" and run.get("head_sha") == before]
+    if not runs:
+        return "The previous merge has no post-merge run on record."
+    newest = max(runs, key=lambda run: int(run["id"]))
+    if newest.get("status") != "completed" or newest.get("conclusion") not in ("success", "failure"):
+        return "The previous merge's post-merge run was replaced or did not finish."
+    return ""
+
+
+def proof_digest(tree: str, before: str, run_id: str) -> str:
+    """The `--whole-run-proof` the planner binds a narrowed plan to."""
+    return hashlib.sha256(f"{tree}\0{before}\0{int(run_id)}".encode()).hexdigest()
 
 
 def git_is_ancestor(sha: str) -> bool:
@@ -662,8 +687,18 @@ def main() -> None:
         os.environ["GITHUB_REPOSITORY"], sha,
         wait=pending_waiter(args.wait_minutes),
     )
+    proof = ""
+    if run_id:
+        try:
+            unproved = superseded(os.environ["GITHUB_REPOSITORY"], event["before"])
+        except Exception:
+            unproved = "The previous merge's post-merge run could not be read; running normal CI."
+        if unproved:
+            run_id, reason = "", unproved
+        else:
+            proof = proof_digest(git_revision("HEAD^{tree}"), event["before"], run_id)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\n")
+        output.write(f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\nproof={proof}\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write(f"## PR validation reuse\n\n{reason}\n")
         if run_id:

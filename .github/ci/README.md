@@ -85,9 +85,14 @@ re-check plans its changes from the anchors. When a run ended unproved and
 nothing retried it, dispatch a re-check. The walkthrough is in
 [the post-merge queue](../../docs/topics/ci-cd.md#the-post-merge-queue).
 
-No push is excused by its pull request's run as a whole: a receipt planned
-one diff and cannot cover a replaced request's changes. A published
-selection is looked up for ordinary pull requests only.
+On the Git-note path (`notes`), a push plans Windows, WSL2, and Linux in full
+because nothing certifies an anchor there. It leaves Linux out when the merged
+pull request's newest run succeeded on the identical tree and base
+(`reuse_validation.py check`) and the previous merge's own run finished; a
+replaced or cancelled one, or any error, keeps Linux in. Re-checks, full
+dispatches, and the `r2` path never take this shortcut: `promote` already
+reuses the pull request's results cell by cell there. A published selection
+is looked up for ordinary pull requests only.
 
 Validate this boundary with `actionlint .github/workflows/ci.yml` and the
 `ci_workflow_contracts` nextest suite, which `test-toolkit` owns and runs in
@@ -160,8 +165,8 @@ make. It never claims mergeability; `ci-gate` alone does that. It applies no
 baseline, accepted-gap, missing-cell, or merge policy.
 
 It has two modes, selected from its `needs` results. No run is reported as a
-reused pull-request validation: a post-merge request is never excused by its
-pull request's run.
+reused pull-request validation: a push always plans and reports its own work,
+even when its pull request's run lets it leave Linux out.
 
 1. **Successful scope** — it downloads the resolved plan and this run's
    `ci-results-<slug>` area slices and renders them through

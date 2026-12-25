@@ -674,6 +674,21 @@ jobs:
           "$RUNNER_TEMP/planner-build/release/ci-planner" --version
           echo "BISCUIT_CI_PLANNER=$RUNNER_TEMP/planner-build/release/ci-planner" >>"$GITHUB_ENV"
 
+      # On the Git-note path nothing certifies a coverage anchor, so a push
+      # plans every environment in full. The pull request already tested
+      # Linux, so when its run succeeded on this exact tree and base, the plan
+      # below leaves Linux out. On `r2`, promotion reuses that run cell by
+      # cell instead. Any doubt or error means Linux is planned. The wait is
+      # for the jobs that finish after `ci-gate` lets the merge through.
+      - name: Check the merged pull request's own run
+        id: reuse
+        if: github.event_name == 'push' && needs.validation.outputs.authority == 'notes'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10
+
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
       # materializes the pinned toolchain itself, only when selection (and so
@@ -711,6 +726,9 @@ jobs:
           # request. Read from the event payload, so it takes effect on the
           # next push after it is applied.
           ALL_ENVIRONMENTS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:all-os') }}
+          # The digest of the pull request run that already tested this exact
+          # tree (the `reuse` step), or empty.
+          PULL_REQUEST_PROOF: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.proof || '' }}
           # For the hosted-artifact probe behind evidence verification and
           # the inbox reader behind the shared-selection lookup.
           GH_TOKEN: ${{ github.token }}
@@ -806,6 +824,13 @@ jobs:
           event_args=(--event "$planner_event")
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
+          fi
+          pull_request_proved=0
+          if [[ "$MODE" == "push" && "$anchors_reason" == "policy-uncertified" && "$AUTHORITY" == "notes"
+            && "${EVIDENCE_CREDIT:-}" == "true" && "${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$ ]]; then
+            pull_request_proved=1
+            event_args+=(--proven-event pull_request)
+            context_args+=(--whole-run-proof "$PULL_REQUEST_PROOF")
           fi
           # The planner set up above: main's pinned one, or this checkout's
           # while main has no pin.
@@ -914,6 +939,9 @@ jobs:
             scope_source="CI (full dispatch)"
           elif (( scoped )) && [[ -n "$anchors_reason" ]]; then
             scope_source="CI (post-merge plan, every environment in full: ${anchors_reason})"
+            if (( pull_request_proved )); then
+              scope_source="CI (post-merge plan in full, less Linux, which the pull request proved on this tree: ${anchors_reason})"
+            fi
           elif (( scoped )); then
             scope_source="CI (post-merge plan from coverage anchors)"
           elif [[ "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
@@ -1276,6 +1304,23 @@ jobs:
         id: plan_published
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
+
+      # What the post-merge `reuse` step looks for: the artifact's name is the
+      # tested tree, its base, and the head. It counts only if this whole run
+      # then succeeds.
+      - name: Record the tested pull request tree
+        id: receipt
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/ci/reuse_validation.py record
+      - name: Upload the tested pull request tree
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.receipt.outputs.receipt }}
+          path: ci-validation.txt
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
 
   # The Release guard check: the trusted planner's release comparison for a
   # classified Release PR, read from this run's exact plan artifact. It runs

@@ -605,8 +605,9 @@ each environment.
 - **Planning.** There is no single base. Each environment is planned from
   its own **coverage anchor** (the last commit protected ingestion
   certified for it) to the admitted head, using the evidence that exists
-  now. The run never waits for, or is excused by, its pull request's CI
-  run. Cells with qualifying passing evidence are reused; the rest run.
+  now. Cells with qualifying passing evidence are reused; the rest run.
+  While results are stored in Git notes, a push can also leave Linux out
+  (see [when a merge skips Linux](#when-a-merge-skips-linux)).
 - **Known failures.** A cell whose newest qualifying evidence for the
   same inputs is a failure stays in the plan as a `known-failure` cell. It
   is not executed again, it rolls up as `FAIL` in its area's audit, and
@@ -657,6 +658,31 @@ flowchart TD
     Certify --> Anchors[(per-environment anchors)]
     Anchors -. next request plans from .-> Plan
 ```
+
+#### When a merge skips Linux
+
+A pull request runs Linux before it merges. Running Linux again on the same
+files after the merge would prove nothing new, so a push to `main` leaves
+Linux out when all of these hold:
+
+| Condition | Why it matters |
+|---|---|
+| The evidence authority is `notes` | Under `r2`, the `promote` job already reuses the pull request's results one cell at a time |
+| The pull request's newest `ci.yml` run succeeded | A later failure must not be hidden by an earlier pass |
+| The merged commit has exactly the files that run tested, on the same starting commit | If `main` moved in between, the combination was never tested |
+| The previous merge's own run finished | A newer merge replaces a waiting one, whose changes still need testing |
+
+For example, if you merge an up-to-date pull request whose checks passed, the
+post-merge run contains only Windows and WSL2 tests. Linux still compiles the
+programs WSL2 runs. If the pull request was behind `main`, the run contains
+Linux too. A condition that cannot be checked counts as not met.
+
+The pull request's run records what it tested as an artifact named
+`ci-validation-v1-<tree>-<base>-<head>`, kept for seven days. The push looks
+for it with `scripts/ci/reuse_validation.py check`, waiting up to 10 minutes
+for jobs that finish after `ci-gate`, and then plans with
+`--proven-event pull_request`. The run's scope summary says "less Linux" when
+this happened. A re-check and a full run never skip Linux this way.
 
 #### Request a re-check or a full run
 
@@ -1519,7 +1545,9 @@ run never stands in for Linux. That differs from a narrowed document-reader cell
 exact-tree run with the same filter satisfies. A checks-only result never supplies compile
 coverage. For post-merge certification, the checks are a separate coverage component of the
 owner's cell, whose digest covers the content of every file the checks are bound to, so editing
-the script reopens that component alone. If the owner's Rust coverage is not yet certified on that
+the script reopens that component alone. A pull request reuses a cell with attached checks only when
+the saved result records those checks at the same inputs; a Rust-only result from the same commit is
+refused. The reused result then answers for the checks, which reports show as `reused`. If the owner's Rust coverage is not yet certified on that
 environment, its full gate is planned as well.
 
 #### Check a planner change against the frozen corpus
@@ -1859,9 +1887,11 @@ repository's composite action, which puts zero, one, or many matches in `<path>/
 ```
 
 The current-attempt form first uploads a small **anchor** artifact,
-`ci-download-anchor-<key>-<attempt>`, kept for one day, and adds its name to the pattern. The
-anchor always matches, so the real matches are never alone and each gets its own directory; with
-no real match the anchor is alone, and that is how zero matches is recognized. A layout that
+`ci-download-anchor-<key>-<attempt>`, kept for one day, and adds its name to the pattern. With the
+anchor matched, the real matches are never alone and each gets its own directory; with
+no real match the anchor is alone, and that is how zero matches is recognized. GitHub's listing can
+miss an artifact uploaded a second earlier. When the anchor itself is missing, the action discards
+the download, waits 20 seconds, and downloads once more. After that, a layout that
 matches neither shape fails the step rather than guessing a name. The run-wide form lists the run's
 artifacts through the REST API, as `download-artifact` does with `run-id`, keeps the newest of each
 name, checks each archive's SHA-256 digest, and extracts it into its directory. That listing reads
@@ -2064,8 +2094,8 @@ mergeability and applies no baseline, accepted-gap, missing-cell, or merge polic
 modes — a successful scope (read the plan and this run's `ci-results-<slug>` area slices through
 `ci-rollup summarize`, the same typed model the areas wrote, never a second model parsed from raw
 JUnit), and an admission or scope that failed or was cancelled (name the first actionable
-infrastructure failure). No run is reported as a reused pull-request validation: a post-merge
-request is never excused by its pull request's run.
+infrastructure failure). No run is reported as a reused pull-request validation: a push plans and
+reports its own work even when it [leaves Linux out](#when-a-merge-skips-linux).
 
 The successful-scope mode renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded companion counts, the
