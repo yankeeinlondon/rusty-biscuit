@@ -2,8 +2,9 @@ name: Set up distribution tools
 description: >-
   Provide the pinned tools the binary distribution jobs use: a Python
   environment with scripts/ci/requirements-distribution.txt, and optionally
-  dist (cargo-dist) and cargo-about, each downloaded from its upstream
-  release and checked against a pinned SHA-256 before it runs.
+  dist (cargo-dist), cargo-about, cargo-binstall, Node.js and npm, each
+  downloaded from its upstream release and checked against a pinned SHA-256
+  before it runs, and uv, installed hash-checked into that environment.
 
 # Pins live in one place each: dist's version and per-platform SHA-256 values
 # in .github/distribution/build-images.json (build.sh reads the same entries
@@ -20,6 +21,12 @@ inputs:
   binstall:
     description: "'true' to provide the pinned cargo-binstall as CARGO_BINSTALL (not on PATH)."
     default: "false"
+  npm:
+    description: "'true' to put the pinned Node.js and npm on PATH (macOS and Linux runners)."
+    default: "false"
+  uv:
+    description: "'true' to install the pinned uv beside PYTHON (macOS and Linux runners)."
+    default: "false"
 
 runs:
   using: composite
@@ -30,9 +37,12 @@ runs:
         set -euo pipefail
         venv="${RUNNER_TEMP}/distribution-venv"
         python3 -m venv "${venv}"
-        "${venv}/bin/python" -m pip install --quiet --disable-pip-version-check --no-input \
+        python="${venv}/bin/python"
+        # A Windows venv puts its interpreter under Scripts/.
+        [ -x "${python}" ] || python="${venv}/Scripts/python.exe"
+        "${python}" -m pip install --quiet --disable-pip-version-check --no-input \
           -r scripts/ci/requirements-distribution.txt
-        echo "PYTHON=${venv}/bin/python" >> "$GITHUB_ENV"
+        echo "PYTHON=${python}" >> "$GITHUB_ENV"
 
     - name: Install the pinned dist
       if: inputs.dist == 'true'
@@ -44,21 +54,34 @@ runs:
           Darwin-x86_64) host=x86_64-apple-darwin ;;
           Linux-aarch64) host=aarch64-unknown-linux-gnu ;;
           Linux-x86_64) host=x86_64-unknown-linux-gnu ;;
+          MINGW*-x86_64 | MSYS*-x86_64) host=x86_64-pc-windows-msvc ;;
           *) echo "::error title=distribution tools::no pinned dist for $(uname -s) $(uname -m)"; exit 1 ;;
         esac
+        # A host with no recorded digest (dist's Windows archive until it is
+        # pinned) refuses here; nothing downloads an unpinned dist.
         pins="$(python3 - "${host}" <<'PY'
         import json, sys
         dist = json.load(open(".github/distribution/build-images.json", encoding="utf-8"))["dist"]
         host = sys.argv[1]
-        print(dist["version"], f"{dist['release_url']}/cargo-dist-{host}.tar.xz", dist["sha256"][host])
+        suffix = ".zip" if host.endswith("-windows-msvc") else ".tar.xz"
+        if host not in dist["sha256"]:
+            sys.exit(3)
+        print(dist["version"], f"{dist['release_url']}/cargo-dist-{host}{suffix}", dist["sha256"][host])
         PY
-        )"
+        )" || {
+          echo "::error title=distribution tools setup pending::.github/distribution/build-images.json pins no dist SHA-256 for ${host}; record the digest of that release asset (see docs/distribution.md)"
+          exit 1
+        }
         read -r version url sha <<< "${pins}"
         dir="${RUNNER_TEMP}/dist-bin"
+        archive="${RUNNER_TEMP}/${url##*/}"
         mkdir -p "${dir}"
-        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 300 -o "${RUNNER_TEMP}/dist.tar.xz" "${url}"
-        echo "${sha}  ${RUNNER_TEMP}/dist.tar.xz" | shasum -a 256 -c -
-        tar -xJf "${RUNNER_TEMP}/dist.tar.xz" -C "${dir}" --strip-components=1
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 300 -o "${archive}" "${url}"
+        echo "${sha}  ${archive}" | shasum -a 256 -c -
+        case "${archive}" in
+          *.zip) python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${archive}" "${dir}" ;;
+          *) tar -xJf "${archive}" -C "${dir}" --strip-components=1 ;;
+        esac
         reported="$("${dir}/dist" --version)"
         if [ "${reported}" != "cargo-dist ${version}" ]; then
           echo "::error title=distribution tools::expected cargo-dist ${version}, found '${reported}'"
@@ -125,3 +148,69 @@ runs:
           exit 1
         fi
         echo "CARGO_BINSTALL=${dir}/cargo-binstall" >> "$GITHUB_ENV"
+
+    # The npm publisher and the npm install checks run exactly this Node and
+    # npm (`registry_publish.py` refuses any other npm). npm is installed from
+    # its registry tarball, checked here, by the pinned Node's bundled npm.
+    - name: Install the pinned Node.js and npm
+      if: inputs.npm == 'true'
+      shell: bash
+      env:
+        NODE_VERSION: 24.14.0
+        NPM_VERSION: 11.21.0
+        # SHA-256 of https://registry.npmjs.org/npm/-/npm-11.21.0.tgz (its
+        # registry integrity is the matching sha512).
+        NPM_TARBALL_SHA256: 783e7c92bf73b442fb800c2d6ef3921e86da8894a700fed45140e37916877482
+      run: |
+        set -euo pipefail
+        # SHA-256 of each upstream archive (nodejs.org's SHASUMS256.txt).
+        case "$(uname -s)-$(uname -m)" in
+          Darwin-arm64) platform=darwin-arm64
+            sha=448f01d4dfa5a21d280cfbacf00abc22b51aad52f38db0f4886e0e5d00df541d ;;
+          Darwin-x86_64) platform=darwin-x64
+            sha=c17b234c4db75eeb03c3a86664428ec25ee849e1ebbe8cb05c4a70f282187866 ;;
+          Linux-aarch64) platform=linux-arm64
+            sha=e7adfca03d9173276114a6f2219df1a7d25e1bfd6bbd771d3f839118a2053094 ;;
+          Linux-x86_64) platform=linux-x64
+            sha=41cd79bb7877c81605a9e68ec4c91547774f46a40c67a17e34d7179ef11729df ;;
+          *) echo "::error title=distribution tools::no pinned Node.js for $(uname -s) $(uname -m)"; exit 1 ;;
+        esac
+        name="node-v${NODE_VERSION}-${platform}"
+        dir="${RUNNER_TEMP}/node"
+        mkdir -p "${dir}"
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 300 -o "${RUNNER_TEMP}/${name}.tar.xz" \
+          "https://nodejs.org/dist/v${NODE_VERSION}/${name}.tar.xz"
+        echo "${sha}  ${RUNNER_TEMP}/${name}.tar.xz" | shasum -a 256 -c -
+        tar -xJf "${RUNNER_TEMP}/${name}.tar.xz" -C "${dir}" --strip-components=1
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --max-time 300 -o "${RUNNER_TEMP}/npm-${NPM_VERSION}.tgz" \
+          "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+        echo "${NPM_TARBALL_SHA256}  ${RUNNER_TEMP}/npm-${NPM_VERSION}.tgz" | shasum -a 256 -c -
+        PATH="${dir}/bin:${PATH}" npm install --global --ignore-scripts --no-audit --no-fund --prefix "${dir}" \
+          "${RUNNER_TEMP}/npm-${NPM_VERSION}.tgz"
+        reported_node="$("${dir}/bin/node" --version)"
+        reported_npm="$(PATH="${dir}/bin:${PATH}" "${dir}/bin/npm" --version)"
+        if [ "${reported_node}" != "v${NODE_VERSION}" ] || [ "${reported_npm}" != "${NPM_VERSION}" ]; then
+          echo "::error title=distribution tools::expected Node v${NODE_VERSION} and npm ${NPM_VERSION}, found ${reported_node} and ${reported_npm}"
+          exit 1
+        fi
+        echo "${dir}/bin" >> "$GITHUB_PATH"
+
+    # The PyPI install checks (`verify_registry_install.py uv`) run the uv
+    # beside the interpreter running them and refuse any version but the pin.
+    - name: Install the pinned uv
+      if: inputs.uv == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$(uname -s)" in
+          Darwin | Linux) ;;
+          *) echo "::error title=distribution tools::no pinned uv for $(uname -s)"; exit 1 ;;
+        esac
+        "${PYTHON}" -m pip install --quiet --disable-pip-version-check --no-input \
+          --require-hashes --only-binary :all: -r scripts/distribution/requirements-uv.txt
+        reported="$("$(dirname "${PYTHON}")/uv" --version)"
+        case "${reported}" in
+          # The Linux wheels print the version alone; macOS adds "(commit date)".
+          "uv 0.9.5" | "uv 0.9.5 "*) ;;
+          *) echo "::error title=distribution tools::expected uv 0.9.5, found '${reported}'"; exit 1 ;;
+        esac

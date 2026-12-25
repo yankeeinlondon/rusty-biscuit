@@ -1,0 +1,112 @@
+{
+  "arguments": {
+    "repo": null,
+    "root": {
+      "$path": "<tmp>/hosted-observations-t001-01"
+    },
+    "run_id": "100"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.load_envelopes",
+  "filesystem": {
+    "file": "snapshots/7b954d629ddff1e0db5b672c87c6a477e70cb0914796174441b84692773385f2.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0d1bdbd334db476805e93eec18f0dbdea228812e",
+      "0ec0e3572ff7b5ef9cf6bac1547a07b8ee3f9016",
+      "2b085547f3b7641d0546ba07bab67ca586d1aa98",
+      "752c0d4579d3536533db8f83f82a7b140a2a4315",
+      "75ce2d6e0b0c6ed78461b15312f730a7a3a68cc2",
+      "b8003c919f8597836d47a9015efd79ea56ed3a7a"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1d9ad5e1101f70be380abd9605c7764676b81e07caccd5a5e9e8cc8338cfcc01.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "DiscoveryTests.test_a_failure_still_blocks_an_older_pass_though_its_artifacts_are_gone-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt001-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "$dataclass": "Loaded",
+          "fields": {
+            "environment": "ubuntu-latest",
+            "head": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+            "observation": {
+              "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 3,
+                  "skipped": 0,
+                  "total": 3
+                },
+                "duration_s": 7,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+                "outcome": "pass",
+                "package": "beta",
+                "report": "L1/beta.xml"
+              },
+              "completion": "complete",
+              "observation_id": "27a358db122428034207a6cbdafb36a6617e25b61d090cf00df2981b357d5d8d",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27.2.0",
+                  "label": "ubuntu-latest",
+                  "os": "Darwin"
+                },
+                "kind": "hosted",
+                "run_id": "100",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "d1839459ad9ae323eeee3d8b35a3bed8a59df6ec376a9449959a48ab10a5e695",
+                "expected_listing_digest": "6a2d3692592e4bb107a343df14ea9baf386ab16f5325015aeef583f994acfd9a",
+                "nextest_version": "0.9.99",
+                "target": "x86_64-unknown-linux-gnu"
+              },
+              "reports": [
+                {
+                  "bytes": 241,
+                  "path": "L1/beta.xml",
+                  "sha256": "048ad90888b4315b3899911d859ea1c554acb50233e023e56c5ea046cce8403a",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "5346bc3f1df49b140932ee360b65cd778c4c5ed2e5c77bf577638d297183e8e2"
+            },
+            "path": {
+              "$path": "<tmp>/hosted-observations-t001-01/observation-beta-L1-ubuntu-latest/observation.json"
+            }
+          }
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "DiscoveryTests.test_a_failure_still_blocks_an_older_pass_though_its_artifacts_are_gone-002",
+  "suite": "test_hosted_observations",
+  "test_id": "DiscoveryTests.test_a_failure_still_blocks_an_older_pass_though_its_artifacts_are_gone",
+  "test_outcome": "pass"
+}

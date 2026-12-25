@@ -1,0 +1,53 @@
+pub mod analysis;
+pub mod collections;
+pub mod directives;
+pub mod doc_links;
+pub mod event_views;
+pub mod expressions;
+pub mod frontmatter;
+pub mod hosts;
+pub mod named_types;
+pub mod references;
+pub mod registry;
+pub mod schema;
+pub mod shell;
+pub mod suggestions;
+pub mod yaml_document;
+mod yaml_contract;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

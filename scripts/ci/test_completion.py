@@ -63,10 +63,15 @@ tighten until a shipped expression stops passing it.
 scratch crate carrying one plain, one `#[ignore]`d, and one tier-marked test,
 then validates the manifest it produced with the real CLI — the whole path,
 through the shipped recipe, with nothing hand-written in between.
+`ShippedListingProjectionTests` lists the same crate natively and from an
+archive with `nextest run`-only options forwarded, and requires the manifest
+the option-free listing produces.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -74,12 +79,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import cell_contract  # noqa: E402
 import completion  # noqa: E402
 import schema  # noqa: E402
@@ -87,6 +90,9 @@ import tool_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPLETION = ROOT / "scripts" / "ci" / "completion.py"
+#: Plans and row sets the planner wrote once, committed so these suites never
+#: run a planner (`scripts/ci/fixtures/frozen_plans/README.md`).
+FROZEN_PLANS = ROOT / "scripts" / "ci" / "fixtures" / "frozen_plans" / "completion"
 
 VALIDATOR_ORACLE = "the completion validator is not implemented"
 
@@ -495,6 +501,25 @@ class CompletionValidatorOracleTests(ValidatorHarness):
         self.assertEqual(1, record["attempt"])
         self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
         self.assertEqual(["L1/claudine.xml"], record["reports"])
+
+    def test_the_plan_generation_is_checked_before_the_plan_is_read(self):
+        # The validator acts on cells alone, so it checks the generation's
+        # top-level shape, not the reporting arrays' content.
+        reporting = plan_document(
+            schema_version=schema.REPORTING_PLAN_SCHEMA_VERSION,
+            reporting_environments=[],
+            reporting_requirements=[],
+            fresh_output_guards=[],
+        )
+        code, stderr, _ = self.validate(plan=reporting)
+        self.assertEqual(0, code, stderr)
+        # The generations retired with the archive-path guard's scan scope.
+        for retired in (8, 9):
+            with self.subTest(retired=retired):
+                code, stderr, _ = self.validate(plan=plan_document(schema_version=retired))
+                self.assertNotEqual(0, code)
+                self.assertIn(str(self.root / "resolved-plan.json"), stderr)
+                self.assertIn(f"unknown-schema-version: resolved plan is version {retired}", stderr)
 
     # -- reports ------------------------------------------------------------
 
@@ -1515,8 +1540,9 @@ class CompletionRecordContractTests(ValidatorHarness):
     detail="The canonical tier expressions come from `just _tier_filter`.",
 )
 class WorkflowBoundaryTests(ValidatorHarness):
-    """A real mixed-backend L2 row, resolved by the real planner, through the
-    real row reader and the real validator (review-1 finding #1).
+    """A real mixed-backend L2 row, resolved by the real planner (a frozen
+    plan), through the real row reader and the real validator (review-1
+    finding #1).
 
     `biscuit-terminal-cli` declares tmux plus three GUI backends. On
     `ubuntu-latest` only tmux is hostable, so the plan's cell requires exactly
@@ -1531,19 +1557,10 @@ class WorkflowBoundaryTests(ValidatorHarness):
 
     @classmethod
     def setUpClass(cls) -> None:
-        today = date.today()
-        metadata = affected_scope.load_metadata(ROOT)
-        environments = affected_scope.load_environments(
-            affected_scope.ENVIRONMENTS_CONFIG, today=today
-        )
-        policy = affected_scope.package_ci_policy(
-            affected_scope.workspace_packages(metadata),
-            runner_labels={environment["runner"] for environment in environments},
-            root=ROOT,
-            today=today,
-        )
-        cls.plan = affected_scope.calculate_scope(
-            ["biscuit-terminal/cli/src/main.rs"], ROOT, metadata, environments, policy
+        # `ci-planner select --resolved-plan -- biscuit-terminal/cli/src/main.rs`,
+        # frozen: the live answer moves with the workspace and the date.
+        cls.plan = json.loads(
+            (FROZEN_PLANS / "biscuit-terminal-cli-l2.json").read_text(encoding="utf-8")
         )
 
     def l2_cell(self) -> dict:
@@ -1559,7 +1576,7 @@ class WorkflowBoundaryTests(ValidatorHarness):
     def row_contract(self) -> dict[str, str]:
         rows = [
             row
-            for row in affected_scope.row_sets(self.plan)["biscuit-terminal"]["test"]
+            for row in self.plan["rows"]["biscuit-terminal"]["test"]
             if (row["package"], row["environment"], row["gate"])
             == (self.PACKAGE, self.ENVIRONMENT, "L2")
         ]
@@ -2049,11 +2066,155 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
         self.assertIn("level2_marked", completed.stderr)
 
 
+@tool_guard.requires_tools(
+    "just",
+    "cargo",
+    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+    detail="The listing projection is proved through `just _expected_manifest` over a real crate.",
+)
+class ShippedListingProjectionTests(unittest.TestCase):
+    """Execution-only `nextest run` options never reach `nextest list`.
+
+    Cross-check and CI forward one argument list to both `_expected_manifest`
+    and `_test`; `nextest list` rejects `-j`, `--status-level` and the other
+    run-only options, so a serialized run once lost its manifest. The scratch
+    crate is built, and archived, once for the class.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="completion-projection-"))
+        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+        (cls.root / "src").mkdir(parents=True)
+        (cls.root / "tests").mkdir(parents=True)
+        (cls.root / "Cargo.toml").write_text(
+            '[package]\nname = "completion-probe"\nversion = "0.0.0"\n'
+            'edition = "2021"\npublish = false\n\n[workspace]\n',
+            encoding="utf-8",
+        )
+        (cls.root / "src" / "lib.rs").write_text("", encoding="utf-8")
+        (cls.root / "tests" / "probe.rs").write_text(SCRATCH_TESTS, encoding="utf-8")
+        cls.archive = cls.root / "probe.tar.zst"
+        subprocess.run(
+            [
+                "cargo",
+                "nextest",
+                "archive",
+                "--manifest-path",
+                str(cls.root / "Cargo.toml"),
+                "--archive-file",
+                str(cls.archive),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            cwd=cls.root,
+            check=True,
+            env={**os.environ, "NEXTEST_PROFILE": "default"},
+        )
+        cls.runs = 0
+
+    def list_with(self, *args: str) -> tuple[subprocess.CompletedProcess, dict | None]:
+        type(self).runs += 1
+        stage = self.root / f"stage-{self.runs}"
+        completed = subprocess.run(
+            ["just", "_expected_manifest", "L1", "completion-probe", *args],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+                "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+                "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+                "NEXTEST_PROFILE": "default",
+            },
+        )
+        out = stage / "expected-L1.json"
+        document = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+        return completed, document
+
+    def assert_same_listing(self, base: list[str], extra: list[str]) -> None:
+        control, expected = self.list_with(*base)
+        self.assertEqual(0, control.returncode, control.stderr)
+        completed, document = self.list_with(*base, *extra)
+        self.assertEqual(0, completed.returncode, f"{extra}: {completed.stderr}")
+        self.assertEqual(expected["packages"], document["packages"])
+        self.assertEqual(expected["selection"]["filter"], document["selection"]["filter"])
+        self.assertEqual(expected["from_archive"], document["from_archive"])
+        self.assertIn("run-only option(s)", completed.stderr)
+        # Recorded as forwarded: the run, not the listing, applied them.
+        self.assertTrue(document["selection"]["test_args"].endswith(" ".join(extra)))
+
+    def native(self) -> list[str]:
+        # Forward slashes: the recipe re-reads its arguments through bash.
+        return ["--manifest-path", (self.root / "Cargo.toml").as_posix()]
+
+    def test_native_listing_ignores_separated_execution_options(self) -> None:
+        self.assert_same_listing(self.native(), ["-j", "1", "--status-level", "fail"])
+
+    def test_native_listing_ignores_joined_execution_options(self) -> None:
+        self.assert_same_listing(
+            self.native(), ["-j1", "--test-threads=1", "--no-fail-fast"]
+        )
+
+    def test_archive_listing_ignores_execution_options(self) -> None:
+        archive = [
+            "--archive-file",
+            self.archive.as_posix(),
+            "--workspace-remap",
+            self.root.as_posix(),
+        ]
+        self.assert_same_listing(archive, ["-j", "1", "--status-level", "fail"])
+
+    def test_a_listing_nextest_rejects_still_fails_without_a_manifest(self) -> None:
+        completed, document = self.list_with(*self.native(), "-j", "1", "--not-a-nextest-option")
+        self.assertEqual(1, completed.returncode)
+        self.assertIsNone(document)
+        self.assertIn("listing completion-probe failed", completed.stderr)
+
+    def test_the_projection_keeps_list_options_and_drops_run_options(self) -> None:
+        supplied = [
+            "-j", "1", "-j1", "--jobs=2", "--test-threads", "3",
+            "--status-level", "fail", "--final-status-level=none",
+            "--no-fail-fast", "--nff", "--retries", "0",
+            "--message-format", "libtest-json",
+            "--features", "x", "--run-ignored", "all", "-E", "selected",
+            "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+            "--", "--skip", "y", "-j", "4",
+        ]
+        completed = subprocess.run(
+            ["just", "_list_drop_run_flags", *supplied],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=ROOT,
+            check=True,
+        )
+        self.assertEqual(
+            [
+                "--features", "x", "--run-ignored", "all", "-E", "selected",
+                "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+                "--", "--skip", "y", "-j", "4",
+            ],
+            completed.stdout.splitlines(),
+        )
+        self.assertIn(
+            "-j 1 -j1 --jobs=2 --test-threads 3 --status-level fail "
+            "--final-status-level=none --no-fail-fast --nff --retries 0 "
+            "--message-format libtest-json",
+            completed.stderr,
+        )
+
+
 class AuditEndToEndTests(unittest.TestCase):
     """plan → rows → producer artifacts → `ci-rollup rollup --area` → `verdict --area`.
 
-    Nothing between the plan and the verdict is hand-written: the rows come from
-    `affected_scope.row_sets`, each row's artifact names from the shipped
+    Nothing between the verdict and the rows is hand-written: the rows are the
+    planner's own row sets for each fixture shape, frozen in
+    `frozen_plans/completion/audit-rows.json` and carried in the plan's `rows`
+    as a resolved plan carries them, each row's artifact names from the shipped
     `cell_contract.py`, each record from the shipped `completion.py`, and the
     judgement from the real `ci-rollup` binary through its normal CLI. One
     fixture per area shape the audit must judge (plan Phase 6, AC3, AC6): all
@@ -2145,10 +2306,13 @@ class AuditEndToEndTests(unittest.TestCase):
     def check_cell(self) -> dict:
         return cell_record(gate="check", target_kinds=["lib", "test"], compile_coverage_from="check")
 
-    def write_plan(self, cells: list[dict]) -> Path:
+    def write_plan(self, shape: str, cells: list[dict]) -> Path:
+        """`shape` names the frozen row sets the planner wrote for these cells."""
+        rows = json.loads((FROZEN_PLANS / "audit-rows.json").read_text(encoding="utf-8"))
         plan = plan_document(
             cells=cells,
             packages=[package_record(gates=["lint", "check", "L1", "L2"], tiers=["L1", "L2"])],
+            rows=rows[shape],
         )
         path = self.root / "resolved-plan.json"
         path.write_text(json.dumps(plan), encoding="utf-8")
@@ -2159,7 +2323,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the producers -----------------------------------------------------
 
     def rows(self) -> list[dict]:
-        document = affected_scope.row_sets(self.plan)[self.AREA]
+        document = self.plan["rows"][self.AREA]
         return [row for name in schema.ROW_SET_NAMES for row in document[name]]
 
     def contract(self, row: dict) -> dict[str, str]:
@@ -2267,7 +2431,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the four shapes -----------------------------------------------------
 
     def test_an_all_reused_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.reused_cell()])
+        self.write_plan("reused", [self.reused_cell()])
         self.assertEqual([], self.rows(), "a reused cell creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
@@ -2275,26 +2439,26 @@ class AuditEndToEndTests(unittest.TestCase):
         # Judged, not waved through: a reused FAILURE blocks with no producer.
         cell = self.reused_cell()
         cell["evidence"]["outcome"] = "fail"
-        self.write_plan([cell])
+        self.write_plan("reused", [cell])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)
         self.assertIn("cell-failed", output)
 
     def test_a_gap_only_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.gap_cell()])
+        self.write_plan("gap", [self.gap_cell()])
         self.assertEqual([], self.rows(), "an accepted gap creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
         self.assertIn("policy-gap-accepted", output)
         self.assertIn("ACCEPTED GAP", (self.root / "summary.md").read_text(encoding="utf-8"))
 
-        self.write_plan([self.gap_cell(expiry="2020-01-01")])
+        self.write_plan("gap", [self.gap_cell(expiry="2020-01-01")])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, "an expired gap blocks an area nothing executed in")
         self.assertIn("policy-gap-expired", output)
 
     def test_a_mixed_area_passes_only_with_every_executing_cell_certified(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
+        self.write_plan("mixed", [cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
         rows = self.rows()
         self.assertEqual(
             {("L1", "ubuntu-latest"), ("check", "ubuntu-latest")},
@@ -2318,7 +2482,7 @@ class AuditEndToEndTests(unittest.TestCase):
         self.assertIn("claudine/ubuntu-latest/check", output)
 
     def test_a_failing_executing_cell_leaves_no_record_and_blocks_once(self) -> None:
-        self.write_plan([cell_record(), self.reused_cell()])
+        self.write_plan("executing-and-reused", [cell_record(), self.reused_cell()])
         (row,) = self.rows()
         self.assertEqual(1, self.produce(row, failing=True), "a failed test is not certified")
         self.assertFalse((self.artifacts / "completion-claudine-L1-ubuntu-latest").exists())
@@ -2331,7 +2495,7 @@ class AuditEndToEndTests(unittest.TestCase):
         )
 
     def test_a_skipped_producer_over_executing_cells_is_missing_coverage(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell()])
+        self.write_plan("executing-check-and-reused", [cell_record(), self.check_cell(), self.reused_cell()])
         self.assertTrue(self.rows(), "the plan executes work in this area")
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)
@@ -2427,6 +2591,248 @@ class StrandedTierTests(unittest.TestCase):
         # `test-real`, this fixture should move to an area that still stubs.
         text = (ROOT / "darkmatter" / "justfile").read_text(encoding="utf-8")
         self.assertTrue(completion.stub_recipe(text, "test-real"))
+
+
+# ---------------------------------------------------------------------------
+# Maintenance companion results (the staged case listing and results)
+# ---------------------------------------------------------------------------
+
+
+def sweep_record(gate: str = "L1") -> dict:
+    """A plan companion record carrying a maintenance attachment."""
+    return {
+        "name": "sweep",
+        "recipe": "bash scripts/sweep-tests.sh" if gate == "L1" else "bash -n scripts/sweep.sh",
+        "environment": "ubuntu-latest",
+        "counts": None,
+        "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {
+            "cases": ["space_above_floor", "space_below_floor"] if gate == "L1" else [],
+            "inputs": ["scripts/sweep-tests.sh", "scripts/sweep.sh"],
+        },
+    }
+
+
+def sweep_result(record: dict, cell: str, failed: tuple[str, ...] = ()) -> dict:
+    """The result entry `companion_suites.py` writes for `record`."""
+    entry: dict = {
+        "cell": cell,
+        "identity": schema.companion_identity(record),
+        "duration_s": 0.2,
+        "outcome": "failure" if failed else "success",
+    }
+    if record["maintenance"]["cases"]:
+        cases = {
+            case: {"outcome": "fail" if case in failed else "pass", "duration_s": 0.1}
+            for case in record["maintenance"]["cases"]
+        }
+        entry["cases"] = cases
+        entry["counts"] = {
+            "total": len(cases),
+            "passed": len(cases) - len(failed),
+            "failed": len(failed),
+            "skipped": 0,
+            "errored": 0,
+        }
+    else:
+        entry["reason"] = schema.MAINTENANCE_SYNTAX_REASON
+    return entry
+
+
+class MaintenanceCompletionTests(unittest.TestCase):
+    """`completion.validate` judges a maintenance attachment from its staged
+    case listing and results, through the in-process CLI.
+
+    The result-entry rules themselves (missing case, skip, count mismatch,
+    wrong cell or identity, …) are pinned once in
+    `test_schema.MaintenanceResultValidationTests`; these pin the wiring.
+    """
+
+    REPORT = "companions/{gate}/claudine/companions.json"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="completion-maintenance-")
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+        self.artifacts = self.root / "stage"
+        self.artifacts.mkdir()
+        self.out = self.root / "completion.json"
+
+    def companion_only_plan(self, gate: str = "L1", record: dict | None = None) -> dict:
+        cell = cell_record(
+            gate=gate,
+            companions_only=True,
+            target_kinds=[],
+            companions=[record or sweep_record(gate)],
+        )
+        plan = plan_document(cells=[cell])
+        plan["cells"][0].pop("profile", None)
+        return plan
+
+    def mixed_plan(self) -> dict:
+        return plan_document(cells=[cell_record(companions=[sweep_record()])])
+
+    def stage(
+        self,
+        plan: dict,
+        *,
+        results: dict | None = None,
+        results_text: str | None = None,
+        listing: bool = True,
+        base: Path | None = None,
+    ) -> None:
+        """Stage what `companion_suites.py --stage` leaves for the plan's cell."""
+        cell = plan["cells"][0]
+        label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
+        directory = (base or self.artifacts) / "companions" / cell["gate"] / cell["package"]
+        directory.mkdir(parents=True, exist_ok=True)
+        if listing:
+            (directory / schema.COMPANIONS_EXPECTED_FILE).write_text(
+                schema.canonical(schema.companions_expected(label, cell["companions"])), encoding="utf-8"
+            )
+        if results_text is None and results is None:
+            results = {record["name"]: sweep_result(record, label) for record in cell["companions"]}
+        if results_text is None:
+            results_text = json.dumps(results)
+        (directory / schema.COMPANIONS_RESULT_FILE).write_text(results_text, encoding="utf-8")
+
+    def run_main(self, plan: dict, gate: str = "L1", *extra: str, artifacts: Path | None = None) -> tuple[int, str]:
+        plan_path = self.root / "resolved-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = completion.main(
+                [
+                    "--plan", str(plan_path),
+                    "--cell", f"claudine/ubuntu-latest/{gate}",
+                    "--artifacts", str(artifacts or self.artifacts),
+                    "--target", TARGET,
+                    "--run", "123456",
+                    "--out", str(self.out),
+                    *extra,
+                ]
+            )
+        return code, stderr.getvalue()
+
+    def green_junit(self) -> None:
+        (self.artifacts / "L1").mkdir()
+        (self.artifacts / "L1" / "claudine.xml").write_text(
+            junit_document([junit_case("green_one"), junit_case("green_two")]), encoding="utf-8"
+        )
+        entry = {
+            "tier": "L1", "package": "claudine", "xml": "L1/claudine.xml", "exit_code": 0,
+            "environment": "ubuntu-latest", "duration_s": 7, "report_present": True,
+        }
+        (self.artifacts / "manifest.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        manifest = self.root / "expected-L1.json"
+        manifest.write_text(json.dumps(expected_manifest()), encoding="utf-8")
+        self.manifest = manifest
+
+    def test_a_companion_only_l1_completes_from_its_case_results_with_no_nextest_listing(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual([self.REPORT.format(gate="L1")], record["reports"])
+        self.assertNotIn("nextest_version", record, "a companion-only L1 ran no nextest")
+        self.assertEqual(["sweep"], record["companions"])
+        self.assertEqual([], schema.validate_completion_record(record))
+
+    def test_a_companion_only_l1_without_its_staged_report_is_unproven(self) -> None:
+        plan = self.companion_only_plan()
+        for label, kwargs in (("no results", None), ("no listing", {"listing": False})):
+            with self.subTest(label):
+                if kwargs is not None:
+                    self.stage(plan, **kwargs)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("is absent at", stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_a_failed_case_refuses_the_cell_with_its_location(self) -> None:
+        plan = self.companion_only_plan()
+        record = sweep_record()
+        self.stage(plan, results={"sweep": sweep_result(record, "claudine/ubuntu-latest/L1", ("space_below_floor",))})
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-companion-failed", stderr)
+        self.assertIn("companions.json suite sweep case space_below_floor failed", stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_the_results_reader_is_strict_json(self) -> None:
+        plan = self.companion_only_plan()
+        body = json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")})
+        for label, text in (
+            ("duplicate key", body[:-1] + ', "sweep": {}}'),
+            ("trailing content", body + " {}"),
+        ):
+            with self.subTest(label):
+                self.stage(plan, results_text=text)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(2, code, "an unreadable result document is an input failure")
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("companions.json", stderr)
+                self.assertFalse(self.out.exists())
+        for label, results in (("empty map", {}), ("null entry", {"sweep": None})):
+            with self.subTest(label):
+                self.stage(plan, results=results)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_results_come_from_the_stage_not_from_the_legacy_companions_map(self) -> None:
+        plan = self.companion_only_plan()
+        legacy = self.root / "companions.json"
+        legacy.write_text(
+            json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")}), encoding="utf-8"
+        )
+        code, stderr = self.run_main(plan, "L1", "--companions", str(legacy))
+        self.assertEqual(1, code, "a result only in --companions is not the staged report")
+        self.assertIn("is absent at", stderr)
+
+    def test_an_artifact_consumer_finds_the_stage_under_its_junit_directory(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan, base=self.artifacts / "junit-claudine-L1-ubuntu-latest")
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+
+    def test_a_syntax_attachment_completes_with_its_reason(self) -> None:
+        plan = self.companion_only_plan("lint")
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "lint")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual(
+            [self.REPORT.format(gate="lint")], json.loads(self.out.read_text(encoding="utf-8"))["reports"]
+        )
+
+    def test_a_mixed_cell_needs_both_the_nextest_listing_and_the_case_results(self) -> None:
+        plan = self.mixed_plan()
+        self.green_junit()
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-manifest-missing", stderr, "the Cargo half still needs its listing")
+
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(1, code, "green JUnit cannot cover a missing case report")
+        self.assertIn("completion-companion-incomplete", stderr)
+        self.assertFalse(self.out.exists())
+
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(["L1/claudine.xml", self.REPORT.format(gate="L1")], record["reports"])
+        self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
+
+    def test_a_malformed_plan_attachment_is_an_unreadable_plan(self) -> None:
+        record = sweep_record()
+        record["maintenance"] = {"cases": [], "inputs": ["scripts/sweep.sh"]}
+        plan = self.companion_only_plan(record=record)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(2, code)
+        self.assertIn("completion-plan-unreadable: cell claudine/ubuntu-latest/L1 companions[0] maintenance", stderr)
 
 
 if __name__ == "__main__":

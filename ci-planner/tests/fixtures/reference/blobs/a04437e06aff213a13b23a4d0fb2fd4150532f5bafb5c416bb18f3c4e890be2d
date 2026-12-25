@@ -1,0 +1,51 @@
+/// The trace scenarios, one `#[test]` per row; each row's `include_str!`
+    ($(#[test] fn $name:ident() { $trace:expr })*) => {
+            #[test]
+    #[test] fn blocked_preflight() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/blocked-preflight.trace") }
+    #[test] fn blocked_refused_handoff() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/blocked-refused-handoff.trace") }
+    #[test] fn cancelled_not_opted_in() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-not-opted-in.trace") }
+    #[test] fn cancelled_with_handler() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-with-handler.trace") }
+    #[test] fn cancelled_without_handler() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-without-handler.trace") }
+    #[test] fn catch_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-blocked.trace") }
+    #[test] fn catch_failure() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-failure.trace") }
+    #[test] fn catch_finalize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-finalize.trace") }
+    #[test] fn catch_initialize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-initialize.trace") }
+    #[test] fn catch_loop() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-loop.trace") }
+    #[test] fn catch_start() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-start.trace") }
+    #[test] fn catch_success() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/catch-success.trace") }
+    #[test] fn downgrade_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/downgrade-blocked.trace") }
+    #[test] fn downgrade_success() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/downgrade-success.trace") }
+    #[test] fn finalize_error() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/finalize-error.trace") }
+    #[test] fn loop_break() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/loop-break.trace") }
+    #[test] fn proxy_adopted() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/proxy-adopted.trace") }
+    #[test] fn proxy_target_bootstrap_failed() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/proxy-target-bootstrap-failed.trace") }
+    #[test] fn resume_admitted() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/resume-admitted.trace") }
+    #[test] fn resume_incompatible() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/resume-incompatible.trace") }
+    #[test] fn resume_no_session() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/resume-no-session.trace") }
+    #[test] fn retry_admitted() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-admitted.trace") }
+    #[test] fn retry_exhausted() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-exhausted.trace") }
+    #[test] fn retry_in_finalize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-finalize.trace") }
+    #[test] fn retry_in_initialize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-initialize.trace") }
+    #[test] fn retry_in_preflight_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-preflight-blocked.trace") }
+    #[test] fn retry_in_start() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-start.trace") }
+    #[test] fn sequence_nested_group() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/sequence-nested-group.trace") }
+    #[test] fn shell_locked_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/shell-locked-blocked.trace") }
+    #[test] fn shell_relocked_after_proxy() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/shell-relocked-after-proxy.trace") }
+    #[test] fn shell_unlocked_blocked_after_start() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.trace") }
+    #[test] fn guarded_shell_null() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/guarded-shell-null.trace") }
+    #[test] fn guarded_shell_present() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/guarded-shell-present.trace") }
+    #[test] fn skip() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/skip.trace") }
+    #[test] fn success() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/success.trace") }
+    #[test] fn cancelled_root_document() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-root-document.trace") }
+    #[test] fn cancelled_root_document_unauthored() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-root-document-unauthored.trace") }
+    #[test] fn cancelled_root_sequence() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/cancelled-root-sequence.trace") }
+    #[test] fn defer_in_preflight_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/defer-in-preflight-blocked.trace") }
+    #[test] fn proxy_hop_limit() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/proxy-hop-limit.trace") }
+    #[test] fn proxy_hop_limit_after_launch() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/proxy-hop-limit-after-launch.trace") }
+    #[test] fn proxy_in_initialize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/proxy-in-initialize.trace") }
+    #[test] fn resume_in_initialize() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/resume-in-initialize.trace") }
+    #[test] fn resume_in_preflight_blocked() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/resume-in-preflight-blocked.trace") }
+    #[test] fn retry_in_initialize_group_leg() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-initialize-group-leg.trace") }
+    #[test] fn retry_in_initialize_root_sequence() { include_str!("../../../../../claudine/cli/tests/fixtures/lifecycle_traces/retry-in-initialize-root-sequence.trace") }
+#[test]
+#[test]

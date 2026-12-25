@@ -10,20 +10,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import affected_scope  # noqa: E402
 import local_evidence  # noqa: E402
-import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
-from affected_scope import change_inventory, legacy_scope_document
+import test_evidence_reuse  # noqa: E402
 from local_evidence import (  # noqa: E402
     NOTES_PREFIX,
     gate_global_inputs,
-    SCOPE_NOTES_REF,
     record,
-    record_scope,
     verified_environment,
     verify_cells,
-    verify_scope,
 )
 
 
@@ -147,267 +142,78 @@ class LocalEvidenceTests(RepositoryFixture):
         self.assertEqual("", verified_environment(str(self.scope), unrelated, self.head))
 
 
-class ScopeReceiptTests(RepositoryFixture):
-    """The scope receipt of fixes/2026-09-10-local-affected-scope, R1-R3."""
+class BlockingDispositionTests(test_evidence_reuse.ObservationFixture):
+    """`blocking_dispositions` is `blocking_evidence` typed: the failure or
+    conflict behind each blocked cell and the survivors it rests on."""
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.plan = plan_fixtures.finalize_plan({
-            "schema_version": schema.RESOLVED_PLAN_SCHEMA_VERSION,
-            "base": self.base,
-            "head": self.head,
-            "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(["alpha/src/lib.rs"], False),
-            "archive_guard": plan_fixtures.archive_guard(["alpha/src/lib.rs"]),
-            "full_scope": False,
-            "full_scope_gates": [],
-            "areas": [{"area": "pkg", "selection_reason": "source change", "packages": ["alpha"]}],
-            "packages": [
-                {
-                    "package": "alpha",
-                    "area": "pkg",
-                    "selection_reason": "source change",
-                    "gates": ["L1"],
-                    "targets": ["lib", "test"],
-                    "tiers": ["L1"],
-                    "test_args": "",
-                    "check_args": "-p alpha",
-                    "l2_backends": [],
-                    "runner_tools": [],
-                    "archive_includes": [],
-                    "sidecars": [],
-                    "companion_suites": [],
-                    "l1_include_slow": False,
-                    "native": {},
-                }
-            ],
-            "source_packages": ["alpha"],
-            "reverse_dependencies": [],
-            "environments": [
-                {
-                    "name": name,
-                    "runner": "windows-latest" if name == "wsl2-ubuntu" else name,
-                    "native_key": "ubuntu-latest" if name == "wsl2-ubuntu" else name,
-                    "capabilities": {
-                        "tmux": name in ("ubuntu-latest", "macos-latest"),
-                        "headless_browser": name == "ubuntu-latest",
-                        "node_pnpm": name == "ubuntu-latest",
-                        "archive_only": name == "wsl2-ubuntu",
-                    },
-                }
-                for name in schema.ENVIRONMENTS
-            ],
-            "cells": [
-                {
-                    "package": "alpha",
-                    "area": "pkg",
-                    "environment": "macos-latest",
-                    "gate": "L1",
-                    "execution": "execute",
-                    "origin": "ci",
-                    "state": "pending",
-                    "reusable": True,
-                    "target_kinds": ["lib", "test"],
-                    "compile_coverage_from": "L1",
-                    "selection_reason": "no evidence",
-                    "build": "1111222233334444",
-                }
-            ],
-            "builds": [
-                {
-                    "key": "1111222233334444",
-                    "package": "alpha",
-                    "producer": "macos-latest",
-                    "artifact": "build-alpha-macos-latest-1111222233334444",
-                    "compatible_environments": ["macos-latest"],
-                    "compatibility_reason": "aarch64-apple-darwin archive produced on macos-latest",
-                    "consumers": [{"environment": "macos-latest", "gate": "L1"}],
-                    "identity": {
-                        "source_commit": self.head,
-                        "lockfile": "aaaabbbbccccdddd",
-                        "rust": "1.97.1",
-                        "nextest": "latest",
-                        "host": "aarch64-apple-darwin",
-                        "target": "aarch64-apple-darwin",
-                        "profile": "test",
-                        "rustflags": "",
-                        "cargo_config": [],
-                        "linker": "cc",
-                        "archive_format": "tar.zst",
-                        "package": "alpha",
-                        "target_kinds": ["lib", "test"],
-                        "features": "",
-                        "native": [],
-                        "archive_includes": [],
-                        "sidecars": [],
-                    },
-                }
-            ],
-            "accepted_evidence": [],
-            "policy_gaps": [],
-            "prohibited_cells": [],
-            "job_estimate": 1,
-            "preflight_os": ["macos-latest"],
-            "preflight_reason": "package-local change",
-            "flags": {},
-        })
-        self.projection = {
-            name: [] for name in schema.SCOPE_PROJECTION_FIELDS
-        } | {
-            "packages": ["alpha"],
-            "area_matrix": {},
-            "area_slugs": {},
-            "full_scope": False,
-            "change_class": "package",
-            "preflight_reason": "package-local change",
-            "job_estimate": 1,
-            "flags": {},
-        }
-        self.plan_path = self.root / "plan.json"
-        self.plan_path.write_text(schema.canonical(self.plan), encoding="utf-8")
-        self.projection_path = self.root / "projection.json"
-        self.projection_path.write_text(schema.canonical(self.projection), encoding="utf-8")
+    KEY = ("alpha", "macos-latest", "L1")
 
-    def receipt(self) -> str:
-        return record_scope(str(self.plan_path), str(self.projection_path), self.base, self.head)
+    def dispositions(self) -> list[dict]:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        return local_evidence.blocking_dispositions(plan, self.head)
 
-    def add_scope_note(self, contents: str) -> None:
-        self.git("notes", "--ref", SCOPE_NOTES_REF, "add", "-f", "-m", contents, self.head)
+    def blocked(self) -> dict:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        return local_evidence.blocking_evidence(plan, self.head)
 
-    def test_a_receipt_binds_the_exact_base_head_and_tree(self) -> None:
-        document = json.loads(self.receipt())
-        self.assertEqual([], schema.validate_scope_receipt(document))
-        self.assertEqual(self.base, document["base"])
-        self.assertEqual(self.head, document["head"])
-        self.assertEqual(self.git("rev-parse", f"{self.head}^{{tree}}"), document["tree"])
-        self.assertEqual(self.plan, document["plan"])
-        self.assertEqual(self.projection, document["scope"])
+    def reference(self, observation: dict) -> dict:
+        return {"identifier": observation["observation_id"], "source": f"{NOTES_PREFIX}/macos-latest"}
 
-    def test_recording_twice_is_byte_identical(self) -> None:
-        self.assertEqual(self.receipt(), self.receipt())
-
-    def test_an_advanced_base_is_exactly_bound(self) -> None:
-        self.git("checkout", "-q", "-b", "elsewhere", self.base)
-        (self.root / "file").write_text("elsewhere\n", encoding="utf-8")
-        self.git("commit", "-q", "-am", "elsewhere")
-        elsewhere = self.git("rev-parse", "HEAD")
-        self.plan["base"] = elsewhere
-        self.plan_path.write_text(schema.canonical(self.plan), encoding="utf-8")
-        self.add_scope_note(record_scope(str(self.plan_path), str(self.projection_path), elsewhere, self.head))
-        document, reason = verify_scope(elsewhere, self.head)
-        self.assertEqual("", reason)
-        self.assertEqual(elsewhere, document["base"])
-        document, reason = verify_scope(self.base, self.head)
-        self.assertIsNone(document)
-        self.assertTrue(reason.startswith("scope-base-mismatch:"), reason)
-
-    def test_the_exact_identity_is_a_hit_carrying_both_documents(self) -> None:
-        self.add_scope_note(self.receipt())
-        document, reason = verify_scope(self.base, self.head)
-        self.assertEqual("", reason)
-        self.assertEqual(self.plan, document["plan"])
-        self.assertEqual(self.projection, document["scope"])
-
-    def test_a_missing_note_is_scope_missing(self) -> None:
-        document, reason = verify_scope(self.base, self.head)
-        self.assertIsNone(document)
-        self.assertTrue(reason.startswith("scope-missing:"), reason)
-
-    def test_an_unresolvable_pair_is_scope_missing(self) -> None:
-        self.add_scope_note(self.receipt())
-        _, reason = verify_scope("no-such-ref", self.head)
-        self.assertTrue(reason.startswith("scope-missing:"), reason)
-
-    def test_another_base_is_scope_base_mismatch(self) -> None:
-        self.add_scope_note(self.receipt())
-        self.git("checkout", "-q", "-b", "advanced", self.base)
-        (self.root / "file").write_text("upstream\n", encoding="utf-8")
-        self.git("commit", "-q", "-am", "advance the base")
-        advanced = self.git("rev-parse", "HEAD")
-        document, reason = verify_scope(advanced, self.head)
-        self.assertIsNone(document)
-        self.assertTrue(reason.startswith("scope-base-mismatch:"), reason)
-
-    def test_a_note_declaring_another_head_is_scope_head_mismatch(self) -> None:
-        document = json.loads(self.receipt())
-        document["head"] = self.base
-        self.add_scope_note(schema.canonical(document))
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-head-mismatch:"), reason)
-
-    def test_a_note_declaring_another_tree_is_scope_tree_mismatch(self) -> None:
-        document = json.loads(self.receipt())
-        document["tree"] = self.git("rev-parse", f"{self.base}^{{tree}}")
-        self.add_scope_note(schema.canonical(document))
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-tree-mismatch:"), reason)
-
-    def test_another_schema_version_is_scope_schema(self) -> None:
-        document = json.loads(self.receipt())
-        document["schema_version"] = 99
-        self.add_scope_note(schema.canonical(document))
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-schema:"), reason)
-
-    def test_a_malformed_note_is_scope_malformed(self) -> None:
-        self.add_scope_note("{not json")
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-malformed:"), reason)
-        document = json.loads(self.receipt())
-        del document["plan"]
-        self.add_scope_note(schema.canonical(document))
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-malformed:"), reason)
-
-    def test_an_older_commits_note_is_never_consulted(self) -> None:
-        # Scope binds to an exact head: a note on the parent, however valid
-        # for the parent, says nothing about this head.
-        older = json.loads(self.receipt())
-        self.git("notes", "--ref", SCOPE_NOTES_REF, "add", "-f", "-m", schema.canonical(older), self.base)
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-missing:"), reason)
-
-    def test_the_scope_ref_is_not_an_environment_ref(self) -> None:
-        # `verify_cells` walks `refs/notes/ci-local/<environment>`; the scope
-        # note lives beside them and must be invisible to that walk.
-        self.assertNotIn("scope", schema.ENVIRONMENTS)
-        self.assertNotIn(SCOPE_NOTES_REF, {f"{NOTES_PREFIX}/{env}" for env in schema.ENVIRONMENTS})
-        self.add_scope_note(self.receipt())
-        accepted, rejections = verify_cells(str(self.plan_path), self.base, self.head)
-        self.assertEqual(([], []), (accepted, rejections))
-
-    def test_every_miss_code_is_in_the_shared_vocabulary(self) -> None:
-        for code in ("scope-missing", "scope-schema", "scope-head-mismatch",
-                     "scope-tree-mismatch", "scope-base-mismatch", "scope-malformed"):
-            self.assertIn(code, schema.SCOPE_REJECTIONS)
-
-    def test_the_cli_projects_the_canonical_plan_on_a_hit_and_exits_3_on_a_miss(self) -> None:
-        tool = Path(__file__).resolve().parent / "local_evidence.py"
-
-        def run(*args: str) -> subprocess.CompletedProcess:
-            return subprocess.run(
-                ["python3", str(tool), *args], capture_output=True, text=True, check=False
-            )
-
-        recorded = run(
-            "scope-record", "--plan", str(self.plan_path), "--scope",
-            str(self.projection_path), "--base", self.base, "--head", self.head,
+    def test_a_failure_cites_every_failing_survivor(self) -> None:
+        first = self.observation("alpha", outcome="fail")
+        second = self.observation("alpha", outcome="fail", duration_s=13)
+        self.add_note("macos-latest", self.collection([first, second]))
+        expected = sorted([self.reference(first), self.reference(second)], key=lambda r: r["identifier"])
+        self.assertEqual(
+            [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "kind": "failure",
+              "reason": self.blocked()[self.KEY], "references": expected}],
+            self.dispositions(),
         )
-        self.assertEqual(0, recorded.returncode, recorded.stderr)
-        self.assertEqual(self.receipt(), recorded.stdout.strip())
-        outputs = ["--plan-out", "plan-out.json", "--scope-out", "scope-out.json",
-                   "--reason-out", "reason.txt"]
-        missed = run("scope-verify", "--base", self.base, "--head", self.head, *outputs)
-        self.assertEqual(3, missed.returncode, missed.stderr)
-        self.assertTrue(Path("reason.txt").read_text(encoding="utf-8").startswith("scope-missing:"))
-        self.assertFalse(Path("plan-out.json").exists())
-        self.add_scope_note(recorded.stdout.strip())
-        hit = run("scope-verify", "--base", self.base, "--head", self.head, *outputs)
-        self.assertEqual(0, hit.returncode, hit.stderr)
-        self.assertEqual(schema.canonical(self.plan), Path("plan-out.json").read_text(encoding="utf-8"))
-        self.assertEqual(schema.canonical(legacy_scope_document(self.plan)), Path("scope-out.json").read_text(encoding="utf-8"))
+
+    def test_a_conflict_cites_the_pass_and_the_failure_in_survivor_order(self) -> None:
+        passed, failed = self.observation("alpha"), self.observation("alpha", outcome="fail")
+        self.add_note("macos-latest", self.collection([passed, failed]))
+        [disposition] = self.dispositions()
+        self.assertEqual("conflict", disposition["kind"])
+        self.assertEqual(self.blocked()[self.KEY], disposition["reason"])
+        expected = sorted([self.reference(passed), self.reference(failed)], key=lambda r: r["identifier"])
+        self.assertEqual(expected, disposition["references"])
+
+    def test_an_ordered_retry_or_a_descendant_pass_leaves_none(self) -> None:
+        failed = self.observation("alpha", outcome="fail")
+        self.add_note("macos-latest", self.collection([failed, self.observation("alpha", retry_of=failed["observation_id"])]))
+        self.assertEqual([], self.dispositions())
+
+        # Beta's inputs are unchanged since the base, so its failure there is
+        # qualifying and the pass on the head supersedes it by ancestry.
+        self.add_note("macos-latest", self.collection([self.observation("beta", outcome="fail")], commit=self.base), self.base)
+        self.add_note("macos-latest", self.collection([self.observation("beta")]))
+        self.assertEqual([], self.dispositions())
+
+    def test_a_failure_whose_gate_inputs_changed_leaves_none(self) -> None:
+        self.add_note("macos-latest", self.collection([self.observation("alpha", outcome="fail")], commit=self.base), self.base)
+        self.assertEqual({}, self.blocked())
+        self.assertEqual([], self.dispositions())
+
+    def test_the_cli_writes_the_array_only_when_asked(self) -> None:
+        self.add_note("macos-latest", self.collection([self.observation("alpha", outcome="fail")]))
+        tool = Path(__file__).resolve().parent / "local_evidence.py"
+        command = ["python3", str(tool), "verify", "--plan", str(self.plan_path), "--base", self.base,
+                   "--head", self.head, "--cells"]
+        target = self.root / "blocking.json"
+
+        plain = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(0, plain.returncode, plain.stderr)
+        self.assertFalse(target.exists())
+
+        typed = subprocess.run([*command, "--blocking-evidence", str(target)], capture_output=True, text=True, check=False)
+        self.assertEqual(0, typed.returncode, typed.stderr)
+        self.assertEqual(plain.stdout, typed.stdout)
+        written = json.loads(target.read_text(encoding="utf-8"))
+        expected: list[dict] = []
+        verify_cells(str(self.plan_path), self.base, self.head, dispositions=expected)
+        self.assertEqual(expected, written)
+        self.assertEqual(["failure"], [entry["kind"] for entry in written])
 
 
 class OrchestrationExclusionTests(unittest.TestCase):
@@ -434,8 +240,12 @@ class OrchestrationExclusionTests(unittest.TestCase):
     def test_the_scheduling_workflow_still_forces_workspace_scope(self) -> None:
         # The other half of the pairing, restated here so a reader of this file
         # sees both: excluded from identity, and still global to selection.
-        self.assertIn(self.SCHEDULING, affected_scope.GLOBAL_PATHS_ALL_GATES)
-        self.assertIn(self.SCHEDULING, affected_scope.ORCHESTRATION_PATHS)
+        # The shared gate-input policy, which selection and identity both load.
+        policy = json.loads(
+            (Path(__file__).resolve().parent / "gate-input-policy.json").read_text(encoding="utf-8")
+        )
+        self.assertIn(self.SCHEDULING, policy["global_paths_all_gates"])
+        self.assertIn(self.SCHEDULING, policy["orchestration_paths"])
 
     def test_the_toolchain_and_lockfile_inputs_are_not_swept_away_with_them(
         self,

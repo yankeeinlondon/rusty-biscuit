@@ -1,0 +1,37 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "scope_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verified_environment",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "MultiEnvironmentTests.test_today_one_environment_is_the_most_that_can_be_named-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt049-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "",
+  "schema": "qualification-case/v1",
+  "state_of": "MultiEnvironmentTests.test_today_one_environment_is_the_most_that_can_be_named-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "MultiEnvironmentTests.test_today_one_environment_is_the_most_that_can_be_named",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,52 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/572b4eacf1573357ee55f4bb646bd377a452a459bbb205b9adea1667974619c8.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "38ae5324779e9e65f6012ba9ce3c9b25f336ce13",
+      "45dce171dd01d00788e1dd9b9f3b04ce135bbc2d",
+      "5bcf2911e0dd1628619f6f436a5ac2ae0d737fe9",
+      "77fa936b21cacd47127c81af2db0bf4eec3c8a7f",
+      "9b32687464daee2667391579d106e3d1e7c73836",
+      "b2d3b0bc8260ea259e689bd0861e06fe8a8a5d9c"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/334bf28263be27f67b3c41039e373fc6049ff1f81719dcdf4163d61baee8b45e.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run-001",
+  "nested_in": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt043-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run-000",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run",
+  "test_outcome": "pass"
+}

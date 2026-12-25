@@ -33,7 +33,7 @@ alias; check `env | grep '^BUILD_'` first and report which hosts you had.
 | Need | Use | Detail |
 |---|---|---|
 | Real Linux run | `$BUILD_LINUX` via `just cross-check <pkg> --os linux`, or Docker Desktop on a macOS host | [build-hosts.md](build-hosts.md), [macos.md](macos.md) |
-| Native Windows run | `$BUILD_WIN` via `just cross-check <pkg> --os windows` | [build-hosts.md](build-hosts.md) |
+| Native Windows run | `$BUILD_WIN` via `just cross-check <pkg> --os windows` (archive), or with `--mode native` for the native recipes; either can prove `windows-latest` | [build-hosts.md](build-hosts.md), [ci-evidence.md](ci-evidence.md#rig-legs-just-cross-check) |
 | WSL2 run, exactly as CI does it | `$BUILD_WSL` via `just cross-check <pkg> --os wsl` (nextest archive, builder target dir hidden) | [wsl.md](wsl.md) |
 | Another macOS | `$BUILD_MACOS` (reserved; no recipe consumes it yet) | [build-hosts.md](build-hosts.md) |
 | Windows compile evidence only | `cargo check --target x86_64-pc-windows-gnu` (never msvc from macOS); an isolated probe crate for `#[cfg(windows)]` code | [windows.md](windows.md#compile-evidence-from-macos) |
@@ -64,6 +64,8 @@ environment's cell and how to record an execution ban.
 | WSL guest red at provisioning with a 403 | anonymous GitHub API rate limit | [wsl.md](wsl.md) |
 | WSL guest "lost communication with the server", killed with no log | the runner agent died during provisioning | [wsl.md](wsl.md) |
 | Red only on `windows-latest`, a path in the message | 8.3 short-name TEMP (`RUNNER~1`) or verbatim `\\?\` spelling | [windows-paths.md](windows-paths.md) |
+| A test building a throwaway repository with `git fast-import` (or `update-index`) red only on native Windows, "invalid path" or a bare failed status | Git for Windows defaults `core.protectNTFS=true` and refuses tree names NTFS cannot hold (`\`, `"`, `:`, trailing dot or space) even with no checkout; pass `-c core.protectNTFS=false` for repositories that never check out. That is not enough for `:` under `fast-import` (`invalid path 'a:b'` with the flag set, 2026-11); write those trees with `git hash-object -w --literally -t tree --stdin` and `commit-tree` instead (`literal_commit` in `change-detection/lib/tests/l1/capture.rs`) | this row |
+| A byte-exact fixture (a digest-bound report, a CR-bearing loader input) red on Windows and in CI, green in the macOS working tree | `* text=auto eol=lf` normalized its CRLF when it was committed, so every checkout, `cross-check`'s tested tree included, gets LF bytes; give it a `-text` rule in `.gitattributes`, then `touch` it so Git rehashes and stages the raw bytes (`git ls-files --eol` shows `i/lf w/crlf` before the fix) | this row |
 | A symlink test red only on Windows | `/` in a relative target, or `..` read by name | [windows-paths.md](windows-paths.md) |
 | `wt remove` exits 3 on Windows naming `SearchProtocolHost.exe` | Windows Search held a file through the usage check's one 500 ms recheck (holds measured at ≤ 17 ms), or the first check also found another holder | [windows.md](windows.md#transient-system-holders-and-wt-remove) |
 | A shell test red only on native Windows, a recorded argument is `''` where `""` (empty) was expected | exact-approved bytes run under `cmd.exe` on native Windows, which has no single quotes; author the empty word as `""` there | [windows.md](windows.md#environment-and-processes) |
@@ -76,10 +78,12 @@ environment's cell and how to record an execution ban.
 | A native-Windows harness test hangs to its timeout while capturing, or the developer's WezTerm `sock` no longer reaches their GUI's mux | a `wezterm cli` client without `--no-auto-start` started a mux server that held the client's pipes and took the default socket | [windows.md](windows.md#environment-and-processes) |
 | A push from native Windows refused for Python, or a `ci-push-review-*` directory left in `%TEMP%` | `ci-push` probes `python3`, `py -3`, `python` (3.10+) and skips stubs; a force-killed run cleans nothing | [windows.md](windows.md#pushing-from-native-windows) |
 | Red on Windows only when the agent ran it, a git child exiting `0xC0000005` with empty stderr | the run descended from Git Bash (the agent's Bash tool); rerun from PowerShell | [windows.md](windows.md#environment-and-processes) |
+| A test sets an empty variable (`RUSTC_WRAPPER=""`) to switch something off, and on native Windows it is still on (`kache.exe` in a process trace) | Cygwin bash drops empty variables when it starts a native program (MSYS keeps them); put the override in the fixture's `.cargo/config.toml` | [windows.md](windows.md#environment-and-processes) |
 | Python-gated test passes almost instantly on BUILD_WIN over SSH, nothing ran | `python3`/`python` resolve to WindowsApps aliases; prepend the real interpreter on a process-scoped `PATH` | [windows.md](windows.md#environment-and-processes) |
 | Red only on Windows, "still checking" or another wait expiring, many small git commands in `GIT_TRACE` | every git process is expensive on Windows; read metadata in-process instead of raising the wait | [windows.md](windows.md#environment-and-processes) |
 | An L1 test driving Python helpers is over 5 s only on native Windows, though each helper looks cheap | every helper start recompiles its imports without `__pycache__`, `platform` runs WMI, and each `git` child costs ~20–30 ms; count processes, batch `git` reads | [windows.md](windows.md#environment-and-processes) |
 | `line N: C:\…\x.exe: command not found` from a Bash script on native Windows, though the file exists | Bash runs a command word as a path only when it contains `/`; spell the executable `C:/…/x.exe` | [windows.md](windows.md#environment-and-processes) |
+| A whole test module is slow only on native Windows (0.2 s alone, then queued 0.2 s apart to 5–6 s in a run) while its bodies take milliseconds | Defender holds a process whose command line contains `append:`, one at a time; nextest names the test there. Rename the module | [windows.md](windows.md#environment-and-processes) |
 | A Windows test spends about 0.3 s at each stub program's first run | Defender scans every freshly copied `.exe`; hard-link the names to one file | [windows.md](windows.md#environment-and-processes) |
 | Exit 139 with empty output from a tool inside a Git Bash recipe on native Windows, only under parallel load | a Cygwin program (`C:\cygwin64\bin\jq.exe`) run by MSYS bash; keep Cygwin directories off the fixture `PATH` | [windows.md](windows.md#environment-and-processes) |
 | A checkout read back as `\r\n` only on native Windows, though the fixture's `git` calls pass `-c core.autocrlf=false` | Git for Windows' system `autocrlf=true` reaches production Git calls; persist it in the fixture's `.git/config` | [windows.md](windows.md#environment-and-processes) |
@@ -88,10 +92,12 @@ environment's cell and how to record an execution ban.
 | `just init` on native Windows looks for `cc`/`apt-get`, or a recipe says `unrecognized host OS 'Windows_NT'` | a WinGet/uutils (or scoop, Cargo-installed) coreutils shadows the shell's own `/usr/bin`; recipes rely on `just/shell.just` and on scripts appending, never prepending, tool-manager directories | [windows.md](windows.md#posix-tools-shadowed-on-path-inside-recipes) |
 | A deep-recursion test aborts with `0xc00000fd` only on native Windows, green on macOS | debug MSVC frames are larger than macOS arm64 frames on the same 2 MiB test thread; measure per-level stack and shrink the recursive frames | [windows.md](windows.md#environment-and-processes) |
 | A test expecting a refused loopback connect gets a timeout on native Windows only | Windows retries the SYN for about 2 s before refusing a closed port | [windows.md](windows.md#a-refused-loopback-connect-takes-about-2-seconds) |
+| A test that routes HTTPS through `http://127.0.0.1:0` to fail fast takes exactly the client's timeout (10 s) on WSL2 only | mirrored networking with the Hyper-V firewall drops a SYN to a closed IPv4 loopback port; serve an accept-and-close listener instead | [wsl.md](wsl.md#a-closed-loopback-port-never-refuses) |
 | Red only on `windows-latest` with an empty failure message | a std handle redirected to `CONOUT$` | [windows-console.md](windows-console.md#attaching-a-console-inside-a-nextest-process) |
 | Kitty or Sixel output vanishes only when the Windows program runs over SSH; iTerm2 images and OSC 8 links arrive | the OpenSSH session's system conhost removes APC and DCS and passes OSC | [windows-console.md](windows-console.md#escape-sequences-through-the-windows-openssh-server) |
 | macOS watcher receives events but its target is absent from `lsof` | FSEvents directory watches do not require an open descriptor naming the target | [macos.md](macos.md#finding-filesystem-watchers) |
 | `ErrorKind::NotFound` check misses on Windows only; message shows `os error -2147024894` | a `windows` crate error converted with `io::Error::from` keeps the HRESULT | [windows.md](windows.md#environment-and-processes) |
+| A Windows test red only when started from native PowerShell, green through `just` or `cross-check`, "is owned by S-1-5-32-544, not this user" | the elevated SSH token makes `Administrators` the owner of new files; Cygwin `bash` (the recipes) resets that to the user. Set the owner at creation | [windows.md](windows.md#inspecting-another-processs-handles) |
 | A per-handle file query hangs only on Windows; `CancelSynchronousIo` returns 1168 | the handle's owner has synchronous I/O pending on that file object | [windows.md](windows.md#inspecting-another-processs-handles) |
 | A test aborts with `0xc0000409`, empty stderr, only on native Windows and only under parallel load | aws-lc's CPU-jitter RNG seeding calls `abort()` on its first random bytes (any aws-lc user, so every reqwest/rustls TLS test); not reqwest's TLS path | [windows.md](windows.md#aws-lc-aborting-the-process-on-its-first-random-bytes-under-load) |
 | A Windows process-module scan takes most of a second, or a hard-linked DLL is missed | `GetModuleFileNameExW` walks the loader list per module; the kernel's mapped name names the first-mapped hard link | [windows.md](windows.md#reading-another-processs-loaded-modules) |
@@ -117,22 +123,27 @@ environment's cell and how to record an execution ban.
 | An L2 test that types `│` or another non-ASCII character is red only on macOS, the typed line garbled in the pane | bash 3.2 outside a UTF-8 locale; SSH from Linux forwards `LANG=C.utf8`, which macOS lacks. Type octal escapes (`\342\224\202`) through `printf` | this row |
 | `no Python 3.10 or newer could be run` only on macOS, though a newer one is installed | something put `/usr/bin` (Apple's Python 3.9) ahead of Homebrew on `PATH`; keep the inherited order | this row |
 | macOS host L2 red with a shell prompt in the captured frame | a host shell-startup prompt swallowed the input; not a repo defect | [macos.md](macos.md) |
+| `just cross-check` green but `publishing no <environment> observation - …` | expected for an uncommitted tree (`the remote tested tree … is not this head's tree`), a head outside `origin/main`'s history, a forwarded filter, a native WSL2 leg, or, with legacy writes, a Linux/macOS leg (`… is not a rig environment for a version-1 record`) | [ci-evidence.md](ci-evidence.md#rig-legs-just-cross-check) |
 | Slow on one leg only, or a timing delta under 15% | runner size and per-leg profile; noise is 5–15% per leg | [ci-runners.md](ci-runners.md) |
 
 ## Standing rules
 
-- **CI cadence:** ordinary PRs and main pushes cover Linux/macOS; the
-  scoped nightly covers native Windows and WSL2. A Windows failure surfaces
-  in the nightly, after merge, and is fixed forward. `just ci-seed` proves
-  the nightly's cells on the rigs at a pinned `main` checkout, resumably; the
-  nightly reuses that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is
-  never native Windows evidence.
+- **CI cadence:** pull requests cover Linux/macOS (`ci:all-os` opts into
+  all four); the post-merge queue (pushes to `main`, the main `recheck`
+  dispatch) plans Linux, native Windows, and WSL2, never macOS; there is no
+  nightly. A Windows or WSL2 failure surfaces in the push run on `main` and
+  is fixed forward; before that, a pull request's run report lists
+  the deferred Windows/WSL2 cells in its advisory evidence-coverage section,
+  which never affects `ci-gate`. `just ci-seed` proves the post-merge cells
+  on the rigs at a pinned `main` checkout, resumably; post-merge CI reuses
+  that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is never native
+  Windows evidence.
 - The Windows and WSL2 Level 2 CI cells are a **temporary policy gap**
   (`.github/ci/environments.json`, owner and expiry recorded there). Do not
   amend an acceptance criterion to exclude them; record the criterion as unmet
   with provisioning as the required change. When a gap is lifted, `just
   ci-seed` still proves Level 1 only: it reports those cells `unsupported`
-  and the nightly runs them on hosted runners.
+  and post-merge CI runs them on hosted runners.
 - A cross-compile is compile evidence, never behavioral evidence. Say which
   one you have.
 - CI legs are compared within one environment only, on matched test
@@ -156,12 +167,12 @@ environment's cell and how to record an execution ban.
 | File | Covers |
 |---|---|
 | [build-hosts.md](build-hosts.md) | The `BUILD_*` contract, standing clones, storage rules, `just cross-check` usage and gotchas, compiler cache, remote-process hygiene |
-| [ci-evidence.md](ci-evidence.md) | Per-cell evidence reuse across environments and commits, execution bans, `scope-only`, what the pre-push hook reviews |
+| [ci-evidence.md](ci-evidence.md) | Per-cell evidence reuse across environments and commits, which environment a proof counts for (native vs archive, WSL2), when a rig leg publishes, execution bans |
 | [ci-runners.md](ci-runners.md) | Hosted runner sizes (macOS is the tightest), per-leg build and execution profiles, the anonymous API limit, cache quota, `main` cancellation, merge-gate bypass, cross-run noise and comparison rules |
 | [linux.md](linux.md) | Ubuntu hook fixtures, shallow checkouts, `read_dir` order, `LANG=C`, wrap-dependent counts, `sysinfo` threads |
 | [wsl.md](wsl.md) | The archive-mode contract, faithful reproduction on `BUILD_WSL`, provisioning failures (the 403 rate limit, a lost runner), the guest's packages, Level 2 on WSL, the guest's network-share `~/.config`, which red step means what |
 | [windows.md](windows.md) | Environment and processes (handle inheritance, Job Objects, stack size, killing `git`, `python3` alias, batch arguments, Ctrl+C), POSIX tools shadowed on PATH inside recipes, current-directory locks, the `windows-latest` leg, compile evidence from macOS |
-| [windows-paths.md](windows-paths.md) | Verbatim `\\?\` paths, home and cache known folders, 8.3 short names, separators, `file://` URIs, Markdown escapes, junctions and reparse points, symlink targets (`/` and by-name `..`) |
+| [windows-paths.md](windows-paths.md) | Verbatim `\\?\` paths, home and cache known folders, 8.3 short names, separators, `file://` URIs, Markdown escapes, case-folded comparison vs read spellings, ported `repr` path quoting, junctions and reparse points, symlink targets (`/` and by-name `..`) |
 | [windows-console.md](windows-console.md) | WezTerm on `build-win`, PowerShell output streams and encoding, a windowless ConPTY console for L2, attaching a console under nextest, which escape sequences survive the Windows OpenSSH server's conhost |
 | [macos.md](macos.md) | `/var` symlink, Docker for Linux evidence, L2 capture wedges, terminal-detection forks, perf triage, lldb work counters, shell-init and `cd` traps, the kache `DYLD_*` link failure |
 

@@ -13,7 +13,8 @@
 //!   non-zero when the run must not merge. It must run even when every producer
 //!   job failed.
 //! - `summarize` folds several area result documents into one reader-facing
-//!   view. It applies no policy at all.
+//!   view and, for a version 11 plan, renders the scope job's evidence
+//!   advisory. It applies no policy at all.
 //!
 //! The split is observation versus judgement. `rollup` never consults the
 //! baseline and never excuses anything: its grid shows every cell that is not
@@ -50,6 +51,12 @@ use serde::{Deserialize, Serialize};
 #[path = "ci-change-inventory.rs"]
 mod change_inventory;
 
+// The hook's strict loader: refuses duplicate keys at any depth, which a
+// typed `serde_json` read ignores in every field it does not declare.
+#[path = "ci-push/json.rs"]
+#[allow(dead_code)]
+mod strict_json;
+
 use change_inventory::{ChangeInventory, NO_PACKAGE_TESTS};
 
 /// Version of the emitted result document (`results.json`).
@@ -67,6 +74,13 @@ use change_inventory::{ChangeInventory, NO_PACKAGE_TESTS};
 /// them with the expected listing. A consumer that reads a higher version must
 /// refuse to interpret it.
 const RESULT_SCHEMA_VERSION: u32 = 5;
+
+/// Version of the sibling `coverage-proof.json` ([`CoverageProof`]), versioned
+/// independently of the result document it is written beside.
+const COVERAGE_PROOF_SCHEMA_VERSION: u32 = 1;
+const COVERAGE_PROOF_KIND: &str = "ci_slice_proof";
+/// The proof's file name, beside `rollup --out`.
+const COVERAGE_PROOF_FILE: &str = "coverage-proof.json";
 
 /// Version of `.github/ci/ci-baseline.toml`. Version 3 removed known-failure
 /// entries: producer jobs now fail visibly, so a downstream rollup cannot
@@ -88,12 +102,56 @@ const EXPECTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// other generation proves nothing here: it is reported, never interpreted.
 const COMPLETION_RECORD_SCHEMA_VERSION: u64 = 1;
 
-/// Version of the resolved execution plan this tool reads
+/// The maintenance case report a companion runner stages per cell
+/// (`scripts/ci/schema.py::COMPANIONS_RESULT_FILE`).
+const COMPANION_REPORT_FILE: &str = "companions.json";
+
+/// The resolved-plan generation the planner writes by default
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 7;
+const PLAN_SCHEMA_VERSION: u32 = 12;
+
+/// The plan generation that adds the reporting arrays
+/// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
+/// [`PLAN_SCHEMA_VERSION`]; the audit reads dispatch cells only, and
+/// `summarize` reads the reporting environments and requirements for its
+/// evidence coverage section. A plan must carry the arrays exactly when its
+/// generation does. Generations 8 and 9 are their predecessors with the
+/// retired top-level `archive_guard`; [`load_plan`] refuses them like any
+/// other generation.
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generations 12 and 13 succeed, still read
+/// (`scripts/ci/schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION` and
+/// `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`): the same shapes without the
+/// maintenance ones, which `schema.validate_resolved_plan` refuses in them.
+const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
+const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+
+/// `scripts/ci/schema.py::READABLE_PLAN_SCHEMA_VERSIONS`.
+const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
+    PREDECESSOR_PLAN_SCHEMA_VERSION,
+    PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+    PLAN_SCHEMA_VERSION,
+    REPORTING_PLAN_SCHEMA_VERSION,
+];
+
+/// Whether `version` is a readable generation that carries the reporting
+/// arrays (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSIONS`).
+fn reports(version: u32) -> bool {
+    version == REPORTING_PLAN_SCHEMA_VERSION || version == PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+}
+
+/// The readable generations as a message lists them.
+fn readable_plan_versions() -> String {
+    READABLE_PLAN_SCHEMA_VERSIONS.map(|version| version.to_string()).join(", ")
+}
+
+/// `scripts/ci/schema.py::REPORTING_PLAN_FIELDS`.
+const REPORTING_PLAN_FIELDS: [&str; 3] =
+    ["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// Version of `.github/ci/environments.json`
-/// (`scripts/ci/affected_scope.py::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
+/// (`ci-planner/lib/src/tables.rs::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
 /// added the per-environment build contract; version 3 the `events` that
 /// schedule each environment, which this tool does not read. Every area's
 /// coverage audit refused the shipped table for two runs when the planner
@@ -330,14 +388,19 @@ impl fmt::Display for Origin {
 
 /// What a reused cell's result can be traced back to.
 ///
-/// CI cannot link to a file on a developer host, so the link is the Git notes
-/// ref that carried the receipt (Design Decision 6). The full report stays on
-/// the producing host, and `report` records where, so a reviewer can ask for it.
+/// CI cannot link to a file on a developer host, so the link is the record
+/// that carried the receipt (Design Decision 6): a Git notes ref, or an
+/// evidence-store locator. The full report stays on the producing host, and
+/// `report` records where, so a reviewer can ask for it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct Evidence {
-    /// `refs/notes/ci-local/<environment>`.
+    /// A Git notes ref, an inbox ref with its exact commit, or a durable
+    /// R2 record locator.
     #[serde(rename = "ref")]
     reference: String,
+    /// The store revision the locator was read at, when the verifier named one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    revision: String,
     /// The note commit the receipt was read from, when the verifier recorded it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     commit: String,
@@ -350,6 +413,17 @@ struct Evidence {
     /// The producing host's report directory, when the receipt named one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     report: String,
+}
+
+impl Evidence {
+    /// The locator as a reviewer reads it, with the store revision when known.
+    fn locator(&self) -> String {
+        if self.revision.is_empty() {
+            self.reference.clone()
+        } else {
+            format!("{} (revision {})", self.reference, self.revision)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -675,6 +749,18 @@ struct CompanionResult {
 }
 
 impl CompanionResult {
+    /// The record of a maintenance suite whose result is part of the reused
+    /// result its cell was satisfied by.
+    fn reused(suite: &str) -> Self {
+        Self {
+            suite: suite.to_owned(),
+            outcome: "reused".to_owned(),
+            counts: None,
+            duration_s: None,
+            measurements: format!("{UNRECORDED} (part of the cell's reused result)"),
+        }
+    }
+
     /// The report's record of one expected suite, from the producer's account
     /// of it — or from its absence, which is itself the finding.
     fn new(suite: &str, observed: Option<&CompanionOutcome>) -> Self {
@@ -1104,7 +1190,7 @@ struct ExpectedManifest {
 
 /// One impacted package's resolved CI policy, as emitted by the scope job in
 /// its `ci-scope` artifact. Derived from the package's own
-/// `[package.metadata.ci]` manifest block; `affected_scope.py` owns and
+/// `[package.metadata.ci]` manifest block; the planner (`ci-planner`) owns and
 /// validates that schema.
 #[derive(Clone, Debug, Deserialize)]
 struct PackagePolicy {
@@ -1286,9 +1372,17 @@ struct ExpectedCell {
     /// status must report the companion step's success; a skipped companion
     /// downgrades an otherwise-green cell (R12).
     companion_suites: Vec<String>,
+    /// The [`Self::companion_suites`] that are maintenance attachments. Their
+    /// inputs are part of the cell's evidence identity and their outcome is
+    /// folded into the recorded result, so a reused result answers for them.
+    maintenance_suites: Vec<String>,
     /// True when the plan made this cell's companions its whole required work.
     /// See [`PlanCell::companions_only`].
     companions_only: bool,
+    /// The staged case report (`companions/<gate>/<package>/companions.json`,
+    /// relative to the cell's staging root) a cell with a maintenance
+    /// attachment must certify. `None` when no companion carries one.
+    companion_report: Option<String>,
     /// The result a receipt already established for this cell. Present only on
     /// the plan path; a cell carrying one expects no CI job to have run.
     reused: Option<ReusedResult>,
@@ -1297,6 +1391,9 @@ struct ExpectedCell {
     accepted_gap: bool,
     /// The recorded execution constraint that stopped this cell, when one did.
     prohibition: Option<String>,
+    /// A conflict's blocking evidence, shown beside the result the cell still
+    /// owes. Context only: it never decides the cell's state.
+    blocking_context: Option<String>,
     /// Cargo target kinds the gate covers, from the plan.
     target_kinds: Vec<String>,
     /// Where the cell's compile coverage came from, from the plan.
@@ -1321,10 +1418,13 @@ impl ExpectedCell {
             gap: None,
             exclusion: None,
             companion_suites: Vec::new(),
+            maintenance_suites: Vec::new(),
             companions_only: false,
+            companion_report: None,
             reused: None,
             accepted_gap: false,
             prohibition: None,
+            blocking_context: None,
             target_kinds: Vec::new(),
             compile_coverage_from: String::new(),
             build: None,
@@ -1369,7 +1469,7 @@ struct ReusedResult {
 /// ## Notes
 ///
 /// A policy whose exclusion block is absent still renders (backstop):
-/// `affected_scope.py` validation is supposed to reject that shape, and the
+/// the planner's validation is supposed to reject that shape, and the
 /// rollup must not let a config-side regression vanish a package from the grid.
 /// The resolved plan gives a non-gating package no cells at all, so this stays
 /// keyed off the package policy document under both input paths.
@@ -1489,7 +1589,7 @@ fn expected_cells(
 // Policy: the canonical resolved execution plan
 // ---------------------------------------------------------------------------
 
-/// The resolved execution plan (`scripts/ci/affected_scope.py --plan-out`).
+/// The resolved execution plan (`ci-planner select --plan-out`).
 ///
 /// ## Notes
 ///
@@ -1530,6 +1630,30 @@ struct ResolvedPlan {
     /// on a nightly only. Read by `summarize` alone.
     #[serde(default)]
     coverage_anchors: Vec<CoverageAnchor>,
+    /// The environments this event dispatches work to. Read by `summarize`
+    /// alone, to say which reporting environment the run blocks on.
+    #[serde(default)]
+    environments: Vec<PlanEnvironmentName>,
+    /// Version 11 only: [`load_plan`] requires both arrays there and refuses
+    /// them in a version 10 plan, so the default is only ever a version 10
+    /// plan's absence. Read by `summarize`'s evidence coverage section.
+    #[serde(default)]
+    reporting_environments: Vec<PlanEnvironmentName>,
+    #[serde(default)]
+    reporting_requirements: Vec<ReportingRequirement>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlanEnvironmentName {
+    name: String,
+}
+
+/// One `{package, environment, gate}` a version 11 plan requires evidence for.
+#[derive(Clone, Debug, Deserialize)]
+struct ReportingRequirement {
+    package: String,
+    environment: String,
+    gate: String,
 }
 
 /// One environment's comparison anchor, as `summarize` reports it. The planner
@@ -1568,7 +1692,7 @@ struct PlanCell {
     /// `execute`, `reuse`, or `omit`.
     execution: String,
     origin: Origin,
-    /// `pending`, `reused`, `accepted-gap`, or `prohibited`.
+    /// `pending`, `reused`, `accepted-gap`, `prohibited`, or `known-failure`.
     state: String,
     #[serde(default)]
     target_kinds: Vec<String>,
@@ -1581,6 +1705,17 @@ struct PlanCell {
     build: Option<String>,
     #[serde(default)]
     evidence: Option<PlanEvidence>,
+    #[serde(default)]
+    failure_reason: Option<String>,
+    /// The verifier's typed disposition (`schema.py::blocking_evidence_problems`).
+    /// Absent on every cell planned before the field existed, which is the
+    /// only meaning `default` supplies: a present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    blocking_evidence: Option<PlanBlockingEvidence>,
+    /// The filterset narrowing an L1 cell to the tests a changed input names.
+    /// Absent means the whole tier; a present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    test_filter: Option<String>,
     #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
@@ -1600,12 +1735,56 @@ struct PlanCell {
     companions_only: bool,
 }
 
-/// One companion suite as the plan attached it to a cell. Only the name is
-/// read: the recipe and environment are the producer's instructions, and the
-/// rollup judges results rather than issuing them.
+/// Deserialize a field that may be absent but, when present, is never `null`.
+/// Paired with `#[serde(default)]`, which alone supplies `None`.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// What a blocking disposition says about its cell.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum BlockingKind {
+    /// A qualifying failure no pass supersedes: the cell is an omitted
+    /// `known-failure`.
+    Failure,
+    /// Passing and failing results nothing orders: the cell still executes.
+    Conflict,
+}
+
+/// A plan cell's `blocking_evidence`. Closed, like the Python validator.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanBlockingEvidence {
+    kind: BlockingKind,
+    reason: String,
+    /// Nonempty and unique, in the verifier's survivor order.
+    references: Vec<PlanReference>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanReference {
+    identifier: String,
+    /// The locator an accepted entry would cite for the same observation.
+    source: String,
+}
+
+/// One companion suite as the plan attached it to a cell. Only the name and
+/// whether it is a maintenance attachment are read: the recipe, environment,
+/// and cases are the producer's instructions, and the rollup judges results
+/// rather than issuing them.
 #[derive(Clone, Debug, Deserialize)]
 struct PlanCompanion {
     name: String,
+    /// Present exactly on a maintenance attachment, whose case results the
+    /// producer stages beside its reports. A present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    maintenance: Option<serde_json::Value>,
 }
 
 /// A plan cell's accepted evidence.
@@ -1648,6 +1827,8 @@ enum EvidenceLink {
         commit: String,
         #[serde(default)]
         host: Option<ReceiptHost>,
+        #[serde(default)]
+        revision: String,
     },
 }
 
@@ -1701,8 +1882,10 @@ impl PlanEvidence {
                 reference,
                 commit,
                 host,
+                revision,
             }) => Evidence {
                 reference: reference.clone(),
+                revision: revision.clone(),
                 commit: commit.clone(),
                 host: host
                     .as_ref()
@@ -1747,7 +1930,7 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     let Some(evidence) = &cell.evidence else {
         bail!("reused cell {name} carries no evidence record; nothing proves it");
     };
-    if cell.state != "reused" || !cell.origin.is_reused() {
+    if !matches!(cell.state.as_str(), "reused" | "known-failure") || !cell.origin.is_reused() {
         bail!(
             "reused cell {name} is in state `{}` with origin `{}`; a reused result is \
              `reused` and produced off this run",
@@ -1770,6 +1953,139 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a `blocking_evidence` its cell cannot carry.
+///
+/// The planner's validator (`schema.py::_cell_consistency`) already enforces
+/// these; a plan reaching the rollup unvalidated must not turn a disposition
+/// with no reference behind it into a FAIL that cites nothing, or let a
+/// failure ride on a cell that also executes.
+fn check_blocking_evidence(cell: &PlanCell, blocking: &PlanBlockingEvidence) -> Result<()> {
+    let name = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+    if blocking.reason.trim().is_empty() {
+        bail!("cell {name} blocking_evidence has an empty reason");
+    }
+    if blocking.references.is_empty() {
+        bail!("cell {name} blocking_evidence cites no reference");
+    }
+    let mut seen = BTreeSet::new();
+    for reference in &blocking.references {
+        if reference.identifier.trim().is_empty() || reference.source.trim().is_empty() {
+            bail!("cell {name} blocking_evidence has a reference with an empty identifier or source");
+        }
+        if !seen.insert((&reference.identifier, &reference.source)) {
+            bail!("cell {name} blocking_evidence repeats reference {}", reference.identifier);
+        }
+    }
+    match blocking.kind {
+        BlockingKind::Failure => {
+            if cell.state != "known-failure" || cell.execution != "omit" || !cell.origin.is_reused() {
+                bail!(
+                    "cell {name} carries failure blocking_evidence but is `{}`/`{}` with origin `{}`; \
+                     a failure omits an off-run known-failure cell",
+                    cell.state,
+                    cell.execution,
+                    cell.origin
+                );
+            }
+            if cell.evidence.is_some() {
+                bail!("known failure {name} carries both evidence and blocking_evidence");
+            }
+            if cell.failure_reason.as_deref() != Some(blocking.reason.as_str()) {
+                bail!("known failure {name} failure_reason does not match its blocking_evidence reason");
+            }
+        }
+        BlockingKind::Conflict => {
+            if cell.execution != "execute" {
+                bail!("cell {name} carries conflict blocking_evidence but does not execute");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The off-run result a `blocking_evidence` failure stands for: a FAIL citing
+/// the verifier's first reference, with no measurement and no producer.
+fn typed_known_failure(cell: &PlanCell, blocking: &PlanBlockingEvidence) -> ReusedResult {
+    ReusedResult {
+        origin: cell.origin,
+        passed: false,
+        counts: None,
+        duration_s: None,
+        failed_tests: Vec::new(),
+        evidence: Evidence {
+            reference: blocking.references[0].source.clone(),
+            measurements: blocking.reason.clone(),
+            ..Evidence::default()
+        },
+    }
+}
+
+/// Read a resolved plan strictly: one JSON value with no duplicate key, then
+/// its generation, then its reporting arrays, then the fields declared on
+/// [`ResolvedPlan`]. `rollup` and `summarize` both read through here.
+///
+/// The generation is probed before anything else is interpreted, for the same
+/// reason [`parse_rollup`] probes first: a plan from another generation can
+/// carry fields of another shape (version 8 and 9 still carry the retired
+/// `archive_guard`), and its actual problem is its generation, not the first
+/// serde error its shape happens to produce. Only an exact integer generation
+/// is read; `9.0`, `"9"`, and `true` are refused like an unknown number.
+///
+/// ## Errors
+///
+/// Every refusal names `path` and, where there is one, the field.
+fn load_plan(path: &Path) -> Result<ResolvedPlan> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let refuse = |location: &str, problem: &str| {
+        let at = if location.is_empty() { String::new() } else { format!(" {location}") };
+        anyhow!("invalid resolved plan {}:{at} {problem}", path.display())
+    };
+    let value = strict_json::load(&bytes).map_err(|located| refuse(&located.location, &located.problem))?;
+    let version = match value.get("schema_version") {
+        None => return Err(refuse("schema_version", "is required")),
+        Some(found) => match found
+            .as_u64()
+            .filter(|_| found.is_u64())
+            .and_then(|version| READABLE_PLAN_SCHEMA_VERSIONS.into_iter().find(|known| u64::from(*known) == version))
+        {
+            Some(version) => version,
+            None => {
+                return Err(refuse(
+                    "schema_version",
+                    &format!(
+                        "is {found}, not the {} this tool reads; regenerate it with \
+                         ci-planner select --resolved-plan",
+                        readable_plan_versions()
+                    ),
+                ));
+            }
+        },
+    };
+    let reporting = reports(version);
+    // The reporting generation a message names: the one paired with this
+    // plan's (13 for 12, 11 for 10).
+    let partner = if reporting {
+        version
+    } else if version == PLAN_SCHEMA_VERSION {
+        REPORTING_PLAN_SCHEMA_VERSION
+    } else {
+        PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+    };
+    for name in REPORTING_PLAN_FIELDS {
+        match (reporting, value.get(name)) {
+            (true, Some(serde_json::Value::Array(_))) | (false, None) => {}
+            (true, _) => {
+                return Err(refuse(name, &format!("must be a list in a version {partner} plan")));
+            }
+            (false, Some(_)) => {
+                return Err(refuse(name, &format!("is defined only in a version {partner} plan")));
+            }
+        }
+    }
+    serde_json::from_value::<ResolvedPlan>(value)
+        .with_context(|| format!("invalid resolved plan {}", path.display()))
+}
+
 /// Turn the plan's cells into the expectations the rollup classifies against.
 ///
 /// ## Errors
@@ -1777,11 +2093,12 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
 /// A plan from another schema generation is refused rather than partially
 /// interpreted: an unknown vocabulary would silently reclassify cells.
 fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
-    if plan.schema_version != PLAN_SCHEMA_VERSION {
+    if !READABLE_PLAN_SCHEMA_VERSIONS.contains(&plan.schema_version) {
         bail!(
-            "resolved plan schema_version {} is not the {PLAN_SCHEMA_VERSION} this tool \
-             reads; regenerate it with scripts/ci/affected_scope.py",
-            plan.schema_version
+            "resolved plan schema_version {} is not the {} this tool reads; regenerate it with \
+             ci-planner select --resolved-plan",
+            plan.schema_version,
+            readable_plan_versions()
         );
     }
 
@@ -1808,7 +2125,19 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             .iter()
             .map(|companion| companion.name.clone())
             .collect();
+        expectation.maintenance_suites = cell
+            .companions
+            .iter()
+            .filter(|companion| companion.maintenance.is_some())
+            .map(|companion| companion.name.clone())
+            .collect();
         expectation.companions_only = cell.companions_only;
+        if !expectation.maintenance_suites.is_empty() {
+            expectation.companion_report = Some(format!(
+                "companions/{}/{}/{COMPANION_REPORT_FILE}",
+                cell.gate, cell.package
+            ));
+        }
 
         if let Some(gap) = &cell.gap {
             let declared = DeclaredGap {
@@ -1852,7 +2181,25 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             ));
         }
 
-        if cell.execution == "reuse" {
+        if let Some(blocking) = &cell.blocking_evidence {
+            check_blocking_evidence(cell, blocking)?;
+            match blocking.kind {
+                BlockingKind::Failure => expectation.reused = Some(typed_known_failure(cell, blocking)),
+                BlockingKind::Conflict => {
+                    expectation.blocking_context = Some(format!(
+                        "executes despite blocking evidence: {} ({})",
+                        blocking.reason, blocking.references[0].source
+                    ));
+                }
+            }
+        } else if cell.state == "known-failure" && (cell.execution != "omit"
+            || cell.evidence.as_ref().and_then(|evidence| evidence.outcome.as_deref()) != Some("fail")
+            || cell.failure_reason.as_deref().is_none_or(str::is_empty))
+        {
+            bail!("known failure {}/{}/{} needs a failure reason and proof and must omit execution",
+                cell.package, cell.environment, cell.gate);
+        }
+        if expectation.reused.is_none() && (cell.execution == "reuse" || cell.state == "known-failure") {
             check_reused_proof(cell)?;
             let evidence = cell.evidence.as_ref();
             let counts = evidence.and_then(|record| record.counts);
@@ -1877,6 +2224,9 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             }
             if link.reference.is_empty() {
                 link.reference = format!("refs/notes/ci-local/{}", cell.environment);
+            }
+            if let Some(reason) = &cell.failure_reason {
+                link.measurements = reason.clone();
             }
             expectation.reused = Some(ReusedResult {
                 origin: evidence
@@ -2341,10 +2691,46 @@ fn normalized_report(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_owned()
 }
 
+/// What the plan requires of one executing cell's completion record.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Executing {
+    /// The planned build key the cell consumes, when it consumes one.
+    build: Option<String>,
+    /// The staged case report the record must certify, on a cell with a
+    /// maintenance attachment. See [`ExpectedCell::companion_report`].
+    companion_report: Option<String>,
+}
+
+/// The planned case reports the cells' staging artifacts actually carry.
+///
+/// A cell's stage is uploaded as `junit-<package>-<gate>-<environment>/`, the
+/// directory the companion runner writes `companions/<gate>/<package>/` into.
+/// Only a report found there counts as uploaded.
+fn staged_companion_reports(
+    root: &Path,
+    executing: &BTreeMap<CellKey, Executing>,
+) -> BTreeMap<CellKey, String> {
+    executing
+        .iter()
+        .filter_map(|(key, cell)| {
+            let report = cell.companion_report.as_deref()?;
+            let artifact = root.join(format!(
+                "junit-{}-{}-{}",
+                key.package, key.tier, key.environment
+            ));
+            join_relative(&artifact, report)
+                .is_file()
+                .then(|| (key.clone(), normalized_report(report)))
+        })
+        .collect()
+}
+
 /// Hold every executing cell's completion record against the plan and the
 /// artifacts, and return the completion artifacts no executing cell owns.
 ///
-/// `executing` maps each cell the plan executes to its planned build key.
+/// `executing` maps each cell the plan executes to what its record must bind;
+/// `companion_reports` names the staged case report each cell's artifacts
+/// actually carry.
 ///
 /// ## Notes
 ///
@@ -2356,28 +2742,30 @@ fn normalized_report(path: &str) -> String {
 /// supported by what was uploaded.
 fn attach_completions(
     cells: &mut [Cell],
-    executing: &BTreeMap<CellKey, Option<String>>,
+    executing: &BTreeMap<CellKey, Executing>,
     records: &[RunRecord],
+    companion_reports: &BTreeMap<CellKey, String>,
     completions: &[CompletionArtifact],
     head: &str,
     run_id: Option<&str>,
 ) -> Vec<UnplannedCompletion> {
     let mut owned: BTreeSet<&str> = BTreeSet::new();
     for cell in cells.iter_mut() {
-        let Some(build) = executing.get(&cell.key) else {
+        let Some(planned) = executing.get(&cell.key) else {
             continue;
         };
         let name = completion_artifact_name(&cell.key);
         let found = completions.iter().find(|entry| entry.artifact == name);
-        let staged: BTreeSet<String> = records
+        let mut staged: BTreeSet<String> = records
             .iter()
             .filter(|record| record.cell_key() == cell.key)
             .filter_map(|record| record.report.as_deref().map(normalized_report))
             .collect();
+        staged.extend(companion_reports.get(&cell.key).cloned());
         cell.completion = Some(match found {
             Some(found) => {
                 owned.insert(found.artifact.as_str());
-                check_completion(&cell.key, build.as_deref(), found, &staged, head, run_id)
+                check_completion(&cell.key, planned, found, &staged, head, run_id)
             }
             None => Completion {
                 problems: vec![format!(
@@ -2407,7 +2795,7 @@ fn attach_completions(
 /// Every reason one completion record fails to certify its cell.
 fn check_completion(
     key: &CellKey,
-    build: Option<&str>,
+    planned: &Executing,
     found: &CompletionArtifact,
     staged: &BTreeSet<String>,
     head: &str,
@@ -2483,7 +2871,7 @@ fn check_completion(
         )),
     }
 
-    match (text("build"), build) {
+    match (text("build"), planned.build.as_deref()) {
         (recorded, planned) if recorded == planned => {}
         (Some(recorded), Some(planned)) => problems.push(format!(
             "the completion record names build {recorded} but the plan resolved \
@@ -2533,6 +2921,15 @@ fn check_completion(
             "the completion record's `reports` is not a list of report paths".to_owned(),
         ),
         Some(declared) => {
+            if let Some(report) = planned.companion_report.as_deref().map(normalized_report) {
+                if !declared.contains(&report) {
+                    problems.push(format!(
+                        "the completion record does not certify the staged case report \
+                         `{report}`; a cell with a maintenance attachment is proven only \
+                         with its case results, whatever its commands exited"
+                    ));
+                }
+            }
             for report in declared.difference(staged) {
                 problems.push(format!(
                     "the completion record declares report `{report}`, which no \
@@ -2717,7 +3114,7 @@ fn classify_one(
     } else if matches!(expectation.and_then(|cell| cell.gap.as_ref()), Some(GapStatus::Ungoverned)) {
         // An *ungoverned* gap: the package declares this tier on an environment
         // the capability table records as plainly unable to host it, with no
-        // owner, reason, or expiry. `affected_scope.py` is supposed to keep
+        // owner, reason, or expiry. The planner is supposed to keep
         // such a table from landing; catching it here too means a config-side
         // regression surfaces as a blocking cell rather than a green one.
         policy_gap = true;
@@ -2805,7 +3202,7 @@ fn classify_one(
     if let Some(result) = reused.filter(|_| !reuse_contested) {
         reasons.push(format!(
             "reused {} evidence from {}: {}",
-            result.origin, result.evidence.reference, result.evidence.measurements
+            result.origin, result.evidence.locator(), result.evidence.measurements
         ));
         counts = result.counts.unwrap_or_default();
         counts_measured = result.counts.is_some();
@@ -2814,6 +3211,9 @@ fn classify_one(
     }
     if let Some(prohibition) = expectation.and_then(|cell| cell.prohibition.as_deref()) {
         reasons.push(prohibition.to_owned());
+    }
+    if let Some(context) = expectation.and_then(|cell| cell.blocking_context.as_deref()) {
+        reasons.push(context.to_owned());
     }
 
     let mut state = if let Some(result) = reused.filter(|_| !reuse_contested) {
@@ -2904,11 +3304,24 @@ fn classify_one(
     // report green while the suite never ran, so it downgrades the cell
     // exactly as a failed companion does. Only green-reading states are
     // downgraded; MISSING and FAIL already block.
+    //
+    // A reused cell ran no job, so it has no status to report one. Its
+    // accepted result already answers for its maintenance attachments; an
+    // ordinary companion is bound to no recorded input, so it is still owed.
     let expected_companions = expectation
         .map(|cell| cell.companion_suites.as_slice())
         .unwrap_or(&[]);
-    let companion_problems = companion_problems(expected_companions, own_status);
-    let companions = companion_results(expected_companions, own_status);
+    let maintenance_suites = expectation
+        .filter(|cell| cell.reused.is_some() && !reuse_contested)
+        .map(|cell| cell.maintenance_suites.as_slice())
+        .unwrap_or(&[]);
+    let (answered, owed): (Vec<String>, Vec<String>) = expected_companions
+        .iter()
+        .cloned()
+        .partition(|suite| maintenance_suites.contains(suite));
+    let companion_problems = companion_problems(&owed, own_status);
+    let mut companions = companion_results(&owed, own_status);
+    companions.extend(answered.iter().map(|suite| CompanionResult::reused(suite)));
     if !companion_problems.is_empty()
         && matches!(state, CellState::Pass | CellState::NothingToRun | CellState::Skip)
     {
@@ -3102,7 +3515,7 @@ fn status_cells(
         let status = find_status(statuses, &expectation.key);
         // A gate the plan reused expects no producer status at all: the
         // pushing host's L1 stood in for its check cell
-        // (`affected_scope.check_evidence`), so no job was scheduled for it and
+        // (`ci-planner`'s `check_evidence`), so no job was scheduled for it and
         // its silence is the plan working, not a job that never reported. As
         // for a JUnit-backed tier, an executed status still outranks the reuse.
         let reused = expectation.reused.as_ref().filter(|_| status.is_none());
@@ -3116,7 +3529,7 @@ fn status_cells(
                 },
                 Some(format!(
                     "reused {} evidence from {}: {}",
-                    result.origin, result.evidence.reference, result.evidence.measurements
+                    result.origin, result.evidence.locator(), result.evidence.measurements
                 )),
             ),
             (None, None) => (
@@ -3154,7 +3567,11 @@ fn status_cells(
             scheduled: true,
             dependents: status.map(|status| status.dependents.clone()).unwrap_or_default(),
             companions: companion_results(&expectation.companion_suites, status),
-            reasons: reason.into_iter().chain(status.and_then(dependents_note)).collect(),
+            reasons: reason
+                .into_iter()
+                .chain(status.and_then(dependents_note))
+                .chain(expectation.blocking_context.clone())
+                .collect(),
             ..blank_cell(expectation.key.clone())
         });
     }
@@ -3369,10 +3786,11 @@ fn companion_results(
 /// test-only has nothing to evidence here, and demanding it would fail a lint
 /// cell for work its job was never asked to run.
 ///
-/// `companions_only` is the plan's mark that the cell has no clippy of its own
-/// (the producer skips it). The downgrade is the same either way — it already
-/// fails a green cell whose companion produced no success evidence — but such a
-/// cell has NO evidence rather than partial evidence, and the reason says so.
+/// `companions_only` is the plan's mark that the cell has no clippy (or, on
+/// L1, no nextest) of its own. The downgrade is the same either way — it
+/// already fails a green cell whose companion produced no success evidence —
+/// but such a cell has NO evidence rather than partial evidence, and the
+/// reason says so. It is also what brings a companion-only L1 status here.
 fn companion_lint_downgrade(
     status: Option<&ProducerStatus>,
     expected: &[String],
@@ -3383,7 +3801,9 @@ fn companion_lint_downgrade(
     let Some(status) = status else {
         return (state, reason);
     };
-    if status.job != "lint" || state != CellState::Pass {
+    // A companion-only cell of any gate is judged here: its companions are
+    // its whole work, so they decide it exactly as a lint companion does.
+    if (status.job != "lint" && !companions_only) || state != CellState::Pass {
         return (state, reason);
     }
     let problems = companion_problems(expected, Some(status));
@@ -3787,7 +4207,7 @@ fn producer_findings(rollup: &Rollup, producers: Option<&str>) -> Vec<Finding> {
 ///
 /// ## Errors
 ///
-/// The expiry check duplicates `affected_scope.py::validate_expiry` on purpose.
+/// The expiry check duplicates the planner's `validate_expiry` on purpose.
 /// That one fails the scope job at config time with the most actionable
 /// message, and it is the better place to *learn* about a lapsed gap. But it is
 /// not sufficient: every `verdict` invocation — each area's own rollup — runs
@@ -4023,6 +4443,140 @@ fn skip_findings(
 }
 
 // ---------------------------------------------------------------------------
+// Coverage proof
+// ---------------------------------------------------------------------------
+
+/// What an area's verdict judgments say about one plan cell, for the protected
+/// certifier. Closed; documented in `.github/ci/schemas/README.md`.
+///
+/// Only `proven` claims the whole cell. Every other value claims nothing, and
+/// a reader that does not recognize one must treat it as `unproved`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Disposition {
+    /// `PASS` with no blocking finding, on a whole-tier cell.
+    Proven,
+    /// `PASS` with no blocking finding, on an L1 cell narrowed by
+    /// `test_filter`: it proves the narrowed selection, never the whole tier.
+    ProvenNarrowed,
+    /// `FAIL`, including an omitted known failure.
+    Failed,
+    /// `MISSING`: nothing this run reported stands for the cell.
+    Missing,
+    /// A governed, unexpired gap the verdict accepted.
+    AcceptedGap,
+    /// `SKIP` with no blocking finding: every observed skip is approved.
+    SkippedExcused,
+    /// `NOTHING TO RUN` with no blocking finding: the selection was empty.
+    NothingToRun,
+    /// Any other state, or any state with a blocking finding.
+    Unproved,
+}
+
+/// One plan cell of the slice, keyed exactly as the plan keys it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProofCell {
+    package: String,
+    environment: String,
+    gate: String,
+    disposition: Disposition,
+    /// The sorted, unique rule codes of every verdict finding about this cell,
+    /// notes included; only a `block` code changes the disposition.
+    findings: Vec<String>,
+}
+
+/// `coverage-proof.json`: the per-cell projection of the area verdict,
+/// written beside the result document before the verdict is enforced.
+///
+/// `global_findings` are the blocking codes no plan cell owns (unplanned
+/// completions, evidence for an unscheduled cell, an unreadable baseline,
+/// a rollup without a plan); any entry invalidates the whole slice's coverage.
+/// The producer call's own result is not judged here: the certifier reads it
+/// from the run's job facts.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CoverageProof {
+    kind: String,
+    schema_version: u32,
+    cells: Vec<ProofCell>,
+    global_findings: Vec<String>,
+}
+
+/// Project `rollup`'s verdict onto `plan_cells`, the plan cells of this slice.
+///
+/// `narrowed` names the cells carrying a `test_filter`. `global` seeds
+/// `global_findings` with problems found before judging (for example an
+/// unreadable baseline). A finding is owned by the cell its subject names,
+/// `{key}` or `{key} :: {test}`, which is how every per-cell rule in
+/// [`verdict`] spells it.
+fn coverage_proof(
+    rollup: &Rollup,
+    baseline: &Baseline,
+    today: Option<&str>,
+    plan_cells: &[CellKey],
+    narrowed: &BTreeSet<CellKey>,
+    global: Vec<&'static str>,
+) -> CoverageProof {
+    let findings = verdict(rollup, baseline, today);
+    let owner = |finding: &Finding| {
+        plan_cells.iter().find(|key| {
+            let key = key.to_string();
+            finding.subject == key
+                || finding.subject.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with(" :: "))
+        })
+    };
+    let mut global: BTreeSet<&'static str> = global.into_iter().collect();
+    let mut owned: BTreeMap<&CellKey, Vec<&Finding>> = BTreeMap::new();
+    for finding in &findings {
+        match owner(finding) {
+            Some(key) => owned.entry(key).or_default().push(finding),
+            None if finding.severity == Severity::Block => {
+                global.insert(finding.rule);
+            }
+            None => {}
+        }
+    }
+
+    let mut cells: Vec<ProofCell> = plan_cells
+        .iter()
+        .map(|key| {
+            let mine = owned.get(key).map(Vec::as_slice).unwrap_or_default();
+            let blocked = mine.iter().any(|finding| finding.severity == Severity::Block);
+            let state = rollup.cells.iter().find(|cell| &cell.key == key).map(|cell| cell.state);
+            let disposition = match state {
+                Some(CellState::Fail) => Disposition::Failed,
+                Some(CellState::Missing) | None => Disposition::Missing,
+                _ if blocked => Disposition::Unproved,
+                Some(CellState::Pass) if narrowed.contains(key) => Disposition::ProvenNarrowed,
+                Some(CellState::Pass) => Disposition::Proven,
+                Some(CellState::AcceptedGap | CellState::PolicyGap) => Disposition::AcceptedGap,
+                Some(CellState::Skip) => Disposition::SkippedExcused,
+                Some(CellState::NothingToRun) => Disposition::NothingToRun,
+                Some(CellState::NotScheduled) => Disposition::Unproved,
+            };
+            let codes: BTreeSet<&str> = mine.iter().map(|finding| finding.rule).collect();
+            ProofCell {
+                package: key.package.clone(),
+                environment: key.environment.clone(),
+                gate: key.tier.to_string(),
+                disposition,
+                findings: codes.into_iter().map(str::to_owned).collect(),
+            }
+        })
+        .collect();
+    cells.sort_by(|left, right| {
+        (&left.package, &left.environment, &left.gate).cmp(&(&right.package, &right.environment, &right.gate))
+    });
+    CoverageProof {
+        kind: COVERAGE_PROOF_KIND.to_owned(),
+        schema_version: COVERAGE_PROOF_SCHEMA_VERSION,
+        cells,
+        global_findings: global.into_iter().map(str::to_owned).collect(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Markdown rendering
 // ---------------------------------------------------------------------------
 
@@ -4126,8 +4680,7 @@ fn render_grid(rollup: &Rollup) -> String {
     if !reused.is_empty() {
         out.push_str(
             "### Reused results\n\nNo test runner started for these cells. Their evidence \
-             is the Git note that carried the receipt; the full report stays on the \
-             producing host.\n\n\
+             names its source, including the exact inbox commit or durable revision when available.\n\n\
              | cell | origin | measurements | evidence |\n| --- | --- | --- | --- |\n",
         );
         for cell in reused {
@@ -4137,7 +4690,7 @@ fn render_grid(rollup: &Rollup) -> String {
                 cell_text(&cell.key.to_string()),
                 cell.origin,
                 cell_text(&evidence.measurements),
-                cell_text(&evidence.reference),
+                cell_text(&evidence.locator()),
                 if evidence.host.is_empty() {
                     String::new()
                 } else {
@@ -4725,6 +5278,806 @@ fn render_comparison(comparison: &Comparison, base: &Rollup, head: &Rollup) -> S
 }
 
 // ---------------------------------------------------------------------------
+// Evidence coverage (advisory)
+// ---------------------------------------------------------------------------
+
+/// The `ci-evidence-advisory` generation `summarize` reads. The contract is
+/// `evidence-client/docs/contracts.md#ci-evidence-advisory`; this tool links
+/// no monorepo crate, so this is a second reader of it, held to the writer's
+/// own reader by the fixture both accept
+/// (`scripts/ci/fixtures/ci-evidence-advisory/`).
+const ADVISORY_KIND: &str = "ci-evidence-advisory";
+const ADVISORY_SCHEMA_VERSION: u64 = 1;
+/// `evidence_client::qualification::FRESHNESS_ROUNDS`.
+const ADVISORY_ROUNDS: u64 = 3;
+const ADVISORY_ENVIRONMENTS: [&str; 4] = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"];
+const ADVISORY_GATES: [&str; 5] = ["lint", "check", "L1", "L2", "browser"];
+const ADVISORY_OUTAGES: [&str; 3] = ["not-configured", "read-failed", "changed-every-round"];
+/// The verifier's typed outcomes, in the report's column order.
+const ADVISORY_OUTCOMES: [&str; 6] = ["passed", "failed", "conflict", "unproved", "unavailable", "accepted-gap"];
+const ADVISORY_ROOT_FIELDS: [&str; 9] =
+    ["kind", "schema_version", "plan_sha256", "head", "scope", "rounds", "sources", "consulted", "outcomes"];
+const ADVISORY_OUTCOME_FIELDS: [&str; 6] = ["package", "environment", "gate", "dispatch", "outcome", "reason"];
+
+/// The `summarize` flags that describe evidence coverage. Any of them asks for
+/// the coverage section even when the plan states no requirements.
+const EVIDENCE_FLAGS: [&str; 5] =
+    ["evidence-advisory", "evidence-authority", "evidence-unavailable", "pr-admitted-head", "pr-live-head"];
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// One located problem in an advisory. `rule` is a literal of this file and
+/// `pointer` is built from contract field names and indices, so neither can
+/// carry a value read from the document into a log or the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdvisoryProblem {
+    pointer: String,
+    rule: &'static str,
+}
+
+impl fmt::Display for AdvisoryProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = if self.pointer.is_empty() { "the document" } else { self.pointer.as_str() };
+        write!(f, "{at}: {}", self.rule)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SourceStatus {
+    Available,
+    /// A reason code from [`ADVISORY_OUTAGES`].
+    Unavailable(String),
+}
+
+/// One `{package, environment, gate}` an advisory reports on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdvisoryCell {
+    package: String,
+    environment: String,
+    gate: String,
+    /// Whether the plan dispatches the cell, rather than only requiring it.
+    dispatch: bool,
+}
+
+impl AdvisoryCell {
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.package, &self.environment, &self.gate)
+    }
+}
+
+/// A validated advisory, read against the plan it reports on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Advisory {
+    scope: String,
+    rounds: u64,
+    durable: SourceStatus,
+    inbox: SourceStatus,
+    /// `(key, ETag)`; `None` is an index that was absent when read.
+    indexes: Vec<(String, Option<String>)>,
+    /// `(ref, commit)`.
+    inbox_refs: Vec<(String, String)>,
+    /// Exactly [`advisory_requirements`] of that plan, each with its outcome
+    /// from [`ADVISORY_OUTCOMES`].
+    outcomes: Vec<(AdvisoryCell, &'static str)>,
+}
+
+/// What a version 11 plan requires evidence for, in the order its advisory
+/// reports it: the dispatch cells in plan order, then the other reporting
+/// requirements in requirement order
+/// (`evidence_client::qualification::Plan::evaluation_plan`).
+fn advisory_requirements(plan: &ResolvedPlan) -> Vec<AdvisoryCell> {
+    let mut cells: Vec<AdvisoryCell> = plan
+        .cells
+        .iter()
+        .map(|cell| AdvisoryCell {
+            package: cell.package.clone(),
+            environment: cell.environment.clone(),
+            gate: cell.gate.clone(),
+            dispatch: true,
+        })
+        .collect();
+    for row in &plan.reporting_requirements {
+        let key = (row.package.as_str(), row.environment.as_str(), row.gate.as_str());
+        if !cells.iter().any(|cell| cell.key() == key) {
+            cells.push(AdvisoryCell {
+                package: row.package.clone(),
+                environment: row.environment.clone(),
+                gate: row.gate.clone(),
+                dispatch: false,
+            });
+        }
+    }
+    cells
+}
+
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The writer's plain-spelling rule (`qualification::advisory::plain`).
+fn is_plain(text: &str, limit: usize, extra: &[u8]) -> bool {
+    !text.is_empty()
+        && text.len() <= limit
+        && !text.contains("..")
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || extra.contains(&byte))
+}
+
+fn is_plain_ref(text: &str) -> bool {
+    text.starts_with("refs/") && !text.contains("//") && is_plain(text, 255, b"._/-")
+}
+
+fn is_plain_key(text: &str) -> bool {
+    is_plain(text, 1024, b"._/=%-")
+}
+
+fn is_plain_etag(text: &str) -> bool {
+    is_plain(text, 256, b"\"/:._+=-")
+}
+
+/// Lowercase letters, digits, and inner hyphens, at most 64 bytes.
+fn is_reason_code(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && !text.starts_with('-')
+        && !text.ends_with('-')
+        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn is_scope(text: &str) -> bool {
+    text == "main"
+        || text.strip_prefix("prs/").is_some_and(|number| {
+            !number.is_empty() && !number.starts_with('0') && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        || text.strip_prefix("branches/").is_some_and(|digest| is_hex(digest, 64))
+}
+
+/// Reads advisory bytes against the version 11 `plan` they report on: strict
+/// JSON, the contract's closed field set at every level, and exactly the
+/// plan's requirements in order.
+///
+/// ## Errors
+///
+/// Every located problem found; never empty.
+fn read_advisory(bytes: &[u8], plan: &ResolvedPlan) -> std::result::Result<Advisory, Vec<AdvisoryProblem>> {
+    let Ok(value) = strict_json::load(bytes) else {
+        // The loader's message can quote a duplicated key, so only the fact
+        // that the document is not one strict JSON value is kept.
+        return Err(vec![AdvisoryProblem {
+            pointer: String::new(),
+            rule: "must be exactly one JSON value with no duplicate key",
+        }]);
+    };
+    let mut reader = AdvisoryReader::default();
+    let advisory = reader.root(&value, plan);
+    match advisory {
+        Some(advisory) if reader.problems.is_empty() => Ok(advisory),
+        _ if reader.problems.is_empty() => {
+            Err(vec![AdvisoryProblem { pointer: String::new(), rule: "is not a valid advisory" }])
+        }
+        _ => Err(reader.problems),
+    }
+}
+
+#[derive(Default)]
+struct AdvisoryReader {
+    problems: Vec<AdvisoryProblem>,
+}
+
+impl AdvisoryReader {
+    fn problem(&mut self, pointer: impl Into<String>, rule: &'static str) {
+        self.problems.push(AdvisoryProblem { pointer: pointer.into(), rule });
+    }
+
+    /// Every missing field and any unknown one; every field is required.
+    fn closed(&mut self, object: &JsonObject, pointer: &str, fields: &[&str]) {
+        for name in fields {
+            if !object.contains_key(*name) {
+                self.problem(format!("{pointer}/{name}"), "is required");
+            }
+        }
+        if object.keys().any(|key| !fields.contains(&key.as_str())) {
+            self.problem(pointer, "has a field the contract does not define");
+        }
+    }
+
+    /// A present string member satisfying `valid`; a missing one is reported
+    /// by [`Self::closed`].
+    fn text<'a>(
+        &mut self,
+        object: &'a JsonObject,
+        pointer: &str,
+        name: &str,
+        valid: impl Fn(&str) -> bool,
+        rule: &'static str,
+    ) -> Option<&'a str> {
+        match object.get(name)?.as_str() {
+            Some(text) if valid(text) => Some(text),
+            _ => {
+                self.problem(format!("{pointer}/{name}"), rule);
+                None
+            }
+        }
+    }
+
+    fn object<'a>(&mut self, value: Option<&'a serde_json::Value>, pointer: &str) -> Option<&'a JsonObject> {
+        let object = value?.as_object();
+        if object.is_none() {
+            self.problem(pointer, "must be an object");
+        }
+        object
+    }
+
+    /// A present list's members, each with its pointer; `None` when it or
+    /// any member is not an object, each such member reported.
+    fn objects<'a>(
+        &mut self,
+        value: Option<&'a serde_json::Value>,
+        pointer: &str,
+    ) -> Option<Vec<(String, &'a JsonObject)>> {
+        let Some(items) = value?.as_array() else {
+            self.problem(pointer, "must be a list");
+            return None;
+        };
+        let mut all = Some(Vec::with_capacity(items.len()));
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("{pointer}/{index}");
+            match (item.as_object(), all.as_mut()) {
+                (Some(object), Some(all)) => all.push((at, object)),
+                (Some(_), None) => {}
+                (None, _) => {
+                    self.problem(at, "must be an object");
+                    all = None;
+                }
+            }
+        }
+        all
+    }
+
+    fn root(&mut self, value: &serde_json::Value, plan: &ResolvedPlan) -> Option<Advisory> {
+        let Some(root) = value.as_object() else {
+            self.problem("", "must be a JSON object");
+            return None;
+        };
+        self.closed(root, "", &ADVISORY_ROOT_FIELDS);
+        if root.get("kind").and_then(serde_json::Value::as_str) != Some(ADVISORY_KIND) {
+            self.problem("/kind", "must be ci-evidence-advisory");
+        }
+        if root.get("schema_version").and_then(serde_json::Value::as_u64) != Some(ADVISORY_SCHEMA_VERSION) {
+            self.problem("/schema_version", "must be the integer 1");
+        }
+        // Format only: the reporting job reads the plan after the scope job's
+        // evidence overlay rewrote it, so these are not the bytes the verifier
+        // hashed. The overlay never adds or removes a cell, so the exact
+        // requirement set `outcomes` must match is what binds the two.
+        self.text(root, "", "plan_sha256", |text| is_hex(text, 64), "must be 64 lowercase hex digits");
+        let head = self.text(root, "", "head", |text| is_hex(text, 40), "must be a 40-digit lowercase commit ID");
+        if head.is_some_and(|head| head != plan.head) {
+            self.problem("/head", "must be the head of the plan this report reads");
+        }
+        let scope = self.text(root, "", "scope", is_scope, "must be main, prs/<number>, or branches/<64 hex digits>");
+        let rounds = match root.get("rounds") {
+            None => None,
+            Some(value) => match value.as_u64() {
+                Some(rounds) if rounds <= ADVISORY_ROUNDS => Some(rounds),
+                _ => {
+                    self.problem("/rounds", "must be an integer from 0 to 3");
+                    None
+                }
+            },
+        };
+        let sources = self.sources(root.get("sources"));
+        let consulted = self.consulted(root.get("consulted"));
+        let outcomes = self.outcomes(root.get("outcomes"), plan);
+        let (durable, inbox) = sources?;
+        let (indexes, inbox_refs) = consulted?;
+        Some(Advisory {
+            scope: scope?.to_owned(),
+            rounds: rounds?,
+            durable,
+            inbox,
+            indexes,
+            inbox_refs,
+            outcomes: outcomes?,
+        })
+    }
+
+    fn sources(&mut self, value: Option<&serde_json::Value>) -> Option<(SourceStatus, SourceStatus)> {
+        let sources = self.object(value, "/sources")?;
+        self.closed(sources, "/sources", &["durable", "inbox"]);
+        let durable = self.source(sources.get("durable"), "/sources/durable");
+        let inbox = self.source(sources.get("inbox"), "/sources/inbox");
+        Some((durable?, inbox?))
+    }
+
+    fn source(&mut self, value: Option<&serde_json::Value>, at: &str) -> Option<SourceStatus> {
+        let source = self.object(value, at)?;
+        self.closed(source, at, &["state", "reason"]);
+        let (state, reason) = (source.get("state")?, source.get("reason")?);
+        match (state.as_str(), reason) {
+            (Some("available"), serde_json::Value::Null) => Some(SourceStatus::Available),
+            (Some("available"), _) => {
+                self.problem(format!("{at}/reason"), "must be null for an available source");
+                None
+            }
+            (Some("unavailable"), serde_json::Value::String(code)) if ADVISORY_OUTAGES.contains(&code.as_str()) => {
+                Some(SourceStatus::Unavailable(code.clone()))
+            }
+            (Some("unavailable"), _) => {
+                self.problem(
+                    format!("{at}/reason"),
+                    "must be not-configured, read-failed, or changed-every-round for an unavailable source",
+                );
+                None
+            }
+            _ => {
+                self.problem(format!("{at}/state"), "must be available or unavailable");
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn consulted(
+        &mut self,
+        value: Option<&serde_json::Value>,
+    ) -> Option<(Vec<(String, Option<String>)>, Vec<(String, String)>)> {
+        let consulted = self.object(value, "/consulted")?;
+        self.closed(consulted, "/consulted", &["indexes", "inbox"]);
+        let indexes = self.objects(consulted.get("indexes"), "/consulted/indexes").and_then(|entries| {
+            let mut all = Some(Vec::with_capacity(entries.len()));
+            for (at, entry) in entries {
+                self.closed(entry, &at, &["key", "etag"]);
+                let key = self.text(entry, &at, "key", is_plain_key, "must be a plain object key");
+                let etag = match entry.get("etag") {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(_) => self
+                        .text(entry, &at, "etag", is_plain_etag, "must be a plain ETag, or null for an absent index")
+                        .map(Some),
+                };
+                match (key, etag, all.as_mut()) {
+                    (Some(key), Some(etag), Some(all)) => all.push((key.to_owned(), etag.map(str::to_owned))),
+                    _ => all = None,
+                }
+            }
+            all
+        });
+        let inbox = self.objects(consulted.get("inbox"), "/consulted/inbox").and_then(|entries| {
+            let mut all = Some(Vec::with_capacity(entries.len()));
+            for (at, entry) in entries {
+                self.closed(entry, &at, &["ref", "commit"]);
+                let reference = self.text(entry, &at, "ref", is_plain_ref, "must be a plain refs/ name");
+                let commit =
+                    self.text(entry, &at, "commit", |text| is_hex(text, 40), "must be a 40-digit lowercase commit ID");
+                match (reference, commit, all.as_mut()) {
+                    (Some(reference), Some(commit), Some(all)) => all.push((reference.to_owned(), commit.to_owned())),
+                    _ => all = None,
+                }
+            }
+            all
+        });
+        let ascending = |keys: &mut dyn Iterator<Item = &String>| {
+            let keys: Vec<&String> = keys.collect();
+            keys.windows(2).all(|pair| pair[0] < pair[1])
+        };
+        if indexes.as_ref().is_some_and(|list| !ascending(&mut list.iter().map(|(key, _)| key))) {
+            self.problem("/consulted/indexes", "must be sorted by key with no key repeated");
+        }
+        if inbox.as_ref().is_some_and(|list| !ascending(&mut list.iter().map(|(reference, _)| reference))) {
+            self.problem("/consulted/inbox", "must be sorted by ref with no ref repeated");
+        }
+        Some((indexes?, inbox?))
+    }
+
+    fn outcomes(
+        &mut self,
+        value: Option<&serde_json::Value>,
+        plan: &ResolvedPlan,
+    ) -> Option<Vec<(AdvisoryCell, &'static str)>> {
+        let entries = self.objects(value, "/outcomes")?;
+        if !reports(plan.schema_version) {
+            self.problem("/outcomes", "has no requirements to report: only a version 11 or 13 plan states them");
+            return None;
+        }
+        let mut all = Some(Vec::with_capacity(entries.len()));
+        for (at, entry) in entries {
+            self.closed(entry, &at, &ADVISORY_OUTCOME_FIELDS);
+            let package = self.text(entry, &at, "package", |text| !text.is_empty(), "must be a package name");
+            let environment = self.text(
+                entry,
+                &at,
+                "environment",
+                |text| ADVISORY_ENVIRONMENTS.contains(&text),
+                "must be a known environment",
+            );
+            let gate = self.text(entry, &at, "gate", |text| ADVISORY_GATES.contains(&text), "must be a known gate");
+            let dispatch = match entry.get("dispatch") {
+                None => None,
+                Some(serde_json::Value::Bool(flag)) => Some(*flag),
+                Some(_) => {
+                    self.problem(format!("{at}/dispatch"), "must be a boolean");
+                    None
+                }
+            };
+            let outcome = match entry.get("outcome") {
+                None => None,
+                Some(value) => {
+                    let parsed = value.as_str().and_then(|text| ADVISORY_OUTCOMES.into_iter().find(|known| *known == text));
+                    if parsed.is_none() {
+                        self.problem(
+                            format!("{at}/outcome"),
+                            "must be passed, failed, conflict, unproved, unavailable, or accepted-gap",
+                        );
+                    }
+                    parsed
+                }
+            };
+            let reason = match (outcome, entry.get("reason")) {
+                (_, None) => None,
+                (Some("passed"), Some(serde_json::Value::Null)) => Some(()),
+                (Some("passed"), Some(_)) => {
+                    self.problem(format!("{at}/reason"), "must be null for a passed outcome");
+                    None
+                }
+                (_, Some(serde_json::Value::String(_))) => {
+                    self.text(entry, &at, "reason", is_reason_code, "must be a reason code").map(drop)
+                }
+                (_, Some(_)) => {
+                    self.problem(format!("{at}/reason"), "must be a reason code for an outcome that did not pass");
+                    None
+                }
+            };
+            match (package, environment, gate, dispatch, outcome, reason, all.as_mut()) {
+                (Some(package), Some(environment), Some(gate), Some(dispatch), Some(outcome), Some(()), Some(all)) => {
+                    let cell = AdvisoryCell {
+                        package: package.to_owned(),
+                        environment: environment.to_owned(),
+                        gate: gate.to_owned(),
+                        dispatch,
+                    };
+                    all.push((cell, outcome));
+                }
+                _ => all = None,
+            }
+        }
+        let all = all?;
+        let expected = advisory_requirements(plan);
+        for (index, (cell, _)) in all.iter().enumerate() {
+            let at = format!("/outcomes/{index}");
+            if all[..index].iter().any(|(earlier, _)| earlier.key() == cell.key()) {
+                self.problem(at, "reports a requirement an earlier outcome reports");
+                continue;
+            }
+            match expected.iter().find(|required| required.key() == cell.key()) {
+                None => self.problem(at, "reports a cell that is no requirement of the plan"),
+                Some(required) if required.dispatch != cell.dispatch => {
+                    self.problem(format!("{at}/dispatch"), "differs from whether the plan dispatches the cell");
+                }
+                Some(_) => {}
+            }
+        }
+        if expected.iter().any(|required| !all.iter().any(|(cell, _)| cell.key() == required.key())) {
+            self.problem("/outcomes", "omits a requirement of the plan");
+        }
+        let reported: Vec<_> = all.iter().map(|(cell, _)| cell.key()).collect();
+        let ordered: Vec<_> =
+            expected.iter().map(AdvisoryCell::key).filter(|key| reported.contains(key)).collect();
+        if reported.len() == ordered.len() && reported != ordered {
+            self.problem(
+                "/outcomes",
+                "must list the dispatch cells in plan order, then the other requirements in requirement order",
+            );
+        }
+        Some(all)
+    }
+}
+
+/// What `summarize` reports about evidence coverage.
+#[derive(Clone, Debug)]
+struct EvidenceCoverage {
+    state: CoverageState,
+    pr_head: Option<PrHead>,
+}
+
+#[derive(Clone, Debug)]
+enum CoverageState {
+    /// No resolved plan reached the report, so no advisory can be checked.
+    NoPlan,
+    /// The plan's generation, older than 9, states no reporting requirements.
+    NotStated(u32),
+    /// `reason` is a reason code; `note` is safe prose built by this file.
+    Unavailable { reason: String, note: Option<String> },
+    Read(Advisory),
+}
+
+/// GitHub's PR source head at admission against its live value. Both are
+/// distinct from the plan `head`, which on a pull request is the merge commit
+/// the run evaluated.
+#[derive(Clone, Debug)]
+struct PrHead {
+    admitted: Option<String>,
+    live: Option<String>,
+    status: PrHeadStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrHeadStatus {
+    Current,
+    Stale,
+    Unverified,
+}
+
+/// The coverage section `summarize` renders, or `None` when it renders none:
+/// no evidence flag was given and the plan, if any, states no requirements.
+/// Every problem degrades to an unavailable section and a stderr line; none
+/// fails the command, because the report around it must still render.
+fn evidence_coverage(args: &Args, plan: Option<&ResolvedPlan>) -> Option<EvidenceCoverage> {
+    let flagged = EVIDENCE_FLAGS.iter().any(|name| args.one(name).is_some());
+    let stated = plan.is_some_and(|plan| reports(plan.schema_version));
+    if !flagged && !stated {
+        return None;
+    }
+    let pr_head = pr_head(args.one("pr-admitted-head"), args.one("pr-live-head"));
+    let state = match plan {
+        None => CoverageState::NoPlan,
+        Some(plan) if !stated => CoverageState::NotStated(plan.schema_version),
+        Some(plan) => advisory_state(args, plan),
+    };
+    Some(EvidenceCoverage { state, pr_head })
+}
+
+fn advisory_state(args: &Args, plan: &ResolvedPlan) -> CoverageState {
+    let unavailable = |reason: &str, note: Option<&str>| CoverageState::Unavailable {
+        reason: reason.to_owned(),
+        note: note.map(str::to_owned),
+    };
+    let invalid_argument = |note: &'static str| {
+        eprintln!("ci-rollup: {note}; evidence coverage is reported unavailable");
+        unavailable("invalid-argument", Some(note))
+    };
+    match args.one("evidence-authority") {
+        None | Some("r2") => {}
+        Some("notes") => return unavailable("authority-notes", None),
+        Some("paused") => return unavailable("authority-paused", None),
+        Some(_) => return invalid_argument("--evidence-authority is not notes, paused, or r2"),
+    }
+    let stated = match args.one("evidence-unavailable") {
+        None => None,
+        Some(code) if is_reason_code(code) => Some(code),
+        Some(_) => return invalid_argument("--evidence-unavailable is not a reason code"),
+    };
+    let missing = || unavailable(stated.unwrap_or("artifact-missing"), None);
+    let Some(path) = args.one("evidence-advisory") else {
+        return missing();
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return missing(),
+        Err(_) => {
+            eprintln!("ci-rollup: the evidence advisory could not be read; evidence coverage is reported unavailable");
+            return unavailable("artifact-invalid", Some("the advisory artifact could not be read"));
+        }
+    };
+    match read_advisory(&bytes, plan) {
+        Ok(advisory) => CoverageState::Read(advisory),
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("ci-rollup: invalid evidence advisory: {problem}");
+            }
+            let first = problems.first().map_or_else(String::new, |problem| format!(", the first at {problem}"));
+            let note = format!("the advisory artifact is invalid: {} problem(s){first}", problems.len());
+            unavailable("artifact-invalid", Some(&note))
+        }
+    }
+}
+
+fn pr_head(admitted: Option<&str>, live: Option<&str>) -> Option<PrHead> {
+    if admitted.is_none() && live.is_none() {
+        return None;
+    }
+    let valid = |flag: &str, value: Option<&str>| -> Option<String> {
+        let value = value?;
+        if is_hex(value, 40) {
+            return Some(value.to_owned());
+        }
+        if !(flag == "pr-live-head" && value == "unreadable") {
+            eprintln!("ci-rollup: --{flag} is not a 40-digit lowercase commit ID; the PR head is reported unverified");
+        }
+        None
+    };
+    let admitted = valid("pr-admitted-head", admitted);
+    let live = valid("pr-live-head", live);
+    let status = match (&admitted, &live) {
+        (Some(admitted), Some(live)) if admitted == live => PrHeadStatus::Current,
+        (Some(_), Some(_)) => PrHeadStatus::Stale,
+        _ => PrHeadStatus::Unverified,
+    };
+    Some(PrHead { admitted, live, status })
+}
+
+/// `text` safe inside a Markdown table cell and outside a code span: every
+/// character Markdown or a table would interpret is escaped, and a line break
+/// cannot end the row.
+fn markdown_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' | '|' | '`' | '*' | '_' | '[' | ']' => {
+                out.push('\\');
+                out.push(character);
+            }
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// A commit ID as a code span when it is one, escaped text otherwise.
+fn markdown_commit(text: &str) -> String {
+    if is_hex(text, 40) {
+        format!("`{text}`")
+    } else {
+        markdown_cell(text)
+    }
+}
+
+/// The evidence coverage section: per reporting environment what the plan
+/// requires and what the advisory found, each source's availability, and what
+/// was consulted. It renders the verifier's outcomes and derives none.
+fn render_evidence_coverage(plan: Option<&ResolvedPlan>, coverage: &EvidenceCoverage) -> String {
+    let mut out = String::from("## Evidence coverage (advisory)\n\n");
+    if let Some(plan) = plan.filter(|plan| !plan.head.is_empty()) {
+        out.push_str(&format!(
+            "Evaluated checkout: {} (the plan head; on a pull request, the merge commit GitHub built, not the \
+             PR source head).\n\n",
+            markdown_commit(&plan.head)
+        ));
+    }
+    if let Some(head) = &coverage.pr_head {
+        let spelled = |sha: &Option<String>, missing: &str| sha.as_deref().map_or_else(|| missing.to_owned(), markdown_commit);
+        let status = match head.status {
+            PrHeadStatus::Current => "**current**: the PR source has not moved since admission",
+            PrHeadStatus::Stale => "**stale**: the PR source moved after admission, so this run evaluated an older head",
+            PrHeadStatus::Unverified => "**unverified**: the live PR source head could not be read or compared",
+        };
+        out.push_str(&format!(
+            "PR source head at admission: {}; live PR source head: {}; {status}.\n\n",
+            spelled(&head.admitted, "not given"),
+            spelled(&head.live, "unreadable"),
+        ));
+    }
+    let plan = match (&coverage.state, plan) {
+        (CoverageState::NoPlan, _) | (_, None) => {
+            out.push_str(
+                "Evidence coverage is **unavailable** (`plan-missing`): no resolved plan reached this report, \
+                 so no advisory can be checked against it.\n\n",
+            );
+            return out;
+        }
+        (CoverageState::NotStated(generation), _) => {
+            out.push_str(&format!(
+                "A version {generation} plan states no reporting requirements, so this run has no evidence \
+                 advisory.\n\n"
+            ));
+            return out;
+        }
+        (_, Some(plan)) => plan,
+    };
+    let advisory = match &coverage.state {
+        CoverageState::Read(advisory) => Some(advisory),
+        CoverageState::Unavailable { reason, note } => {
+            let why = match reason.as_str() {
+                "authority-notes" => {
+                    "the evidence authority is `notes`: scheduling reuses Git-note evidence as before, and \
+                     advisory evidence is unavailable under the R2 contract"
+                }
+                "authority-paused" => {
+                    "the evidence authority is `paused`: no evidence is reused or published and every attempt \
+                     is retained"
+                }
+                "artifact-missing" => "no evidence advisory reached this report",
+                "artifact-invalid" => "the evidence advisory that reached this report is invalid, so none of it is shown",
+                "invalid-argument" => "this report was given an invalid evidence argument",
+                _ => "the scope job published no evidence advisory",
+            };
+            out.push_str(&format!("Evidence coverage is **unavailable** (`{reason}`): {why}.\n\n"));
+            if let Some(note) = note {
+                out.push_str(&format!("Note: {}.\n\n", markdown_cell(note)));
+            }
+            None
+        }
+        CoverageState::NoPlan | CoverageState::NotStated(_) => None,
+    };
+    if let Some(advisory) = advisory {
+        out.push_str(&format!(
+            "Scope: {}; freshness rounds: {}.\n\n",
+            markdown_cell(&advisory.scope),
+            advisory.rounds
+        ));
+    }
+
+    let required = advisory_requirements(plan);
+    out.push_str(
+        "| environment | dispatched | required | passed | failed | conflict | unproved | unavailable | accepted gap |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for environment in &plan.reporting_environments {
+        let name = environment.name.as_str();
+        let dispatched = plan.environments.iter().any(|dispatched| dispatched.name == name);
+        let count = required.iter().filter(|cell| cell.environment == name).count();
+        let outcomes: Vec<String> = match advisory {
+            // Only an evaluated environment may say it required nothing: an
+            // unread advisory leaves the requirement set unproved.
+            Some(_) if count == 0 => {
+                let mut columns = vec!["No cells required".to_owned()];
+                columns.extend(std::iter::repeat_n("—".to_owned(), ADVISORY_OUTCOMES.len() - 1));
+                columns
+            }
+            Some(advisory) => ADVISORY_OUTCOMES
+                .iter()
+                .map(|outcome| {
+                    advisory
+                        .outcomes
+                        .iter()
+                        .filter(|(cell, found)| cell.environment == name && found == outcome)
+                        .count()
+                        .to_string()
+                })
+                .collect(),
+            None => vec!["unavailable".to_owned(); ADVISORY_OUTCOMES.len()],
+        };
+        out.push_str(&format!(
+            "| {} | {} | {count} | {} |\n",
+            markdown_cell(name),
+            if dispatched { "yes" } else { "no" },
+            outcomes.join(" | ")
+        ));
+    }
+    out.push('\n');
+
+    let source = |status: Option<&SourceStatus>| match status {
+        Some(SourceStatus::Available) => "available | —".to_owned(),
+        Some(SourceStatus::Unavailable(reason)) => format!("unavailable | {}", markdown_cell(reason)),
+        None => "not read | —".to_owned(),
+    };
+    let artifact = match &coverage.state {
+        CoverageState::Unavailable { reason, .. } => format!("unavailable | {}", markdown_cell(reason)),
+        _ => "available | —".to_owned(),
+    };
+    out.push_str("| evidence source | state | reason |\n| --- | --- | --- |\n");
+    out.push_str(&format!("| advisory artifact | {artifact} |\n"));
+    out.push_str(&format!("| durable (R2) | {} |\n", source(advisory.map(|advisory| &advisory.durable))));
+    out.push_str(&format!("| inbox | {} |\n\n", source(advisory.map(|advisory| &advisory.inbox))));
+
+    if let Some(advisory) = advisory {
+        if advisory.indexes.is_empty() {
+            out.push_str("Consulted R2 index versions: none.\n\n");
+        } else {
+            out.push_str("Consulted R2 index versions:\n\n| key | ETag |\n| --- | --- |\n");
+            for (key, etag) in &advisory.indexes {
+                let etag = etag.as_deref().map_or_else(|| "absent".to_owned(), markdown_cell);
+                out.push_str(&format!("| {} | {etag} |\n", markdown_cell(key)));
+            }
+            out.push('\n');
+        }
+        if advisory.inbox_refs.is_empty() {
+            out.push_str("Consulted inbox refs: none.\n\n");
+        } else {
+            out.push_str("Consulted inbox refs:\n\n| ref | commit |\n| --- | --- |\n");
+            for (reference, commit) in &advisory.inbox_refs {
+                out.push_str(&format!("| {} | {} |\n", markdown_cell(reference), markdown_commit(commit)));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -4762,6 +6115,14 @@ ROLLUP OPTIONS:
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
   --run-id <id>                  record the producing CI run; every completion
                                  record must name it
+  --baseline <file>              the skip baseline the coverage proof is judged
+                                 with (default .github/ci/ci-baseline.toml)
+  --today <YYYY-MM-DD>           override today's date for the proof's expiry
+                                 evaluation
+
+  With --out, also writes coverage-proof.json beside it: one disposition and
+  the verdict's finding codes per plan cell of the slice, plus the findings no
+  cell owns. It is written before any verdict and never changes the exit code.
 
 VERDICT OPTIONS:
   --results <file>               a result document written by `rollup --out`
@@ -4779,9 +6140,29 @@ SUMMARIZE OPTIONS:
   --results <file>               an area's result slice; repeatable. Absent for a
                                  run that scheduled no package, which the report
                                  states rather than leaving blank
+  --evidence-advisory <file>     the scope job's ci-evidence-advisory artifact. An
+                                 absent flag or file reports evidence unavailable
+                                 (`artifact-missing`); an unreadable or invalid one
+                                 reports `artifact-invalid` and prints its located
+                                 problems to stderr
+  --evidence-authority <notes|paused|r2>
+                                 the evidence authority (default r2). `notes` and
+                                 `paused` report evidence unavailable whatever the
+                                 artifact says
+  --evidence-unavailable <code>  the scope job's reason code for publishing no
+                                 advisory, reported in place of `artifact-missing`
+  --pr-admitted-head <sha>       the PR source head captured at admission
+  --pr-live-head <sha|unreadable>
+                                 GitHub's current PR source head; the report labels
+                                 the PR head current, stale, or unverified
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
 
   One of --plan or --results is required.
+
+  A version 11 plan, or any evidence flag, adds the evidence coverage section:
+  per reporting environment, the required count and the verifier's outcome
+  counts, each evidence source's availability, and the consulted R2 index
+  versions and inbox refs. Its problems never fail the command.
 
   Folds area slices into one view and applies NO policy: no baseline, no gap
   acceptance, no missing-cell rule, no merge decision. Each area's own rollup
@@ -4918,14 +6299,7 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         None => PolicyDoc { policy: Vec::new() },
     };
     let plan = match &plan_path {
-        Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            Some(
-                serde_json::from_str::<ResolvedPlan>(&text)
-                    .with_context(|| format!("invalid resolved plan {}", path.display()))?,
-            )
-        }
+        Some(path) => Some(load_plan(path)?),
         None => None,
     };
 
@@ -4994,9 +6368,11 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
     // `lint` and `check` stage no JUnit; their evidence is an explicit producer
     // status, so they are classified from `status_cells` rather than from the
     // reports on disk.
+    // A companion-only L1 runs no nextest either, so it is classified from its
+    // own producer status like `lint`, never as an L1 that lost its JUnit.
     let (expected, planned_gates): (Vec<ExpectedCell>, Vec<ExpectedCell>) = all_expected
         .into_iter()
-        .partition(|cell| is_test_tier(&cell.key.tier));
+        .partition(|cell| is_test_tier(&cell.key.tier) && !cell.companions_only);
 
     let mut cells = classify(&ClassifyInputs {
         expected: &expected,
@@ -5016,16 +6392,26 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
 
     // Only a plan says which cells execute, so the legacy policy path has no
     // executing cell and owes no completion record anywhere.
-    let executing: BTreeMap<CellKey, Option<String>> = expected
+    let executing: BTreeMap<CellKey, Executing> = expected
         .iter()
         .chain(planned_gates.iter())
         .filter(|cell| cell.executes)
-        .map(|cell| (cell.key.clone(), cell.build.clone()))
+        .map(|cell| {
+            (
+                cell.key.clone(),
+                Executing {
+                    build: cell.build.clone(),
+                    companion_report: cell.companion_report.clone(),
+                },
+            )
+        })
         .collect();
+    let companion_reports = staged_companion_reports(&artifacts, &executing);
     let unplanned_completions = attach_completions(
         &mut cells,
         &executing,
         &records,
+        &companion_reports,
         &completions,
         plan.as_ref().map_or("", |plan| plan.head.as_str()),
         args.one("run-id"),
@@ -5050,11 +6436,19 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         cells,
     };
 
-    let rollup = narrow(rollup, &args.list("area"))?;
+    let areas = args.list("area");
+    let rollup = narrow(rollup, &areas)?;
 
     if let Some(out) = args.one("out") {
         let json = serde_json::to_string_pretty(&rollup)?;
         write_out(Path::new(out), &json)?;
+        // Beside the result and before any verdict, so a slice whose verdict
+        // later fails still says which of its cells it proved.
+        let proof = slice_proof(args, &rollup, plan.as_ref(), &areas);
+        write_out(
+            &Path::new(out).with_file_name(COVERAGE_PROOF_FILE),
+            &serde_json::to_string_pretty(&proof)?,
+        )?;
     }
 
     let markdown = render_grid(&rollup);
@@ -5063,6 +6457,44 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
 
     let blocked = rollup.cells.iter().any(|cell| cell.state.blocks());
     Ok(if blocked { EXIT_BLOCKED } else { 0 })
+}
+
+/// The coverage proof for `rollup`, judged with the baseline the verdict will
+/// use (`--baseline`, default `.github/ci/ci-baseline.toml`).
+///
+/// An unreadable baseline or an absent plan is a global finding rather than a
+/// tool error: the result document is still written, and the proof says it
+/// can vouch for nothing.
+fn slice_proof(args: &Args, rollup: &Rollup, plan: Option<&ResolvedPlan>, areas: &[String]) -> CoverageProof {
+    let mut global = Vec::new();
+    let baseline_path = args
+        .one("baseline")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(".github").join("ci").join("ci-baseline.toml"));
+    let baseline = load_baseline(&baseline_path).unwrap_or_else(|_| {
+        global.push("baseline-unreadable");
+        Baseline::default()
+    });
+    let today = args.one("today").map(str::to_owned).or_else(today_utc);
+    let selected = plan.map(|plan| {
+        plan.cells
+            .iter()
+            .filter(|cell| areas.is_empty() || areas.contains(&cell.area))
+            .collect::<Vec<_>>()
+    });
+    if selected.is_none() {
+        global.push("plan-absent");
+    }
+    let key = |cell: &PlanCell| CellKey {
+        package: cell.package.clone(),
+        environment: cell.environment.clone(),
+        tier: Tier::parse(&cell.gate),
+    };
+    let selected = selected.unwrap_or_default();
+    let plan_cells: Vec<CellKey> = selected.iter().map(|cell| key(cell)).collect();
+    let narrowed: BTreeSet<CellKey> =
+        selected.iter().filter(|cell| cell.test_filter.is_some()).map(|cell| key(cell)).collect();
+    coverage_proof(rollup, &baseline, today.as_deref(), &plan_cells, &narrowed, global)
 }
 
 /// Every owner leg that reported, in planned-key order.
@@ -5211,18 +6643,12 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
         .map(|raw| load_rollup(Path::new(raw)))
         .collect::<Result<Vec<Rollup>>>()?;
     let plan = match &plan_path {
-        Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            Some(
-                serde_json::from_str::<ResolvedPlan>(&text)
-                    .with_context(|| format!("invalid resolved plan {}", path.display()))?,
-            )
-        }
+        Some(path) => Some(load_plan(path)?),
         None => None,
     };
 
-    let markdown = render_report(plan.as_ref(), &slices);
+    let coverage = evidence_coverage(args, plan.as_ref());
+    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref());
     append_summary(args, &markdown)?;
     print!("{markdown}");
     Ok(0)
@@ -5237,7 +6663,14 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
 /// a run required no package test — an affirmative scheduling decision — but
 /// never that a change may merge: `ci-gate` is the only authority on that, and
 /// a second claim here could contradict a red area.
+#[cfg(test)]
 fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
+    render_report_with(plan, slices, None)
+}
+
+/// [`render_report`] with the evidence coverage section, when there is one,
+/// before the closing sentence.
+fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: Option<&EvidenceCoverage>) -> String {
     let mut out = String::new();
     if let Some(plan) = plan {
         out.push_str(&render_change_report(plan));
@@ -5263,6 +6696,9 @@ fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
             )),
             None => {}
         }
+    }
+    if let Some(coverage) = coverage {
+        out.push_str(&render_evidence_coverage(plan, coverage));
     }
     out.push_str(
         "The merge decision belongs to `ci-gate` and the other required checks; this report \

@@ -1,0 +1,44 @@
+{
+  "arguments": {
+    "base": "05adb033ddded358930123e637adf4603546481f",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "<root>/stage",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/9ea37d10b4226c5cfce927ada3c6e51b57ce344a2a32c1d7de13353f676c049e.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/advanced",
+    "objects": "graphs/af5bcb3d6138ff19369d050c2eac0ebde4808e41c076f61061d66429e7bcaaf7.json",
+    "refs": {
+      "refs/heads/advanced": "05adb033ddded358930123e637adf4603546481f",
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_an_advanced_base_can_record_measured_cells-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt125-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "{\"base\":\"05adb033ddded358930123e637adf4603546481f\",\"cells\":[{\"backends\":[],\"completion\":\"complete\",\"counts\":{\"errored\":0,\"failed\":0,\"passed\":3,\"skipped\":0,\"total\":3},\"duration_s\":12,\"exit_code\":0,\"gate\":\"L1\",\"gate_input_identity\":\"f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a\",\"outcome\":\"pass\",\"package\":\"alpha\",\"report\":\"L1/alpha.xml\"}],\"completion\":\"complete\",\"environment\":\"macos-latest\",\"head\":\"8fa24cff22cbc22809c363962a9757deaa5301ea\",\"host\":{\"kernel\":\"Darwin 27.2.0\",\"os\":\"Darwin\",\"report_dir\":\"<root>/stage\"},\"schema_version\":2,\"scope_identity\":\"f01cd0d8295aed36aff0bad15ad517686fc9cc1f629cc9a7672dcdd990752a3a\",\"tree\":\"fce3fdb921670eca643f98d3e0eab23b32c2e33a\"}",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_an_advanced_base_can_record_measured_cells-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_an_advanced_base_can_record_measured_cells",
+  "test_outcome": "pass"
+}

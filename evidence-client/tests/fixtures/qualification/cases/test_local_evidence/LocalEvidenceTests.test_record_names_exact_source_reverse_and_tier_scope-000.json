@@ -1,0 +1,93 @@
+{
+  "arguments": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "scope": {
+      "matrix": [
+        {
+          "gates": [
+            "lint",
+            "check",
+            "test"
+          ],
+          "l2_environments": [
+            "ubuntu-latest",
+            "macos-latest"
+          ],
+          "native_environments": [
+            "ubuntu-latest",
+            "windows-latest",
+            "macos-latest"
+          ],
+          "package": "alpha",
+          "tiers": [
+            "L1",
+            "L2"
+          ],
+          "wsl": true
+        },
+        {
+          "gates": [
+            "check"
+          ],
+          "package": "consumer"
+        }
+      ],
+      "reverse_dependencies": [
+        "consumer"
+      ],
+      "source_packages": [
+        "alpha"
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.expected_evidence",
+  "filesystem": {
+    "file": "snapshots/6d886a839875a912f5230791a6270c3ef6bf395462212c69b800982e46a6f55c.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1c1af6b009d843b2b4e4e7ca8e638e4b279505cd6bf8bebe2571166eae2c156a.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "LocalEvidenceTests.test_record_names_exact_source_reverse_and_tier_scope-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt011-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "l1_packages": [
+      "alpha"
+    ],
+    "l2_packages": [
+      "alpha"
+    ],
+    "reverse_dependencies": [
+      "consumer"
+    ],
+    "schema_version": 1,
+    "source_packages": [
+      "alpha"
+    ],
+    "tree": "1a30dca681e85a32c7e47ede9914f3850df4f7f5"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "LocalEvidenceTests.test_record_names_exact_source_reverse_and_tier_scope-000",
+  "suite": "test_local_evidence",
+  "test_id": "LocalEvidenceTests.test_record_names_exact_source_reverse_and_tier_scope",
+  "test_outcome": "pass"
+}

@@ -4,6 +4,7 @@ pub mod changed_paths;
 mod changed_paths_tests;
 pub mod commit_links;
 pub mod committed_tree;
+pub mod comparison;
 pub mod discovery;
 pub mod eol_reader;
 #[cfg(test)]
@@ -55,6 +56,10 @@ pub use changed_paths::{
 };
 pub use committed_tree::{
     CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeEntry, CommittedTreeSnapshot,
+};
+pub use comparison::{
+    IndexError, IndexLeaf, LeafMode, ObjectError, ObjectReader, PinnedIndex, PinnedObjects,
+    TreeLeaf, UntrackedKind, UntrackedScan, WorktreeCapabilities,
 };
 pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;

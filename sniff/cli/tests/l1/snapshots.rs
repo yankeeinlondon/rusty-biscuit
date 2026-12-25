@@ -54,7 +54,10 @@ fn normalize_text(output: &str) -> String {
 
 fn normalize_help_output(output: &str) -> String {
     // Clap derives the usage binary from argv[0], which carries `.exe` on Windows.
-    normalize_text(output).replace("Usage: sniff.exe ", "Usage: sniff ")
+    let cleaned = normalize_text(output);
+    let (banner, rest) = cleaned.split_once('\n').expect("help includes a banner");
+    assert_eq!(banner, concat!("sniff ", env!("CARGO_PKG_VERSION")));
+    format!("sniff <version>\n{}", rest.replace("Usage: sniff.exe ", "Usage: sniff "))
 }
 
 fn normalize_topics_table(output: &str) -> String {

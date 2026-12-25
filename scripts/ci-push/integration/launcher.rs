@@ -3,6 +3,9 @@
 //! shared hooks directory, the dispatcher runs the pushing worktree's
 //! launcher, and the launcher runs `cargo`, a compiled stand-in first on
 //! `PATH` that records what it was given or forwards to the real `ci-push`.
+//! Where the real `ci-push` runs, the checkout commits the fixture
+//! workspace (`workspace::files`) and the same stand-in answers the
+//! planner's `cargo metadata` for it.
 //!
 //! Every checkout path holds a space and a non-ASCII letter.
 
@@ -14,7 +17,9 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+use crate::evidence_fixture::{host_environment, real_python};
 use crate::fixture::{same_path, Fixture};
+use crate::workspace;
 
 /// What the launcher runs, before Git's arguments.
 const CARGO_RUN: [&str; 10] = [
@@ -32,7 +37,7 @@ const CARGO_RUN: [&str; 10] = [
 
 /// Inherited variables that would point the fixture's Git at another
 /// repository, or choose the hook's mode for it.
-const SCRUBBED: [&str; 12] = [
+const SCRUBBED: [&str; 20] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -45,6 +50,16 @@ const SCRUBBED: [&str; 12] = [
     "RUSTY_BISCUIT_PRE_PUSH",
     "RUSTY_BISCUIT_PRE_PUSH_AREAS",
     "BISCUIT_CI_PLAN_IN",
+    // A host's bucket credentials would make the hook read its real
+    // evidence authority; the fixture's home holds no configuration file.
+    "EVIDENCE_R2_ENDPOINT",
+    "EVIDENCE_R2_BUCKET",
+    "EVIDENCE_R2_ACCESS_KEY_ID",
+    "EVIDENCE_R2_SECRET_ACCESS_KEY",
+    "EVIDENCE_R2_READ_ENDPOINT",
+    "EVIDENCE_R2_READ_BUCKET",
+    "EVIDENCE_R2_READ_ACCESS_KEY_ID",
+    "EVIDENCE_R2_READ_SECRET_ACCESS_KEY",
 ];
 
 pub(crate) const HOOK: &str = ".githooks/pre-push";
@@ -359,6 +374,12 @@ impl HookRepository {
         self.isolate(&mut command, path)
             .current_dir(cwd)
             .envs(env.iter().copied());
+        // A push that reaches the real `ci-push` reads the evidence authority
+        // from GitHub. Left live, each push waited on the network (6 s idle on
+        // `build-win`, 2026-11-23) and its reading depended on GitHub's
+        // anonymous rate limit; the parity fixtures' cached reading answers it.
+        crate::evidence_fixture::seed_notes_authority(&self.home());
+        crate::evidence_fixture::offline_authority(&mut command);
         command
             .stdin(Stdio::null())
             .output()
@@ -562,20 +583,20 @@ fn each_worktree_runs_cargo_in_its_own_checkout() {
 }
 
 /// A `cargo` that runs the real `ci-push` the way `cargo run ... -- <args>`
-/// would, and a `just` for the gates.
-fn forwarding_cargo() -> Fixture {
+/// would and answers the planner's `cargo metadata` for the committed
+/// workspace, and a `just` for the gates.
+fn forwarding_cargo(repository: &HookRepository) -> Fixture {
     let ci_push = biscuit_test_harness::bin_exe!("ci-push");
-    Fixture::new(
-        &["cargo", "just"],
+    let cargo = workspace::cargo_behavior(
+        &real_python(),
+        &repository.root.path().join("cargo-metadata"),
         json!({
-            "cargo": {
-                "forward": ci_push,
-                "read_stdin": true,
-                "record_env": ["RUSTY_BISCUIT_PRE_PUSH"],
-            },
-            "just": {},
+            "forward": ci_push,
+            "read_stdin": true,
+            "record_env": ["RUSTY_BISCUIT_PRE_PUSH"],
         }),
-    )
+    );
+    Fixture::new(&["cargo", "just"], json!({ "cargo": cargo, "just": {} }))
 }
 
 #[test]
@@ -589,7 +610,7 @@ fn the_real_ci_push_lets_a_tag_push_through_and_blocks_an_invalid_mode() {
         .unwrap()
         .reference("refs/tags/v1", second, false, "tag")
         .unwrap();
-    let tools = forwarding_cargo();
+    let tools = forwarding_cargo(&repository);
     let path = repository.host_path(&[tools.bin()]);
 
     let tag = repository.push(
@@ -628,54 +649,54 @@ fn the_real_ci_push_lets_a_tag_push_through_and_blocks_an_invalid_mode() {
     let modes: Vec<Value> = tools
         .invocations()
         .iter()
-        .filter(|call| call["tool"] == "cargo")
+        .filter(|call| call["tool"] == "cargo" && call["argv"][0] == "run")
         .map(|call| call["env"]["RUSTY_BISCUIT_PRE_PUSH"].clone())
         .collect();
     assert_eq!(modes, [Value::Null, json!("bogus")]);
 }
 
-/// The planner stand-in: `--apply-to` copies the reviewed plan, any other
-/// call writes the committed `plan.json`.
-const AFFECTED_SCOPE: &str = r#"import os, sys
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-if "--apply-to" in args:
-    with open(value("--apply-to")) as source, open(value("--plan-out"), "w") as target:
-        target.write(source.read())
-else:
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan.json")) as plan, open(value("--plan-out"), "w") as out:
-        out.write(plan.read())
-    print('{"scope": "document"}')
-"#;
-
-/// The evidence stand-in: `verify` rejects nothing, `scope-record` answers
-/// a receipt.
+/// The evidence stand-in: `verify` rejects nothing.
 const LOCAL_EVIDENCE: &str = r#"import json, sys
 args = sys.argv[1:]
 def value(flag):
     return args[args.index(flag) + 1]
-if args[0] == "verify":
-    with open(value("--rejections"), "w") as rejections:
-        rejections.write("[]")
-    print("[]")
-elif args[0] == "scope-record":
-    print(json.dumps({"receipt": "scope", "base": value("--base"), "head": value("--head")}))
-else:
+if args[0] != "verify":
     sys.exit("unexpected " + args[0])
+with open(value("--rejections"), "w") as rejections:
+    rejections.write("[]")
+print("[]")
 "#;
+
+/// The real hook over the fixture workspace ([`workspace::files`], with
+/// only this host's environment scheduled) and the evidence stand-in.
+fn real_ci_push_repository() -> HookRepository {
+    let workspace = workspace::files(&[host_environment()]);
+    let mut files: Vec<(&str, &str)> = vec![
+        (HOOK, include_str!("../../../.githooks/pre-push")),
+        ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
+    ];
+    files.extend(workspace.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    HookRepository::new(include_str!("../../../.githooks/pre-push-dispatcher"), &files)
+}
+
+/// Edits `pkg/alpha/src/lib.rs` in `worktree` and commits it, so the plan
+/// executes alpha's cell on this host.
+fn commit_alpha_change(worktree: &Path, message: &str) -> git2::Oid {
+    std::fs::write(worktree.join("pkg/alpha/src/lib.rs"), format!("{message}\n")).unwrap();
+    commit(worktree, message)
+}
 
 /// Through `launch`: an auto-mode push of a branch no CI run follows is
 /// reviewed, runs no gate, and goes through.
 fn an_auto_push_is_reviewed_without_gates(launch: Launch, repository: &HookRepository) {
-    let second = commit_change(repository.main(), "second");
+    let second = commit_alpha_change(repository.main(), "second");
     let topic = git2::Repository::open(repository.main())
         .unwrap()
         .reference("refs/heads/topic", second, false, "topic")
         .unwrap()
         .target()
         .unwrap();
-    let tools = forwarding_cargo();
+    let tools = forwarding_cargo(repository);
     let path = repository.host_path(&[tools.bin()]);
 
     let auto = repository.push(launch, repository.main(), &path, &["origin", "topic"], &[]);
@@ -689,8 +710,8 @@ fn an_auto_push_is_reviewed_without_gates(launch: Launch, repository: &HookRepos
 /// Through `launch`: a strict push of `main` runs the gates and goes
 /// through.
 fn a_strict_push_runs_the_gates(launch: Launch, repository: &HookRepository) {
-    let second = commit_change(repository.main(), "second");
-    let tools = forwarding_cargo();
+    let second = commit_alpha_change(repository.main(), "second");
+    let tools = forwarding_cargo(repository);
     let path = repository.host_path(&[tools.bin()]);
 
     let strict = repository.push(
@@ -721,106 +742,34 @@ fn gate_runs(tools: &Fixture) -> usize {
 
 #[test]
 fn the_real_ci_push_reviews_an_auto_push_without_gates() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    an_auto_push_is_reviewed_without_gates(Launch::Direct, &repository);
+    an_auto_push_is_reviewed_without_gates(Launch::Direct, &real_ci_push_repository());
 }
 
 #[test]
 fn the_real_ci_push_runs_the_gates_of_a_strict_push() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    a_strict_push_runs_the_gates(Launch::Direct, &repository);
+    a_strict_push_runs_the_gates(Launch::Direct, &real_ci_push_repository());
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_git_bash_auto_push_reaches_the_real_ci_push_through_the_launcher() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    an_auto_push_is_reviewed_without_gates(Launch::GitBash, &repository);
+    an_auto_push_is_reviewed_without_gates(Launch::GitBash, &real_ci_push_repository());
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_git_bash_strict_push_reaches_the_real_ci_push_through_the_launcher() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    a_strict_push_runs_the_gates(Launch::GitBash, &repository);
+    a_strict_push_runs_the_gates(Launch::GitBash, &real_ci_push_repository());
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_powershell_auto_push_reaches_the_real_ci_push_through_the_launcher() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    an_auto_push_is_reviewed_without_gates(Launch::PowerShell, &repository);
+    an_auto_push_is_reviewed_without_gates(Launch::PowerShell, &real_ci_push_repository());
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_powershell_strict_push_reaches_the_real_ci_push_through_the_launcher() {
-    let repository = HookRepository::new(
-        include_str!("../../../.githooks/pre-push-dispatcher"),
-        &[
-            (HOOK, include_str!("../../../.githooks/pre-push")),
-            ("scripts/ci/affected_scope.py", AFFECTED_SCOPE),
-            ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-            (
-                "scripts/ci/plan.json",
-                include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json"),
-            ),
-        ],
-    );
-    a_strict_push_runs_the_gates(Launch::PowerShell, &repository);
+    a_strict_push_runs_the_gates(Launch::PowerShell, &real_ci_push_repository());
 }

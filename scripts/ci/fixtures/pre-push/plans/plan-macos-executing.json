@@ -1,9 +1,5 @@
 {
   "accepted_evidence": [],
-  "archive_guard": {
-    "reason": "this run schedules no ubuntu-latest cell; the guard is hosted there alone and does not force it into an event that excludes it",
-    "selected": false
-  },
   "areas": [
     {
       "area": "pkg",
@@ -181,7 +177,7 @@
   "preflight_reason": "package-local change",
   "prohibited_cells": [],
   "reverse_dependencies": [],
-  "schema_version": 7,
+  "schema_version": 12,
   "skip_policy": {
     "content_hash": "aaaabbbbccccdddd",
     "entries": [],

@@ -2,9 +2,9 @@
 # `docs/use-skills/<skill>/` and installed into this host's user skill
 # directory, where agents working in other repositories load them. Markdown
 # files are composed with Darkmatter first, so a skill may interpolate or
-# transclude from its package's docs; any other file is copied as written. A
-# link to a neighboring file of the same skill is published relative to the
-# installed skill.
+# transclude from its package's docs; any other file is copied as written.
+# Local links are then made to resolve in the installed copy
+# (`scripts/skill_links.py`).
 
 # Build this repository's `md` and print its path. Publishing composes with
 # it rather than whatever `md` is on PATH, so the output matches this tree.
@@ -31,7 +31,6 @@ _publish_use_skills dest="":
     fi
     md="$(just _repo_md)"
     mkdir -p "${dest}"
-    area="$(git rev-parse --show-prefix)"
     for skill_dir in "${src}"/*/; do
         skill="$(basename "${skill_dir}")"
         if [ ! -f "${skill_dir}SKILL.md" ]; then
@@ -49,18 +48,16 @@ _publish_use_skills dest="":
                 # `--deny all`: a warning (such as an undeclared name in a
                 # transcluded docs example) fails publication instead of
                 # silently publishing an evaluated example.
-                #
-                # Composition spells a link to a neighboring skill file from
-                # the repository root, which the installed copy does not have.
-                up="$(printf '%s' "${rel}" | tr -cd / | sed 's,/,../,g')"
-                in_skill="${area}${skill_dir}"
-                "${md}" compose --frontmatter --deny all "${file}" |
-                    LC_ALL=C sed -e "s|](\(<*\)${in_skill}|](\1${up:-./}|g" \
-                        -e "s|=\([\"']*\)${in_skill}|=\1${up:-./}|g" > "${staging}/${rel}"
+                "${md}" compose --frontmatter --deny all "${file}" > "${staging}/${rel}"
             else
                 cp "${file}" "${staging}/${rel}"
             fi
         done < <(find "${skill_dir}" -type f -print0)
+        # Composition spells local links from the repository root; point
+        # them at the bundled copies (or GitHub) and refuse a skill whose
+        # local links would not resolve where it is installed.
+        python3 "{{ source_directory() }}/../scripts/skill_links.py" \
+            "$(git rev-parse --show-toplevel)" "${skill_dir}" "${staging}"
         rm -rf "${dest:?}/${skill}"
         mv "${staging}" "${dest}/${skill}"
         trap - EXIT

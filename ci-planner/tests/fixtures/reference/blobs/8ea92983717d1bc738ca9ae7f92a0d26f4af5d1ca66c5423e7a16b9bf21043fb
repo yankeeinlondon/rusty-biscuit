@@ -1,0 +1,414 @@
+{
+  "anchors": [
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "macos-latest",
+      "mode": "full",
+      "reason": "bootstrap-no-run",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    },
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "ubuntu-latest",
+      "mode": "full",
+      "reason": "bootstrap-no-run",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    },
+    {
+      "anchor": "27900815b17bb6e14c912a875a51a044df891863",
+      "covered_cells": [
+        {
+          "contract": "fd002c798a5de3ccc09f6dbcf848d2c5e81dd8121ef06fb3328548c974226577",
+          "gate": "L1",
+          "package": "arcam-amp-integration"
+        },
+        {
+          "contract": "09988cbd71f0be28269ad92ff7e858af11b117c34b5aedb13993d29a32432b49",
+          "gate": "L1",
+          "package": "biscuit-contract"
+        },
+        {
+          "contract": "12fbf37442af236d33247f508709bf59704966346b4b4e3b64f6fc7cc894f0e2",
+          "gate": "L1",
+          "package": "biscuit-file"
+        },
+        {
+          "contract": "4e91293aa586f3f1d3f2671f2842d52d185bfec1d5ff2efe9343f5aae359f2f3",
+          "gate": "L1",
+          "package": "biscuit-file-cli"
+        },
+        {
+          "contract": "b27cca12ab06ea816fab4e98ca90a10c760d8c11ef8771998477a7f4d94e9993",
+          "gate": "L1",
+          "package": "biscuit-hash"
+        },
+        {
+          "contract": "66e02dcf22b71b854c967e8508df04d490cf23c84a2e66cc74288b73eeceb2a5",
+          "gate": "L1",
+          "package": "biscuit-hash-cli"
+        },
+        {
+          "contract": "83841487ced6c33e47a52a0c0bc8d19584f4d88cc1052ef9e5cc4ed3f14c54df",
+          "gate": "L1",
+          "package": "biscuit-icon"
+        },
+        {
+          "contract": "2167fa35364f0a3ea7eb6ddf4848e6459f91d4932e64a580ce1de3172ddc4bdc",
+          "gate": "L1",
+          "package": "biscuit-icon-cli"
+        },
+        {
+          "contract": "492dadfad9c9a450f104e0abaf06b91ce72f788973a53dc25dbbb81df34aa164",
+          "gate": "L1",
+          "package": "biscuit-location"
+        },
+        {
+          "contract": "a5426affef2327303ade1fc845fb94843dab3915f383b731686061fa9156f234",
+          "gate": "L1",
+          "package": "biscuit-location-cli"
+        },
+        {
+          "contract": "3d6ce9a8de99515535679e604337b20c9ab604a456126d0f6b5fe669ff5fad2a",
+          "gate": "L1",
+          "package": "biscuit-speaks"
+        },
+        {
+          "contract": "49345d1fb7952191b877eb11b50325d28fa597a7a428b1bffac2dfff6d32c232",
+          "gate": "L1",
+          "package": "biscuit-speaks-cli"
+        },
+        {
+          "contract": "ccdeb276991590712c327d0c86869982a21ce9cde69cd074e07a0a45cfb21d94",
+          "gate": "L1",
+          "package": "biscuit-terminal"
+        },
+        {
+          "contract": "e900ae71cf6eb3e7ba4489ee1f2bf4605f08a1472a048e9ff0bcb2a8612b3af2",
+          "gate": "L1",
+          "package": "biscuit-terminal-cli"
+        },
+        {
+          "contract": "82d6314c11e46549f74797a9d052b3e3c2f4cdbaeb0a74767dd2a6be9f74ab35",
+          "gate": "L1",
+          "package": "biscuit-tui"
+        },
+        {
+          "contract": "cdc8ac04319ca78da42710d774966f75819a1e97cd571d9b5c0eaac64353b2a2",
+          "gate": "L1",
+          "package": "biscuit-tui-cli"
+        },
+        {
+          "contract": "528c2dbd333a7d780f24cea31215f48eb989a37bb23fcb322c77ba3bb901aded",
+          "gate": "L1",
+          "package": "biscuit-visualized"
+        },
+        {
+          "contract": "cd00a1d271bedbb59e34c2338d9228f5652c0a70b1b1034e83d8152c413874ec",
+          "gate": "L1",
+          "package": "claudine"
+        },
+        {
+          "contract": "d27437da2163e9d3c55b22938245e97a2d9a99cba6a3d5277906dffbcb2e54d1",
+          "gate": "L1",
+          "package": "claudine-catalog-types"
+        },
+        {
+          "contract": "1cf367ad80e9200d73349a42b783cf066deeb0da6641cd4fed9c4e2003416d51",
+          "gate": "L1",
+          "package": "claudine-cli"
+        },
+        {
+          "contract": "8002e5af55af2558e4ff1c22796829b97ca23f3304abe8458e45dd1d29871e14",
+          "gate": "L1",
+          "package": "claudine-contract"
+        },
+        {
+          "contract": "30d7707917a37883474983f3c3bc97ff554c1829f987f292965ea28c9ad884d7",
+          "gate": "L1",
+          "package": "claudine-gen"
+        },
+        {
+          "contract": "4bbbc70770e754e3d2fe2b3fe85edec3f2f4f586e00dc253555f5dc365c946df",
+          "gate": "L1",
+          "package": "content-policy"
+        },
+        {
+          "contract": "d15d1768a6a74f7c4f4acf5589549c7fc980d4a99612eb807083117f9a1f6e03",
+          "gate": "L1",
+          "package": "content-policy-cli"
+        },
+        {
+          "contract": "6c20a841069aedee49a67aef477f2da5aced623f6774b8be9cba482007f8ec28",
+          "gate": "L1",
+          "package": "darkmatter"
+        },
+        {
+          "contract": "58486455751783a1e99dea8a6734ca6e72e97776e5b7491ba185f094f2ebc74d",
+          "gate": "L1",
+          "package": "darkmatter-cli"
+        },
+        {
+          "contract": "7f7031633911fe0310d9ec3d11e3a5f696d371c62bdda9d6ac2ad772dc4ce353",
+          "gate": "L1",
+          "package": "darkmatter-lsp"
+        },
+        {
+          "contract": "d57b414abfa490541e8ba359808abd477625fa7f91fcfe4d27c0d95c95d9f1fc",
+          "gate": "L1",
+          "package": "eversolo-integration"
+        },
+        {
+          "contract": "1060d6c18493475c63f0dcac2b62070adb7bdc1c5ab8766a70e9347e220b45fb",
+          "gate": "L1",
+          "package": "evidence-client"
+        },
+        {
+          "contract": "5bdbdb74c279c1c638289bb9018a9347a4f717df068cd8cf53b43c58ea4409ee",
+          "gate": "L1",
+          "package": "evidence-client-cli"
+        },
+        {
+          "contract": "62d3c216383ccb579b2b78be9216cc1e88e1ddd2c9f5c8ba1fe75b83efa6aed9",
+          "gate": "L1",
+          "package": "git-wt-cli"
+        },
+        {
+          "contract": "43725400b329eefc6c8269fd83a097c6ea7c3e68d599bef9f01e209694d5a169",
+          "gate": "L1",
+          "package": "homelab"
+        },
+        {
+          "contract": "b75d3b23b1ba2ab4cd04adcb1480b24074f52ae60d990d97ac2e5855682799b3",
+          "gate": "L1",
+          "package": "homelab-cli"
+        },
+        {
+          "contract": "deec8a92cfab413c2ce8b9a69c5f525211cf2633d2bade027e89b53f4fdc4eea",
+          "gate": "L1",
+          "package": "homelab-server"
+        },
+        {
+          "contract": "90506ac54f1a31f815f2e0731d6ebf591641cb821711c84374e477300a51421f",
+          "gate": "L1",
+          "package": "messenger"
+        },
+        {
+          "contract": "6f53e00426779ef6e6c7234caf699ec0be452018e7be085028660280dfbd5fd1",
+          "gate": "L1",
+          "package": "messenger-cli"
+        },
+        {
+          "contract": "cdd9b06041e5760bba5e580213f6f05f07a2069e0550371ad4875698406a0f74",
+          "gate": "L1",
+          "package": "model-citizen"
+        },
+        {
+          "contract": "8378177cfc55d290b588d3d5e5bf84747a882a5691a5adc0c4a9448534aee260",
+          "gate": "L1",
+          "package": "model-citizen-cli"
+        },
+        {
+          "contract": "deaebfe8a4bf8b7881b059b4ac7604b6c7505dc0788b3485454f0cf7a54ec18d",
+          "gate": "L1",
+          "package": "model_id"
+        },
+        {
+          "contract": "a222146a46e45d6147aadfa046ffd9640c0acd62d374d4062feec1ecce723a66",
+          "gate": "L1",
+          "package": "playa"
+        },
+        {
+          "contract": "d2318092e71e6d7f37992442b028fdbf4d33cd607164df41cdd40798e9944ba7",
+          "gate": "L1",
+          "package": "playa-cli"
+        },
+        {
+          "contract": "719b25b9711118879a045f3e0a45c1cf9da5d01d584b0b18caf7267d7481782e",
+          "gate": "L1",
+          "package": "queue"
+        },
+        {
+          "contract": "251a829374a743a60c30e92911dd0675b809a8d23a13fcc8dce3ba64d92302f0",
+          "gate": "L1",
+          "package": "queue-cli"
+        },
+        {
+          "contract": "8bf59b1338daaccfac510e4afd0b151712903b7c17d9228d5ff438baf0b8e69c",
+          "gate": "L1",
+          "package": "release"
+        },
+        {
+          "contract": "255a9e51f487e57ea33b767e1bb1e5bd8ca77bd50b32b7e4077c7cce1671902a",
+          "gate": "L1",
+          "package": "release-guard"
+        },
+        {
+          "contract": "f42ee9c9244398fb247977c113ca6522f9d0375cbcb1842494c0a7909a3cc210",
+          "gate": "L1",
+          "package": "renderable"
+        },
+        {
+          "contract": "e10dc63301aa462d7577de2288246316108c2b3c715a766faa7e75cc9c0375a0",
+          "gate": "L1",
+          "package": "rendezvous-client"
+        },
+        {
+          "contract": "1d05bdb99bf0e0911e00bae0ff204926b3544d144145b21a42ab017ccc0f334f",
+          "gate": "L1",
+          "package": "rendezvous-core"
+        },
+        {
+          "contract": "53fe522205d02c3c2bdd6945db882ebd61d2f8edf455a32578d481755b879c5e",
+          "gate": "L1",
+          "package": "rendezvous-daemon"
+        },
+        {
+          "contract": "a81e8ff6f8b4d402224aa023e896693e055093f2172bdf3cae54b838b82c1790",
+          "gate": "L1",
+          "package": "repo-deps"
+        },
+        {
+          "contract": "b83e751c5b3018f6d5571698eecab8183aa9b144074cdb72f104bec12022cba7",
+          "gate": "L1",
+          "package": "research"
+        },
+        {
+          "contract": "4007b6e72beb061568d81b6850601ad6e774d246c605d83c6bb513f0495916f3",
+          "gate": "L1",
+          "package": "schematic-define"
+        },
+        {
+          "contract": "d4d6e017c496df37c7c32f931ccc30eb0875b5e7022a0ecb4cb350761ab611b1",
+          "gate": "L1",
+          "package": "schematic-definitions"
+        },
+        {
+          "contract": "dcad9309f65dfe41d753e2fec6d267231bf54e4b40e1d30ea6784cd3cf5e1fe7",
+          "gate": "L1",
+          "package": "schematic-gen"
+        },
+        {
+          "contract": "af6104daf1afe1ac2c217174638ee4aa448336c75f464c0a5b18478b193cb666",
+          "gate": "L1",
+          "package": "schematic-oauth"
+        },
+        {
+          "contract": "950658d2b3f8236785b877094921139036f23bef98ba752a27b31f3be5535e67",
+          "gate": "L1",
+          "package": "schematic-runtime"
+        },
+        {
+          "contract": "699e95ead3be3e7650b058f2a55fb9fda506ca9e2a108348f7452176dc9be887",
+          "gate": "L1",
+          "package": "simplified-schema"
+        },
+        {
+          "contract": "20b566dcdd8940876c866bd3f12342fa6cf1a02bbcee1f7d67e1a1510037ab1c",
+          "gate": "L1",
+          "package": "sniff"
+        },
+        {
+          "contract": "0b88e8a75833660561dcf3876ec83d5529c3b574866f25068b0bad740714dcab",
+          "gate": "L1",
+          "package": "sniff-detection-cli"
+        },
+        {
+          "contract": "839b020a8ee71ec75ca4b5e39f55e761347bf1f6eca1d2eea8a2db72f43eeb54",
+          "gate": "L1",
+          "package": "sony-receiver-integration"
+        },
+        {
+          "contract": "6cae1a1fc150766dda0354f825b2a5b652188acbe2b5271d2a408aab489d5248",
+          "gate": "L1",
+          "package": "tabby"
+        },
+        {
+          "contract": "af36382598525d7da0b35e16f76f6b0389a56b75dca6bed2e2691b57eb356091",
+          "gate": "L1",
+          "package": "test-toolkit"
+        },
+        {
+          "contract": "8985f8348223fb83af6354f5ec1cae5e084e9052f5001f0828b2cdd331c65dc1",
+          "gate": "L1",
+          "package": "tree-hugger"
+        },
+        {
+          "contract": "67195fbb8c927c3e340e3ee89f454203fc13d0453161680fa5a69927f6f6e2ad",
+          "gate": "L1",
+          "package": "tree-hugger-cli"
+        },
+        {
+          "contract": "50e63d522578219630e90b23cd2d355c70685035a018394dbc31437f5030975a",
+          "gate": "L1",
+          "package": "unchained-ai"
+        },
+        {
+          "contract": "697338e26a00435926936dce7ed4be6fd993948d075316ae91888a3ff0a87735",
+          "gate": "L1",
+          "package": "unchained-ai-cli"
+        },
+        {
+          "contract": "f17dfcb56bdf8c3cd065ae9d8b536354ec6f47e527d868b418b27cace053780f",
+          "gate": "L1",
+          "package": "unchained-ai-contract"
+        },
+        {
+          "contract": "c148ee9f0275da4113491690a6d8f87d099c0fa319a508a0e48baec8a2cc302b",
+          "gate": "L1",
+          "package": "unchained-ai-gen"
+        },
+        {
+          "contract": "abe87385d817eb2f771ff41047a1f56e53c94be146bd632398fa0e0f51a1d162",
+          "gate": "L1",
+          "package": "unfolded-integration-helper"
+        },
+        {
+          "contract": "0973aa54e6d86d30341db12e67738e5d97eae64bd6fa24018c5d08362b501ef3",
+          "gate": "L1",
+          "package": "visualizer"
+        },
+        {
+          "contract": "5c43161d6fe6df2dd6b2b01a13b4e53bbc4924eb77b70ab0c43cc1376c5da8d7",
+          "gate": "L1",
+          "package": "worktree"
+        },
+        {
+          "contract": "21f92200a065ca89b451c3403ad2c341e56196b15ab4286886fd6277391366fa",
+          "gate": "L1",
+          "package": "zed-dmls-cli"
+        }
+      ],
+      "environment": "windows-latest",
+      "mode": "incremental",
+      "reason": "certified-ancestor",
+      "source": {
+        "head": "27900815b17bb6e14c912a875a51a044df891863",
+        "kind": "nightly-certified",
+        "run_id": 7
+      }
+    },
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "wsl2-ubuntu",
+      "mode": "full",
+      "reason": "bootstrap-no-run",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    }
+  ],
+  "schema_version": 1
+}

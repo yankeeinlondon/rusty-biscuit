@@ -1,0 +1,3 @@
+#[cfg(test)]
+#[path = "slow-tests-tests.rs"]
+mod tests;

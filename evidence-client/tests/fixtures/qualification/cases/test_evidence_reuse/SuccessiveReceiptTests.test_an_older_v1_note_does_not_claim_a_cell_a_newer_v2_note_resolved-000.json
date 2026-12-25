@@ -1,0 +1,89 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "dd660b8624c72ba116107dacc71d1a48455e0ad7",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/38e219cfc2df8569129fb78bfdf629b7a40a671b54678f159b58fc2a1f9c427b.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/4c873571290d2f94f845c0a2c115e2197d73c2b686b137f85dcf6b96bc28699b.json",
+    "refs": {
+      "refs/heads/main": "dd660b8624c72ba116107dacc71d1a48455e0ad7",
+      "refs/notes/ci-local/macos-latest": "313bcb2752cfc315066f3a0159b3506a1be69f25"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_an_older_v1_note_does_not_claim_a_cell_a_newer_v2_note_resolved-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt179-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "dd660b8624c72ba116107dacc71d1a48455e0ad7",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "completion": "complete",
+          "environment": "macos-latest",
+          "evidence": {
+            "ref": "refs/notes/ci-local/macos-latest",
+            "schema_version": 1
+          },
+          "gate": "L1",
+          "measurements": "not recorded (v1 receipt)",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "beta"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_an_older_v1_note_does_not_claim_a_cell_a_newer_v2_note_resolved-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_an_older_v1_note_does_not_claim_a_cell_a_newer_v2_note_resolved",
+  "test_outcome": "pass"
+}

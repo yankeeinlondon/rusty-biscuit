@@ -1,0 +1,84 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "02186b3e8c9e180665e58ead92ec24bf43332c88",
+      "071742176474966cd527826ef7c7d8f604a032cb",
+      "0b0dfaa0f2394c112f226ba56a86c94a04b391fa",
+      "0febe8ab5f3b4497ab2cea8993e5b4e2699909bf",
+      "1ee09fe023af250e6fe0ed65664cabae73ba2aca",
+      "2a0163df1d9caaca42d26f707597c110d3066006",
+      "2f73da0a18eda397bafbff5ccb1565672ba4497a",
+      "3685ea4c880ca222cf1343c3629d5a7333a04865",
+      "37e0dd0b9e6283845b9934c615f390a0a3f8da15",
+      "392b801d7e5f7d12e94dbfdea9ac479ad4609383",
+      "3bafd4a124155cb698b9df637c2036a1aaf3308d",
+      "41a0b2ebcbf42505a9447256d2222418494dc5d6",
+      "49a9b8894e047fcde283a6da934dd73dd0d4c4b3",
+      "5370210931952ca48b6ab89ff31faec9ecb52870",
+      "5f32f7e94b12f584933e20210f95fdd2ad6f4faa",
+      "6604a5a1a09c7ea2e93333ef02e1e42d89d93c12",
+      "6820115a5be896ca8cf7b32a97ee8c92cffd60c9",
+      "71853ab1eb853724261d5e92fd8a90137d6a9428",
+      "781ed30a168cd37de9d5be21492ca42025552ce4",
+      "785b46242838a9fd9b100d14037cb4fa279c5921",
+      "90d3581d92205b6d11b8140b5088e88d30b4e207",
+      "9184ddfeadd01b1b7df7f805a8d1b2a581596bb7",
+      "9765f4cb2b0517840582b534c4d282e4fcba048d",
+      "97fca22eb3ae5017e35b2ee525cdc91e97657f52",
+      "9f02a946f5dfd080406e0c372396ffad2285fe33",
+      "b191f6ff89140b6ecfd049bd260479199a2b7aef",
+      "bcaf270d874d1e83913309532d791419ef4cf0a8",
+      "c64d61fcf5c4fc765d31def1c4e1a8d535509b61",
+      "d92acc5c9ec247e4e661b7064989f1d479da4f3d",
+      "dc4af4828a8d92380176d5cff4a2dec5f511a0ad",
+      "e6270e208a84f275191d3bc18f3d8c9f67e8189f",
+      "e8529d67261c7e2712dece1c6e514044cad8eff0",
+      "eea1e56fdd2b27879a0492c1099b2a7864117219",
+      "eee97f36e7aba86e10e6a23976bc69ff5ac05b0a",
+      "f074d8b54cd195b9f08a40f2a5d89104b97248aa",
+      "f9b187a3edfda512c68aa15ad6636edd8defa0c6"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/c4960fcfe2f7ea376363f4b0fe6fe6c51587d0172bfe231470c2b22b3fa3c6bc.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "75a64196e5d027ff127cd7b341910b2b4f3902fb"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_collection_envelope-015",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt079-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: the macos-latest note on 8fa24cff2 is not valid JSON (duplicate key 'head')"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_collection_envelope-015",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_collection_envelope",
+  "test_outcome": "pass"
+}

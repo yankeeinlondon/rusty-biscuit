@@ -9,7 +9,7 @@
 
 import { publisherKey, type Principal } from "./auth.ts";
 import { LIMITS, type IngestResult } from "./contracts/api.ts";
-import { canonical, identity } from "./contracts/canonical.ts";
+import { canonicalWith, identity } from "./contracts/canonical.ts";
 import type { SourceVersion } from "./contracts/evidence.ts";
 import {
   childPointer,
@@ -110,7 +110,8 @@ export function parseSubmission(bytes: Uint8Array): SubmissionResult {
       },
     ]);
   }
-  const contract = validateCollection(document);
+  const texts: string[] = [];
+  const contract = validateCollection(document, texts);
   if (contract.length > 0) return fail(prefixed(contract, "/collection"));
   const observations = members as JsonObject[];
   if (sourceVersion === 2 && observations.length === 0) {
@@ -126,7 +127,7 @@ export function parseSubmission(bytes: Uint8Array): SubmissionResult {
 
   const stored: IngestObservation[] = [];
   for (const [index, observation] of observations.entries()) {
-    const payload = canonical(observation);
+    const payload = texts[index]!;
     // Canonical text is pure ASCII, so its length is its byte count.
     if (payload.length > LIMITS.observation_canonical_bytes) {
       return fail([
@@ -140,7 +141,8 @@ export function parseSubmission(bytes: Uint8Array): SubmissionResult {
     }
     stored.push({ observation_id: observation["observation_id"] as string, payload_json: payload });
   }
-  const text = canonical(document);
+  // Each observation was rendered once, during validation; the collection reuses that text.
+  const text = canonicalWith(document, new Map([["observations", `[${texts.join(",")}]`]]));
   const collection: ParsedCollection = {
     collection: document,
     canonical: text,

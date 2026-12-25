@@ -183,8 +183,8 @@ exclusion (`BISCUIT_TEST_LEVEL`, `RUN_LEVEL3`) still skips: that is a
 deliberate range choice, not absent infrastructure.
 
 `Backend::as_str()` returns the stable identifier — `tmux`, `wezterm`, `kitty`,
-`apple-terminal` — shared verbatim with `scripts/ci/affected_scope.py`'s
-`KNOWN_L2_BACKENDS` and the `l2-backends` arrays in each package's
+`apple-terminal` — shared verbatim with the CI planner's
+`KNOWN_L2_BACKENDS` (`ci-planner/lib/src/tables.rs`) and the `l2-backends` arrays in each package's
 `[package.metadata.ci.tests]`.
 `Backend::label()` is the separate human-readable name used in diagnostics, so
 rewording a skip message cannot break a CI policy file.

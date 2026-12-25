@@ -1,0 +1,100 @@
+{
+  "arguments": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "scope": {
+      "matrix": [
+        {
+          "gates": [
+            "lint",
+            "check",
+            "test"
+          ],
+          "l2_environments": [
+            "ubuntu-latest",
+            "macos-latest"
+          ],
+          "native_environments": [
+            "ubuntu-latest",
+            "windows-latest",
+            "macos-latest"
+          ],
+          "package": "alpha",
+          "tiers": [
+            "L1",
+            "L2"
+          ],
+          "wsl": true
+        },
+        {
+          "gates": [
+            "check"
+          ],
+          "package": "consumer"
+        }
+      ],
+      "reverse_dependencies": [
+        "consumer"
+      ],
+      "source_packages": [
+        "alpha"
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.expected_evidence",
+  "filesystem": {
+    "file": "snapshots/6d886a839875a912f5230791a6270c3ef6bf395462212c69b800982e46a6f55c.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "045951300cf4890e4273f294da20894d587b9ad1",
+      "37a5c4e65c87267e340e55d154394f05a9dbce7f",
+      "629ea86c8486f53614e342b768f61cdcaec52906",
+      "8b2dabcb0c75f655fad63c452415b7c8224b48da",
+      "b4b3c2d868d7430145d3ad8a604705c80f5088f8",
+      "bad2ee926cb0c24de6258c082be553eb2b2d4f12"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/a67b95d2cf365590260cc1c1cec9e512a1bff3282147cd7538f99dca0c50744e.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "LocalEvidenceTests.test_advanced_pr_base_reuses_only_matching_scope-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt008-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "l1_packages": [
+      "alpha"
+    ],
+    "l2_packages": [
+      "alpha"
+    ],
+    "reverse_dependencies": [
+      "consumer"
+    ],
+    "schema_version": 1,
+    "source_packages": [
+      "alpha"
+    ],
+    "tree": "1a30dca681e85a32c7e47ede9914f3850df4f7f5"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "LocalEvidenceTests.test_advanced_pr_base_reuses_only_matching_scope-000",
+  "suite": "test_local_evidence",
+  "test_id": "LocalEvidenceTests.test_advanced_pr_base_reuses_only_matching_scope",
+  "test_outcome": "pass"
+}

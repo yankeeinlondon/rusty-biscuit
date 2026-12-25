@@ -8,14 +8,24 @@ description: >-
 # defaults to and rewrites the runner's Git identity. Keeping the build here
 # means the dry run tests exactly the tool the two publishing jobs run.
 #
-# The tool is built from the upstream source archive with one in-repo patch,
-# `release-plz-0.4.3-historical-manifest-path.patch` (its header explains the
-# defect: renamed packages' release tags point at commits that still carry
-# their old names, and published tags are never moved). There is no prebuilt
-# or unpatched fallback: an unpatched 0.4.3 cannot calculate this
-# repository's releases. To drop the patch once an upstream release resolves
-# renamed packages itself, delete the patch file and replace the build steps
-# with a pinned install of that release.
+# The tool is built from the upstream source archive with two in-repo
+# patches, applied in this order:
+#
+# - `release-plz-0.4.3-historical-manifest-path.patch` (its header explains
+#   the defect: renamed packages' release tags point at commits that still
+#   carry their old names, and published tags are never moved);
+# - `release-plz-0.4.3-draft-report.patch`, which adds the opt-in
+#   `update --release-draft-report PATH` export of each selected package's
+#   versions, release boundaries, and retained commits for the draft Release
+#   PR (a first release is bumped past its unreleased manifest version only
+#   in that mode), and `release --release-notes-file` for publishing reviewed
+#   notes. `release/guard/tests/draft_content.rs` holds a report this build
+#   produced and documents how to recapture it.
+#
+# There is no prebuilt or unpatched fallback: an unpatched 0.4.3 cannot
+# calculate this repository's releases. To drop a patch once an upstream
+# release covers it, delete the patch file and replace the build steps with a
+# pinned install of that release.
 
 runs:
   using: composite
@@ -62,7 +72,7 @@ runs:
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ steps.pin.outputs.bin }}
-        key: release-plz-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.source-sha256 }}-patch-${{ hashFiles('.github/actions/setup-release-plz/release-plz-0.4.3-historical-manifest-path.patch') }}-rust-${{ steps.toolchain.outputs.channel }}-${{ runner.os }}-${{ runner.arch }}
+        key: release-plz-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.source-sha256 }}-patch-${{ hashFiles('.github/actions/setup-release-plz/release-plz-0.4.3-*.patch') }}-rust-${{ steps.toolchain.outputs.channel }}-${{ runner.os }}-${{ runner.arch }}
 
     # The patch's own upstream unit tests run before the build, so a binary
     # whose patch does not hold is never built or cached. They cost less than
@@ -74,6 +84,7 @@ runs:
         RELEASE_PLZ_VERSION: ${{ steps.pin.outputs.version }}
         RELEASE_PLZ_SOURCE_SHA256: ${{ steps.pin.outputs.source-sha256 }}
         RELEASE_PLZ_PATCH: ${{ github.action_path }}/release-plz-0.4.3-historical-manifest-path.patch
+        RELEASE_PLZ_DRAFT_PATCH: ${{ github.action_path }}/release-plz-0.4.3-draft-report.patch
         RELEASE_PLZ_BIN: ${{ steps.pin.outputs.bin }}
         # The upstream tree has no toolchain file of its own.
         RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}
@@ -89,6 +100,7 @@ runs:
         tar -xzf "${archive}" -C "${source_dir}" --strip-components=1
         cd "${source_dir}"
         git apply --verbose "${RELEASE_PLZ_PATCH}"
+        git apply --verbose "${RELEASE_PLZ_DRAFT_PATCH}"
         cargo test --locked -p release_plz_core --lib -- git_only_ workspace_lock_comparison_
         cargo build --locked --release -p release-plz
         install -m 0755 target/release/release-plz "${RELEASE_PLZ_BIN}/release-plz"
@@ -106,7 +118,7 @@ runs:
           exit 1
         fi
         echo "${RELEASE_PLZ_BIN}" >> "$GITHUB_PATH"
-        echo "${installed} (patched: historical manifest path)"
+        echo "${installed} (patched: historical manifest path, release draft report)"
 
     - name: Save the patched release-plz
       if: steps.cache.outputs.cache-hit != 'true'

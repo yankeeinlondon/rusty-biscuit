@@ -1,0 +1,62 @@
+{
+  "verdict": "fail",
+  "reasons": [],
+  "ran_at": "2026-11-13T02:09:12.259Z",
+  "wrangler": "4.160.1",
+  "budget": {
+    "cpu_ms": 10,
+    "settings": {
+      "kind": "unknown"
+    },
+    "calibration": null,
+    "calibration_burns": null,
+    "rung_sends": null,
+    "source": "unknown"
+  },
+  "advertised": {
+    "collection_observations": 256,
+    "request_json_bytes": 1048576,
+    "upload_part_bytes": 1048576,
+    "upload_object_max_bytes": 67108864,
+    "page_max_records": 256,
+    "page_max_encoded_bytes": 1048576,
+    "reachable_heads": 256
+  },
+  "ingestion": [],
+  "finalization": {
+    "report": [],
+    "expected-listing": []
+  },
+  "reads": {
+    "seed": {
+      "collection_id": null,
+      "collections": 0,
+      "observations": 0,
+      "location_events": 0,
+      "failure": null
+    },
+    "authentication": "host-token",
+    "history": [],
+    "export": [],
+    "observation-changes": [],
+    "location-changes": []
+  },
+  "scheduled": {
+    "outcome": null,
+    "status": null,
+    "detail": null,
+    "scheduled_offset_hours": 49
+  },
+  "largest_passing": {
+    "collection_observations": null,
+    "request_json_bytes": null,
+    "report_object_bytes": null,
+    "proof_object_bytes": null,
+    "history_page_records": null,
+    "history_reachable_heads": null,
+    "export_page_records": null,
+    "observation_changes_page_records": null,
+    "location_changes_page_records": null
+  },
+  "failure": "wrangler d1 migrations apply failed (exit 1): \n ⛅️ wrangler 4.160.1 (update available 4.161.0)\n───────────────────────────────────────────────\nResource location: remote \n\n\n\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mA request to the Cloudflare API (/accounts/9cf131f24ec46632d0028ace253abd2e/d1/database/481a570b-f751-474b-9cf4-a948230ba09f/query) failed.\u001b[0m\n\n  Your account has exceeded D1's free tier daily row read limit. Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. See \u001b[4mhttps://developers.cloudflare.com/d1/platform/limits/\u001b[0m for more details. [code: 7500]\n  \n  If you think this is a bug, please open an issue at: \u001b[4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n🪵  Logs were written to \"/Users/ken/.wrangler/logs/wrangler-2026-11-13_02-09-16_169.log\"\n"
+}

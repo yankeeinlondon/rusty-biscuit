@@ -1,0 +1,10 @@
+#[cfg(feature = "file-reference")]
+mod diagnostics;
+#[cfg(feature = "file-reference")]
+mod env_anchor;
+#[cfg(feature = "file-reference")]
+mod evaluate;
+mod path_identity;
+mod strategy;
+#[cfg(feature = "file-reference")]
+mod text;

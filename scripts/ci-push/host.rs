@@ -3,21 +3,26 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use biscuit_terminal::prelude::{Terminal, TerminalRenderable, UnorderedList};
 use chrono::NaiveDate;
+use evidence_client::recording::capture::{CheckoutInspector, GitCheckout, HostFacts, HostPlatform};
 use gix::ObjectId;
 
-use super::evidence::{SCOPE_NOTES_REF, ci_environment};
+use super::evidence::ci_environment;
 use super::git::{
     CommandOutput, CommandRunner, GitError, HeadIdentity, Remote, RemoteTipError, Repository,
-    TransportCommand, attach_note,
+    TransportCommand,
 };
 use super::process::{CancelSignal, Cancellation, ChildCommand, Completed, ProcessError, Termination};
 use super::python::PythonSelectionError;
 use super::worktree::{CleanupFailure, CreateError, RuntimeWorktree};
-use super::{BlockReason, Diagnostic, PushRequest, PushServices, PushSession, PythonCommand};
+use super::{
+    BlockReason, Diagnostic, EvidenceStore, HookTools, PushRequest, PushServices, PushSession, PythonCommand,
+    SelectionSubmission,
+};
 
 /// Services that read the host `ci-push` runs on. Diagnostics go to stderr
 /// as they happen.
@@ -152,6 +157,18 @@ impl PushSession for HostSession<'_> {
         Ok(self.repository.changed_paths(base, head)?.arguments_file())
     }
 
+    fn tree_of(&mut self, commit: ObjectId) -> Result<ObjectId, GitError> {
+        self.repository.tree(commit)
+    }
+
+    fn select_scope(
+        &mut self,
+        root: &Path,
+        request: &ci_planner::SelectRequest,
+    ) -> Result<ci_planner::Outcome, ci_planner::PlanError> {
+        ci_planner::select(request, &ci_planner::host::FsWorkspace::new(root), &HookTools)
+    }
+
     fn list_pull_requests(&mut self, repository: &str, branch: &str) -> Result<Completed, ProcessError> {
         ChildCommand::new("gh")
             .args([
@@ -209,13 +226,9 @@ impl PushSession for HostSession<'_> {
         crate::ci_plan_render::render_document(plan, terminal)
     }
 
-    fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String> {
-        attach_note(&mut self.remote, SCOPE_NOTES_REF, receipt, head).map_err(|error| error.to_string())?;
-        self.remote.push_ref(SCOPE_NOTES_REF).map_err(|error| error.to_string())
-    }
-
     fn run_gates(
         &mut self,
+        cwd: &Path,
         selection: &[String],
         variables: &[(OsString, OsString)],
         staging: &Path,
@@ -230,7 +243,7 @@ impl PushSession for HostSession<'_> {
         let mut command = ChildCommand::new("just")
             .arg("pre-push")
             .args(selection)
-            .current_dir(self.repository.root())
+            .current_dir(cwd)
             .repository_independent()
             .clear_plan_input();
         for (name, value) in variables {
@@ -246,6 +259,110 @@ impl PushSession for HostSession<'_> {
         // A host whose OS cannot be read publishes no validation receipt.
         let os = sniff::os::detect_os_with_request(&sniff::request::OsRequest::summary()).ok()?;
         ci_environment(&os.os_type, &os.kernel).map(str::to_owned)
+    }
+
+    fn checkout_inspector(&self) -> &dyn CheckoutInspector {
+        &GitCheckout
+    }
+
+    fn host_facts(&self) -> &dyn HostFacts {
+        &SniffHost
+    }
+
+    fn evidence_activation(
+        &mut self, runtime: &tokio::runtime::Runtime,
+    ) -> (evidence_client::migration::AuthorityReading, evidence_client::activation::Activation) {
+        let home = self.home();
+        runtime.block_on(evidence_client::activation::github_activation(
+            |name| std::env::var(name).ok(), home.as_deref(),
+        ))
+    }
+
+    fn evidence_store(&mut self) -> EvidenceStore {
+        let home = self.home();
+        let configured = evidence_client::config::load(|name| std::env::var(name).ok(), home.as_deref())
+            .and_then(|config| config.map(|config| evidence_client::storage::r2::R2Store::new(&config.settings)).transpose());
+        match configured {
+            Ok(None) => EvidenceStore::Unconfigured,
+            Ok(Some(store)) => EvidenceStore::Configured(Arc::new(store)),
+            Err(error) => EvidenceStore::Invalid(error.to_string()),
+        }
+    }
+
+    fn evaluate_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
+        store: &EvidenceStore, request: &evidence_client::VerificationRequest,
+    ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError> {
+        use evidence_client::github::{Discovery, GitHubForge};
+        use evidence_client::qualification::{InboxReader, InboxRound, evaluate_sources};
+        let context = request.context();
+        let env = |name: &str| std::env::var(name).ok();
+        let forge = GitHubForge::from_env(&context.full_name, env)?;
+        let inbox = GitHubForge::for_inbox(&context.full_name, env);
+        let (discovery, unavailable);
+        let (provider, scoped_forge): (&dyn InboxReader, &dyn evidence_client::Forge) = match &inbox {
+            Ok(forge) => {
+                discovery = Discovery { forge, git, repository_id: context.repository_id };
+                (&discovery, forge)
+            }
+            Err(error) => {
+                struct Unavailable(String);
+                #[async_trait::async_trait]
+                impl InboxReader for Unavailable {
+                    async fn discover(&self, _: &mut evidence_client::provenance::DiscoveryBudget) -> InboxRound {
+                        InboxRound {
+                            diagnostics: vec![self.0.clone()],
+                            unavailable: Some(evidence_client::qualification::SourceOutage::NotConfigured),
+                            ..InboxRound::default()
+                        }
+                    }
+                }
+                unavailable = Unavailable(format!("inbox-unavailable: {error}"));
+                (&unavailable, &forge)
+            }
+        };
+        let storage = match store {
+            EvidenceStore::Configured(store) => Some(store.as_ref()),
+            _ => None,
+        };
+        let mut result = runtime.block_on(evaluate_sources(context, git, scoped_forge, storage, request, Some(provider)))?;
+        if let EvidenceStore::Invalid(problem) = store {
+            result.rejections.push(format!("durable-evidence-unavailable: {problem}"));
+        }
+        Ok(result)
+    }
+
+    fn submit_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
+        bundle: &evidence_client::pending::PendingBundle,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        let remote = self.url.as_deref().unwrap_or(remote);
+        let receipt = runtime.block_on(evidence_client::inbox_transport::submit_saved(
+            self.repository.root(), remote, bundle,
+        ))?;
+        Ok(format!("{}@{}", receipt.reference, receipt.commit.0))
+    }
+
+    fn submit_selection(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str, submission: &SelectionSubmission,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        use evidence_client::inbox;
+        let remote = self.url.as_deref().unwrap_or(remote);
+        let root = self.repository.root();
+        runtime.block_on(async {
+            let git = evidence_client::git_inputs::GixObjects::open(root)?;
+            let prepared = inbox::prepare_selection(
+                &git, &submission.source, &submission.environment, &submission.claim, &submission.selection,
+            )
+            .await?;
+            let transport = evidence_client::inbox_transport::GitInboxTransport::new(root, remote)?;
+            let commit = inbox::submit(&transport, &git, &prepared).await?;
+            Ok(format!("{}@{}", prepared.reference(), commit.0))
+        })
+    }
+
+    fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
+        Ok(Arc::new(evidence_client::git_inputs::GixObjects::open(self.repository.root())?))
     }
 
     fn home(&self) -> Option<PathBuf> {
@@ -264,12 +381,37 @@ impl PushSession for HostSession<'_> {
         chrono::Local::now().date_naive()
     }
 
+    fn policy_today(&self) -> NaiveDate {
+        chrono::Utc::now().date_naive()
+    }
+
     fn cancelled(&self) -> Option<CancelSignal> {
         Cancellation::process().requested()
     }
 
     fn emit(&mut self, diagnostic: &Diagnostic) {
         report(diagnostic);
+    }
+}
+
+/// The host's facts a capture records, read with `sniff`.
+struct SniffHost;
+
+impl HostFacts for SniffHost {
+    fn platform(&self) -> Result<HostPlatform, evidence_client::EvidenceError> {
+        use sniff::os::{OsType, RuntimeEnvironment};
+        let unavailable = evidence_client::EvidenceError::Unavailable;
+        let os = match sniff::os::detect_os_type() {
+            OsType::Linux => "linux",
+            OsType::MacOS => "macos",
+            OsType::Windows => "windows",
+            other => return Err(unavailable(format!("a capture cannot describe a {other:?} host"))),
+        };
+        let wsl2 = sniff::os::detect_runtime_environment() == RuntimeEnvironment::Wsl2;
+        let request = sniff::request::HardwareRequest::summary().include_memory(false);
+        let hardware = sniff::hardware::detect_hardware_with_request(&request)
+            .map_err(|error| unavailable(format!("the host's architecture: {error}")))?;
+        HostPlatform::new(os, wsl2, &hardware.cpu.arch)
     }
 }
 

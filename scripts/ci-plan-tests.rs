@@ -22,7 +22,7 @@ fn plan_json(prohibited: bool) -> String {
     };
     format!(
         r#"{{
-        "schema_version":7,"base":"{a}","head":"{b}","change_class":"package",
+        "schema_version":8,"base":"{a}","head":"{b}","change_class":"package",
         "full_scope":false,"full_scope_gates":[],
         "areas":[{{"area":"pkg","selection_reason":"source change","packages":["alpha"],
             "execution_path":"rows"}}],
@@ -131,6 +131,22 @@ fn every_disposition_is_visible() {
 fn a_reused_cell_shows_its_evidence_and_measurements() {
     let detail = detail_of(false, "alpha/macos-latest/L1");
     assert!(detail.contains("refs/notes/ci-local/macos-latest"), "{detail}");
+    assert!(detail.contains("7 test(s), 0 failed, 3s"), "{detail}");
+}
+
+#[test]
+fn a_reused_cell_from_the_evidence_store_shows_its_locator_and_revision() {
+    let locator = "r2:rb/main/alpha/macos-latest/L1/0123abcd.json#obs-1";
+    let text = plan_json(false).replace(
+        r#""ref":"refs/notes/ci-local/macos-latest""#,
+        &format!(r#""ref":"{locator}","revision":"rev-7""#),
+    );
+    let plan: Plan = serde_json::from_str(&text).expect("fixture plan parses");
+    let detail = details(&plan)
+        .into_iter()
+        .find(|line| line.starts_with("`alpha/macos-latest/L1`"))
+        .expect("a detail line for the reused cell");
+    assert!(detail.contains(&format!("{locator} (revision rev-7)")), "{detail}");
     assert!(detail.contains("7 test(s), 0 failed, 3s"), "{detail}");
 }
 
@@ -283,42 +299,162 @@ fn a_plan_written_before_the_inventory_existed_still_renders() {
     assert!(render(&plan, &Terminal::new()).contains("no diff was consulted"));
 }
 
-/// A reviewer must be able to tell a full-tree scan from a changed-file one
-/// before triggering, because both report zero violations when they pass.
-#[test]
-fn the_archive_guards_mode_and_file_count_are_rendered() {
-    fn rendered(scope: &str) -> String {
-        let plan: Plan = serde_json::from_str(&format!(
-            r#"{{"base":"{a}","head":"{b}","change_class":"package","areas":[],
-            "archive_guard":{scope},
-            "cells":[],"prohibited_cells":[],"job_estimate":0}}"#,
-            a = "a".repeat(40),
-            b = "b".repeat(40)
-        ))
-        .expect("a plan carrying a guard scope parses");
-        render(&plan, &Terminal::new())
+// ---------------------------------------------------------------------------
+// The archive-path guard's intent, from the dispatch cells
+// ---------------------------------------------------------------------------
+
+const GUARD_PLANNED: &str = "Archive-path guard — full-tree scan of the eligible corpus planned.";
+const GUARD_PROHIBITED: &str = "Archive-path guard — full-tree scan prohibited.";
+const GUARD_NOT_PLANNED: &str = "Archive-path guard — no guard execution planned.";
+
+/// One ubuntu-latest lint cell in an otherwise minimal plan. `companions` is
+/// spliced in verbatim as the cell's trailing members, so a case can omit the
+/// member, mistype it, or repeat it.
+fn lint_plan(execution: &str, state: &str, companions: &str) -> String {
+    format!(
+        r#"{{"base":"{a}","head":"{b}","change_class":"package","areas":[],
+        "cells":[{{"package":"test-toolkit","area":"tools","environment":"ubuntu-latest",
+            "gate":"lint","execution":"{execution}","origin":"ci","state":"{state}",
+            "selection_reason":"source change"{companions}}}],
+        "prohibited_cells":[],"job_estimate":1}}"#,
+        a = "a".repeat(40),
+        b = "b".repeat(40)
+    )
+}
+
+const GUARD_RECORD: &str = r#","companions":[{"name":"archive-path-guard"}]"#;
+
+fn intent_of(text: &str) -> &'static str {
+    let plan = serde_json::from_str::<Plan>(text).expect("the fixture plan parses");
+    let intent = guard_intent(&plan);
+    let rendered = render_document(text.as_bytes(), &Terminal::new()).expect("the plan renders");
+    assert!(rendered.contains(intent), "{intent:?} is not rendered:\n{rendered}");
+    intent
+}
+
+fn refused(text: &str) -> String {
+    match render_document(text.as_bytes(), &Terminal::new()) {
+        Ok(rendered) => panic!("the plan rendered:\n{rendered}"),
+        Err(error) => error.to_string(),
     }
+}
 
-    let changed = rendered(
-        r#"{"selected":true,"mode":"changed","paths":["a/b.rs","c/d.rs"],
-            "reason":"pull request inventory"}"#,
+#[test]
+fn an_executing_guard_cell_plans_a_full_tree_scan() {
+    assert_eq!(GUARD_PLANNED, intent_of(&lint_plan("execute", "pending", GUARD_RECORD)));
+}
+
+#[test]
+fn a_prohibited_guard_cell_reads_as_prohibited_not_as_absent() {
+    assert_eq!(GUARD_PROHIBITED, intent_of(&lint_plan("omit", "prohibited", GUARD_RECORD)));
+}
+
+#[test]
+fn an_executing_guard_cell_outranks_a_prohibited_one() {
+    let text = lint_plan("execute", "pending", GUARD_RECORD).replace(
+        r#""cells":["#,
+        r#""cells":[{"package":"other","area":"tools","environment":"ubuntu-latest",
+            "gate":"lint","execution":"omit","origin":"none","state":"prohibited",
+            "selection_reason":"constrained","companions":[{"name":"archive-path-guard"}]},"#,
     );
-    assert!(changed.contains("changed-file scan of 2 file(s)"), "{changed}");
+    assert_eq!(GUARD_PLANNED, intent_of(&text));
+}
 
-    let full = rendered(r#"{"selected":true,"mode":"full","reason":"a push"}"#);
-    assert!(full.contains("full-tree scan"), "{full}");
+#[test]
+fn a_missing_or_empty_companion_list_attaches_no_guard() {
+    for companions in ["", r#","companions":[]"#] {
+        assert_eq!(
+            GUARD_NOT_PLANNED,
+            intent_of(&lint_plan("execute", "pending", companions)),
+            "{companions:?}"
+        );
+    }
+}
 
-    let unselected = rendered(r#"{"selected":false,"reason":"documentation only"}"#);
-    assert!(unselected.contains("not selected"), "{unselected}");
-    assert!(unselected.contains("documentation only"), "{unselected}");
+#[test]
+fn a_guard_off_the_ubuntu_lint_cell_is_not_planned() {
+    let elsewhere = lint_plan("execute", "pending", GUARD_RECORD)
+        .replace(r#""environment":"ubuntu-latest""#, r#""environment":"macos-latest""#);
+    assert_eq!(GUARD_NOT_PLANNED, intent_of(&elsewhere));
+    let another_gate =
+        lint_plan("execute", "pending", GUARD_RECORD).replace(r#""gate":"lint""#, r#""gate":"L1""#);
+    assert_eq!(GUARD_NOT_PLANNED, intent_of(&another_gate));
+}
 
-    // An empty changed-file scan is a real state and must not read as a
-    // full-tree pass.
-    let empty = rendered(
-        r#"{"selected":true,"mode":"changed","paths":[],"reason":"nothing eligible"}"#,
+#[test]
+fn another_or_empty_companion_name_matches_no_guard() {
+    for companions in [
+        r#","companions":[{"name":""}]"#,
+        r#","companions":[{"name":"homelab-frontend"}]"#,
+    ] {
+        assert_eq!(
+            GUARD_NOT_PLANNED,
+            intent_of(&lint_plan("execute", "pending", companions)),
+            "{companions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_guard_record_with_other_companion_fields_is_accepted() {
+    let companions = r#","companions":[{"name":"archive-path-guard",
+        "recipe":"cd tools/test-toolkit && just archive-path-guard",
+        "environment":"ubuntu-latest","counts":null,
+        "counts_reason":"a lint gate reports no test counts"}]"#;
+    assert_eq!(GUARD_PLANNED, intent_of(&lint_plan("execute", "pending", companions)));
+}
+
+#[test]
+fn a_malformed_companion_list_is_refused_rather_than_read_as_no_guard() {
+    for companions in [
+        r#","companions":null"#,
+        r#","companions":{"name":"archive-path-guard"}"#,
+        r#","companions":"archive-path-guard""#,
+        r#","companions":[{"name":"archive-path-guard"},"archive-path-guard"]"#,
+        r#","companions":[{"name":"archive-path-guard"},{"recipe":"x"}]"#,
+        r#","companions":[1,null]"#,
+        r#","companions":[{}]"#,
+        r#","companions":[{"name":null}]"#,
+        r#","companions":[{"name":7}]"#,
+        r#","companions":[{"name":["archive-path-guard"]}]"#,
+    ] {
+        let error = refused(&lint_plan("execute", "pending", companions));
+        assert!(!error.is_empty(), "{companions:?}");
+    }
+}
+
+#[test]
+fn a_duplicated_companion_member_is_refused() {
+    let doubled_list = format!("{GUARD_RECORD}{GUARD_RECORD}");
+    let error = refused(&lint_plan("execute", "pending", &doubled_list));
+    assert!(error.contains("duplicate field `companions`"), "{error}");
+
+    let doubled_name = r#","companions":[{"name":"archive-path-guard","name":"other"}]"#;
+    let error = refused(&lint_plan("execute", "pending", doubled_name));
+    assert!(error.contains("duplicate field `name`"), "{error}");
+}
+
+#[test]
+fn a_plan_that_is_not_strict_json_is_refused() {
+    let valid = lint_plan("execute", "pending", GUARD_RECORD);
+    let trailing_garbage = format!("{valid} {{}}");
+    let trailing_comma = valid.replace(r#""job_estimate":1}"#, r#""job_estimate":1,}"#);
+    let comment = valid.replacen('{', "{ // a plan\n", 1);
+    for text in [trailing_garbage, trailing_comma, comment] {
+        refused(&text);
+    }
+}
+
+#[test]
+fn a_retired_top_level_guard_scope_is_ignored() {
+    // Plans before generation 10 carried the scan scope at the top level.
+    // The renderer is generation-tolerant: it reads the cells and nothing else.
+    let text = lint_plan("execute", "pending", "").replace(
+        r#""areas":[],"#,
+        r#""areas":[],"archive_guard":{"selected":true,"mode":"full","paths":null,
+            "reason":"a push"},"#,
     );
-    assert!(empty.contains("changed-file scan of 0 file(s)"), "{empty}");
-    assert!(!empty.contains("full-tree"), "{empty}");
+    assert_eq!(GUARD_NOT_PLANNED, intent_of(&text));
 }
 
 #[test]
@@ -487,4 +623,26 @@ fn render_document_rejects_malformed_json() {
     let result = render_document(b"{\"base\":", &Terminal::new());
 
     assert!(result.is_err(), "malformed JSON rendered: {result:?}");
+}
+
+#[test]
+fn a_current_reporting_plan_renders_every_dispatch_cell_and_its_guard() {
+    let text = include_str!("ci/fixtures/resolved-plan/plan-v11-reporting.json");
+    let output = render_document(text.as_bytes(), &Terminal::new()).expect("the renderer reads version 11");
+    for key in ["alpha/ubuntu-latest/L1", "schematic-gen/macos-latest/L1"] {
+        assert!(output.contains(key), "the plan omits {key}:\n{output}");
+    }
+    let plan: Plan = serde_json::from_str(text).expect("the renderer reads version 11");
+    assert_eq!(GUARD_PLANNED, guard_intent(&plan));
+}
+
+#[test]
+fn a_historical_version_9_plan_with_its_guard_scope_still_renders() {
+    let text = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
+    let output = render_document(text.as_bytes(), &Terminal::new()).expect("the renderer reads version 9");
+    for key in ["alpha/ubuntu-latest/L1", "schematic-gen/macos-latest/L1"] {
+        assert!(output.contains(key), "the plan omits {key}:\n{output}");
+    }
+    let plan: Plan = serde_json::from_str(text).expect("the renderer reads version 9");
+    assert_eq!(GUARD_PLANNED, guard_intent(&plan));
 }

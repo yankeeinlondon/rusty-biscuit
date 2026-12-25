@@ -28,7 +28,9 @@ fn fixture_report_aligned(workspace: &Path, owners: &[&str], events: Option<&Pat
     let owners: Vec<String> = owners.iter().map(|owner| (*owner).to_owned()).collect();
     let target = host_triple().expect("rustc reports a host triple");
     let sidecars = fixture_sidecars();
-    let selection = collect(workspace, &target, &owners, Some(&sidecars)).expect("the fixture resolves");
+    let scratch = Scratch::new("report");
+    let workspace = workspace_copy(workspace, &scratch.0);
+    let selection = collect(&workspace, &target, &owners, Some(&sidecars)).expect("the fixture resolves");
     let compiles = events.map(|dir| read_compiles(dir, &selection.members).expect("events parse"));
     attribute(
         &target,
@@ -546,32 +548,28 @@ fn scripts_manifest() -> PathBuf {
         .join("Cargo.toml")
 }
 
-/// A private copy of a freshly built `ci-build`, the wrapper CI's owner and the
-/// timed pass both use.
-///
-/// Mirrors `shipped_wrapper` in `ci-build-tests.rs`, which lives in another
-/// binary's test crate: rebuild unconditionally (a `[[bin]]` test harness does
-/// not build its sibling, so an existing file may be stale), take the path
-/// Cargo reports, and exec a private link so a concurrent rebuild by another
-/// test process cannot swap the file out from under this build.
+/// The freshly built `ci-build` the wrapped builds run under: the wrapper CI's
+/// owner and the timed pass both use.
 ///
 /// Under Nextest the run's `build-ci-build` setup script has already built it
 /// and names it in `BISCUIT_CI_BUILD_SHIPPED`; a Cargo call here would be a
 /// no-op that still queues on the scripts target directory's lock behind every
-/// other fixture build of the run.
+/// other fixture build of the run. That path is used as it is, not linked:
+/// nothing in the run rebuilds it after the setup script, and on the native
+/// Windows rig an executable's first launch from a path it has not run from
+/// costs about 0.45 s, which the setup script pays once for this path.
+///
+/// Otherwise this mirrors `shipped_wrapper` in `ci-build-tests.rs`, which
+/// lives in another binary's test crate: rebuild unconditionally (a `[[bin]]`
+/// test harness does not build its sibling, so an existing file may be stale),
+/// take the path Cargo reports, and exec a private link so a concurrent
+/// rebuild by another test process cannot swap the file out from under this
+/// build.
 fn wrapper_in(scratch: &Path) -> PathBuf {
-    let private = scratch.join(format!("ci-build{}", std::env::consts::EXE_SUFFIX));
-    let link = |built: &Path| {
-        if fs::hard_link(built, &private).is_err() {
-            fs::copy(built, &private).expect("copying ci-build");
+    if let Some(shipped) = std::env::var_os("BISCUIT_CI_BUILD_SHIPPED").map(PathBuf::from) {
+        if shipped.is_file() {
+            return shipped;
         }
-    };
-    match std::env::var_os("BISCUIT_CI_BUILD_SHIPPED").map(PathBuf::from) {
-        Some(shipped) if shipped.is_file() => {
-            link(&shipped);
-            return private;
-        }
-        _ => {}
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -588,7 +586,10 @@ fn wrapper_in(scratch: &Path) -> PathBuf {
         .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "ci-build")
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
         .expect("cargo reports the ci-build executable");
-    link(&built);
+    let private = scratch.join(format!("ci-build{}", std::env::consts::EXE_SUFFIX));
+    if fs::hard_link(&built, &private).is_err() {
+        fs::copy(&built, &private).expect("copying ci-build");
+    }
     private
 }
 
@@ -604,31 +605,47 @@ struct Observed {
     build_scripts: BTreeMap<(String, String), usize>,
 }
 
+/// A private copy of `fixture` at `dir/workspace`, with its target directory
+/// already created.
+///
+/// Cargo caches what it asks `rustc` about the host and target in
+/// `<target dir>/.rustc_info.json`, and writes no cache when that directory
+/// does not exist. Each `cargo tree` and `cargo metadata` over the checked-in
+/// fixture, which has no target directory, therefore spent three `rustc` probes
+/// (about 0.35 s on macOS) before resolving anything; a copy whose target
+/// directory exists pays them once.
+fn workspace_copy(fixture: &Path, dir: &Path) -> PathBuf {
+    let copy = dir.join("workspace");
+    copy_tree(fixture, &copy);
+    fs::create_dir_all(copy.join("target")).expect("the copy's target directory");
+    copy
+}
+
 /// Build `selection` in `workspace` as the owner does — every owner's archive
-/// compile, then its sidecar builds, in producer order, in one target
-/// directory — with every rustc timed by the `ci-build` wrapper.
+/// compile, then its sidecar builds, in producer order, in the workspace's own
+/// target directory — with every rustc timed by the `ci-build` wrapper.
 ///
 /// Returns the event directory, what the wrapper observed, and the owners whose
 /// own test harness compiled.
 fn wrapped_build(
     workspace: &Path,
+    target: &str,
     selection: &Selection,
     sidecars: Option<&SidecarTable>,
     scratch: &Path,
 ) -> (PathBuf, Observed, BTreeSet<String>) {
     let wrapper = wrapper_in(scratch);
-    let target = host_triple().expect("host triple");
     let events = scratch.join("events");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let run = |owner: &str, args: &[&str], package: &str, features: &[String]| {
         let mut command = Command::new(&cargo);
         command
             .args(args)
-            .args(["--quiet", "--offline", "--locked", "--target", &target, "--package", package])
+            .args(["--quiet", "--offline", "--locked", "--target", target, "--package", package])
             .arg("--manifest-path")
             .arg(workspace.join("Cargo.toml"))
             .arg("--target-dir")
-            .arg(scratch.join("target"))
+            .arg(workspace.join("target"))
             .env("RUSTC_WRAPPER", &wrapper)
             .env("BISCUIT_CI_BUILD_WRAP", "1")
             .env("BISCUIT_CI_BUILD_COUNTER_DIR", &events)
@@ -651,15 +668,7 @@ fn wrapped_build(
         }
     }
 
-    let fixture_members: BTreeSet<String> = cargo_metadata::MetadataCommand::new()
-        .manifest_path(workspace.join("Cargo.toml"))
-        .no_deps()
-        .exec()
-        .expect("fixture metadata")
-        .workspace_packages()
-        .iter()
-        .map(|package| package.name.to_string())
-        .collect();
+    let fixture_members = member_names(workspace);
     let mut observed = Observed::default();
     let mut harnesses: BTreeSet<String> = BTreeSet::new();
     for entry in fs::read_dir(&events).expect("the wrapper recorded events") {
@@ -684,6 +693,29 @@ fn wrapped_build(
     (events, observed, harnesses)
 }
 
+/// The package name of every `[workspace] members` entry of `workspace`, read
+/// from the manifests rather than from `cargo metadata`: on native Windows that
+/// process start alone took about 75 ms of the wrapped tests' 5 s budget. The
+/// fixture lists its members as plain directories, never globs.
+fn member_names(workspace: &Path) -> BTreeSet<String> {
+    let manifest = |dir: &Path| -> toml::Table {
+        fs::read_to_string(dir.join("Cargo.toml"))
+            .expect("a fixture manifest")
+            .parse()
+            .expect("the fixture manifest parses")
+    };
+    let root = manifest(workspace);
+    root["workspace"]["members"]
+        .as_array()
+        .expect("the fixture lists its members")
+        .iter()
+        .map(|member| {
+            let member = manifest(&workspace.join(member.as_str().expect("a member is a path")));
+            member["package"]["name"].as_str().expect("a member has a name").to_owned()
+        })
+        .collect()
+}
+
 /// Each configuration of `report`, counted per `(first owner, crate)`.
 fn predicted(report: &Report) -> BTreeMap<(String, String), usize> {
     let mut predicted = BTreeMap::new();
@@ -702,14 +734,14 @@ fn a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations() {
     // excluded such packages it predicted a configuration for that root that
     // no compile produced. `fa-util` has a build script, whose compiles must be
     // charged to a configuration without being counted as one.
-    let workspace = fixture();
     let scratch = Scratch::new("wrapped");
+    let workspace = workspace_copy(&fixture(), &scratch.0);
     let target = host_triple().expect("host triple");
     let owners: Vec<String> = ["fa-core", "fa-owner-bin", "fa-owner-own", "fa-owner-plain", "fa-owner-third", "fa-owner-wsdep"]
         .map(str::to_owned)
         .to_vec();
     let selection = collect(&workspace, &target, &owners, None).expect("the fixture resolves");
-    let (events, observed, harnesses) = wrapped_build(&workspace, &selection, None, &scratch.0);
+    let (events, observed, harnesses) = wrapped_build(&workspace, &target, &selection, None, &scratch.0);
     assert!(harnesses.contains("fa-owner-bin"), "the bin-only owner was built: {harnesses:?}");
 
     let report = attribute(&target, &selection.owners, &selection.invocations, &selection.members, &selection.tables, None, &BTreeSet::new())
@@ -845,36 +877,37 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// An unedited copy of the fixture and its selection of the forwarded-feature
+/// owners, which is the graph the `--align fa-fwd` what-if models.
+fn forwarded_selection(dir: &Path) -> (PathBuf, String, Vec<String>, SidecarTable, Selection) {
+    let workspace = workspace_copy(&fixture(), dir);
+    let target = host_triple().expect("host triple");
+    let owners: Vec<String> = ["fa-fwd-user", "fa-owner-fwd"].map(str::to_owned).to_vec();
+    let sidecars = fixture_sidecars();
+    let selection = collect(&workspace, &target, &owners, Some(&sidecars)).expect("the fixture resolves");
+    (workspace, target, owners, sidecars, selection)
+}
+
 #[test]
 fn a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared() {
     // `fa-fwd/feat` forwards to `fa-leaf/deep`, which implies `deeper`. Aligning
     // `fa-fwd` therefore re-identifies `fa-leaf` too, and only by modeling that
     // does `fa-fwd-user`'s second configuration collapse. The prediction is
     // checked against a real build of a copy that declares the alignment:
-    // `fa-fwd-user` itself enables `fa-fwd/feat`.
-    let workspace = fixture();
-    let target = host_triple().expect("host triple");
-    let owners: Vec<String> = ["fa-fwd-user", "fa-owner-fwd"].map(str::to_owned).to_vec();
-    let sidecars = fixture_sidecars();
-    let selection = collect(&workspace, &target, &owners, Some(&sidecars)).expect("the fixture resolves");
+    // `fa-fwd-user` itself enables `fa-fwd/feat`. Which configurations exist
+    // does not depend on measured seconds, so the as-built build and the
+    // seconds it credits are checked apart, in
+    // `a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile`.
+    let model = Scratch::new("fwd-model");
+    let (_, target, owners, sidecars, selection) = forwarded_selection(&model.0);
     let aligned = BTreeSet::from(["fa-fwd".to_owned()]);
-    let what_if = |tables: &FeatureTables, compiles: Option<&[Compile]>| {
-        attribute(&target, &selection.owners, &selection.invocations, &selection.members, tables, compiles, &aligned)
+    let what_if = |tables: &FeatureTables| {
+        attribute(&target, &selection.owners, &selection.invocations, &selection.members, tables, None, &aligned)
             .expect("attributes")
     };
 
-    // As built: the model matches the build, and each compile is joined.
-    let built = Scratch::new("fwd-as-built");
-    let (events, observed, _) = wrapped_build(&workspace, &selection, Some(&sidecars), &built.0);
-    let as_is = attribute(&target, &selection.owners, &selection.invocations, &selection.members, &selection.tables, None, &BTreeSet::new())
-        .expect("attributes");
-    assert_eq!(predicted(&as_is), observed.libraries, "as built: predicted (left) vs compiled (right)");
-    assert_eq!(observed.libraries.get(&("fa-fwd-user".to_owned(), "fa-fwd-user".to_owned())), Some(&2));
-
-    // With the alignment declared.
     let declared = Scratch::new("fwd-declared");
-    let copy = declared.0.join("workspace");
-    copy_tree(&workspace, &copy);
+    let copy = workspace_copy(&fixture(), &declared.0);
     let manifest = copy.join("fwd-user/Cargo.toml");
     let text = fs::read_to_string(&manifest).expect("fwd-user manifest");
     let edited = text.replace(
@@ -884,15 +917,41 @@ fn a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared() {
     assert_ne!(edited, text, "the alignment declaration applied");
     fs::write(&manifest, edited).expect("declaring the alignment");
     let copy_selection = collect(&copy, &target, &owners, Some(&sidecars)).expect("the copy resolves");
-    let (_, aligned_observed, _) = wrapped_build(&copy, &copy_selection, Some(&sidecars), &declared.0);
+    let (_, aligned_observed, _) = wrapped_build(&copy, &target, &copy_selection, Some(&sidecars), &declared.0);
 
+    assert_eq!(predicted(&what_if(&selection.tables)), aligned_observed.libraries, "what-if (left) vs aligned build (right)");
+    assert_ne!(
+        predicted(&what_if(&FeatureTables::new())),
+        aligned_observed.libraries,
+        "without forwarding the what-if misses the collapse"
+    );
+}
+
+#[test]
+fn a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile() {
+    // As built: the model matches the build, and each compile is joined.
+    let built = Scratch::new("fwd-as-built");
+    let (workspace, target, _, sidecars, selection) = forwarded_selection(&built.0);
+    let (events, observed, _) = wrapped_build(&workspace, &target, &selection, Some(&sidecars), &built.0);
+    let as_is = attribute(&target, &selection.owners, &selection.invocations, &selection.members, &selection.tables, None, &BTreeSet::new())
+        .expect("attributes");
+    assert_eq!(predicted(&as_is), observed.libraries, "as built: predicted (left) vs compiled (right)");
+    assert_eq!(observed.libraries.get(&("fa-fwd-user".to_owned(), "fa-fwd-user".to_owned())), Some(&2));
+
+    // Under `--align fa-fwd` the removed compile is the sidecar's, the later of
+    // the owner's two.
     let compiles = read_compiles(&events, &selection.members).expect("events parse");
-    let modeled = what_if(&selection.tables, Some(&compiles));
-    assert_eq!(predicted(&modeled), aligned_observed.libraries, "what-if (left) vs aligned build (right)");
-    let unmodeled = what_if(&FeatureTables::new(), None);
-    assert_ne!(predicted(&unmodeled), aligned_observed.libraries, "without forwarding the what-if misses the collapse");
-
-    // The removed compile is the sidecar's, the later of the owner's two.
+    let aligned = BTreeSet::from(["fa-fwd".to_owned()]);
+    let modeled = attribute(
+        &target,
+        &selection.owners,
+        &selection.invocations,
+        &selection.members,
+        &selection.tables,
+        Some(&compiles),
+        &aligned,
+    )
+    .expect("attributes");
     let sidecar_seconds = compiles
         .iter()
         .filter(|compile| compile.owner == "fa-fwd-user" && compile.package == "fa-fwd-user")

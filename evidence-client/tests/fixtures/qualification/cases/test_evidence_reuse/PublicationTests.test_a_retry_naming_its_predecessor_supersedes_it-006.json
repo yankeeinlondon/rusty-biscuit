@@ -1,0 +1,59 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/c064de17f0de06be12f68de56231eee9ff11fa6dbf162ab5f95940cc3fda2bab.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "1bcbe7cc9e98569fc3a1444b6af4a24f17d7c62a",
+      "1f1ddc5d2e1fa32b727e85728f71d4e921b89aec",
+      "301ebfd24b20476a09682f43e51cd7694b94b28e",
+      "5757e29a4db705234e0b8e5d6f9afb87f2211f0a",
+      "605d00a3f573b6a9029479eefa6639114f9ede78",
+      "6a238edb413e3bbfa32e32476cea98a697e70f35",
+      "96e827a3d3a785172cc5778c013d51dd5bcfeb02",
+      "be12eb8b1b069945c010c2a3b6c2f8327fe71320",
+      "e069029091919d12b58315842d1d80a474732333"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/09843b923d9c28bbcd3690fed7f9de183c43f74f6fcc2a04df3b369dbc224b05.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "2105c2b694089b1c016ff1faad49035d0311e38b",
+      "refs/notes/ci-remote/macos-latest": "956fed3cdbb6a24c5240d53daaac958e930531ae",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it-006",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt107-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/macos-latest/L1 failed; failing evidence is diagnostic only"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it-006",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,42 @@
+{
+  "arguments": {
+    "base": "0000000000000000000000000000000000000000",
+    "head": "f55f246165331eac49e6aa31aaf77cd82ffc6726"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "absent"
+  ],
+  "entry_point": "local_evidence.candidate_commits",
+  "filesystem": {
+    "file": "snapshots/8406bd00d57a61b6c9d520bde74e36125769d47fed7fb6e614c34ac1664aca17.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/c897b2f1fa536a8a79469fc5e22c10ebd400cd10971681478465cd6c230798cd.json",
+    "refs": {
+      "refs/heads/main": "f55f246165331eac49e6aa31aaf77cd82ffc6726",
+      "refs/notes/ci-local/macos-latest": "a46e824a7fa6fbe874d8ca7fc04c2d6140d55b6b"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BootstrapDiscoveryTests.test_the_search_is_bounded_by_the_notes_that_exist-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt010-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    "f55f246165331eac49e6aa31aaf77cd82ffc6726",
+    "6e623047e40d653c65da09740e01079a08839488"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "BootstrapDiscoveryTests.test_the_search_is_bounded_by_the_notes_that_exist-001",
+  "suite": "test_evidence_reuse",
+  "test_id": "BootstrapDiscoveryTests.test_the_search_is_bounded_by_the_notes_that_exist",
+  "test_outcome": "pass"
+}

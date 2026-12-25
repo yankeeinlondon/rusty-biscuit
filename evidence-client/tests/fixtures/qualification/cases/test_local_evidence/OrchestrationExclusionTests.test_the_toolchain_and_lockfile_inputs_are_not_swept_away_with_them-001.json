@@ -1,0 +1,30 @@
+{
+  "arguments": {
+    "gate": "lint"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_global_inputs",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "OrchestrationExclusionTests.test_the_toolchain_and_lockfile_inputs_are_not_swept_away_with_them-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": [
+    ".cargo",
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+    "rust-toolchain.toml"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "OrchestrationExclusionTests.test_the_toolchain_and_lockfile_inputs_are_not_swept_away_with_them-001",
+  "suite": "test_local_evidence",
+  "test_id": "OrchestrationExclusionTests.test_the_toolchain_and_lockfile_inputs_are_not_swept_away_with_them",
+  "test_outcome": "pass"
+}

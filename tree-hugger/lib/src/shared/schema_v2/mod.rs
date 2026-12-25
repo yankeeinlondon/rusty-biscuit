@@ -170,7 +170,7 @@ pub(crate) fn stable_key_with_path(
 /// and [`crate::file::EXTRACTOR_REVISION`].
 fn extractor_version() -> &'static str {
     static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!("{}+rev.{}", env!("CARGO_PKG_VERSION"), crate::file::EXTRACTOR_REVISION)
+        format!("{}+rev.{}", crate::PACKAGE_VERSION, crate::file::EXTRACTOR_REVISION)
     });
     &VERSION
 }

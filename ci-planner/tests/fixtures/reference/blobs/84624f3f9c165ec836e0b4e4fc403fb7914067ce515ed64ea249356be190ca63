@@ -1,0 +1,24 @@
+pub mod anthropic;
+pub mod deepseek;
+pub mod gemini;
+pub mod groq;
+pub mod mistral;
+pub mod moonshotai;
+pub mod ollama;
+pub mod openai;
+pub mod openrouter;
+pub mod xai;
+pub mod zai;
+pub mod zenmux;
+pub mod build;
+mod metadata_generated;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

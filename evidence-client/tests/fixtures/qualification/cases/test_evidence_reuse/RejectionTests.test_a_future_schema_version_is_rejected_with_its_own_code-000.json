@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/3a56102ca5f2f604f64bdb2e28b268790e340866d88b4a93c0a372f1d2b7139d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "6d59d2e0fe96ff80c47e09f6988e59604a8f8045"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RejectionTests.test_a_future_schema_version_is_rejected_with_its_own_code-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt136-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "unknown-schema-version: receipt is version 99, this tool reads 2 and 1 (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RejectionTests.test_a_future_schema_version_is_rejected_with_its_own_code-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RejectionTests.test_a_future_schema_version_is_rejected_with_its_own_code",
+  "test_outcome": "pass"
+}

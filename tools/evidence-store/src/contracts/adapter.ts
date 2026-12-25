@@ -6,10 +6,8 @@
 //! Unlike the Python, which raises with the first problem, a rejection lists
 //! every receipt problem (or every unreadable report), and nothing is produced.
 
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
-import { canonical, collectionIdentity, compareCodePoints, observationIdentity } from "./canonical.ts";
-import { COLLECTION_SCHEMA_VERSION } from "./evidence.ts";
+import { bytesIdentity, canonical, collectionIdentity, compareCodePoints, observationIdentity } from "./canonical.ts";
+import { CARGO_REPORTS, COLLECTION_SCHEMA_VERSION } from "./evidence.ts";
 import {
   childPointer,
   isJsonObject,
@@ -89,25 +87,33 @@ export function adaptReceipt(receipt: JsonValue, readReport: ReportReader): Cont
   cells.forEach((cell, index) => {
     const reports: JsonValue[] = [];
     if (cell["completion"] === "complete") {
-      const path = cell["report"] as string;
-      const content = readReport(reportDir, path);
-      if (isFailure(content)) {
-        unreadable.push({
-          code: "report-unavailable",
-          location: childPointer(childPointer("/cells", index), "report"),
-          message: `${content.directory} does not retain ${path}: ${content.message}`,
-        });
-        return;
+      // A mixed cell cites its nextest reports before its case results.
+      const cargo = (Array.isArray(cell[CARGO_REPORTS]) ? cell[CARGO_REPORTS] : []) as string[];
+      const cited: [string, string][] = [...cargo.map((path): [string, string] => [path, CARGO_REPORTS]), [cell["report"] as string, "report"]];
+      let readable = true;
+      for (const [path, field] of cited) {
+        const content = readReport(reportDir, path);
+        if (isFailure(content)) {
+          unreadable.push({
+            code: "report-unavailable",
+            location: childPointer(childPointer("/cells", index), field),
+            message: `${content.directory} does not retain ${path}: ${content.message}`,
+          });
+          readable = false;
+          continue;
+        }
+        reports.push(
+          jsonObject([
+            ["path", path],
+            ["sha256", bytesIdentity(content)],
+            ["bytes", jsonNumber(String(content.byteLength))],
+            ["store", "host-dir"],
+          ]),
+        );
       }
-      reports.push(
-        jsonObject([
-          ["path", path],
-          ["sha256", bytesToHex(sha256(content))],
-          ["bytes", jsonNumber(String(content.byteLength))],
-          ["store", "host-dir"],
-        ]),
-      );
+      if (!readable) return;
     }
+    const observed = jsonObject(objectKeys(cell).filter((key) => key !== CARGO_REPORTS).map((key) => [key, cell[key] as JsonValue]));
     const body = jsonObject([
       [
         "producer",
@@ -119,7 +125,7 @@ export function adaptReceipt(receipt: JsonValue, readReport: ReportReader): Cont
       ["base", document["base"] as JsonValue],
       ["scope_identity", document["scope_identity"] as JsonValue],
       ["completion", document["completion"] as JsonValue],
-      ["cell", cell],
+      ["cell", observed],
       ["reports", reports],
     ]);
     const observation = jsonObject([

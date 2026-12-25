@@ -1,0 +1,50 @@
+{
+  "kind": "ci_slice_proof",
+  "schema_version": 1,
+  "cells": [
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "gate": "L1",
+      "disposition": "proven",
+      "findings": []
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "gate": "L1",
+      "disposition": "missing",
+      "findings": [
+        "cell-missing"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "gate": "lint",
+      "disposition": "missing",
+      "findings": [
+        "cell-missing"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "gate": "L1",
+      "disposition": "failed",
+      "findings": [
+        "cell-failed"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "disposition": "missing",
+      "findings": [
+        "cell-missing"
+      ]
+    }
+  ],
+  "global_findings": []
+}

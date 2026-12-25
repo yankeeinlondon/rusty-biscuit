@@ -1,0 +1,243 @@
+# Anchored patch for dist 0.34.0's npm `binary-install.js`, applied by
+# scripts/distribution/npm_package.py. Format: each `==== patch NAME` block has
+# an `==== anchor` text and an `==== replacement` text (both verbatim, up to the
+# next `====` line) and closes with `==== end`. Every anchor must occur exactly
+# once in the generated file; anything else refuses the package.
+#
+# fs-imports, os-imports: the synchronous fs calls, crypto hash, and signal
+#   table used below.
+# download-and-extract: verify the downloaded archive's SHA-256 before
+#   extraction, extract into a temporary sibling, rename it into place only
+#   after the executables are present, and clean temporaries on failure.
+#   Upstream extracted straight into the install directory after writing the
+#   download. The proxy-aware `download` (Node's https client) is unchanged.
+# run-exit-status: exit with 128 + signal number for a signal-terminated child;
+#   upstream passed spawnSync's null status to process.exit.
+
+==== patch fs-imports
+==== anchor
+const {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtemp,
+  rmSync,
+} = require("fs");
+==== replacement
+const {
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} = require("fs");
+const { createHash } = require("crypto");
+==== end
+
+==== patch os-imports
+==== anchor
+const { tmpdir } = require("os");
+==== replacement
+const { constants, tmpdir } = require("os");
+==== end
+
+==== patch download-and-extract
+==== anchor
+    return download(this.url)
+      .then((res) => {
+        return new Promise((resolve, reject) => {
+          mkdtemp(`${tmpDir}${sep}`, (err, directory) => {
+            if (err) return reject(err);
+            let tempFile = join(directory, this.filename);
+            const sink = res.pipe(createWriteStream(tempFile));
+            sink.on("error", (err) => reject(err));
+            sink.on("close", () => {
+              if (/\.tar\.*/.test(this.zipExt)) {
+                const result = spawnSync("tar", [
+                  "xf",
+                  tempFile,
+                  // The tarballs are stored with a leading directory
+                  // component; we strip one component in the
+                  // shell installers too.
+                  "--strip-components",
+                  "1",
+                  "-C",
+                  this.installDirectory,
+                ]);
+                if (result.status == 0) {
+                  resolve();
+                } else if (result.error) {
+                  reject(result.error);
+                } else {
+                  reject(
+                    new Error(
+                      `An error occurred untarring the artifact: stdout: ${result.stdout}; stderr: ${result.stderr}`,
+                    ),
+                  );
+                }
+              } else if (this.zipExt == ".zip") {
+                let result;
+                if (this.platform.artifactName.includes("windows")) {
+                  // Windows does not have "unzip" by default on many installations, instead
+                  // we use Expand-Archive from powershell
+                  result = spawnSync("powershell.exe", [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    `& {
+                        param([string]$LiteralPath, [string]$DestinationPath)
+                        Expand-Archive -LiteralPath $LiteralPath -DestinationPath $DestinationPath -Force
+                    }`,
+                    tempFile,
+                    this.installDirectory,
+                  ]);
+                } else {
+                  result = spawnSync("unzip", [
+                    "-q",
+                    tempFile,
+                    "-d",
+                    this.installDirectory,
+                  ]);
+                }
+
+                if (result.status == 0) {
+                  resolve();
+                } else if (result.error) {
+                  reject(result.error);
+                } else {
+                  reject(
+                    new Error(
+                      `An error occurred unzipping the artifact: stdout: ${result.stdout}; stderr: ${result.stderr}`,
+                    ),
+                  );
+                }
+              } else {
+                reject(
+                  new Error(`Unrecognized file extension: ${this.zipExt}`),
+                );
+              }
+            });
+          });
+        });
+      })
+==== replacement
+    return download(this.url)
+      .then((res) => {
+        // The archive is downloaded to a private temporary directory, its
+        // SHA-256 is checked before tar sees it, and it is extracted into a
+        // sibling of the install directory that is renamed into place only
+        // after every executable is present. Any failure removes both
+        // temporaries, so a later install starts clean.
+        return new Promise((resolve, reject) => {
+          let settled = false;
+          let directory;
+          let staging;
+          const cleanup = () => {
+            for (const path of [directory, staging]) {
+              if (path) {
+                rmSync(path, { recursive: true, force: true });
+              }
+            }
+          };
+          const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            try {
+              cleanup();
+            } finally {
+              reject(err);
+            }
+          };
+          try {
+            directory = mkdtempSync(`${tmpDir}${sep}`);
+          } catch (err) {
+            res.resume();
+            return fail(err);
+          }
+          const tempFile = join(directory, this.filename);
+          res.on("error", fail);
+          const sink = res.pipe(createWriteStream(tempFile));
+          sink.on("error", fail);
+          sink.on("close", () => {
+            if (settled) return;
+            try {
+              const expected = this.platform.sha256;
+              const actual = createHash("sha256")
+                .update(readFileSync(tempFile))
+                .digest("hex");
+              if (actual !== expected) {
+                throw new Error(
+                  `checksum mismatch for ${this.filename}: expected SHA-256 ${expected}, downloaded ${actual}; nothing was installed`,
+                );
+              }
+              if (this.zipExt !== ".tar.xz") {
+                throw new Error(`Unrecognized file extension: ${this.zipExt}`);
+              }
+              staging = mkdtempSync(`${this.installDirectory}.tmp-`);
+              const result = spawnSync("tar", [
+                "xf",
+                tempFile,
+                // The tarballs are stored with a leading directory
+                // component; we strip one component in the
+                // shell installers too.
+                "--strip-components",
+                "1",
+                "-C",
+                staging,
+              ]);
+              if (result.error) {
+                throw result.error;
+              }
+              if (result.status !== 0) {
+                throw new Error(
+                  `An error occurred untarring the artifact: stdout: ${result.stdout}; stderr: ${result.stderr}`,
+                );
+              }
+              for (const binaryName in this.binaries) {
+                const binRelPath = this.binaries[binaryName];
+                const stat = lstatSync(join(staging, binRelPath), {
+                  throwIfNoEntry: false,
+                });
+                if (!stat || !stat.isFile() || (stat.mode & 0o111) === 0) {
+                  throw new Error(
+                    `${this.filename} has no executable ${binRelPath}; nothing was installed`,
+                  );
+                }
+              }
+              rmSync(this.installDirectory, { recursive: true, force: true });
+              renameSync(staging, this.installDirectory);
+              staging = undefined;
+              cleanup();
+              settled = true;
+              resolve();
+            } catch (err) {
+              fail(err);
+            }
+          });
+        });
+      })
+==== end
+
+==== patch run-exit-status
+==== anchor
+        if (result.error) {
+          error(result.error);
+        }
+
+        process.exit(result.status);
+==== replacement
+        if (result.error) {
+          error(result.error);
+        }
+
+        // spawnSync reports a signal-terminated child with a null status;
+        // exit as a shell would, with 128 plus the signal number.
+        if (result.status === null) {
+          const signal = constants.signals[result.signal];
+          process.exit(signal ? 128 + signal : 1);
+        }
+        process.exit(result.status);
+==== end

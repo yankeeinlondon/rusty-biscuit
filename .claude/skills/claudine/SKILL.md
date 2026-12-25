@@ -2703,6 +2703,20 @@ refuses `run`, `run_values`, and `run_structured` alike, and its
 The `claudine` library's modules and what each owns are in
 [module-map.md](module-map.md).
 
+## Implementation phase driver
+
+`prompts/_implement/implement-plan.md` runs one phase per loop pass through
+its own lifecycle, not a Claudine command. A phase advances when its agent
+exits successfully: `success` writes the next `phase` to the plan, then stages
+and commits the work. `failure` retries a transient provider error, and
+`stop-before-phase` in the plan ends the loop cleanly before a held phase.
+There is no journal: the plan's `phase` is the only progress record. Its tests
+are opt-in (`just test-prompts`); ordinary regression tests use the frozen
+routing fixture.
+The Goose profile delivers large headless prompts through
+`--instructions -` and counts UTF-16 units and argument escaping before
+choosing argv delivery.
+
 ## CLI Commands
 
 The `claudine` binary provides interactive setup, hook inspection, event handling, shared-resource management, MCP management, log reporting, provider wrapping, and Markdown composition. Output flows through a structured logging system that separates pipeable data (stdout) from status messages (stderr), formatted with biscuit-terminal components. Provider names accept fuzzy matching (exact → prefix → contains), so `cl` resolves to `claude`. Full reference: [cli-reference.md](cli-reference.md).

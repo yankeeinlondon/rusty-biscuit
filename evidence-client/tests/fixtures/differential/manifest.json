@@ -1,0 +1,435 @@
+{
+  "certification_run": {
+    "attempt": 1,
+    "run_id": 1000
+  },
+  "changed_files": {
+    "claudine": [
+      "claudine/cli/src/main.rs"
+    ],
+    "models": [
+      "darkmatter/dmls/zed-dmls-cli/src/main.rs",
+      "unchained-ai/model_id/src/lib.rs"
+    ],
+    "terminal": [
+      "biscuit-file/cli/src/main.rs",
+      "biscuit-terminal/cli/src/main.rs",
+      "sniff/cli/src/main.rs"
+    ],
+    "workspace": [
+      "messenger/lib/src/lib.rs",
+      "worktree/cli/src/main.rs"
+    ]
+  },
+  "generator": "evidence-client/tests/fixtures/differential/capture.py",
+  "main_tip": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+  "merges": [
+    {
+      "before": "c26823f69310efb3ef13ad6d9ffa92da6dda7e2f",
+      "head": "3e2b57cab6c8a92ee41fff33afd8950597fab274",
+      "head_tree": "238a6dc16eefd5f2243d32dd32a5cd56a32336d8",
+      "merge": "0a20877cc2167088a63d108a74cc61215df9ced9",
+      "number": 148,
+      "tree": "238a6dc16eefd5f2243d32dd32a5cd56a32336d8"
+    },
+    {
+      "before": "0a20877cc2167088a63d108a74cc61215df9ced9",
+      "head": "8428f83ff93c02bdc79c9f7452e67183b85b88d4",
+      "head_tree": "fa13d4298c72f81f03c0848b5370bc371fa335e7",
+      "merge": "4a63603c712c8a889153848f87d7e0ca90c6a8ee",
+      "number": 149,
+      "tree": "fa13d4298c72f81f03c0848b5370bc371fa335e7"
+    },
+    {
+      "before": "4a63603c712c8a889153848f87d7e0ca90c6a8ee",
+      "head": "74af5da596572a96a5c83ceab7b6d14f0d965b6c",
+      "head_tree": "cfbd0e0bb99845094ef53711b71e51927202fc86",
+      "merge": "54b52594210688fa8f4789e97fab54ba428b4896",
+      "number": 150,
+      "tree": "cfbd0e0bb99845094ef53711b71e51927202fc86"
+    },
+    {
+      "before": "54b52594210688fa8f4789e97fab54ba428b4896",
+      "head": "9fb0034b7f03868169d1fe1524f2344f313fbe34",
+      "head_tree": "94237f49633998e0da4a90ea24b7acf3672fd8ba",
+      "merge": "54f1569d99b54b00acaf4a3a845e0b0ed3733b37",
+      "number": 151,
+      "tree": "94237f49633998e0da4a90ea24b7acf3672fd8ba"
+    },
+    {
+      "before": "a816f14473c1a63737c79aeaf414222bb0a83706",
+      "head": "a3643f022f304b89379f4ca83e2f7da461b1f285",
+      "head_tree": "6c1ee06e7aee363481f0b1b9e0a208ae6f0fc12a",
+      "merge": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "number": 146,
+      "tree": "6c1ee06e7aee363481f0b1b9e0a208ae6f0fc12a"
+    },
+    {
+      "before": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "head": "c058043a4cde21db7a82d34a2c455c3b386e1f77",
+      "head_tree": "50a0ebf086a66a522fd057afab27b905809a31c7",
+      "merge": "c26823f69310efb3ef13ad6d9ffa92da6dda7e2f",
+      "number": 147,
+      "tree": "50a0ebf086a66a522fd057afab27b905809a31c7"
+    },
+    {
+      "before": "54f1569d99b54b00acaf4a3a845e0b0ed3733b37",
+      "head": "dccf382b704a7ca3386ab933f1d03cd1c3f5f62c",
+      "head_tree": "5dc14f624fa4951d54672f3cd35d7649e6598981",
+      "merge": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "number": 152,
+      "tree": "5dc14f624fa4951d54672f3cd35d7649e6598981"
+    }
+  ],
+  "note_tips": {
+    "refs/notes/ci-local/macos-latest": "98c62c132505c92cae169d8f9e5779affc20ccff",
+    "refs/notes/ci-local/windows-latest": "eb0e1f042ddd1220302fc9824cb6782e845c3514",
+    "refs/notes/ci-local/wsl2-ubuntu": "accee6cdcef128e8959ec4154174af0149f6d500",
+    "refs/notes/ci-remote/macos-latest": "26975266ef51c9a6b574b0e004a26ef1d67ab0f3",
+    "refs/notes/ci-remote/windows-latest": "3a075bf6fc1c0109e9d9d075c0ad7d72b69a7aa2",
+    "refs/notes/ci-remote/wsl2-ubuntu": "22db68ef22315c049a3269062b9900a42ba4ff18"
+  },
+  "notes": {
+    "refs/notes/ci-local/macos-latest": {
+      "4aee4f18274eb0bd3d956189d95b60e5234582d8": "68488e9278daba11f415feee5491c968085b48c9",
+      "a3643f022f304b89379f4ca83e2f7da461b1f285": "9c8ee33d2e4c00a956b4e88e303653c7d4467c41",
+      "f02d15a41132bf0a3216b0cb7a104e18ef336199": "511e9fd1b36f8d27257d44d61fa290cd25a3ba49",
+      "f8f47c8321f9eeca76769a5d23610e59c4ec621c": "0390c4da7e20ed71527a74c40ec68650de303dc5"
+    },
+    "refs/notes/ci-local/windows-latest": {
+      "758c39850e70c631b3c564482b15a43746d3e168": "a8e2d29291caeed10aa598ddb7f6b1ef882c42b4",
+      "8d7d5608479b0977d71071799abb0b720e3d4b98": "90543389e4375811a9d5a2130d3910aa7231856e",
+      "af7ec2d636f58372725870bbd6fc060be706296b": "014a9071c6e029b9d8ff93e5fe01f489758b4816"
+    },
+    "refs/notes/ci-local/wsl2-ubuntu": {
+      "af7ec2d636f58372725870bbd6fc060be706296b": "2544a6070edbc797e8c79cc09137dd50aacb240f"
+    },
+    "refs/notes/ci-remote/macos-latest": {
+      "a3643f022f304b89379f4ca83e2f7da461b1f285": "9c8ee33d2e4c00a956b4e88e303653c7d4467c41",
+      "f02d15a41132bf0a3216b0cb7a104e18ef336199": "511e9fd1b36f8d27257d44d61fa290cd25a3ba49",
+      "f8f47c8321f9eeca76769a5d23610e59c4ec621c": "0390c4da7e20ed71527a74c40ec68650de303dc5"
+    },
+    "refs/notes/ci-remote/windows-latest": {
+      "758c39850e70c631b3c564482b15a43746d3e168": "a8e2d29291caeed10aa598ddb7f6b1ef882c42b4",
+      "8d7d5608479b0977d71071799abb0b720e3d4b98": "90543389e4375811a9d5a2130d3910aa7231856e",
+      "af7ec2d636f58372725870bbd6fc060be706296b": "1a0190441c7946a6207c18f65f4f540924212033"
+    },
+    "refs/notes/ci-remote/wsl2-ubuntu": {
+      "af7ec2d636f58372725870bbd6fc060be706296b": "5980ea68f6a414185955db64835175814fb8986f"
+    }
+  },
+  "objects": {
+    "count": 4667,
+    "pack": "objects.pack",
+    "sha256": "10c53eb623b9db2062ec1b1b9a39c0ad62c649f9956a80b9baa2dfb785ab8b01"
+  },
+  "pinned_environment": {
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_AUTHOR_EMAIL": "ci@example.com",
+    "GIT_AUTHOR_NAME": "CI Test",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_EMAIL": "ci@example.com",
+    "GIT_COMMITTER_NAME": "CI Test",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "LC_ALL": "C.UTF-8",
+    "PYTHONHASHSEED": "0",
+    "TZ": "UTC"
+  },
+  "refs": {
+    "refs/heads/main": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+    "refs/notes/ci-local/macos-latest": "95a319665d2734700356566bd4e0dd17fb5bf459",
+    "refs/notes/ci-local/windows-latest": "0a0bbe28304c74fa5bd1d1c4a30390ffd8ca3f5c",
+    "refs/notes/ci-local/wsl2-ubuntu": "5e93440d90a948c70926c1cf5c4f21430e131500",
+    "refs/notes/ci-remote/macos-latest": "04213a08d003b58e329d971a302abccbda7ff06f",
+    "refs/notes/ci-remote/windows-latest": "600e62f3f88ef96a913d3f41cf6e5821337b0445",
+    "refs/notes/ci-remote/wsl2-ubuntu": "270692668200d5f9dcf62f84e0c534940104048e"
+  },
+  "reports": {
+    "directories": [
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/biscuit-visualized-L1-bolt-88169-1794273442",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/git-wt-cli-L1-bolt-40912-1794272765",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/messenger-L1-bolt-74564-1794272118",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/model_id-L1-bolt-87941-1794273364",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/test-toolkit-L1-bolt-88451-1794273643",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/tree-hugger-cli-L1-bolt-85865-1794273033",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/worktree-L1-bolt-14583-1794272535",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/biscuit-visualized-L1-bolt-18974-1794345976",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/claudine-cli-L1-bolt-5171-1794347101",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-L1-bolt-41962-1794346214",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-cli-L1-bolt-62307-1794346768",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/git-wt-cli-L1-bolt-91793-1794345025",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/messenger-L1-bolt-93041-1794345620",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/model_id-L1-bolt-18294-1794345903",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/test-toolkit-L1-bolt-29199-1794346100",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/tree-hugger-cli-L1-bolt-87990-1794345284",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/worktree-L1-bolt-47623-1794344731",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/claudine-cli-L1-bolt-17302-1794349486",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-L1-bolt-16043-1794348768",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-cli-L1-bolt-16702-1794349145",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/git-wt-cli-L1-bolt-14285-1794347980",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/messenger-L1-bolt-15432-1794348457",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/tree-hugger-cli-L1-bolt-14787-1794348243",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/worktree-L1-bolt-13621-1794347693"
+    ],
+    "files": {
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/biscuit-file-cli.xml": "f6389f1264fe2004dd425e7d4b0d64f780adef0a",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/claudine-cli.xml": "a6baa47871b9127ca88b92f496bdd19416c60616",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/git-wt-cli.xml": "883f59082960671e621a8303cbff9c70c38e2238",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/messenger.xml": "81f8c182bd9fe339a68ce29b0f4becf33043a766",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/model_id.xml": "54b49359866bfb8afb9971c7facf8883f98211d3",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/sniff-detection-cli.xml": "ad689f76c93ec2706ffc4a9f6f241d97fd5f6a6c",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/test-toolkit.xml": "d7ec4ae925bc066d0ea17c00ab83b63d1fec03e7",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/zed-dmls-cli.xml": "73a3a0e5efc5f0048f5803d5306d2e4b4b69c953",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL2/claudine-cli.xml": "89bd5d27bedab8539a5dd8e4c0dd379cc0c6dc1f",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL2/git-wt-cli.xml": "ccb3dc13de29992920f5c308e932ce3232037a82",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/git-wt-cli-L1-bolt-40912-1794272765\ngit-wt-cli-L1.completion.json": "a2142193c21b1efd0b37a46a4458656b5ac5df97",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/git-wt-cli-L1-bolt-40912-1794272765\ngit-wt-cli-L1.expected.json": "f90c381879fa33b05b9716bf7de80d5a2ae03a22",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/git-wt-cli-L1-bolt-40912-1794272765\ngit-wt-cli-L1.xml": "0024fa2130c264eca0ac114deef3129d69e5dc2f",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/messenger-L1-bolt-74564-1794272118\nmessenger-L1.completion.json": "432ad3e45ff73dca174a8ee5b496abb98f0f5cea",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/messenger-L1-bolt-74564-1794272118\nmessenger-L1.expected.json": "abe3d545e22bd707b958ba731bfe182e3b5529fc",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/messenger-L1-bolt-74564-1794272118\nmessenger-L1.xml": "fd0fef53fca7901945723a4672058bd09c1520b9",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/model_id-L1-bolt-87941-1794273364\nmodel_id-L1.completion.json": "b1872a734b34420632733169785293fdf22ef8d1",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/model_id-L1-bolt-87941-1794273364\nmodel_id-L1.expected.json": "5c6a7c151cbad6520ed64330870d86db9a650664",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/model_id-L1-bolt-87941-1794273364\nmodel_id-L1.xml": "03ce9a33bfefd35e0cfa5fbdbd57d6543768bda7",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/test-toolkit-L1-bolt-88451-1794273643\ntest-toolkit-L1.expected.json": "5032f11cc6008f67e9b0d7427968d53446ad7b63",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/test-toolkit-L1-bolt-88451-1794273643\ntest-toolkit-L1.xml": "23640cf7af978389b00e93c039b1b0263bc8cae8",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/claudine-cli-L1-bolt-5171-1794347101\nclaudine-cli-L1.completion.json": "5c7ad9b091466f2baccdbaac5846af5ae9838b68",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/claudine-cli-L1-bolt-5171-1794347101\nclaudine-cli-L1.expected.json": "8a3320984b36c0bcc831b31429daf1c1878cff38",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/claudine-cli-L1-bolt-5171-1794347101\nclaudine-cli-L1.xml": "3620e8e327268dc3f80fbb3466aec9e18cfd7646",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/git-wt-cli-L1-bolt-91793-1794345025\ngit-wt-cli-L1.completion.json": "8c3839acbc977ef45d42fb6371860c109d006c30",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/git-wt-cli-L1-bolt-91793-1794345025\ngit-wt-cli-L1.expected.json": "8fff8c7496933a7107a7d7152e6b3e047ff021d9",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/git-wt-cli-L1-bolt-91793-1794345025\ngit-wt-cli-L1.xml": "c9c9262330dfdfcee57fc008a6bf347017920fe9",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/messenger-L1-bolt-93041-1794345620\nmessenger-L1.completion.json": "092537a1af13f7b3f54c847fd29874c9553481a1",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/messenger-L1-bolt-93041-1794345620\nmessenger-L1.expected.json": "829e58bf8c4200700242f34a817e70d19f390a26",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/messenger-L1-bolt-93041-1794345620\nmessenger-L1.xml": "8bd2c6d27294a38ddc8bd07a7bf22dd5f892986d",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/model_id-L1-bolt-18294-1794345903\nmodel_id-L1.completion.json": "102c187d2a867dd3469ac6dd363d71f4ef7eabcd",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/model_id-L1-bolt-18294-1794345903\nmodel_id-L1.expected.json": "a5c32f9b35bd75298f7b0ee71550ccc2c7ebf9ce",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/model_id-L1-bolt-18294-1794345903\nmodel_id-L1.xml": "9364711075ef673b1129356e504631caf7fe9df1",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/test-toolkit-L1-bolt-29199-1794346100\ntest-toolkit-L1.completion.json": "4834308a7764490c9607aee508b8d99d5dabeaf8",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/test-toolkit-L1-bolt-29199-1794346100\ntest-toolkit-L1.expected.json": "e0ab5902d99f73b010f9eb6c6c2433dbda0125fd",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/test-toolkit-L1-bolt-29199-1794346100\ntest-toolkit-L1.xml": "f3a4b956376cc0536f7cc0189d7de8fe7862d6dc",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/claudine-cli-L1-bolt-17302-1794349486\nclaudine-cli-L1.completion.json": "6d73ff11c74e3b7932e88545cc7e5e6ba30de159",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/claudine-cli-L1-bolt-17302-1794349486\nclaudine-cli-L1.expected.json": "c67175306c96acaff3e0302dba270c6c9c2abbbe",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/claudine-cli-L1-bolt-17302-1794349486\nclaudine-cli-L1.xml": "7c11740abc44b61a23c0e89003417aa4f800fb18",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/git-wt-cli-L1-bolt-14285-1794347980\ngit-wt-cli-L1.completion.json": "abd4f5835025edf869b7119cd1c7527c2fa69a3b",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/git-wt-cli-L1-bolt-14285-1794347980\ngit-wt-cli-L1.expected.json": "e4f34e406c9488e03b9b67c762fbf635d9075b08",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/git-wt-cli-L1-bolt-14285-1794347980\ngit-wt-cli-L1.xml": "d7aafd206765adc3d18925805c55145dd0b205ab",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/messenger-L1-bolt-15432-1794348457\nmessenger-L1.completion.json": "0055dc1592e66a80ee2319f043df5a9da52d63d5",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/messenger-L1-bolt-15432-1794348457\nmessenger-L1.expected.json": "1a5684616f15fccbc12d0ea5684cbc852db5dbf3",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/messenger-L1-bolt-15432-1794348457\nmessenger-L1.xml": "f00202ae868eabc12deedac8ddacabfe76f6cdad"
+    },
+    "named": [
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/biscuit-visualized-L1-bolt-88169-1794273442",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/git-wt-cli-L1-bolt-40912-1794272765",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/messenger-L1-bolt-74564-1794272118",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/model_id-L1-bolt-87941-1794273364",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/test-toolkit-L1-bolt-88451-1794273643",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/tree-hugger-cli-L1-bolt-85865-1794273033",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/worktree-L1-bolt-14583-1794272535",
+      "/Users/ken/.rusty-biscuit/ci-evidence/a3643f022f304b89379f4ca83e2f7da461b1f285/macos-latest",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/biscuit-visualized-L1-bolt-18974-1794345976",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/claudine-cli-L1-bolt-5171-1794347101",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-L1-bolt-41962-1794346214",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-cli-L1-bolt-62307-1794346768",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/git-wt-cli-L1-bolt-91793-1794345025",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/messenger-L1-bolt-93041-1794345620",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/model_id-L1-bolt-18294-1794345903",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/test-toolkit-L1-bolt-29199-1794346100",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/tree-hugger-cli-L1-bolt-87990-1794345284",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/worktree-L1-bolt-47623-1794344731",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/claudine-cli-L1-bolt-17302-1794349486",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-L1-bolt-16043-1794348768",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-cli-L1-bolt-16702-1794349145",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/git-wt-cli-L1-bolt-14285-1794347980",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/messenger-L1-bolt-15432-1794348457",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/tree-hugger-cli-L1-bolt-14787-1794348243",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/worktree-L1-bolt-13621-1794347693",
+      "/Users/ken/.rusty-biscuit/ci-evidence/f02d15a41132bf0a3216b0cb7a104e18ef336199/macos-latest",
+      "/Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest"
+    ],
+    "stored_packages": [
+      "biscuit-file-cli",
+      "biscuit-terminal-cli",
+      "claudine-cli",
+      "git-wt-cli",
+      "messenger",
+      "model_id",
+      "sniff-detection-cli",
+      "test-toolkit",
+      "zed-dmls-cli"
+    ],
+    "withheld": [
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/biscuit-file.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/claudine.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/darkmatter-cli.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/darkmatter-lsp.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/darkmatter.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/repo-deps.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/simplified-schema.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/sniff.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/tree-hugger-cli.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL1/worktree.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL2/darkmatter-cli.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/4aee4f18274eb0bd3d956189d95b60e5234582d8/macos-latest\nL2/tree-hugger-cli.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/biscuit-visualized-L1-bolt-88169-1794273442\nbiscuit-visualized-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/biscuit-visualized-L1-bolt-88169-1794273442\nbiscuit-visualized-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/biscuit-visualized-L1-bolt-88169-1794273442\nbiscuit-visualized-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/tree-hugger-cli-L1-bolt-85865-1794273033\ntree-hugger-cli-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/tree-hugger-cli-L1-bolt-85865-1794273033\ntree-hugger-cli-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/tree-hugger-cli-L1-bolt-85865-1794273033\ntree-hugger-cli-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/worktree-L1-bolt-14583-1794272535\nworktree-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/worktree-L1-bolt-14583-1794272535\nworktree-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/758c39850e70c631b3c564482b15a43746d3e168/windows-latest/worktree-L1-bolt-14583-1794272535\nworktree-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/biscuit-visualized-L1-bolt-18974-1794345976\nbiscuit-visualized-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/biscuit-visualized-L1-bolt-18974-1794345976\nbiscuit-visualized-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/biscuit-visualized-L1-bolt-18974-1794345976\nbiscuit-visualized-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-L1-bolt-41962-1794346214\ndarkmatter-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-L1-bolt-41962-1794346214\ndarkmatter-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-L1-bolt-41962-1794346214\ndarkmatter-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-cli-L1-bolt-62307-1794346768\ndarkmatter-cli-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-cli-L1-bolt-62307-1794346768\ndarkmatter-cli-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/darkmatter-cli-L1-bolt-62307-1794346768\ndarkmatter-cli-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/tree-hugger-cli-L1-bolt-87990-1794345284\ntree-hugger-cli-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/tree-hugger-cli-L1-bolt-87990-1794345284\ntree-hugger-cli-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/tree-hugger-cli-L1-bolt-87990-1794345284\ntree-hugger-cli-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/worktree-L1-bolt-47623-1794344731\nworktree-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/worktree-L1-bolt-47623-1794344731\nworktree-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/windows-latest/worktree-L1-bolt-47623-1794344731\nworktree-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-L1-bolt-16043-1794348768\ndarkmatter-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-L1-bolt-16043-1794348768\ndarkmatter-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-L1-bolt-16043-1794348768\ndarkmatter-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-cli-L1-bolt-16702-1794349145\ndarkmatter-cli-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-cli-L1-bolt-16702-1794349145\ndarkmatter-cli-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/darkmatter-cli-L1-bolt-16702-1794349145\ndarkmatter-cli-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/tree-hugger-cli-L1-bolt-14787-1794348243\ntree-hugger-cli-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/tree-hugger-cli-L1-bolt-14787-1794348243\ntree-hugger-cli-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/tree-hugger-cli-L1-bolt-14787-1794348243\ntree-hugger-cli-L1.xml",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/worktree-L1-bolt-13621-1794347693\nworktree-L1.completion.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/worktree-L1-bolt-13621-1794347693\nworktree-L1.expected.json",
+      "/Users/ken/.rusty-biscuit/ci-evidence/af7ec2d636f58372725870bbd6fc060be706296b/wsl2-ubuntu/worktree-L1-bolt-13621-1794347693\nworktree-L1.xml"
+    ]
+  },
+  "repository": "yankeeinlondon/rusty-biscuit",
+  "scenarios": [
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "terminal",
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-terminal",
+      "plan": "files",
+      "plan_blob": "4c1a67177a71d8467b85f5040326568dd4ad590b",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "claudine",
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-claudine",
+      "plan": "files",
+      "plan_blob": "a9e7bb5bd351bc32378faebfd41ca085b1731c6f",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "workspace",
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-workspace",
+      "plan": "files",
+      "plan_blob": "5f48c2f5ad925bca1aade0ad9c0434771b67bc40",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "models",
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-models",
+      "plan": "files",
+      "plan_blob": "2bc25d0b652456cf2930cd484b851b20a104d512",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "terminal",
+      "head": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "name": "merge-146-terminal",
+      "plan": "files",
+      "plan_blob": "87dc866de9fc00ae369cce9bfbf814f78fcd8342",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "claudine",
+      "head": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "name": "merge-146-claudine",
+      "plan": "files",
+      "plan_blob": "7ad70f3572f8025e984d9c2f1ff26cd1c9bde57d",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "workspace",
+      "head": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "name": "merge-146-workspace",
+      "plan": "files",
+      "plan_blob": "694f1e9234c57bfb675eb835c32f37d66d4dad97",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "models",
+      "head": "8d7d5608479b0977d71071799abb0b720e3d4b98",
+      "name": "merge-146-models",
+      "plan": "files",
+      "plan_blob": "2a8d71d9c84c35057eeac315e8f9e987d90cc771",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": "main-tip-models",
+      "files": null,
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-nightly",
+      "plan": "schedule-anchors",
+      "plan_blob": "a8335f80fc628963e2702e846750970dd89813d4",
+      "pruned_reports": false
+    },
+    {
+      "environments_blob": "963c1f09d6c67337274bc8143aafe6a62cdf4cb2",
+      "evaluate_like": null,
+      "files": "models",
+      "head": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+      "name": "main-tip-pruned",
+      "plan": "files",
+      "plan_blob": "2bc25d0b652456cf2930cd484b851b20a104d512",
+      "pruned_reports": true
+    }
+  ],
+  "schema": "differential-fixture/v1",
+  "sources": {
+    "affected_scope.py": "e3040ef409815bb3aef1d98b5be4077908a3c2ad",
+    "build_key.py": "941696fe6b1e1a4b2caa35cc417750d04e7b06e7",
+    "local_evidence.py": "bbf01d1318f22b99ea9cd2e284e5d5db2dd2fb3d",
+    "reuse_validation.py": "75628e351a4c6c78a2ec66cf9a74e9b9c226006e",
+    "schema.py": "e3a3e621f8b8d13d509354310b394d4a9c2b80e1",
+    "test_inputs.py": "f4ed8041beee9dcd5482471d42730d7370997cc1"
+  },
+  "window": {
+    "bottom": "758c39850e70c631b3c564482b15a43746d3e168",
+    "boundary": [
+      "348d5ee28e3262d5ccbad01114699d6476dab15d",
+      "4cc759d6ca3b48cdcaf4f69e3bc75046da213f81",
+      "a816f14473c1a63737c79aeaf414222bb0a83706"
+    ],
+    "commits": 369
+  }
+}

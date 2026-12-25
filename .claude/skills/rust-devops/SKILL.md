@@ -18,9 +18,11 @@ measured results override generic ecosystem guidance.
 | Work | Read first |
 |---|---|
 | CI scope, pre-push behavior, local evidence, GitHub Actions, release-plz | [CI/CD and releases](./ci-cd.md) |
+| The CI planner (`ci-planner`): how hosted jobs install it, its pin, published-selection reuse, recovery | [CI/CD and releases](./ci-cd.md#affected-scope), then `ci-planner/docs/operations.md` |
+| Windows/WSL2 failure reports: the reporter workflow, its App and state branch, rollout, replay, resume | `docs/cicd/os-failure-reports.md` (runbook), then `evidence-client/docs/failure-reports.md` (rules and delivery protocol) |
 | Bumping or reading the version of a CI document (plan, receipts, manifests, results, baseline, environment table) | `docs/cicd/schema-versions.md` — the one changelog, its bump rules, and every mirror that must move together |
 | How release-plz itself works, and how to configure its workflow | `docs/cicd/release-plz-ci.md` (tool-level, repository-neutral) |
-| rusty-biscuit's binary distribution (approval, ledger, recovery, tap) | `docs/distribution.md`, then [Distribution contract](#distribution-contract-rusty-biscuit) below |
+| rusty-biscuit's binary distribution (approval, ledger, recovery, tap, npm and PyPI) | `docs/distribution.md`, then [Distribution contract](#distribution-contract-rusty-biscuit) below |
 | Distribution channels and installers in general | [Deployment platforms](./deployment-platforms.md) (research snapshot) |
 | Compiler caching and build storage | [kache](./kache.md), then `docs/kache-strategy.md` for rusty-biscuit |
 | Embedded Git implementation | [git2](./git2.md) or [gitoxide](./gitoxide.md), according to the decision below |
@@ -43,7 +45,8 @@ installer merely because the deployment survey lists it.
 ### Distribution contract (rusty-biscuit)
 
 `docs/distribution.md` is the current record; read it before changing anything
-below. No package is approved and no channel is live yet.
+below. Only `evidence-client-cli` and `ci-planner-cli` are approved (Release
+assets alone), and no channel is live yet: the ledger's `verified` list is empty.
 
 - **Workflow.** `.github/workflows/distribute-binaries.yml` attaches assets to
   a Release release-plz already published; it never creates or edits a
@@ -53,21 +56,51 @@ below. No package is approved and no channel is live yet.
   done, refused, invalid, pending setup); the build, installer, tap, and
   verification helpers are in `scripts/distribution/`.
 - **Authorities.** `docs/deployment.yaml` approves (tagged *and* current
-  copies); only `brew` and `binstall` are publishable channels.
+  copies); the publishable channels are `brew`, `binstall`, `npm`, and `uv`
+  (PyPI).
   `.github/distribution/rollout.json` is the rollout ledger: nothing but
   `biscuit-hash-cli` is distributed until it holds a verified `bh` entry with
   every channel `pass` (so `bh` ships both `brew` and `binstall`), tied to a
   successful run; `disabled`/`unchanged` entries are records, not the first
-  chain. Entries are evidence, never approvals.
+  chain. Entries are evidence, never approvals. `evidence-client-cli` and
+  `ci-planner-cli` are the exemptions (`ASSETS_ONLY`): each ships GitHub
+  Release assets only, so it may enable no channel, carries no binstall
+  metadata, and needs no `bh` entry. CI installs each through a committed pin;
+  the planner's (`.github/ci/ci-planner-pin.json`) waits on its first release.
+- **Publication proof.** Preflight records a tagged `publication_proof`,
+  gathered afresh and compared again before any upload:
+  `r2-authorization` (the client's read-only `release distribution-proof`;
+  every new release), `legacy-proposal` (a merged App proposal; `recover` mode only),
+  or `client-bootstrap` (only `evidence-client-cli-v0.1.0`, from the
+  bootstrap certificate plus GitHub's run, job, artifact, and Release-author
+  facts). A Release body is never read as proof.
+- **Registries.** `npm-publish` (environment `npm`) and `pypi-publish`
+  (environment `pypi`) are the only jobs with `id-token: write`; both run
+  after `upload` and every `install`, in `release`/`recover` runs only, and
+  are independent of each other. `scripts/distribution/registry_publish.py`
+  plans, writes, and reconciles by full-byte comparison (never overwrites;
+  PyPI storage overrides live in its reviewed `PYPI_STORAGE_LIMITS`);
+  `verify_registry_install.py npm|uv` is the credential-free install check
+  (`npm-install`/`pypi-install` public, `*-fixture-install` in `verify`).
+  npm bootstraps a new project with `NPM_FIRST_PUBLISH_TOKEN`, then trusted
+  publishing; PyPI uses a pending publisher and has no token. Receipts
+  (`distribution-{npm,pypi}-publication`, `-install-<target>`), statuses,
+  bundle-reuse recovery, and the `bh` then `bf` rollout order are in
+  `docs/distribution.md` ("Publishing to npm", "Publishing to PyPI",
+  "Registry rollout", "When a registry publication fails").
+  `claudine-cli` stays off `uv` (its ALSA link fails the manylinux audit).
 - **Pins.** `dist-workspace.toml` (dist 0.34.0, glibc 2.35 floor, opts no
   package in), `.github/distribution/build-images.json` (digest-pinned Ubuntu
   22.04, macOS 15.0, runners), `about.toml` (third-party notices).
-- **Invariants.** Four targets (macOS and Linux GNU, arm64 and x86_64); one
+- **Invariants.** Four targets (macOS and Linux GNU, arm64 and x86_64),
+  plus an x86_64 MSVC ZIP for `evidence-client-cli` alone
+  (`PACKAGE_TARGETS`); one
   command per archive; uploads never replace bytes (fix with a new version);
   the Homebrew formula never downgrades or takes a prerelease; only `upload`
   writes, only `homebrew-tap` sees `HOMEBREW_TAP_TOKEN`. A channel result is
   `pass` only when the job that installs through it succeeded on every target
-  (`smoke`, `install`, `brew-install`, `binstall`); publishing the formula is
+  (`smoke`, `install`, `brew-install`, `binstall`, and for `registries.*`
+  `npm-install`/`pypi-install` with public, native receipts); publishing is
   never installation proof.
 - **Checks.** `just distribution-test` (CI's `distribution` companion suite
   of `repo-deps`), `just distribution-check` (adds the `distribution_*` Rust

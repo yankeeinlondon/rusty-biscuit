@@ -1,0 +1,23 @@
+{
+  "kind": "ci_build_classification",
+  "schema_version": 1,
+  "package": "alpha",
+  "key": "1bb27b9aa7f1df61",
+  "producer": "windows-latest",
+  "artifact": "build-alpha-windows-latest-1bb27b9aa7f1df61",
+  "outcome": "built",
+  "stage": null,
+  "completed_stages": [
+    "preflight",
+    "setup",
+    "compile",
+    "archive",
+    "manifest",
+    "upload"
+  ],
+  "archive": {
+    "realized_digest": "2082fd35edf78912",
+    "archive_blake3": "2082fd35edf78912a3cd448ccd95b0a4c023a2a1c51e09d50188580cccdf1b09"
+  },
+  "diagnostic": null
+}

@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/589e25eef66a8e1932cc741721819495c2da80b640346f487d0b6dd996781128.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "682ce346dab815b99635234d3791d50a50983774",
+      "688d2a490633e2bea91d03f0e222de0a74bd6e06",
+      "89ca82d5a1a4babfd4d7d3ea23e9a1e6be966abf"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/aa22b02e36c56ef3a7d4f1195436016153278ba1e8d895fb1f0900b517afab10.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/notes/ci-local/ubuntu-latest": "d417ac85cbd1f4a34cdc76e78934e3121275d10f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "DiscoveryTests.test_a_rerun_attempt_is_linked_to_the_failure_it_replaces-006",
+  "nested_in": "DiscoveryTests.test_a_rerun_attempt_is_linked_to_the_failure_it_replaces-005",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt003-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "DiscoveryTests.test_a_rerun_attempt_is_linked_to_the_failure_it_replaces-005",
+  "suite": "test_hosted_observations",
+  "test_id": "DiscoveryTests.test_a_rerun_attempt_is_linked_to_the_failure_it_replaces",
+  "test_outcome": "pass"
+}

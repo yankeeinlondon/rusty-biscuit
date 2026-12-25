@@ -58,6 +58,29 @@ fn a_claimed_shipped_kind_validates_against_its_definition() {
 }
 
 #[test]
+fn the_ci_evidence_schema_validates_and_locates_a_malformed_type() {
+    let schema = include_str!("../../../../schemas/ci-evidence.yaml");
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "ci-evidence.yaml", schema);
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stdout_of(&output));
+    assert_eq!(json_record(&output)["valid"], true);
+
+    let malformed = schema.replacen("revision: revision_attempt_key(required)", "revision: 42", 1);
+    assert_ne!(malformed, schema);
+    let doc = write(&process, "ci-evidence.yaml", &malformed);
+    let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stdout_of(&output));
+    let record = json_record(&output);
+    assert_eq!(record["valid"], false);
+    let problem = &record["problems"][0];
+    assert_eq!(problem["path"], "/types/cell_index_v2/revision");
+    assert!(problem["line"].is_u64() && problem["column"].is_u64(), "{record}");
+    let message = problem["message"].as_str().unwrap();
+    assert!(message.contains("property `revision`") && message.contains("got number"), "{record}");
+}
+
+#[test]
 fn a_kind_definition_failure_exits_1_located_on_the_value() {
     let process = CliProcessFixture::new();
     let doc = write(&process, "types.yaml", "kind: schema\ntypes: 42\n");

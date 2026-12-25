@@ -1,0 +1,11 @@
+/// One `#[test]` per function and site, so each row fails on its own.
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+                #[test]
+#[test]

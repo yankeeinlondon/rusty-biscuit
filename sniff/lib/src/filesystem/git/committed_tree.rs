@@ -1,9 +1,12 @@
 //! A pinned, read-only view of the tree committed at `HEAD`. See
 //! [`GitRepo::committed_tree`].
 
+use std::collections::BTreeMap;
+
 use gix::bstr::{BStr, ByteSlice as _};
 use gix::objs::tree::EntryKind;
 
+use super::comparison::{LeafMode, ObjectError, PinnedObjects, TreeLeaf};
 use super::git_path::GitPath;
 use super::types::GitRepo;
 use crate::performance::{self, counters};
@@ -212,6 +215,73 @@ impl GitRepo {
     }
 }
 
+impl GitRepo {
+    /// [`Self::committed_tree_at`] with a typed failure, for callers that
+    /// must tell a missing object from an unreadable one.
+    ///
+    /// ## Errors
+    ///
+    /// [`ObjectError::Missing`] when the commit or its root tree is absent;
+    /// [`ObjectError::Unreadable`] when `commit_id` is not a full hex id, or
+    /// either object is corrupt or of the wrong kind.
+    pub fn pin_commit_tree(
+        &self,
+        commit_id: &str,
+    ) -> std::result::Result<CommittedTreeSnapshot, ObjectError> {
+        let id = gix::ObjectId::from_hex(commit_id.as_bytes()).map_err(|error| {
+            ObjectError::unreadable(commit_id, SniffError::git("committed tree at", error))
+        })?;
+        self.with_gix(|repo| {
+            fn unreadable(
+                id: gix::ObjectId,
+                error: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+            ) -> ObjectError {
+                ObjectError::unreadable(id, SniffError::git("committed tree at", error))
+            }
+            let commit = match repo.try_find_object(id) {
+                Ok(Some(object)) => object.try_into_commit().map_err(|error| unreadable(id, error))?,
+                Ok(None) => return Err(ObjectError::missing(id)),
+                Err(error) => return Err(unreadable(id, error)),
+            };
+            let tree = commit
+                .tree_id()
+                .map_err(|error| unreadable(id, error))?
+                .detach();
+            match repo.try_find_object(tree) {
+                Ok(Some(object)) => {
+                    object.try_into_tree().map_err(|error| unreadable(tree, error))?;
+                }
+                Ok(None) => return Err(ObjectError::missing(tree)),
+                Err(error) => return Err(unreadable(tree, error)),
+            }
+            Ok(CommittedTreeSnapshot {
+                objects: repo.clone().into_sync(),
+                pinned: Some(Pinned { commit: id, tree }),
+            })
+        })
+    }
+
+    /// Resolve a revision (a ref name, an abbreviated or full id, or a
+    /// revision expression such as `HEAD~2`) to the full hex id of the
+    /// commit it names, peeling annotated tags. Only local refs and objects
+    /// are read; nothing is fetched.
+    ///
+    /// Pair it with [`Self::committed_tree_at`] to pin a revision once.
+    ///
+    /// ## Errors
+    ///
+    /// - [`SniffError::UnresolvedReference`] when `revision` names no local
+    ///   object (including an empty `revision`).
+    /// - [`SniffError::NonCommitReference`] when it names a tree or blob.
+    /// - [`SniffError::Git`] for rev-parse, object-read, and peel failures.
+    pub fn resolve_commit(&self, revision: &str) -> Result<String> {
+        self.with_gix(|repo| {
+            super::discovery::resolve_commit_base(repo, revision, self.repo_root())
+                .map(|id| id.to_string())
+        })
+    }
+}
+
 impl CommittedTreeSnapshot {
     /// Full hex id of the pinned commit, or `None` when `HEAD` was unborn.
     pub fn commit_id(&self) -> Option<String> {
@@ -257,6 +327,24 @@ impl CommittedTreeSnapshot {
     /// object on the way is missing or corrupt.
     pub fn read_git_path(&self, path: &GitPath) -> Result<CommittedEntry> {
         let components: Vec<&[u8]> = path.components().collect();
+        self.read_components(&components)
+    }
+
+    /// [`Self::read_file`] for a byte-native Git path, so a committed name
+    /// that is not UTF-8 can be read back.
+    ///
+    /// Components are raw bytes separated by `/`; every other byte,
+    /// including `\` and a drive-letter-like `C:`, is part of a component
+    /// name, exactly as Git stores it.
+    ///
+    /// ## Errors
+    ///
+    /// - [`SniffError::InvalidRepositoryPath`]: `path` is empty, starts with
+    ///   `/`, has an empty, `.`, or `..` component, or contains NUL.
+    /// - [`SniffError::Git`] tagged `"committed tree read"`: a tree or blob
+    ///   object on the way is missing or corrupt.
+    pub fn read_file_bytes(&self, path: &[u8]) -> Result<CommittedEntry> {
+        let components = git_path_components(path)?;
         self.read_components(&components)
     }
 
@@ -416,6 +504,34 @@ impl CommittedTreeSnapshot {
         unreachable!("a repository path always has a component")
     }
 
+    /// Every leaf of the pinned tree (regular files, symbolic links, and
+    /// submodule gitlinks), keyed by its raw repository-relative Git path
+    /// with `/` separators, so names that are not UTF-8 are kept.
+    ///
+    /// Unlike [`Self::paths`], nothing is projected away: a gitlink is a
+    /// [`LeafMode::Gitlink`] leaf whose `object_id` is the pinned commit.
+    /// Only tree objects are read; no blob is loaded. Empty when `HEAD` was
+    /// unborn.
+    ///
+    /// ## Errors
+    ///
+    /// [`ObjectError::Missing`] when a tree object is absent from the object
+    /// database, [`ObjectError::Unreadable`] when one cannot be decoded.
+    pub fn entries(&self) -> std::result::Result<BTreeMap<Vec<u8>, TreeLeaf>, ObjectError> {
+        let mut leaves = BTreeMap::new();
+        if let Some(pinned) = self.pinned {
+            let repo = self.objects.to_thread_local();
+            collect_tree_leaves(&repo, pinned.tree, &[], &mut leaves)?;
+        }
+        Ok(leaves)
+    }
+
+    /// Read access to the objects of the repository this snapshot was taken
+    /// from, sharing its handle.
+    pub fn objects(&self) -> PinnedObjects {
+        PinnedObjects::new(self.objects.clone())
+    }
+
     /// Every regular-file and symbolic-link path in the pinned tree,
     /// repository-relative with `/` separators, in byte order (the order of
     /// `git ls-tree -r --name-only`). Directories and submodules are not
@@ -514,6 +630,80 @@ fn read_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
         .find_blob(id)
         .map_err(|error| SniffError::git("committed tree read", error))?;
     Ok(blob.take_data())
+}
+
+/// The components of a byte-native Git path, or a typed error naming why it
+/// is not one. Only `/` separates components.
+fn git_path_components(path: &[u8]) -> Result<Vec<&[u8]>> {
+    let reject = |reason: &'static str| SniffError::InvalidRepositoryPath {
+        path: String::from_utf8_lossy(path).into_owned(),
+        reason,
+    };
+    if path.is_empty() {
+        return Err(reject("path is empty"));
+    }
+    if path.starts_with(b"/") {
+        return Err(reject("path is absolute"));
+    }
+    if path.contains(&0) {
+        return Err(reject("path contains NUL"));
+    }
+    let components: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
+    for component in &components {
+        match *component {
+            b"" => return Err(reject("path has an empty component")),
+            b"." | b".." => return Err(reject("path has a '.' or '..' component")),
+            _ => {}
+        }
+    }
+    Ok(components)
+}
+
+/// Insert every leaf below tree `root` into `out`, each keyed by `prefix`
+/// followed by its path inside `root`. An explicit stack keeps a deeply
+/// nested tree off the call stack.
+pub(super) fn collect_tree_leaves(
+    repo: &gix::Repository,
+    root: gix::ObjectId,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, TreeLeaf>,
+) -> std::result::Result<(), ObjectError> {
+    let mut stack = vec![(root, prefix.to_vec())];
+    while let Some((id, prefix)) = stack.pop() {
+        let tree = match repo.try_find_object(id) {
+            Ok(Some(object)) => object
+                .try_into_tree()
+                .map_err(|error| ObjectError::unreadable(id, SniffError::git("tree", error)))?,
+            Ok(None) => return Err(ObjectError::missing(id)),
+            Err(error) => return Err(ObjectError::unreadable(id, SniffError::git("tree", error))),
+        };
+        let decoded = tree
+            .decode()
+            .map_err(|error| ObjectError::unreadable(id, SniffError::git("tree", error)))?;
+        for entry in &decoded.entries {
+            let mut path = prefix.clone();
+            path.extend_from_slice(entry.filename);
+            let mode = match entry.mode.kind() {
+                EntryKind::Tree => {
+                    path.push(b'/');
+                    stack.push((entry.oid.to_owned(), path));
+                    continue;
+                }
+                EntryKind::Blob => LeafMode::Regular,
+                EntryKind::BlobExecutable => LeafMode::Executable,
+                EntryKind::Link => LeafMode::Symlink,
+                EntryKind::Commit => LeafMode::Gitlink,
+            };
+            out.insert(
+                path,
+                TreeLeaf {
+                    mode,
+                    object_id: entry.oid.to_string(),
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The components of a repository-relative `/`-separated path, or a typed

@@ -1,0 +1,6 @@
+#[path = "../fixtures/lifecycle_control_flow_spike/model.rs"]
+mod model;
+#[test]
+#[test]
+#[test]
+#[test]

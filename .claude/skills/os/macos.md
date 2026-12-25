@@ -45,6 +45,11 @@ repository defects.
   L1 subprocess launched from the fixture `$HOME` can. Compare with
   `fs::canonicalize` where two such spellings meet, as Claudine's
   `with_prompt_magic_roots` does.
+- **Cargo spells a package's path from what it was handed.** `cargo metadata
+  --manifest-path /var/…/Cargo.toml` reports `/var/…`, while `cargo tree` run
+  with its current directory there reports `/private/var/…`. repo-deps'
+  `feature-attribution` matched no workspace member under a temporary copy
+  until both commands were given the same absolute `--manifest-path`.
 - **Composition meets both spellings inside one request.** A transcluded
   child's path arrives canonical (`/private/var/…`) while its opening record,
   `$HOME`, and the request's repository root keep `/var/…`. Every lexical
@@ -120,6 +125,14 @@ process-crash durability, call `libc::fsync` under
 `worktree/lib/src/remove/recovery/storage.rs`). Never call std's flush in a
 per-batch loop on macOS without measuring it.
 
+Concurrent processes' full flushes queue on the same drive cache. The
+evidence-client `differential::` tests, which import real notes through the
+pending store, spent most of their time in `F_FULLFSYNC` (seen as `__fcntl`
+in `sample <pid>`): 4.4 s alone and about 6 s in the package run. A test whose
+subject is not durability opens the store with
+`PendingStore::open_unflushed` (`test-fixtures` feature) and takes under
+2 s; do not serialize such tests with a nextest group instead.
+
 ## A binary's first run after any Cargo command costs ~0.6 s
 
 Every `cargo build`/`cargo nextest run`, even one that compiles nothing,
@@ -145,6 +158,41 @@ before `main`, so in-process timing never sees it, and `sample` shows it as
   misses a `--target <triple>` build (CI's), so the script finds the binary
   in the build output directory that `NEXTEST_DYLD_FALLBACK_LIBRARY_PATH`
   lists first (remapped to the extracted archive).
+
+When `syspolicyd` is backlogged (seen 2026-11-23 at 140–170% CPU for
+days), that first-exec check costs 25–30 s per test binary, and a nextest
+run with hundreds of concurrent first execs times out wholesale: unrelated
+0.01 s tests report `TIMEOUT [30s]`, and `sample <pid>` shows every one
+parked at `_dyld_start`. It is not the tests. `cargo nextest list` does not
+re-create the `target/debug/deps` test binaries, so warm them serially and
+rerun: list the binaries with `cargo nextest list -p <pkg> --message-format
+json` (`rust-suites.*.binary-path`), run each with `--list` once (about
+3 min for 31 binaries), then the same `just test` passes at normal speed.
+
+**First suspect the size of the executable's directory.** `syspolicyd` does
+work proportional to it on every first exec. Measured 2026-12-24 with
+1,744,408 entries in `target/debug/deps` (1,691,192 of them loose `.o` debug
+files): the same freshly signed copy of `/usr/bin/true` started in 0.09 s from
+an empty directory and in 68.84 s from `deps`, using 63 s of `syspolicyd` CPU.
+Restarting `syspolicyd` does not help, and programs already waiting on the old
+one never resume (end them and rerun). Repeat the two-directory comparison to
+confirm, then build into a small directory (`CARGO_TARGET_DIR` on the same
+volume). `split-debuginfo = "packed"` stops new loose `.o` files; it does not
+remove old ones.
+
+Nextest's own listing already runs every test binary once with no timeout,
+so it absorbs the test binaries' first-exec cost: with four freshly
+re-created binaries under a flood of 150 fresh execs, listing took 69 s and
+every test then ran at normal speed (2026-11-27). Wholesale timeouts
+therefore mean process start itself is stalled host-wide, typically while
+several validations run at once. `.config/nextest.toml`'s `exec-preflight`
+setup script (`scripts/exec-preflight.sh`) runs before the first test of
+every macOS nextest run, and `scripts/ci/suite_runner.py` runs it before a
+Python contract suite. It starts a fresh executable, reports a start of
+2 s or more, writes a `sample` of a probe still waiting after 5 s to
+`target/exec-stall/`, and refuses the run past 60 s before any test starts.
+When it reports, read that run's slow tests as host waits and rerun once it
+is quiet, one validation at a time.
 
 Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
@@ -188,10 +236,14 @@ takes `git` from `PATH` pays on every call.
     include it.
   - Put the source copy and the target dir under `$HOME`, for example
     `~/.cache/<scratch>/{src,target}`. Docker's file sharing rejects bind
-    mounts from `/Volumes/…` and `/tmp` (`/private`) with
-    `mkdir …: read-only file system`. A mount from `/Volumes/…` can also hang
-    instead of failing, so copy helper scripts into the already-mounted
-    directory (as `scripts/distribution/build.sh container` does).
+    mounts from `/Volumes/…` with `mkdir …: read-only file system`, and a
+    mount from `/Volumes/…` can also hang instead of failing, so copy helper
+    scripts into the already-mounted directory (as
+    `scripts/distribution/build.sh container` does). Mounts from
+    `/private/tmp/…` worked on 2026-11-23: `build.sh container` ran the
+    pinned Ubuntu image with its staging and output under `/tmp`, for both
+    `linux/arm64` and emulated `linux/amd64`. The emulated `amd64` build of
+    `bh` took about 13 minutes.
   - A file rewritten under the same name on a bind mount can reach the
     container stale and truncated to the old file's length. A headless
     Chromium `--dump-dom` of a regenerated page silently lacked its last
@@ -223,6 +275,13 @@ takes `git` from `PATH` pays on every call.
   details, and why msvc is not allowed, are in [windows.md](windows.md).
 - **Behavioral Windows and WSL2 evidence:** use the build hosts
   ([build-hosts.md](build-hosts.md), [wsl.md](wsl.md)).
+- **Copying a tree to a Linux host with `tar`:** this Mac's bsdtar adds an
+  AppleDouble `._<name>` member beside every file that carries extended
+  attributes (`com.apple.provenance` marks almost every file), and GNU tar
+  on the far side extracts them as real files. A strict directory check then
+  fails: a distribution bundle copied this way was refused for its
+  `._assets`, `._bundle.json`, and so on. Pack with
+  `COPYFILE_DISABLE=1 tar --no-xattrs -cf - …`.
 
 ## The `macos-latest` leg
 
@@ -567,6 +626,17 @@ no longer watches files, so its user docs no longer describe fseventsd.
     35 s in its Rust render alone and timed out at nextest's 30 s. Run
     outside nextest it passes in about 42 s. A timeout there says how big
     `target/debug/deps` is, not that the code regressed.
+- **A debug test binary's HTTPS request stalls 10–40 s in certificate
+  verification.** On 2026-11-23, sniff's live WAN-IP lookup took 12–39 s in a
+  `target/debug` test binary, while the installed release `sniff network`
+  finished in 0.1 s and `curl` reached both endpoints in about 60 ms. A
+  `sample` of the stalled process showed the time inside
+  `rustls_platform_verifier`'s Apple verifier (`SecTrust` evaluation). That
+  call runs synchronously inside the TLS handshake, so reqwest's
+  `timeout(2 s)` cannot interrupt it. Keep live HTTPS out of L1, and use a
+  local `http://` fake (wiremock) or a seeded cache there. A `real_` test
+  that makes a live HTTPS request can hit nextest's 30 s timeout on this
+  host, and that does not mean the code regressed.
 - **L1 timeouts when heavy jobs run at the same time.** Sniff's CoreAudio and
   network-interface probes, and tree-hugger's corpus tests, can exceed the
   30 s L1 budget when they run beside Clippy, other compiles, or other suites
@@ -602,6 +672,18 @@ alias, so a script that defines helper functions runs under `/bin/bash`.
 - After an OS upgrade, third-party menu-bar and window overlays are the first
   suspects for WindowServer load.
 
+## A copied system binary must stay re-signed in fixtures
+
+`scripts/kache-host.sh`'s passthrough probe copies `/usr/bin/printenv` and
+re-signs it ad hoc (`codesign --force -s -`, about 0.1–0.2 s) before running
+it. Making the kache fixture's fake `codesign` skip that re-sign looked like
+free time, but every parallel run of `kache_host_contracts` then hung: the
+fixture's freshly written scripts sat at 0% CPU in `/usr/bin/env bash
+<script>` until nextest's 30 s timeout, while each test still passed alone.
+The cause was not isolated (a stalled code-signing check on new files is the
+likely one). Keep the real re-sign in fixtures that execute the copy.
+Observed 2026-11-12.
+
 ## Shared-cache dylibs
 
 Some system dylibs exist only in dyld's shared cache, so a missing
@@ -611,6 +693,18 @@ Some system dylibs exist only in dyld's shared cache, so a missing
 imports as `weak-link`, meaning dyld allows them to be absent (libobjc's
 `libobjc-env.dylib`, for example). Follow only the required dependencies, or
 valid programs get rejected.
+
+A workspace `dylib` that Cargo builds has an absolute install name
+(`LC_ID_DYLIB`, shown by `otool -D`) inside the producer's
+`target/<triple>/debug/deps/`, and every binary linking it records that path.
+Archived and extracted elsewhere, the path names nothing, though the library
+loads at run time. `ci-build`'s runtime inspection
+(`scripts/ci-build-runtime.rs`) therefore counts a linked name as bundled
+when a shipped payload declares that install name. It does not count a
+basename match, and it still refuses a missing library the archive does not
+ship. Before this, `ci-build verify` refused any archive whose producer target
+was absent with `build-runtime-incompatible: missing runtime dependency …`.
+Observed 2026-11-21.
 
 ## Audio fixture discovery outside PATH
 

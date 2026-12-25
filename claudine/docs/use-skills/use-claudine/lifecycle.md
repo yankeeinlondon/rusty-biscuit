@@ -490,3 +490,12 @@ Classified `err` values are the same finished records the run reports. Read
  'timed-out'` to include the parent and both timeout kinds. Narrow
 `err.cause` independently of the outer event. User-entry headers include
 local occurrence time, while machine records retain UTC `at`.
+
+## Verify a phase before advancing
+
+A provider can exit 0 without finishing. To advance a loop only on finished
+work, have the agent write a result into a file, read it in `success` with
+`frontmatter(...)`, and issue an explicit `error` when it is missing, for
+another pass, or not complete. Clear the previous result in `start` so it
+cannot count for the next pass. See
+[Verify a phase on disk before advancing](https://github.com/yankeeinlondon/rusty-biscuit/blob/main/claudine/docs/topics/flow-control/lifecycle.md#verify-a-phase-on-disk-before-advancing).

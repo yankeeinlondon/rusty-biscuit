@@ -1,0 +1,8 @@
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+        fs::write(dir.path().join("tests/test.rs"), "#[test] fn t() {}").unwrap();

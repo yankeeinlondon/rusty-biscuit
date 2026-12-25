@@ -1,0 +1,215 @@
+{
+  "kind": "baseline_selection",
+  "planner": {
+    "version": "ci-planner 0.1.0",
+    "source_revision": "23da7df1186fabca1b6acd7db7566f4b504af810",
+    "binary_sha256": "ba5533150ee05c163b21be3e678085cc2c3a36495df2b44d6068acf440a23eaf",
+    "built": "cargo build -p ci-planner-cli (debug) at the source revision, unmodified"
+  },
+  "environment_table_sha256": "de36412ad162595f8fc5e0f33a165ac04b12cc09704cd818e3f86fdddf5e7c0d",
+  "projections": {
+    "pr": {
+      "schema_version": 10,
+      "change_class": "package",
+      "scheduled_environments": [
+        "ubuntu-latest",
+        "macos-latest"
+      ],
+      "cells": [
+        {
+          "package": "repo-deps",
+          "environment": "ubuntu-latest",
+          "gate": "lint",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": null,
+          "companions": []
+        },
+        {
+          "package": "repo-deps",
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": null,
+          "companions": [
+            "artifact-publisher",
+            "distribution",
+            "test_artifact_binding.py",
+            "test_artifact_dirs.py",
+            "test_build_status.py",
+            "test_ci_local.py",
+            "test_ci_planner_launcher.py",
+            "test_companion_suites.py",
+            "test_completion.py",
+            "test_constraints.py",
+            "test_cross_check.py",
+            "test_diff_scope.py",
+            "test_evidence_client.py",
+            "test_evidence_retirement.py",
+            "test_evidence_reuse.py",
+            "test_hosted_observations.py",
+            "test_local_evidence.py",
+            "test_post_merge_report.py",
+            "test_publish_gaps.py",
+            "test_release_path.py",
+            "test_resolved_plan.py",
+            "test_reuse_validation.py",
+            "test_runner_loss.py",
+            "test_schema.py",
+            "test_seed.py",
+            "test_setup_ci_planner.py",
+            "test_setup_evidence_client.py",
+            "test_storage_sample.py"
+          ]
+        },
+        {
+          "package": "repo-deps",
+          "environment": "macos-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": null,
+          "companions": []
+        },
+        {
+          "package": "darkmatter",
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "test"
+          ],
+          "test_filter": "(binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively)) | (binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_named_type_references_resolve))",
+          "companions": []
+        },
+        {
+          "package": "test-toolkit",
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection)) | (binary_id(test-toolkit::kache_ensure_contracts)) | (binary_id(test-toolkit::kache_host_contracts)) | (binary_id(test-toolkit::kache_init_contracts)) | (binary_id(test-toolkit::kache_recipe_contracts)) | (binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text)) | (binary_id(test-toolkit::kache_status_contracts))",
+          "companions": []
+        }
+      ],
+      "builds": [
+        {
+          "package": "darkmatter",
+          "producer": "ubuntu-latest",
+          "consumers": [
+            {
+              "environment": "ubuntu-latest",
+              "gate": "L1"
+            }
+          ]
+        },
+        {
+          "package": "repo-deps",
+          "producer": "macos-latest",
+          "consumers": [
+            {
+              "environment": "macos-latest",
+              "gate": "L1"
+            }
+          ]
+        },
+        {
+          "package": "repo-deps",
+          "producer": "ubuntu-latest",
+          "consumers": [
+            {
+              "environment": "ubuntu-latest",
+              "gate": "L1"
+            }
+          ]
+        },
+        {
+          "package": "test-toolkit",
+          "producer": "ubuntu-latest",
+          "consumers": [
+            {
+              "environment": "ubuntu-latest",
+              "gate": "L1"
+            }
+          ]
+        }
+      ]
+    },
+    "justfile_only": {
+      "schema_version": 10,
+      "change_class": "package",
+      "scheduled_environments": [
+        "ubuntu-latest",
+        "macos-latest"
+      ],
+      "cells": [
+        {
+          "package": "repo-deps",
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": "(binary_id(repo-deps::bin/ci-build))",
+          "companions": []
+        },
+        {
+          "package": "test-toolkit",
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "execution": "execute",
+          "target_kinds": [
+            "lib",
+            "bin",
+            "test"
+          ],
+          "test_filter": "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity)) | (binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection)) | (binary_id(test-toolkit::kache_ensure_contracts)) | (binary_id(test-toolkit::kache_host_contracts)) | (binary_id(test-toolkit::kache_init_contracts)) | (binary_id(test-toolkit::kache_recipe_contracts)) | (binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text)) | (binary_id(test-toolkit::kache_status_contracts))",
+          "companions": []
+        }
+      ],
+      "builds": [
+        {
+          "package": "repo-deps",
+          "producer": "ubuntu-latest",
+          "consumers": [
+            {
+              "environment": "ubuntu-latest",
+              "gate": "L1"
+            }
+          ]
+        },
+        {
+          "package": "test-toolkit",
+          "producer": "ubuntu-latest",
+          "consumers": [
+            {
+              "environment": "ubuntu-latest",
+              "gate": "L1"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

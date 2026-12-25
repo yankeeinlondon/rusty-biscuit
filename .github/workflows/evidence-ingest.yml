@@ -1,0 +1,517 @@
+name: Evidence ingestion
+
+# The protected half of every Continuous integration run: after a run
+# completes, its hosted evidence is validated and written to the evidence
+# bucket, a post-merge or re-check run's coverage anchors are certified, and
+# the release job runs. The flow and its trust rules are in
+# `docs/cicd/evidence-ingestion.md`.
+#
+#   authority -> ingest -> certify (post-merge and re-check runs)
+#                       -> release (a validated scoped request, or manual recovery)
+#   receipt (always, after the others): which CI attempt this run read
+#
+# TRUST BOUNDARY. `workflow_run` always executes the DEFAULT BRANCH's copy of
+# this file, whatever the triggering run tested, and every job here checks
+# out the default branch, never the run's head. Nothing from the run is
+# executed: its artifacts are data that the pinned `evidence-client` reads
+# and validates (run ID and attempt, repository and source repository, pull
+# request or `main`'s tip and ancestry, head and tree, planned cell, archive digest, and every report and
+# proof digest, each read from GitHub rather than from the event payload)
+# before anything is written. No candidate action is used and no dependency
+# is installed from an artifact. Event values reach a step only through
+# `env:` and are validated before they become a client argument.
+#
+# RUN RECORDS. For a `push` or `workflow_dispatch` run of `ci.yml` on `main`
+# (and a manual source replay), `ingest` also stores the attempt's validated
+# admission, post-merge record, and plan under `rb/runs/` with
+# `--source-receipt-out`, and keeps that run-record receipt as an artifact
+# even when ingestion fails. The `receipt` job then publishes `source.json`
+# (`ci-ingestion-source-<attempt>`): which source attempt this run read and
+# how the protected jobs ended. It holds read scopes only, no bucket
+# credential, and runs whatever the other jobs concluded, so the failure
+# reporter can attribute this run even when nothing reached the bucket.
+#
+# FORKS. A run whose head repository is not this repository is never
+# ingested: its artifacts stay in the run, and its cells are executed again
+# after the merge, by the post-merge run.
+#
+# WITHHELD WRITES. A run whose scope job's activation decision withheld
+# evidence writes uploads `ci-evidence-writes-refused`; `hosted ingest`
+# refuses such a run whole (exit 1), because its producers' status and
+# completion records are audit records, not evidence.
+#
+# CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
+# environment, whose deployment branch policy admits the default branch
+# alone, and only the jobs that write declare it. Ingestion runs only on the
+# R2 path (`evidence-client/docs/cutover.md`); on the Git-note path the
+# trusted `publish-observations` job in `ci.yml` publishes notes and this
+# workflow writes nothing. A failed or paused ingestion leaves the run's
+# artifacts in place (90 days), and a main re-check ingests them
+# through the same validator. A dispatch naming `source_run_id` and
+# `source_attempt` replays exactly that attempt's ingestion, run records
+# included, without scheduling CI.
+#
+# Not part of `ci-gate`: ingestion and publication never gate a merge. A
+# failure here fails this workflow's own run.
+on:
+  workflow_run:
+    workflows: ["Continuous integration"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Exact current main SHA to admit for recovery.
+        required: true
+        type: string
+      source_run_id:
+        description: Replay exactly this ci.yml run's ingestion (with source_attempt).
+        required: false
+        type: string
+      source_attempt:
+        description: The attempt of source_run_id to replay.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# One ingestion per run; a re-run's attempt queues behind the previous one
+# instead of cancelling it.
+concurrency:
+  group: evidence-ingest-${{ github.event.workflow_run.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  # The evidence authority, read with the read-only credential, so a run on
+  # the Git-note path never deploys to the writer environment.
+  authority:
+    name: Read the evidence authority
+    if: >-
+      github.repository == 'yankeeinlondon/rusty-biscuit' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      authority: ${{ steps.authority.outputs.authority }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up the pinned authority reader
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          case "$authority" in
+            notes) echo "::notice title=evidence ingestion::the Git-note path is authoritative; ci.yml publishes notes and nothing is ingested" ;;
+            paused) echo "::notice title=evidence ingestion::the evidence authority is paused; the run's artifacts are kept for recovery" ;;
+          esac
+
+  # Every same-repository pull-request run is ingested into its pull
+  # request's prefix, and every post-merge (`push`), nightly (`schedule`), or
+  # manual run of `main` into `main`, complete failures included: a failure is
+  # evidence too.
+  ingest:
+    name: Ingest the run's evidence
+    needs: authority
+    if: needs.authority.outputs.authority == 'r2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: evidence-operator
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # Full history: a `main` run is imported only when these objects show
+      # its head is `main`'s tip or one of its ancestors.
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      # The validator imports same-repository pull-request runs and `main`'s
+      # push, schedule, and dispatch runs; any other run (a fork's, or a push
+      # to another branch) is refused with exit 1, which is expected here.
+      # The pull request's head is fetched into this checkout as objects
+      # only, never checked out or run, so gate-input identity keys can be
+      # computed from it; `main` is fetched again so the tip the validator
+      # reads from GitHub is in the object database.
+      - name: Admit protected manual recovery
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+      # Run records are stored for a scoped `main` request (or the exact
+      # attempt a manual replay names) only when the pinned client
+      # advertises the run-record receipt; an older pin ingests as before
+      # and says so.
+      - name: Validate and write the run's artifacts
+        id: hosted
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+          SCOPED_MAIN: >-
+            ${{ github.event_name == 'workflow_run' &&
+            github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+            github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+            (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PULL_REQUEST: ${{ github.event.workflow_run.pull_requests[0].number }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          if [[ "$DISPATCH" == "true" ]]; then
+            git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*' || exit 1
+          elif [[ "$PULL_REQUEST" =~ ^[0-9]+$ ]]; then
+            git fetch --no-tags origin "refs/pull/${PULL_REQUEST}/head" || exit 1
+          fi
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || exit 1
+          replay=false
+          if [[ "$DISPATCH" == "true" && ( -n "$SOURCE_RUN_ID" || -n "$SOURCE_ATTEMPT" ) ]]; then
+            if [[ ! "$SOURCE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ || ! "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]; then
+              echo "::error title=evidence ingestion::source_run_id and source_attempt must both be positive decimal numbers"
+              exit 2
+            fi
+            replay=true
+          fi
+          records=()
+          if [[ "$SCOPED_MAIN" == "true" || "$replay" == "true" ]]; then
+            if evidence-client compatibility | jq -e '.introduced.ci_run_record_receipt == 1' >/dev/null; then
+              records=(--source-receipt-out run-record-receipt/receipt.json)
+            else
+              echo "::notice title=run records not stored::the pinned evidence-client does not advertise ci_run_record_receipt; the run's evidence is ingested without run records"
+            fi
+          fi
+          status=0
+          if [[ "$replay" == "true" ]]; then
+            evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
+              --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --expected-main "$EXPECTED_MAIN" \
+              "${records[@]}" --repo . > hosted-ingest.json || status=$?
+          elif [[ "$DISPATCH" == "true" ]]; then
+            evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
+              --recent 20 --expected-main "$EXPECTED_MAIN" --repo . > hosted-ingest.json || status=$?
+          else
+            evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
+              --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" "${records[@]}" --repo . > hosted-ingest.json || status=$?
+          fi
+          cat hosted-ingest.json
+          case "$status" in
+            0|1) ;;
+            *) exit "$status" ;;
+          esac
+      # THE TRUSTED-RUN SELECTION HANDOFF. A post-merge push run's scope job
+      # uploads its pristine selection and claim
+      # (`ci-pristine-selection-<attempt>`); `hosted ingest` above verified
+      # them against GitHub's facts of the run and published the selection,
+      # never trusting the artifact for its producer. This step reports
+      # that outcome, and says when the pinned client predates plan
+      # transport and so published no selection. A pull-request run's
+      # selection is never shared (`evidence-client/docs/hosted.md`).
+      - name: Report the shared selection handoff
+        if: ${{ !cancelled() && steps.hosted.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! evidence-client compatibility | jq -e '.introduced.plan_context == 1' >/dev/null; then
+            echo "::notice title=shared selection not published::the pinned evidence-client does not advertise plan_context; no run's pristine selection is published"
+            exit 0
+          fi
+          if [[ -s hosted-ingest.json ]]; then
+            jq -r '.runs[]? | select(.selection != null)
+              | "- run attempt \(.attempt): selection \(.selection.selection_sha256) for context \(.selection.context_sha256) (\(.selection.outcome))"' \
+              hosted-ingest.json > selection-handoff.md || true
+            if [[ -s selection-handoff.md ]]; then
+              { echo "### Shared selections"; echo ""; cat selection-handoff.md; } >>"$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+      - name: Record historical coverage context
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && steps.hosted.outcome != 'skipped' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          evidence-client anchors historical --repo . > historical-coverage.json
+      - name: Keep the ingestion report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: hosted-ingest-${{ github.run_attempt }}
+          path: |
+            hosted-ingest.json
+            historical-coverage.json
+      # Kept whenever the client wrote it, failed ingestion included: the
+      # `receipt` job cites it in `source.json`.
+      - name: Keep the run-record receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-run-record-receipt-${{ github.run_attempt }}
+          path: run-record-receipt/receipt.json
+          if-no-files-found: ignore
+
+  inbox:
+    name: Drain verified inbox refs
+    needs: [authority, ingest]
+    if: >-
+      !cancelled() &&
+      needs.authority.outputs.authority == 'r2' &&
+      (github.event_name == 'workflow_run' || needs.ingest.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: evidence-operator
+    concurrency:
+      group: protected-inbox-acknowledgment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Drain and acknowledge exact inbox lifetimes
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+          EVIDENCE_INBOX_ACK_TOKEN: ${{ secrets.EVIDENCE_INBOX_ACK_TOKEN }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          recovery=()
+          if [[ "$DISPATCH" == "true" ]]; then
+            [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+            recovery=(--expected-main "$EXPECTED_MAIN")
+          fi
+          evidence-client inbox ingest --acknowledge "${recovery[@]}" --repo . --output json > inbox-ingest.json
+      - name: Keep the inbox report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: inbox-ingest-${{ github.run_attempt }}
+          path: inbox-ingest.json
+
+  # A post-merge or re-check run's per-environment coverage. The client
+  # validates the exact attempt itself (completed, not cancelled, its
+  # admission and plan bound to `main`'s history, and a scoped `push` or
+  # `recheck` mode read from the admission, since a `workflow_run` payload
+  # carries no dispatch inputs), then evaluates each environment on its own
+  # observed cells and durable evidence; the `ci-gate` conclusion is never
+  # proof. It runs after a failed or partial ingestion too, so an
+  # environment whose evidence is already durable can still advance.
+  #
+  # Exit 0: every environment was evaluated (refusals included). Exit 1: the
+  # attempt is not a validated scoped request; no anchor is written. Any other
+  # exit fails the job after the outcome is kept. `scoped_request` is the
+  # client's own verdict and is what admits the release call below.
+  certify:
+    name: Certify coverage anchors
+    needs: [authority, ingest]
+    if: >-
+      !cancelled() &&
+      needs.authority.outputs.authority == 'r2' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: evidence-operator
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      scoped_request: ${{ steps.certify.outputs.scoped_request }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Certify and advance each environment's anchor
+        id: certify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || exit 1
+          status=0
+          evidence-client anchors certify --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --repo . --out certifications || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "::notice title=coverage anchors::run $RUN_ID attempt $RUN_ATTEMPT is not a validated scoped request; no anchor is certified" ;;
+            *) exit "$status" ;;
+          esac
+      - name: Keep the certification audit
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-audit-${{ github.run_attempt }}
+          path: certifications
+          if-no-files-found: ignore
+
+  # Which CI attempt this ingestion run read, published as
+  # `ci-ingestion-source-<attempt>` (`source.json`) whatever the protected
+  # jobs concluded. It reads GitHub's facts of the exact source attempt and
+  # its admission (the scoped mode is proved by the admission, or `unknown`)
+  # and cites the run-record receipt `ingest` kept, if any. Read scopes only;
+  # no bucket credential and no writer environment.
+  receipt:
+    name: Publish the ingestion source receipt
+    needs: [authority, ingest, certify]
+    if: >-
+      always() &&
+      github.repository == 'yankeeinlondon/rusty-biscuit' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.source_run_id != '' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.repository.full_name == github.repository &&
+       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # Without a pin there is no client to run; the step below says so.
+      - name: Set up the evidence client
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
+      - name: Download the run-record receipt
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: ci-run-record-receipt-${{ github.run_attempt }}
+          path: run-record-receipt
+      - name: Write the source receipt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id || inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.source_attempt }}
+          INGEST_RESULT: ${{ needs.ingest.result }}
+          CERTIFY_RESULT: ${{ needs.certify.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          outcome() {
+            case "$1" in
+              success|failure|cancelled|skipped) echo "$1" ;;
+              *) echo unknown ;;
+            esac
+          }
+          if ! command -v evidence-client >/dev/null ||
+            ! evidence-client compatibility | jq -e '.introduced.ci_ingestion_source == 1' >/dev/null; then
+            echo "::notice title=no source receipt::no pinned evidence-client advertises ci_ingestion_source"
+            exit 0
+          fi
+          receipt=()
+          if [[ -f run-record-receipt/receipt.json ]]; then
+            receipt=(--receipt run-record-receipt/receipt.json)
+          fi
+          mkdir -p ingestion-source
+          evidence-client hosted source-receipt --repository "$GITHUB_REPOSITORY" \
+            --source-run-id "$SOURCE_RUN_ID" --source-attempt "$SOURCE_ATTEMPT" \
+            --ingestion-run-id "$GITHUB_RUN_ID" --ingestion-attempt "$GITHUB_RUN_ATTEMPT" \
+            --ingestion-event "$GITHUB_EVENT_NAME" \
+            --ingest-outcome "$(outcome "$INGEST_RESULT")" --certify-outcome "$(outcome "$CERTIFY_RESULT")" \
+            "${receipt[@]}" --out ingestion-source/source.json
+      - name: Publish the source receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-ingestion-source-${{ github.run_attempt }}
+          path: ingestion-source/source.json
+          if-no-files-found: ignore
+
+  # The one release job. A CI run reaches it only when certification
+  # validated the attempt as a scoped `main` request, whatever coverage that
+  # attempt earned: readiness reads the evidence itself, and reconciling an
+  # unfinished publication must not wait for a green anchor. An unadmitted,
+  # invalid, cancelled, or full-dispatch attempt never authorizes it; this
+  # workflow's own manual recovery does, after a successful ingestion.
+  release:
+    needs: [authority, ingest, inbox, certify]
+    if: >-
+      !cancelled() &&
+      needs.authority.outputs.authority == 'r2' &&
+      (github.event_name == 'workflow_dispatch' && needs.ingest.result == 'success' ||
+       github.event_name == 'workflow_run' && needs.certify.outputs.scoped_request == 'true')
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/release-publication.yml
+    with:
+      expected-main: ${{ inputs.expected-main || '' }}
+    secrets: inherit

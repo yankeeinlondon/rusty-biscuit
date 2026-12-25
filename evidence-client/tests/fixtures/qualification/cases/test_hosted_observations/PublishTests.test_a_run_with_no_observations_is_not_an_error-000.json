@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "repo": null,
+    "root": {
+      "$path": "<tmp>/hosted-observations-t024-01"
+    },
+    "run_id": "100"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.load_envelopes",
+  "filesystem": {
+    "file": "snapshots/cd729a17da74a0c5e58976ef6a9274fddbbb1789fde4cae595f94ca4b16a9d9c.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublishTests.test_a_run_with_no_observations_is_not_an_error-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt024-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PublishTests.test_a_run_with_no_observations_is_not_an_error-000",
+  "suite": "test_hosted_observations",
+  "test_id": "PublishTests.test_a_run_with_no_observations_is_not_an_error",
+  "test_outcome": "pass"
+}

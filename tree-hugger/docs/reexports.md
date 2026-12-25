@@ -113,7 +113,7 @@ Constructs not listed are not reported.
 
 | Language | Reported | Limits and caveats | Not reported |
 |---|---|---|---|
-| Rust | `pub use` and restricted forms (`pub(crate)`, `pub(super)`, `pub(in path)`): `named`; glob: `wildcard`; `pub extern crate x [as y]`: `namespace`; `cfg` sets `conditional` | `unexpanded_macro` | `pub(self) use`, `use` inside function bodies |
+| Rust | `pub use` and restricted forms (`pub(crate)`, `pub(super)`, `pub(in path)`): `named`; glob: `wildcard`; `pub extern crate x [as y]`: `namespace`; `cfg` sets `conditional` | `unexpanded_macro` | private imports (including `pub(self)` and `pub(in self)`), `use` inside function bodies |
 | JavaScript | `export {..} from`, `export *`, `export * as ns`, default specifiers, import-then-export, `export default <import>` (`syntax`); CommonJS `module.exports = require()` (`module`) and `exports.x = require().x` (`named`), both `declared` | `parse_error`, `shadowed_global`, `dynamic_forwarding`, `rebound_binding` | local exports (see `exports`) |
 | TypeScript | the JavaScript forms; `type` sets `type_only`; `export =` of an import (`module`); `export import A = B.C` for an imported `B` | `parse_error` / `grammar_gap` for `export type *` and `export import … = require()` | `export as namespace` |
 | Python | names in a literal `__all__` bound by a module-level import, redundant aliases (`import x as x`) and `from m import *` (`declared`); other public module-level imports (`exposed`); `import a.b` exposes `a` as `namespace` | `computed_export_list`, `cross_file_export_list`, `rebound_binding` | function or class-local imports, `__future__`, underscore names |
@@ -125,6 +125,10 @@ Constructs not listed are not reported.
 | C++ | namespace-scope `using ns::x;` (`named`); `using namespace ns;` (`wildcard`, `fallback_lookup`); `scope` is the namespace | `grammar_gap` for module files, `parse_error` for `using typename` and multi-name `using` | type aliases, class-member `using`, `#include` |
 | C# | `[assembly: TypeForwardedTo(typeof(N.T))]` (`named`, `exported_name` `N.T`, `source` `null`, `source_unresolved`) | none | all `using` forms |
 | Java, C, Bash, Zsh, PHP | nothing: `not_applicable` | none | `requires transitive`, `#include`, `source`, `export -f`, `autoload`, `use`, `include`/`require`, `class_alias` |
+
+Rust forwarding paths preserve a leading `::`, including in grouped
+`use` statements. The reported path and visibility restriction omit comments
+and whitespace between tokens.
 
 ## Python `__all__` edits
 

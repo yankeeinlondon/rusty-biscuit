@@ -24,6 +24,7 @@ import {
   type JsonValue,
   type ReportReader,
 } from "../../src/contracts/index.ts";
+import { canonicalWith, identity, observationCanonical } from "../../src/contracts/canonical.ts";
 import { createNodeReportReader, nodeReportReader } from "../../src/contracts/node-report-reader.ts";
 
 const DIRECTORY = new URL("../fixtures/parity/", import.meta.url);
@@ -508,5 +509,46 @@ describe("adapter", () => {
     expect(located(adaptReceipt(receiptWith(set([], "schema_version", n("1"))), nodeReportReader))).toEqual([
       ["v1-requires-exact-tree", "/schema_version"],
     ]);
+  });
+});
+
+describe("canonical rendering shortcuts", () => {
+  // Built by the strict loader, as every service input is.
+  const load = (text: string) => {
+    const loaded = loadStrict(new TextEncoder().encode(text));
+    if (!loaded.ok) throw new Error("fixture does not load");
+    return loaded.value as JsonObject;
+  };
+
+  it("renders an observation and its identity text as canonical() does, wherever observation_id sorts", () => {
+    for (const text of [
+      '{"z":1,"observation_id":"ab","a":[{"observation_id":"nested"}]}',
+      '{"observation_id":"ab","b":true}',
+      '{"zz":"only"}',
+      '{"\\ud83d\\ude00":1,"\\uffff":2,"observation_id":"ab","2":3,"10":4}',
+    ]) {
+      const observation = load(text);
+      const { text: full, identityText } = observationCanonical(observation);
+      expect(full).toBe(canonical(observation));
+      const body = load(text);
+      delete body["observation_id"];
+      expect(identityText).toBe(canonical(body));
+    }
+  });
+
+  it("sorts keys by code point when a key holds a surrogate", () => {
+    // U+1F600 is a surrogate pair (0xD83D…), which UTF-16 order puts before U+FFFF; code point order puts it after.
+    expect(canonical(load('{"\\ud83d\\ude00":1,"\\uffff":2}'))).toBe('{"\\uffff":2,"\\ud83d\\ude00":1}');
+  });
+
+  it("splices pre-rendered members exactly where canonical() would render them", () => {
+    const document = load('{"b":[1.0,2],"a":"x","c":null}');
+    expect(canonicalWith(document, new Map([["b", "[1.0,2]"]]))).toBe(canonical(document));
+  });
+
+  it("hashes text as its UTF-8 bytes, a lone surrogate as U+FFFD", () => {
+    for (const text of ["", "ascii", "é", "😀", "lone \ud800 surrogate"]) {
+      expect(identity(text)).toBe(createHash("sha256").update(new TextEncoder().encode(text)).digest("hex"));
+    }
   });
 });

@@ -1,0 +1,44 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/ae3c035c7537d4e3442b4b1a5f2cd8945c3e70cde182e8fcb144d9c5a7b1236f.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_a_narrowed_test_input_run_is_recorded_with_its_filter-002",
+  "nested_in": "ReceiptRecordingTests.test_a_narrowed_test_input_run_is_recorded_with_its_filter-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt120-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_a_narrowed_test_input_run_is_recorded_with_its_filter-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_a_narrowed_test_input_run_is_recorded_with_its_filter",
+  "test_outcome": "pass"
+}

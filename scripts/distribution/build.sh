@@ -5,16 +5,21 @@
 # `2026-10-28-publish`); the build-env record it writes is consumed by
 # `distribution.py provenance`.
 #
-#   build.sh build <staging-root> <tag> <target> <command> <out-dir>
-#       Runs where the target's ABI is defined: on the macOS runner itself, or
-#       INSIDE the pinned Ubuntu 22.04 container for Linux (the caller starts
-#       the container and sets DIST_CONTAINER_IMAGE to the pinned reference).
-#       macOS targets are smoke-tested here too; Linux targets are smoke-tested
-#       by `smoke` in a clean runtime container.
+#   build.sh build <staging-root> <tag> <target> <command> <out-dir> [<selection.json>]
+#       Runs where the target's ABI is defined: on the macOS or Windows runner
+#       itself (Windows under Git Bash; only the evidence client has a Windows
+#       target, a .zip), or INSIDE the pinned Ubuntu 22.04 container for Linux
+#       (the caller starts the container and sets DIST_CONTAINER_IMAGE to the
+#       pinned reference). macOS and Windows targets are smoke-tested here too;
+#       Linux targets are smoke-tested by `smoke` in a clean runtime container.
+#       When the selection names the `uv` channel, the inspected archive is
+#       wrapped in this target's wheel (`pypi_wheel.py`) under <out-dir>/wheel,
+#       with its audit (auditwheel on Linux, the linkage inspection on macOS).
 #   build.sh smoke <archive-or-extracted-dir> <package> <target> <command> <out-dir>
 #       Runs `<command> --version` and `--help` from the archive (and `ldd` on
-#       Linux). Needs only bash and coreutils, so it runs in the runtime image.
-#   build.sh container <staging-root> <tag> <target> <command> <out-dir>
+#       Linux). A .tar.xz needs only bash and coreutils, so it runs in the
+#       runtime image; a Windows .zip is unpacked by $PYTHON, top-level files only.
+#   build.sh container <staging-root> <tag> <target> <command> <out-dir> [<selection.json>]
 #   build.sh smoke-container <archive> <package> <target> <command> <out-dir>
 #       Local-evidence wrappers (host with Docker): start the pinned image for
 #       a Linux target, install the configured packages, and run `build` or
@@ -94,6 +99,21 @@ os_release() { sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" /etc/os-releas
 
 absolute_dir() { (cd "$1" && pwd -P); }
 
+is_windows_host() {
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# dist's archive for a target: a ZIP on Windows, .tar.xz elsewhere.
+archive_name() {
+    case "$2" in
+        *-windows-msvc) echo "$1-$2.zip" ;;
+        *) echo "$1-$2.tar.xz" ;;
+    esac
+}
+
 host_arch() {
     case "$(uname -m)" in
         arm64 | aarch64) echo aarch64 ;;
@@ -121,9 +141,46 @@ isolate_cargo() {
     done
 }
 
+# The PyPI project the selection names, or nothing when `uv` is off.
+selected_uv() {
+    "$PYTHON" - "$1" <<'PY'
+import json, sys
+channels = json.load(open(sys.argv[1], encoding="utf-8")).get("channels")
+if not isinstance(channels, dict):
+    sys.exit("build.sh: error: the selection has no channels mapping")
+print(channels.get("uv") or "")
+PY
+}
+
+# Wrap the inspected archive in this target's wheel with the hash-pinned wheel
+# tools (`requirements-wheel*.txt`) in a temporary venv. A refused audit fails
+# the build and leaves its report under <out>/wheel/audits.
+build_wheel() {
+    local archive=$1 selection=$2 target=$3 os=$4 out=$5 package=$6 venv requirements status=0
+    local -a audit
+    requirements="$SCRIPT_DIR/requirements-wheel.txt"
+    [ "$os" != linux ] || requirements="$SCRIPT_DIR/requirements-wheel-linux.txt"
+    [ -f "$requirements" ] || die "$requirements is missing"
+    venv=$(mktemp -d "${TMPDIR:-/tmp}/wheel-tools.XXXXXX")
+    python3 -m venv "$venv" || die "python3 -m venv failed (Linux needs python3-venv)"
+    bounded "$STEP_TIMEOUT" "$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-input \
+        --require-hashes --only-binary :all: --no-deps -r "$requirements" </dev/null >&2 ||
+        die "cannot install the pinned wheel tools from $requirements"
+    if [ "$os" = linux ]; then
+        audit=(--auditwheel "$venv/bin/auditwheel")
+    else
+        audit=(--inspection-report "$out/inspect-$package-$target.json")
+    fi
+    "$venv/bin/python" "$SCRIPT_DIR/pypi_wheel.py" build --archive "$archive" --selection "$selection" \
+        --target "$target" --out-dir "$out/wheel" "${audit[@]}" </dev/null >/dev/null || status=$?
+    rm -rf "$venv"
+    [ "$status" -eq 0 ] || die "wheel for $target refused or failed (exit $status); see $out/wheel/wheel-$target.json and $out/wheel/audits"
+    note "built the $target wheel ($out/wheel)"
+}
+
 cmd_build() {
-    [ $# -eq 5 ] || usage
-    local staging tag=$2 target=$3 command=$4 out package os arch runner
+    [ $# -eq 5 ] || [ $# -eq 6 ] || usage
+    local staging tag=$2 target=$3 command=$4 out package os arch runner selection=${6:-}
     staging=$(absolute_dir "$1") || die "staging root $1 does not exist"
     mkdir -p "$5"
     out=$(absolute_dir "$5")
@@ -172,6 +229,10 @@ cmd_build() {
             glibc=$(ldd --version | awk 'NR == 1 {print $NF}')
             [ "$glibc" = "$(cfg max_glibc)" ] || die "container glibc is $glibc, not $(cfg max_glibc)"
             ;;
+        windows)
+            is_windows_host || die "$target builds on Windows only"
+            [ "$host" = "$arch" ] || die "$target is built natively on $runner; this host is $host"
+            ;;
         *) die "target $target has unknown os $os" ;;
     esac
 
@@ -198,7 +259,8 @@ cmd_build() {
     (cd "$staging" && bounded "$STEP_TIMEOUT" cargo metadata --locked --format-version 1 >/dev/null) >"$lock_log" 2>&1 || { tail -n 40 "$lock_log" >&2; die "Cargo.lock does not satisfy the staged manifests (--locked)"; }
 
     # --- dist build ----------------------------------------------------------
-    local distrib="$staging/target/distrib" archive="$package-$target.tar.xz"
+    local distrib="$staging/target/distrib" archive
+    archive=$(archive_name "$package" "$target")
     local manifest="$out/dist-manifest-$target.json" log="$out/dist-build-$target.log"
     rm -f "$distrib/$archive" "$distrib/$archive.sha256" "$distrib/$target-dist-manifest.json"
     note "dist build $tag for $target (log: $log)"
@@ -252,6 +314,11 @@ PY
             "os_release=$version_id"
             "glibc=$glibc"
         )
+    elif [ "$os" = windows ]; then
+        local windows_version
+        windows_version=$(bounded 60 powershell.exe -NoProfile -NonInteractive -Command \
+            '[System.Environment]::OSVersion.Version.ToString()' </dev/null 2>/dev/null | tr -d '\r' || true)
+        image_fields=("windows_version=${windows_version:-unknown}")
     else
         local xcode sdk macos_version
         xcode=$(bounded 60 xcodebuild -version 2>/dev/null | sed -n 's/^Build version //p' || true)
@@ -290,7 +357,13 @@ PY
         --evidence-dir "$out" --report "$out/inspect-$package-$target.json" >/dev/null; then
         die "archive inspection failed; see $out/inspect-$package-$target.json"
     fi
-    if [ "$os" = macos ] && [ "$cross" = false ]; then
+    if [ -n "$selection" ]; then
+        [ -f "$selection" ] || die "selection $selection does not exist"
+        if [ -n "$(selected_uv "$selection")" ]; then
+            build_wheel "$out/$archive" "$selection" "$target" "$os" "$out" "$package"
+        fi
+    fi
+    if { [ "$os" = macos ] || [ "$os" = windows ]; } && [ "$cross" = false ]; then
         cmd_smoke "$out/$archive" "$package" "$target" "$command" "$out"
     else
         note "smoke for $target runs separately (Linux: clean runtime container; cross builds: native runner)"
@@ -300,17 +373,37 @@ PY
 
 cmd_smoke() {
     [ $# -eq 5 ] || usage
-    local source=$1 package=$2 target=$3 command=$4 out scratch="" dir binary flag status
+    local source=$1 package=$2 target=$3 command=$4 out scratch="" dir binary flag status compatibility
     mkdir -p "$5"
     out=$(absolute_dir "$5")
     if [ -d "$source" ]; then
         dir=$source
     else
         scratch=$(mktemp -d "${TMPDIR:-/tmp}/dist-smoke.XXXXXX")
-        tar -xf "$source" -C "$scratch"
+        case "$source" in
+            *.zip)
+                # The build inspected every member; this unpacks only
+                # top-level regular files, so no name can leave the scratch
+                # directory.
+                "$PYTHON" - "$source" "$scratch" <<'PY' || die "$source cannot be unpacked safely"
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for info in archive.infolist():
+        name = info.filename
+        if info.is_dir() or not name or name in (".", "..") or any(c in name for c in "/\\:"):
+            sys.exit(f"build.sh: error: archive member {name!r} is not a top-level file")
+        with open(os.path.join(sys.argv[2], name), "xb") as handle:
+            handle.write(archive.read(info))
+PY
+                ;;
+            *) tar -xf "$source" -C "$scratch" ;;
+        esac
         dir=$scratch
     fi
-    binary="$dir/$package-$target/$command"
+    case "$target" in
+        *-windows-msvc) binary="$dir/$command.exe" ;;
+        *) binary="$dir/$package-$target/$command" ;;
+    esac
     [ -f "$binary" ] && [ -x "$binary" ] || die "$binary is not an executable file"
     local report="$out/smoke-$package-$target.txt" output
     : >"$report"
@@ -326,6 +419,16 @@ cmd_smoke() {
         [ "$status" -eq 0 ] || die "$command $flag exited $status (see $report)"
         [ -n "$output" ] || die "$command $flag printed nothing"
     done
+    # The pinned tools' compatibility reports, kept for their pin generators.
+    case "$package" in
+        evidence-client-cli) compatibility=(compatibility) ;;
+        ci-planner-cli) compatibility=(compatibility --json) ;;
+        *) compatibility=() ;;
+    esac
+    if [ "${#compatibility[@]}" -gt 0 ]; then
+        bounded "$SMOKE_TIMEOUT" "$binary" "${compatibility[@]}" </dev/null >"$out/compatibility.json"
+        [ -s "$out/compatibility.json" ] || die "$command ${compatibility[*]} printed nothing"
+    fi
     if [ "$(uname -s)" = Linux ]; then
         ldd "$binary" >"$out/ldd-$package-$target.txt" 2>&1 || die "ldd failed on $binary"
         ! grep -q 'not found' "$out/ldd-$package-$target.txt" || die "ldd: unresolved library (see $out/ldd-$package-$target.txt)"
@@ -342,8 +445,10 @@ stage_tools() {
     local tools="$1/.container-tools"
     rm -rf "$tools"
     mkdir -p "$tools"
-    cp "$SCRIPT_DIR/build.sh" "$SCRIPT_DIR/inspect_archive.py" "$tools/"
+    cp "$SCRIPT_DIR/build.sh" "$SCRIPT_DIR/inspect_archive.py" "$SCRIPT_DIR/pypi_wheel.py" \
+        "$SCRIPT_DIR/requirements-wheel-linux.txt" "$tools/"
     cp "$CONFIG" "$tools/build-images.json"
+    [ -z "${2:-}" ] || cp "$2" "$tools/selection.json"
     echo "$tools"
 }
 
@@ -356,8 +461,9 @@ linux_settings() {
 }
 
 cmd_container() {
-    [ $# -eq 5 ] || usage
-    local staging tag=$2 target=$3 command=$4 out package packages dist_url dist_sha cache_args=()
+    [ $# -eq 5 ] || [ $# -eq 6 ] || usage
+    local staging tag=$2 target=$3 command=$4 out package packages dist_url dist_sha cache_args=() selection=${6:-}
+    [ -z "$selection" ] || [ -f "$selection" ] || die "selection $selection does not exist"
     staging=$(absolute_dir "$1") || die "staging root $1 does not exist"
     mkdir -p "$5"
     out=$(absolute_dir "$5")
@@ -373,7 +479,7 @@ cmd_container() {
             -e DIST_CARGO_HOME=/opt/dist-cargo-home)
     fi
     local tools status=0
-    tools=$(stage_tools "$out")
+    tools=$(stage_tools "$out" "$selection")
     # shellcheck disable=SC2016 # expanded inside the container
     bounded "$((BUILD_TIMEOUT + STEP_TIMEOUT))" docker run --rm --platform "$PLATFORM" \
         -v "$staging:/work" -v "$out:/out" -v "$tools:/dist-scripts:ro" \
@@ -382,7 +488,7 @@ cmd_container() {
         -e DIST_BUILD_IMAGES=/dist-scripts/build-images.json -e RUSTUP_HOME=/opt/rustup \
         -e DIST_BUILD_TIMEOUT="$BUILD_TIMEOUT" -e DIST_STEP_TIMEOUT="$STEP_TIMEOUT" \
         -e PACKAGES="$packages" -e DIST_URL="$dist_url" -e DIST_SHA="$dist_sha" \
-        -e TAG="$tag" -e TARGET="$target" -e COMMAND="$command" \
+        -e TAG="$tag" -e TARGET="$target" -e COMMAND="$command" -e SELECTION="${selection:+/dist-scripts/selection.json}" \
         "$IMAGE" bash -euo pipefail -c '
             # shellcheck disable=SC2086
             apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES >/dev/null
@@ -399,7 +505,8 @@ cmd_container() {
             /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none >&2
             export PATH=/opt/rustup-bin/bin:$PATH
             unset CARGO_HOME
-            bash /dist-scripts/build.sh build /work "$TAG" "$TARGET" "$COMMAND" /out
+            # shellcheck disable=SC2086 # SELECTION is empty or one path
+            bash /dist-scripts/build.sh build /work "$TAG" "$TARGET" "$COMMAND" /out $SELECTION
         ' || status=$?
     rm -rf "$tools"
     [ "$status" -eq 0 ] || die "container build failed for $target (exit $status)"

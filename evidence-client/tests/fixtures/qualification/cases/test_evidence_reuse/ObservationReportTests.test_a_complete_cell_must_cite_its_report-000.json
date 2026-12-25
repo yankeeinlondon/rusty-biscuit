@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/66e7bae07ee144095c68852ea068fed8bcb7a95321d59688b69ded6cf06f1ee7.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "adc8d6dcde296b8ee8a63a2df0a98a3294cdb039"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationReportTests.test_a_complete_cell_must_cite_its_report-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt083-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation-report-unavailable: observation e37894ec8ced is complete and names report 'alpha-L1-pass-12.xml', which none of its references cite (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationReportTests.test_a_complete_cell_must_cite_its_report-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationReportTests.test_a_complete_cell_must_cite_its_report",
+  "test_outcome": "pass"
+}

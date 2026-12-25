@@ -1,0 +1,52 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "1cfa74408ae522fc8c99a28f2ecb25d8040500f8",
+      "56b493bb1c4afa18359313c4812479971b2cee7b",
+      "cc38800c665601626c9d2e57bbb91089589f3b1d",
+      "ea31c5e044409cf34ab698e4bc8ca5e4ff697f07"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ccafe6ec528429a3ec951e810a0c79aa335a8a9631bdb48c81de733b70952143.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "e8290ad624e2f7b778f59bb332adfa5fad5f86ec"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_cell_fields-059",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt078-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: receipt cell alpha/macos-latest/L1 carries a test_filter, which only a non-empty L1 narrowing may be (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_cell_fields-059",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_cell_fields",
+  "test_outcome": "pass"
+}

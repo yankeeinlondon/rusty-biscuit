@@ -1,0 +1,118 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/36d0a3b1926532b228cf75657503506b7553e8b1600ad19c1a87e4d5b73972e6.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/469db0dd3bbf091ba0ffadc0621ab08a245077c0a27d7b086fb76ac98fb465bf.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "97ff9e57384206b7564d7a515c94db6ce036725f",
+      "refs/notes/ci-remote/wsl2-ubuntu": "ebb1177471f8565dc79744c23a754506f59f3809",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigProducerToReuseTests.test_sequential_packages_from_one_rig_are_unioned_not_overwritten-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt156-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "WSL2 (cross-check archive mode)",
+              "os": "Linux",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/wsl2-ubuntu/alpha-L1-a"
+            },
+            "observation": "615b023c34cd35490d6933ffeb3b2c39c51cef07fc0e6fa14c506e5bbb7633f6",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "WSL2 (cross-check archive mode)",
+              "os": "Linux",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/wsl2-ubuntu/beta-L1-b"
+            },
+            "observation": "0de4829826f1da48eeaf61715aaba39838dbd66f0d03aff48a932cf278acb90f",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigProducerToReuseTests.test_sequential_packages_from_one_rig_are_unioned_not_overwritten-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigProducerToReuseTests.test_sequential_packages_from_one_rig_are_unioned_not_overwritten",
+  "test_outcome": "pass"
+}

@@ -30,6 +30,7 @@ pub(crate) mod topology;
 pub mod types;
 pub mod uv;
 
+pub use detection::package_area_from_manifest_dir;
 pub use aggregate::{
     AggregateResult, AggregateScope, PathAttribution, TestRunnerAttribution, VersionAttribution,
     VersionSource, VersionSourceAttribution, aggregate_package_values, aggregate_test_runners,

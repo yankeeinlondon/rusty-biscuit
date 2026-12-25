@@ -14,16 +14,16 @@ publish = false
 # renderer. CI builds it as:
 #     cargo run -p repo-deps --no-default-features --bin ci-rollup
 #
-# `build-tools` is the middle level, for the two binaries the *planner* depends
-# on. `affected_scope.py` computes every planned build key through `ci-build`,
-# so that binary is now on the critical path of every scope calculation —
-# including the pre-push hook's. Putting it behind `local-tools` would make
-# resolving a plan compile sniff's duckdb and gix closure to answer a hash:
+# `build-tools` is the middle level, for `ci-plan` and `ci-build`. `ci-build`
+# answers build keys (`ci-build key`, the same XXH64 `ci-planner` computes in
+# process) and produces CI's build archives. Putting it behind `local-tools`
+# would make answering a hash compile sniff's duckdb and gix closure:
 #     cargo run -p repo-deps \
 #       --no-default-features --features build-tools --bin ci-build
 #
 # `local-tools` adds the workspace-inspecting crates `repo-deps`, `drift`,
-# `feature-attribution`, `slow-tests`, and `ci-push` need. `slow-tests` runs after every
+# `feature-attribution`, `slow-tests`, and `ci-push` need, and the evidence
+# client `ci-push` records and verifies through. `slow-tests` runs after every
 # canonical test recipe, and it is here because it keys each run on sniff's
 # working-tree state; its first recording on a fresh tree pays for sniff.
 [features]
@@ -31,16 +31,21 @@ default = ["local-tools"]
 build-tools = ["dep:biscuit-hash", "dep:biscuit-terminal", "dep:object", "dep:find-msvc-tools"]
 local-tools = [
     "build-tools",
+    "dep:async-trait",
+    "dep:biscuit-file",
     "dep:cargo_metadata",
+    "dep:ci-planner",
     "dep:chrono",
     "dep:ctrlc",
     "dep:dirs",
+    "dep:evidence-client",
     "dep:git2",
     "dep:gix",
     "dep:libc",
     "dep:libgit2-sys",
     "dep:sniff",
     "dep:tempfile",
+    "dep:tokio",
     "dep:windows-sys",
 ]
 
@@ -122,15 +127,30 @@ biscuit-terminal = { path = "../biscuit-terminal/lib", optional = true }
 cargo_metadata = { version = "0.18", optional = true }
 ctrlc = { version = "3.4", optional = true }
 sniff = { path = "../sniff/lib", optional = true }
+# Never `build-tools`: the planner's hash binaries must not compile the
+# evidence client's storage stack.
+evidence-client = { path = "../evidence-client/lib", optional = true }
+# `ci-push` (local-tools) plans each reviewed context in process: selection,
+# planning contexts, selection claims, and bound evidence decisions.
+ci-planner = { path = "../ci-planner/lib", optional = true }
+# `canonicalize_simplified`: the planned tree's root as Cargo spells its
+# `workspace_root`, without a Windows verbatim prefix. Already linked through
+# sniff and evidence-client.
+biscuit-file = { path = "../biscuit-file/lib", default-features = false, optional = true }
+# `ci-push`'s one blocking facade around the async evidence client: a
+# current-thread runtime per push, and the `Forge` it implements to read
+# nothing from GitHub.
+async-trait = { version = "0.1", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
 
 object = { version = "0.37.3", default-features = false, features = ["read", "std"], optional = true }
 
 find-msvc-tools = { version = "0.1.12", optional = true }
 
 # `ci-push` (local-tools). Repository reads go through gix, at sniff's pinned
-# version. git2 covers the two writes gix 0.90 has no API for: creating a
-# detached linked worktree for a committed-tree review, and attaching a scope
-# note. Remote transport (ls-remote, fetch, push) stays on the Git CLI.
+# version. git2 covers the write gix 0.90 has no API for: creating a detached
+# linked worktree for a committed-tree review. Remote transport (ls-remote,
+# fetch) stays on the Git CLI.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"], optional = true }
 dirs = { version = "6", optional = true }
 git2 = { version = "0.20", default-features = false, optional = true }
@@ -165,6 +185,9 @@ windows-sys = { version = "0.61", optional = true, features = [
 
 [dev-dependencies]
 biscuit-test-harness = { path = "../biscuit-test-harness" }
+# The in-memory `ObjectStore` `ci-push`'s evidence tests publish into.
+bytes = "1"
+futures-core = "0.3"
 rstest = "0.23"
 test-toolkit = { path = "../tools/test-toolkit" }
 
@@ -174,32 +197,49 @@ test-toolkit = { path = "../tools/test-toolkit" }
 #
 # The planner's Python contracts are this package's companion suites: they test
 # `scripts/ci/`, they are not reachable through `cargo nextest`, and every one
-# is registered to `repo-deps` in `scripts/ci/affected_scope.py`'s
-# `SUITE_REGISTRY`. They run on the one environment that registry declares.
+# is registered to `repo-deps` in the planner's suite registry
+# (`ci-planner/lib/src/tables/suite_registry.json`). They run on the one
+# environment that registry declares.
 [package.metadata.ci.tests]
 tiers = ["L1"]
 companion-suites = [
     "artifact-publisher",
     "distribution",
-    "test_affected_scope.py",
-    "test_build_key.py",
+    "test_artifact_binding.py",
+    "test_artifact_dirs.py",
     "test_build_status.py",
     "test_ci_local.py",
+    "test_ci_planner_launcher.py",
+    "test_companion_suites.py",
     "test_completion.py",
     "test_constraints.py",
     "test_cross_check.py",
+    "test_diff_scope.py",
+    "test_evidence_client.py",
+    "test_evidence_cutover.py",
+    "test_evidence_retirement.py",
     "test_evidence_reuse.py",
     "test_hosted_observations.py",
     "test_local_evidence.py",
+    "test_permission_scope.py",
+    "test_post_merge_report.py",
     "test_publish_gaps.py",
+    "test_release_path.py",
     "test_resolved_plan.py",
     "test_reuse_validation.py",
     "test_runner_loss.py",
     "test_schema.py",
     "test_seed.py",
+    "test_setup_ci_planner.py",
+    "test_setup_evidence_client.py",
     "test_storage_sample.py",
+    # `scripts/sweep.sh` and its fixture runner: a maintenance registration
+    # (`ci-planner/lib/src/maintenance/sweep.rs`), so a change to either
+    # selects its Bash checks instead of this package's Rust gates.
+    "sweep",
 ]
-# `ci-rollup`'s round-trip test runs the real planner, and the planner opens the
-# workspace with `cargo metadata`. Environments without a toolchain render a
+# `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner, which
+# the `build-ci-planner` Nextest setup script builds with Cargo before they
+# start, and the planner opens the workspace with `cargo metadata`. Environments without a toolchain render a
 # governed ACCEPTED GAP instead of a red cell.
 requires-toolchain = true

@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/05a51cd9b51274705bfd28416de3f8bfc5bf9958578b059ee17eea95594adf7f.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/dce89be929fb1f04f359e1a113c1424cdfd8a22928cee80aea80cfa91c82fc1c.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "DiscoveryTests.test_altered_expired_or_missing_artifacts_earn_no_credit-026",
+  "nested_in": "DiscoveryTests.test_altered_expired_or_missing_artifacts_earn_no_credit-025",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt007-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "DiscoveryTests.test_altered_expired_or_missing_artifacts_earn_no_credit-025",
+  "suite": "test_hosted_observations",
+  "test_id": "DiscoveryTests.test_altered_expired_or_missing_artifacts_earn_no_credit",
+  "test_outcome": "pass"
+}

@@ -34,6 +34,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import schema  # noqa: E402  (needs the path insert above)
+
 ACCEPTED_GAP_STATE = "accepted-gap"
 CONCLUSION = "neutral"
 MARKER = "ACCEPTED GAP"
@@ -42,7 +48,7 @@ MARKER = "ACCEPTED GAP"
 POLICY_LINK = ".github/ci/environments.json"
 
 #: The fields a gap must carry to be published as accepted. The planner
-#: (`affected_scope.gap_record`) always emits them for a governed gap; their
+#: (`ci-planner`'s `selection::cells::gap_record`) always emits them for a governed gap; their
 #: absence means the record is not one the planner produced.
 REQUIRED_GOVERNANCE = ("owner", "reason", "expiry")
 
@@ -323,8 +329,11 @@ def main(argv: list[str] | None = None) -> int:
         print("publish-gaps: --repo or GITHUB_REPOSITORY is required", file=sys.stderr)
         return 1
     try:
-        plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-        if not isinstance(plan, dict) or not isinstance(plan.get("cells"), list):
+        plan = schema.loads_strict(Path(args.plan).read_text(encoding="utf-8"))
+        generation = schema.plan_generation_problem(plan)
+        if generation is not None:
+            raise ValueError(generation)
+        if not isinstance(plan.get("cells"), list):
             raise ValueError("the document has no 'cells' list")
     except (OSError, ValueError) as error:
         print(f"publish-gaps: cannot read the resolved plan {args.plan}: {error}", file=sys.stderr)

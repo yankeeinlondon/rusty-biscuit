@@ -1,0 +1,264 @@
+name: OS failure reports
+
+# Turns the Windows and WSL2 evidence that `Evidence ingestion` has made
+# durable into one live report per environment: a draft pull request that
+# carries a generated spec, plus one marked comment kept current. The flow,
+# the ownership model, and the recovery commands are in
+# `evidence-client/docs/failure-reports.md`.
+#
+#   evaluate (read-only: proposal, previews, summary)
+#     -> publish (check-publication, then the App token, then publish)
+#
+# TRUST BOUNDARY. `workflow_run` and a dispatch on `main` both execute the
+# DEFAULT BRANCH's copy of this file, and both jobs check out the default
+# branch. Nothing from the source run is executed. The event (its envelope
+# and any dispatch inputs) reaches the client only as `$GITHUB_EVENT_PATH`,
+# which `failure-report evaluate` validates; no input is expanded into a
+# script. `publish` reads only this run's own proposal artifact.
+#
+# CREDENTIALS. Both jobs read the store with the `EVIDENCE_R2_READ_*`
+# credential; neither deploys to `evidence-operator`. The App token is
+# minted only after `check-publication` passes and reaches the publish step
+# alone; the workflow token (`pull-requests: write`) writes the one marked
+# comment.
+#
+# Not part of `ci-gate`: a report never gates a merge.
+on:
+  workflow_run:
+    workflows: ["Evidence ingestion"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: preview (read-only), reconcile (current main), or resume (one closed report).
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - reconcile
+          - resume
+      environment:
+        description: The environment to evaluate; resume requires one.
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - windows-latest
+          - wsl2-ubuntu
+      head:
+        description: Preview only. A main ancestor (or main itself) to evaluate.
+        required: false
+        type: string
+      closed_pr:
+        description: Resume only. The closed, unmerged report pull request to resume after.
+        required: false
+        type: string
+
+permissions: {}
+
+# One lane for every invocation: both environments share the state branch,
+# and a pending resume must wait rather than be replaced.
+concurrency:
+  group: os-failure-reports
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  # Read-only. Its artifact keeps the summary and previews of every
+  # evaluation, failed sources included, whether or not anything publishes.
+  evaluate:
+    name: Evaluate the OS failure reports
+    if: >-
+      github.repository == 'yankeeinlondon/rusty-biscuit' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.repository.full_name == github.repository &&
+       github.event.workflow_run.path == '.github/workflows/evidence-ingest.yml')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      proposal: ${{ steps.proposal.outputs.proposal }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
+      # Under `notes` or `paused` nothing is read from the store and nothing
+      # is written; the run ends green with a notice.
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          if [[ "$authority" != r2 ]]; then
+            echo "::notice title=OS failure reports::the evidence authority is $authority; no report is read or written"
+            echo "OS failure reports: the evidence authority is \`$authority\`; no report was read or written." >>"$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Evaluate the reports
+        id: evaluate
+        if: steps.authority.outputs.authority == 'r2'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Only the App's signed commits on the state branch are trusted.
+          OS_FAILURE_REPORTS_BOT_LOGIN: ${{ vars.OS_FAILURE_REPORTS_BOT_LOGIN }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          if ! evidence-client compatibility | jq -e '.introduced.ci_failure_report_proposal == 1' >/dev/null; then
+            echo "::notice title=OS failure reports not evaluated::the pinned evidence-client does not advertise ci_failure_report_proposal"
+            exit 0
+          fi
+          status=0
+          evidence-client failure-report evaluate --event-file "$GITHUB_EVENT_PATH" --repo . \
+            --out "$RUNNER_TEMP/failure-report" || status=$?
+          if [[ -f "$RUNNER_TEMP/failure-report/summary.md" ]]; then
+            cat "$RUNNER_TEMP/failure-report/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Record whether a proposal exists
+        id: proposal
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f "$RUNNER_TEMP/failure-report/proposal.json" ]]; then
+            echo "proposal=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "proposal=false" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Keep the report artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: os-failure-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failure-report
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Never reached by a preview. `check-publication` validates the proposal
+  # against live state and current main and enforces the enable variable
+  # before any token that can write exists; `publish` repeats those checks
+  # before each write.
+  publish:
+    name: Publish the OS failure reports
+    needs: evaluate
+    if: >-
+      needs.evaluate.outputs.proposal == 'true' &&
+      (github.event_name == 'workflow_run' || inputs.mode != 'preview')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      # This run's own proposal, by exact name; never an artifact of the
+      # source CI run.
+      - name: Download this run's proposal
+        uses: actions/download-artifact@v7
+        with:
+          name: os-failure-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failure-report
+      # Exit 3 is a disabled reporter: the run is a read-only evaluation
+      # (green). The client refuses a disabled resume (exit 1, red) instead,
+      # since its request would otherwise be dropped silently.
+      - name: Check that publication may proceed
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OS_FAILURE_REPORTS_ENABLED: ${{ vars.OS_FAILURE_REPORTS_ENABLED }}
+          OS_FAILURE_REPORTS_BOT_LOGIN: ${{ vars.OS_FAILURE_REPORTS_BOT_LOGIN }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          echo "ready=false" >>"$GITHUB_OUTPUT"
+          if ! evidence-client compatibility | jq -e '.introduced.ci_failure_report_state == 1' >/dev/null; then
+            echo "::notice title=OS failure reports not published::the pinned evidence-client does not advertise ci_failure_report_state"
+            exit 0
+          fi
+          status=0
+          evidence-client failure-report check-publication \
+            --proposal "$RUNNER_TEMP/failure-report/proposal.json" || status=$?
+          if [[ "$status" -eq 0 ]]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$status" -eq 3 ]]; then
+            echo "::notice title=OS failure reports::publication is disabled; this run is a read-only evaluation"
+            echo "OS failure reports: publication is disabled; this run is a read-only evaluation." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit "$status"
+      - name: Mint the report App token
+        id: app-token
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.OS_FAILURE_REPORTS_APP_ID }}
+          private-key: ${{ secrets.OS_FAILURE_REPORTS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The client's report holds one outcome per environment, so a failure
+      # in one still shows the other.
+      - name: Publish the reports
+        if: steps.check.outputs.ready == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OS_FAILURE_REPORTS_APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          OS_FAILURE_REPORTS_BOT_LOGIN: ${{ vars.OS_FAILURE_REPORTS_BOT_LOGIN }}
+          OS_FAILURE_REPORTS_ENABLED: ${{ vars.OS_FAILURE_REPORTS_ENABLED }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          status=0
+          evidence-client failure-report publish \
+            --proposal "$RUNNER_TEMP/failure-report/proposal.json" >publish.md || status=$?
+          cat publish.md >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"

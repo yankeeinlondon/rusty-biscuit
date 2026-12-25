@@ -1,0 +1,52 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/44d901f4cf3ee5a3c3bf4c44b154d37058ba4cdb9d92a5bc5360bac4c6be05b4.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "21905da00c142cb71f3d438453e9747c6cd7c560",
+      "22ebd14d1fb23e1f98dc7b7906ec38698bf9f35e",
+      "2c039dd02f8ddd7257674015b3ebf753e97d7537",
+      "46aebc872a90428b62491f1b419ecefa33ba6937",
+      "870b8ca8e17d20a979e8de7b6c6c41dba66e6ef6",
+      "98d0b42971a6523e07fb55ce7ed76ba4aa550458"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/1867370f6a6780f20c5e4a71d7f423b2fe389f59295722a65cf7d30999c98bae.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure-001",
+  "nested_in": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt000-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure-000",
+  "suite": "test_hosted_observations",
+  "test_id": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure",
+  "test_outcome": "pass"
+}

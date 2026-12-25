@@ -1,0 +1,1 @@
+{"source_packages": ["alpha"], "reverse_dependencies": ["consumer"], "matrix": [{"package": "alpha", "gates": ["lint", "check", "test"], "tiers": ["L1", "L2"], "native_environments": ["ubuntu-latest", "windows-latest", "macos-latest"], "l2_environments": ["ubuntu-latest", "macos-latest"], "wsl": true}, {"package": "consumer", "gates": ["check"]}]}

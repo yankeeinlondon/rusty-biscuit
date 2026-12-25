@@ -922,28 +922,131 @@ fn get_string_field(
 /// - absolute paths matching `repo_root` are made relative
 /// - `.` segments are resolved
 ///
-/// Non-string entries are silently ignored. Returns `None` if the key is missing.
+/// The legacy projection of [`parse_blast_radius_detailed`]: returns `None`
+/// if the key is missing, an empty list when the field is not a sequence
+/// (including an explicit `null`), and every string element in order
+/// (an empty string as an empty path). Non-string entries are silently
+/// ignored.
 fn parse_blast_radius(
     frontmatter: &HashMap<String, serde_yaml_ng::Value>,
     repo_root: &Path,
 ) -> Option<Vec<PathBuf>> {
-    let value = frontmatter.get("blast_radius")?;
+    let parsed = parse_blast_radius_detailed(frontmatter.get("blast_radius"), repo_root);
+    if !parsed.present {
+        return None;
+    }
+    let mut paths: Vec<(usize, PathBuf)> = parsed
+        .entries
+        .into_iter()
+        .map(|entry| (entry.index, entry.path))
+        .collect();
+    for issue in parsed.issues {
+        match issue {
+            BlastRadiusIssue::ExplicitNull | BlastRadiusIssue::WrongFieldType => {
+                return Some(Vec::new());
+            }
+            BlastRadiusIssue::EmptyString { index } => paths.push((index, PathBuf::new())),
+            BlastRadiusIssue::NonStringElement { .. } => {}
+        }
+    }
+    paths.sort_by_key(|(index, _)| *index);
+    Some(paths.into_iter().map(|(_, path)| path).collect())
+}
+
+/// The detailed reading of one document's `blast_radius` field.
+///
+/// Produced by [`parse_blast_radius_detailed`]. Element indices are
+/// zero-based positions in the written sequence. Every element is either one
+/// entry or one element issue, never both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlastRadiusParse {
+    /// Whether the frontmatter wrote the `blast_radius` key at all (even as
+    /// `null` or `[]`). An absent field declares nothing; `[]` declares zero
+    /// targets.
+    pub present: bool,
+    /// Every non-empty string element, normalized, in written order.
+    pub entries: Vec<BlastRadiusEntry>,
+    /// Whole-field or element problems, in written order. A whole-field issue
+    /// ([`BlastRadiusIssue::ExplicitNull`], [`BlastRadiusIssue::WrongFieldType`])
+    /// is the only issue and leaves `entries` empty.
+    pub issues: Vec<BlastRadiusIssue>,
+}
+
+/// One string element of `blast_radius` after Sniff's lexical normalization.
+///
+/// `path` may still be absolute (outside the repository root) or contain
+/// `..` segments, or be empty when the element was only `.` segments;
+/// callers that need a repository file decide what to accept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlastRadiusEntry {
+    /// Position of the element in the written sequence.
+    pub index: usize,
+    /// The normalized path.
+    pub path: PathBuf,
+}
+
+/// Why `blast_radius`, or one of its elements, is not a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BlastRadiusIssue {
+    /// The key is written with a `null` value.
+    ExplicitNull,
+    /// The value is neither a sequence nor `null`.
+    WrongFieldType,
+    /// The element at `index` is not a string.
+    NonStringElement { index: usize },
+    /// The element at `index` is the empty string.
+    EmptyString { index: usize },
+}
+
+/// Interpret a `blast_radius` frontmatter value without discarding problems.
+///
+/// `value` is the field's value, or `None` when the key is absent. String
+/// elements get the same lexical normalization as the Markdown loaders
+/// (`.` segments removed, an absolute path under `repo_root` made relative);
+/// valid elements are kept alongside malformed ones.
+///
+/// ```
+/// use biscuit_file::serde_yaml_ng;
+/// use sniff::filesystem::docs::{BlastRadiusIssue, parse_blast_radius_detailed};
+/// use std::path::{Path, PathBuf};
+///
+/// let value: serde_yaml_ng::Value = serde_yaml_ng::from_str("[./src/lib.rs, 42]").unwrap();
+/// let parsed = parse_blast_radius_detailed(Some(&value), Path::new("/repo"));
+/// assert_eq!(parsed.entries[0].path, PathBuf::from("src/lib.rs"));
+/// assert_eq!(parsed.issues, vec![BlastRadiusIssue::NonStringElement { index: 1 }]);
+/// ```
+pub fn parse_blast_radius_detailed(
+    value: Option<&serde_yaml_ng::Value>,
+    repo_root: &Path,
+) -> BlastRadiusParse {
+    let Some(value) = value else {
+        return BlastRadiusParse::default();
+    };
+    let mut parsed = BlastRadiusParse {
+        present: true,
+        ..BlastRadiusParse::default()
+    };
     match value {
         serde_yaml_ng::Value::Sequence(seq) => {
-            let paths: Vec<PathBuf> = seq
-                .iter()
-                .filter_map(|v| {
-                    if let serde_yaml_ng::Value::String(s) = v {
-                        Some(normalize_blast_radius_path(s, repo_root))
-                    } else {
-                        None
+            for (index, element) in seq.iter().enumerate() {
+                match element {
+                    serde_yaml_ng::Value::String(s) if s.is_empty() => {
+                        parsed.issues.push(BlastRadiusIssue::EmptyString { index });
                     }
-                })
-                .collect();
-            Some(paths)
+                    serde_yaml_ng::Value::String(s) => parsed.entries.push(BlastRadiusEntry {
+                        index,
+                        path: normalize_blast_radius_path(s, repo_root),
+                    }),
+                    _ => parsed
+                        .issues
+                        .push(BlastRadiusIssue::NonStringElement { index }),
+                }
+            }
         }
-        _ => Some(Vec::new()),
+        serde_yaml_ng::Value::Null => parsed.issues.push(BlastRadiusIssue::ExplicitNull),
+        _ => parsed.issues.push(BlastRadiusIssue::WrongFieldType),
     }
+    parsed
 }
 
 /// Normalize a blast-radius path entry to a clean repo-relative path.
@@ -1493,6 +1596,107 @@ mod tests {
             let (fm, _body) = extract_frontmatter(content);
             let paths = parse_blast_radius(&fm, &dummy_root()).unwrap();
             assert_eq!(paths, vec![PathBuf::from("/other/src/main.rs")]);
+        }
+
+        fn frontmatter_of(content: &str) -> HashMap<String, serde_yaml_ng::Value> {
+            let (fm, _body) = extract_frontmatter(content);
+            fm
+        }
+
+        fn detailed(content: &str) -> BlastRadiusParse {
+            parse_blast_radius_detailed(frontmatter_of(content).get("blast_radius"), &dummy_root())
+        }
+
+        #[test]
+        fn detailed_absent_field_is_not_present() {
+            let parsed = detailed("---\ntitle: Hello\n---\n");
+            assert_eq!(parsed, BlastRadiusParse::default());
+            assert!(!parsed.present);
+        }
+
+        #[test]
+        fn detailed_empty_list_is_present_with_no_entries() {
+            let parsed = detailed("---\nblast_radius: []\n---\n");
+            assert!(parsed.present);
+            assert!(parsed.entries.is_empty());
+            assert!(parsed.issues.is_empty());
+        }
+
+        #[test]
+        fn detailed_explicit_null_is_a_whole_field_issue() {
+            let parsed = detailed("---\nblast_radius:\n---\n");
+            assert!(parsed.present);
+            assert!(parsed.entries.is_empty());
+            assert_eq!(parsed.issues, vec![BlastRadiusIssue::ExplicitNull]);
+        }
+
+        #[test]
+        fn detailed_wrong_field_types_are_whole_field_issues() {
+            for value in ["src/main.rs", "42", "{a: b}", "true"] {
+                let parsed = detailed(&format!("---\nblast_radius: {value}\n---\n"));
+                assert!(parsed.present, "{value}");
+                assert!(parsed.entries.is_empty(), "{value}");
+                assert_eq!(parsed.issues, vec![BlastRadiusIssue::WrongFieldType], "{value}");
+            }
+        }
+
+        #[test]
+        fn detailed_keeps_valid_strings_beside_bad_elements() {
+            let parsed = detailed(
+                "---\nblast_radius:\n  - ./src/main.rs\n  - 42\n  - ''\n  - [x]\n  - /repo/src/lib.rs\n---\n",
+            );
+            assert_eq!(
+                parsed.entries,
+                vec![
+                    BlastRadiusEntry { index: 0, path: PathBuf::from("src/main.rs") },
+                    BlastRadiusEntry { index: 4, path: PathBuf::from("src/lib.rs") },
+                ]
+            );
+            assert_eq!(
+                parsed.issues,
+                vec![
+                    BlastRadiusIssue::NonStringElement { index: 1 },
+                    BlastRadiusIssue::EmptyString { index: 2 },
+                    BlastRadiusIssue::NonStringElement { index: 3 },
+                ]
+            );
+        }
+
+        #[test]
+        fn detailed_all_bad_elements_leave_no_entries() {
+            let parsed = detailed("---\nblast_radius: [1, null, '']\n---\n");
+            assert!(parsed.present);
+            assert!(parsed.entries.is_empty());
+            assert_eq!(parsed.issues.len(), 3);
+        }
+
+        #[test]
+        fn detailed_keeps_parent_and_outside_root_spellings_for_the_caller() {
+            let parsed = detailed("---\nblast_radius: [../x.rs, /other/y.rs]\n---\n");
+            assert!(parsed.issues.is_empty());
+            assert_eq!(parsed.entries[0].path, PathBuf::from("../x.rs"));
+            assert_eq!(parsed.entries[1].path, PathBuf::from("/other/y.rs"));
+        }
+
+        /// The loaders' projection keeps its pre-detailed values for every
+        /// malformed shape.
+        #[test]
+        fn legacy_projection_is_unchanged_for_malformed_shapes() {
+            let cases: [(&str, Option<Vec<PathBuf>>); 6] = [
+                ("title: x", None),
+                ("blast_radius:", Some(vec![])),
+                ("blast_radius: src/main.rs", Some(vec![])),
+                ("blast_radius: {a: b}", Some(vec![])),
+                ("blast_radius: [1, true]", Some(vec![])),
+                (
+                    "blast_radius: [a.rs, 1, '', ./b.rs]",
+                    Some(vec![PathBuf::from("a.rs"), PathBuf::new(), PathBuf::from("b.rs")]),
+                ),
+            ];
+            for (yaml, expected) in cases {
+                let fm = frontmatter_of(&format!("---\n{yaml}\n---\n"));
+                assert_eq!(parse_blast_radius(&fm, &dummy_root()), expected, "{yaml}");
+            }
         }
     }
 

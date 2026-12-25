@@ -1,0 +1,129 @@
+{
+  "arguments": {
+    "existing": [],
+    "new": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 101,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-101.xml"
+        },
+        "completion": "complete",
+        "observation_id": "edc71607f7e08851b014ceaa702984e066f61c10a2325c1c494c6972df9aff33",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 36,
+            "path": "beta-L1-pass-101.xml",
+            "sha256": "6ffb64b05e52d974277f1e2cd4eb241640a79e29b7028534704a17dca80275f2",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/531c53d999facefb444d747b6c0f161a50ffe7a2cab139345a876e5e6f42af11.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "13e93e7889d262abe61d40ebf3f66d3c8834734c",
+      "3014680969b176ef77bf7b526c9e5c6b2516dbb9",
+      "3c5619bee1d025ef7e127130b5edb8a2d5f6463b",
+      "605911356ce1425363c4e051d9a86ba333bf145d",
+      "853644831760670a8551cebc712f6ec530400bf7",
+      "b908e9a0833f9031b3c314af9ffe5b3722f2e107",
+      "c3e1e618b522ba6e5f2c1512e5cfc11f8b40b9b9"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/95a063ca83b4572b8f5e405aff6339d3415e6c695be6343680c1c796dff80568.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "4a7ba44a788b2fef4eda7684538c0dadec663002",
+      "refs/notes/ci-remote/macos-latest": "9117867d74bd591075b2e3c13ab6bfdc113a8865",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_remote_that_keeps_winning_stops_after_the_bound-003",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt106-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 101,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "beta",
+        "report": "beta-L1-pass-101.xml"
+      },
+      "completion": "complete",
+      "observation_id": "edc71607f7e08851b014ceaa702984e066f61c10a2325c1c494c6972df9aff33",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 36,
+          "path": "beta-L1-pass-101.xml",
+          "sha256": "6ffb64b05e52d974277f1e2cd4eb241640a79e29b7028534704a17dca80275f2",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_remote_that_keeps_winning_stops_after_the_bound-003",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_remote_that_keeps_winning_stops_after_the_bound",
+  "test_outcome": "pass"
+}

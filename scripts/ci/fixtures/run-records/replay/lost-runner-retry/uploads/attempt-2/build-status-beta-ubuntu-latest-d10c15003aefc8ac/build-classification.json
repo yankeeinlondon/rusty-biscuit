@@ -1,0 +1,23 @@
+{
+  "kind": "ci_build_classification",
+  "schema_version": 1,
+  "package": "beta",
+  "key": "d10c15003aefc8ac",
+  "producer": "ubuntu-latest",
+  "artifact": "build-beta-ubuntu-latest-d10c15003aefc8ac",
+  "outcome": "built",
+  "stage": null,
+  "completed_stages": [
+    "preflight",
+    "setup",
+    "compile",
+    "archive",
+    "manifest",
+    "upload"
+  ],
+  "archive": {
+    "realized_digest": "9c2062f65cefeee2",
+    "archive_blake3": "9c2062f65cefeee25bed44edb6c8f9dd8eda24b2d0e24fae0caae15753415a89"
+  },
+  "diagnostic": null
+}

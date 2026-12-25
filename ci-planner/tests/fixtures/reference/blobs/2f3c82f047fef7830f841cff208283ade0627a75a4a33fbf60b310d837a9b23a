@@ -1,0 +1,23 @@
+pub mod badges;
+pub mod logs;
+pub mod parser;
+pub mod path_link;
+pub mod progress;
+pub mod prompt_timing;
+pub mod protocol;
+pub mod providers;
+pub mod reporting;
+pub mod semantic;
+pub mod stderr;
+pub mod summary;
+pub mod task_ledger;
+pub mod thinking;
+pub mod token_usage;
+pub mod tool_display;
+    #[test]
+    #[test]
+    #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]

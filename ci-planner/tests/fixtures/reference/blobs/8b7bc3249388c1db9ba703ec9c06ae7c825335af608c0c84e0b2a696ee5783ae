@@ -1,0 +1,6 @@
+mod badge;
+mod highlight;
+mod horizontal;
+mod vertical;
+#[cfg(test)]
+mod tests;

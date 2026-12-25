@@ -1,0 +1,167 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "4559f91349f8d4f81a7e823e79709c4471c7f4a5",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b83a8c5da28b9d6327c3102fae87422425d4c9d2dc51a8c85645a5bd39943a44.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/acfcb87521e11822e00fd625fdac2ffd9741197324b528cd37362ad887fb3dd8.json",
+    "refs": {
+      "refs/heads/main": "4559f91349f8d4f81a7e823e79709c4471c7f4a5",
+      "refs/notes/ci-local/macos-latest": "324fc1bf82ab14413cc5cba926166de6da2ada2c",
+      "refs/notes/ci-local/wsl2-ubuntu": "d9f75e36f755b4757a0f033d8125e311896025df"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt172-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "4559f91349f8d4f81a7e823e79709c4471c7f4a5",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "4559f91349f8d4f81a7e823e79709c4471c7f4a5",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine",
+  "test_outcome": "pass"
+}

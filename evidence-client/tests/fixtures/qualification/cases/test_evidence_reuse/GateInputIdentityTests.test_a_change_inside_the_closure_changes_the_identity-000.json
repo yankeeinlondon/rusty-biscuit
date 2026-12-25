@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "paths": [
+      "pkg/alpha"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "gate"
+  ],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "049012af090d9acef7fe78ca996e81f49fdac6f7",
+      "20fd6a884ff0d1257211c194de3fb825af4fd5d3",
+      "51eca047814a08c5e0b478d08ddb3e9d6dc18c3e",
+      "616431f60793e69c5d6aa98478bc86c6838d0ee3",
+      "a5d8b93a9211e6bb563a3a3aa194037b4c8337d7",
+      "fd617bd7695d07444db585c5468a593ea2904004"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/c3225f20e47928c3eda897339c766caf5f4cf8749044bbd7a1de9f91d6307d04.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateInputIdentityTests.test_a_change_inside_the_closure_changes_the_identity-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt029-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "GateInputIdentityTests.test_a_change_inside_the_closure_changes_the_identity-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateInputIdentityTests.test_a_change_inside_the_closure_changes_the_identity",
+  "test_outcome": "pass"
+}

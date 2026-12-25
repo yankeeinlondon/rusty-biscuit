@@ -1,0 +1,36 @@
+[package]
+name = "ci-planner-cli"
+description = "Command-line front end of the ci-planner library."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/yankeeinlondon/rusty-biscuit"
+homepage = "https://github.com/yankeeinlondon/rusty-biscuit/tree/main/ci-planner"
+readme = "../README.md"
+autotests = false
+
+[[bin]]
+name = "ci-planner"
+path = "src/main.rs"
+
+[dependencies]
+ci-planner = { path = "../lib" }
+evidence-client = { path = "../../evidence-client/lib" }
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+# `--plan-out`'s same-directory temporary file, renamed over the target.
+tempfile = "3"
+# `canonicalize_simplified`: `--repo` resolved without Windows' `\\?\` prefix,
+# which Cargo's `workspace_root` never carries.
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+test-toolkit = { path = "../../tools/test-toolkit" }
+tempfile = "3"
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]

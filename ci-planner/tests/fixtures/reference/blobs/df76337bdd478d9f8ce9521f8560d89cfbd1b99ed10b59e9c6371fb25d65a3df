@@ -1,0 +1,7 @@
+#[cfg(test)]
+mod discovery_tests;
+#[cfg(test)]
+mod host_function_cache_tests;
+    #[test]
+    #[test]
+    #[test]

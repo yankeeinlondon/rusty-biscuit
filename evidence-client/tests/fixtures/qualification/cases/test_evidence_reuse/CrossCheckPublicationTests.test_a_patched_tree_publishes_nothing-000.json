@@ -1,0 +1,38 @@
+{
+  "arguments": {
+    "head_tree": "fce3fdb921670eca643f98d3e0eab23b32c2e33a",
+    "remote_dirty": false,
+    "run_filters": "",
+    "tested_tree": "0000000000000000000000000000000000000000"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.cross_check_rejection",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "CrossCheckPublicationTests.test_a_patched_tree_publishes_nothing-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt016-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "the remote tested tree 000000000 is not this head's tree fce3fdb92; a patched or older tree is not evidence for this head",
+  "schema": "qualification-case/v1",
+  "state_of": "CrossCheckPublicationTests.test_a_patched_tree_publishes_nothing-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "CrossCheckPublicationTests.test_a_patched_tree_publishes_nothing",
+  "test_outcome": "pass"
+}

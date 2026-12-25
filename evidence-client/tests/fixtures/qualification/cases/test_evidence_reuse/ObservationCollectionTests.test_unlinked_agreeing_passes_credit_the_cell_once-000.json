@@ -1,0 +1,77 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/594716754edda39a8486c3b52aca21d3a8840f30c556d05e60d328c415fdcec9.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9f9524a1aae845ec314115bf019daeda1d5bbe19e102b25110839bbb10a64809.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "1a60dd187c98c811920c630e0c49318d80431364"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationCollectionTests.test_unlinked_agreeing_passes_credit_the_cell_once-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt075-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 99,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "4e8e0dfb37388bc889f37c3c3fb37d74dd5dae55bfc885df7b4ad5e9a1d41724",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 99s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-99.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationCollectionTests.test_unlinked_agreeing_passes_credit_the_cell_once-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationCollectionTests.test_unlinked_agreeing_passes_credit_the_cell_once",
+  "test_outcome": "pass"
+}

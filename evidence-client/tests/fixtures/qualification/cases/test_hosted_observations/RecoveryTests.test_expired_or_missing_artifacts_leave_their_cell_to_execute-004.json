@@ -1,0 +1,56 @@
+{
+  "arguments": {
+    "fetch": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=5"
+          ],
+          "result": {
+            "$bytes": "eyJ0b3RhbF9jb3VudCI6IDEsICJ3b3JrZmxvd19ydW5zIjogW3siaWQiOiAxMDAsICJldmVudCI6ICJzY2hlZHVsZSIsICJwYXRoIjogIi5naXRodWIvd29ya2Zsb3dzL2NpLnltbCIsICJoZWFkX2JyYW5jaCI6ICJtYWluIiwgInN0YXR1cyI6ICJjb21wbGV0ZWQiLCAiY29uY2x1c2lvbiI6ICJmYWlsdXJlIiwgInJlcG9zaXRvcnkiOiB7ImZ1bGxfbmFtZSI6ICJvd25lci9yZXBvIn19XX0="
+          }
+        }
+      ]
+    },
+    "limit": 5,
+    "repository": "owner/repo"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.recent_scheduled_runs",
+  "filesystem": {
+    "file": "snapshots/dfbe11e2cb128d9b0a9aff482c1ae706903dd8ca6596812a85018c98063d7410.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "45dce171dd01d00788e1dd9b9f3b04ce135bbc2d",
+      "5bcf2911e0dd1628619f6f436a5ac2ae0d737fe9",
+      "b2d3b0bc8260ea259e689bd0861e06fe8a8a5d9c"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/dce89be929fb1f04f359e1a113c1424cdfd8a22928cee80aea80cfa91c82fc1c.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute-004",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt038-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": [
+    "100"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute-004",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute",
+  "test_outcome": "pass"
+}

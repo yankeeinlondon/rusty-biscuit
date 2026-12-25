@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "20fd6a884ff0d1257211c194de3fb825af4fd5d3",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/c32e7b48f813bca39d7888e2c9d17351a7bcd6911dfb76a9afb9591bc5bb00f7.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ddab8b35d67ee405672b0ca16f0bd8c2198451a363bd19c9949d85065f404473.json",
+    "refs": {
+      "refs/heads/main": "20fd6a884ff0d1257211c194de3fb825af4fd5d3",
+      "refs/notes/ci-local/macos-latest": "c21427d889217ca9c60c45afbfa00e3c7b22deff"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateInputIdentityTests.test_an_older_receipt_is_rejected_when_its_inputs_changed-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt030-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "gate-inputs-changed: alpha/macos-latest/L1 was tested on 8fa24cff2, whose gate inputs differ from this head's"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "GateInputIdentityTests.test_an_older_receipt_is_rejected_when_its_inputs_changed-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateInputIdentityTests.test_an_older_receipt_is_rejected_when_its_inputs_changed",
+  "test_outcome": "pass"
+}

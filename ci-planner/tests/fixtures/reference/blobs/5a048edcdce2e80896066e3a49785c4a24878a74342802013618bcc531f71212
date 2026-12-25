@@ -1,0 +1,9 @@
+mod bash;
+mod decisions;
+mod mappers;
+mod null_strip;
+mod protect;
+mod report;
+mod speak;
+#[cfg(test)]
+mod tests;

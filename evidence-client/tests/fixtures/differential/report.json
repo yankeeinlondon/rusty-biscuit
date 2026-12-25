@@ -1,0 +1,1084 @@
+{
+  "fixture": {
+    "main_tip": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
+    "manifest_sha256": "8f688059d6c354eb95461f4899bb5e708271da24e03aae4ddb9709127581ce41",
+    "python_sha256": "7d6169543129b6ecb252cf1c22c3172e245e511b6acc89bea18ac3f928c20be6"
+  },
+  "schema": "differential-report/v1",
+  "sections": {
+    "main-tip-claudine": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 11,
+          "expected": 11,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 10,
+          "compared": 10,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 failed-cell",
+          "python": 2,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on 4aee4f182",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "main-tip-models": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 1,
+          "compared": 1,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 4,
+          "expected": 4,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 12,
+          "compared": 12,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 1,
+          "compared": 1,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on 758c39850",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "main-tip-nightly": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "certification": {
+          "agreed": 2,
+          "compared": 2,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 7,
+          "expected": 7,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 6,
+          "compared": 6,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on 758c39850",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "test-toolkit/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "test-toolkit/windows-latest/L1 gate-inputs-changed on 758c39850",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "test-toolkit/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "main-tip-pruned": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 1,
+          "expected": 1,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 6,
+          "expected": 6,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 11,
+          "compared": 12,
+          "expected": 1,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "model_id/macos-latest/L1",
+          "python": null,
+          "rust": {
+            "origin": "prior-local"
+          }
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "model_id/macos-latest/L1 observation-report-unavailable observation 8a3c20332d5b",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 observation-report-unavailable observation 1235233fdca7",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "model_id/windows-latest/L1 observation-report-unavailable observation 39208a6c8895",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "zed-dmls-cli/macos-latest/L1 observation-report-unavailable observation 8a2ab44397ac",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "model_id/macos-latest/L1",
+          "python": "execute",
+          "rust": "reuse"
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "main-tip-terminal": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 12,
+          "expected": 12,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 24,
+          "compared": 24,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-file-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-file-cli/windows-latest/L1 observation-report-unavailable observation 70d4e7590c93",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L2 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/windows-latest/L1 observation-report-unavailable observation 4b77fd8fb3ce",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+          "python": 1,
+          "rust": null
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "main-tip-workspace": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 0,
+          "compared": 13,
+          "expected": 13,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 16,
+          "compared": 16,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/macos-latest/L2 gate-inputs-changed on 4aee4f182",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on 758c39850",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "git-wt-cli/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/windows-latest/L1 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/windows-latest/L1 gate-inputs-changed on 758c39850",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "messenger/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+          "python": 1,
+          "rust": null
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "merge-146-claudine": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 2,
+          "expected": 2,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 1,
+          "compared": 1,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 1,
+          "compared": 4,
+          "expected": 3,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 8,
+          "compared": 10,
+          "expected": 2,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "claudine-cli/macos-latest/L1",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "claudine-cli/macos-latest/L2",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L1 observation-report-unavailable observation 386e81585153",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "claudine-cli/macos-latest/L2 observation-report-unavailable observation a2c2c115d211",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "claudine-cli/macos-latest/L1",
+          "python": "reuse",
+          "rust": "execute"
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "claudine-cli/macos-latest/L2",
+          "python": "reuse",
+          "rust": "execute"
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "merge-146-models": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 1,
+          "compared": 1,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 1,
+          "compared": 1,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 12,
+          "compared": 12,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "merge-146-terminal": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 5,
+          "expected": 5,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 2,
+          "compared": 8,
+          "expected": 6,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 19,
+          "compared": 24,
+          "expected": 5,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "biscuit-file-cli/macos-latest/L1",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "biscuit-terminal-cli/macos-latest/L1",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "biscuit-terminal-cli/macos-latest/L2",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "sniff-detection-cli/macos-latest/L1",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "accepted",
+          "key": "sniff-detection-cli/macos-latest/L2",
+          "python": {
+            "origin": "prior-local"
+          },
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "biscuit-file-cli/macos-latest/L1 observation-report-unavailable observation 9b68f87b0ef3",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L1 observation-report-unavailable observation c4accde09bc5",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "identity-keyed-lookup",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L2 failed-cell",
+          "python": 1,
+          "rust": null
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "biscuit-terminal-cli/macos-latest/L2 observation-report-unavailable observation 6a1b3eab9daa",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L1 observation-report-unavailable observation 1716eb6bd46f",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "rejections",
+          "key": "sniff-detection-cli/macos-latest/L2 observation-report-unavailable observation 9f5f475b26ea",
+          "python": null,
+          "rust": 1
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "biscuit-file-cli/macos-latest/L1",
+          "python": "reuse",
+          "rust": "execute"
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "biscuit-terminal-cli/macos-latest/L1",
+          "python": "reuse",
+          "rust": "execute"
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "biscuit-terminal-cli/macos-latest/L2",
+          "python": "reuse",
+          "rust": "execute"
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "sniff-detection-cli/macos-latest/L1",
+          "python": "reuse",
+          "rust": "execute"
+        },
+        {
+          "class": "durable-blob-availability",
+          "dimension": "scope",
+          "key": "sniff-detection-cli/macos-latest/L2",
+          "python": "reuse",
+          "rust": "execute"
+        }
+      ],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "merge-146-workspace": {
+      "dimensions": {
+        "accepted": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "blockers": {
+          "agreed": 2,
+          "compared": 2,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "conflicts": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "rejections": {
+          "agreed": 2,
+          "compared": 2,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "scope": {
+          "agreed": 16,
+          "compared": 16,
+          "expected": 0,
+          "unexplained": 0
+        },
+        "selected": {
+          "agreed": 0,
+          "compared": 0,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [],
+      "stale_expectations": [],
+      "unexplained": []
+    },
+    "whole-run-reuse": {
+      "dimensions": {
+        "whole_run_reuse": {
+          "agreed": 7,
+          "compared": 7,
+          "expected": 0,
+          "unexplained": 0
+        }
+      },
+      "expected_changes": [],
+      "stale_expectations": [],
+      "unexplained": []
+    }
+  },
+  "totals": {
+    "dimensions": {
+      "accepted": {
+        "agreed": 1,
+        "compared": 9,
+        "expected": 8,
+        "unexplained": 0
+      },
+      "blockers": {
+        "agreed": 4,
+        "compared": 4,
+        "expected": 0,
+        "unexplained": 0
+      },
+      "certification": {
+        "agreed": 2,
+        "compared": 2,
+        "expected": 0,
+        "unexplained": 0
+      },
+      "conflicts": {
+        "agreed": 0,
+        "compared": 0,
+        "expected": 0,
+        "unexplained": 0
+      },
+      "rejections": {
+        "agreed": 6,
+        "compared": 68,
+        "expected": 62,
+        "unexplained": 0
+      },
+      "scope": {
+        "agreed": 134,
+        "compared": 142,
+        "expected": 8,
+        "unexplained": 0
+      },
+      "selected": {
+        "agreed": 1,
+        "compared": 1,
+        "expected": 0,
+        "unexplained": 0
+      },
+      "whole_run_reuse": {
+        "agreed": 7,
+        "compared": 7,
+        "expected": 0,
+        "unexplained": 0
+      }
+    },
+    "expected_changes": 78,
+    "stale_expectations": 0,
+    "unexplained": 0
+  }
+}

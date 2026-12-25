@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "repo": null,
+    "root": {
+      "$path": "<tmp>/hosted-observations-t030-01"
+    },
+    "run_id": "100"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.load_envelopes",
+  "filesystem": {
+    "file": "snapshots/d3ed85a143d3809edd071e4cc14dd7b347a1b6b1f27a5609b2226f006228bfe2.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "2462309b523ba35beae1134473621a5405700380",
+      "3f1e0ef571f5dc70b125ddceedbafc30217c675e",
+      "43ff8e6892ab7ab8c47787b5112780554aad0283"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/31cc0286aa9db8fb538c1239b86c1904723a623ee3cc186db61d4e33b59a92f3.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublishTests.test_an_unrelated_failure_does_not_lose_the_passing_cell-004",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt030-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$value": "values/6e56d75aedc2944d0f81c891b94e8690eb81b47c67aad7906d0197c2fa58b3c6.json"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PublishTests.test_an_unrelated_failure_does_not_lose_the_passing_cell-004",
+  "suite": "test_hosted_observations",
+  "test_id": "PublishTests.test_an_unrelated_failure_does_not_lose_the_passing_cell",
+  "test_outcome": "pass"
+}

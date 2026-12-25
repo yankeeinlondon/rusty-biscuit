@@ -7,6 +7,95 @@
 
 ## Recent Dependency Notes
 
+- `change-detection/lib` (`change-detection`) and `change-detection/cli`
+  (`change-detection-cli`, binary `change`) are new workspace crates
+  (2026-11-27): advisory change and blast-radius reports over Git
+  comparisons. The library uses `sniff`, `tree-hugger`, `biscuit-file`
+  (`toml`, `yaml`, `url`; default features off), `biscuit-hash` (`blake3`,
+  `json`; default features off), `gix` `=0.90.0` (`sha1`, `dirwalk`,
+  `excludes`, `parallel`; default features off), `cap-primitives` 4.0.3,
+  `similar` 2.7, `glob` 0.3, `serde`, and `serde_json`; its dev-dependencies
+  add `jsonschema` 0.55. The CLI adds `clap`, `biscuit-terminal`, and
+  `renderable`. Every external crate was already in the lockfile, so no new
+  crate enters the workspace graph. See
+  [`change-detection/docs/dependencies.md`](../change-detection/docs/dependencies.md).
+- `ci-planner/lib` (`ci-planner`) and `ci-planner/cli` (`ci-planner-cli`)
+  are new workspace crates (2026-11-25), the Rust port of the now retired
+  Python planner, `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
+  `biscuit-hash` (`xx_hash` and `sha256`; also its build-dependency, for the
+  embedded implementation digest), `sniff`, `gix` `=0.90.0` (default features off),
+  `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2; the CLI adds `clap`
+  and `biscuit-file` (default features off). No new crate enters the
+  workspace graph. See [`ci-planner/docs/dependencies.md`](../ci-planner/docs/dependencies.md).
+- `repo-deps` (`scripts/`) adds `ci-planner` and `biscuit-file`
+  (`default-features = false`) to its `local-tools` feature (2026-11-25):
+  the pre-push hook (`ci-push`) plans each reviewed push in process, and
+  `biscuit-file` spells the planned tree's root as Cargo does. Both were
+  already in the workspace graph; `ci-rollup` and the `build-tools` binaries
+  link neither.
+- `release` uses isolated `gix` 0.90, `globset`, `toml` 1,
+  `semver`, `pulldown-cmark`, and `serde` to verify a committed release
+  edit. `release-guard` serializes its verdict with `serde_json`.
+  `evidence-client-cli` calls the same library before authorization.
+  See [release dependencies](../release/docs/dependencies.md).
+
+- `repo-deps` (`scripts/`) adds optional `tokio` 1 (`rt` only) and
+  `async-trait` 0.1 to its `local-tools` feature (2026-11-15): `ci-push`
+  wraps the async evidence client in one blocking facade, a current-thread
+  runtime per push, and implements its `Forge` trait. Its dev-dependencies
+  add `bytes` 1 and `futures-core` 0.3 for the in-memory bucket its evidence
+  tests publish into. All four were already in the lockfile; `ci-rollup`
+  and the `build-tools` binaries link none of them.
+- `evidence-client` (library) adds its R2 transport and local durability
+  (2026-11-15): `object_store` `=0.14.2` with default features off and
+  `aws-base`, `reqwest`, `ring` (never `aws`, which pulls `aws-lc`),
+  `reqwest` 0.13.2 (`http2`, `rustls-no-provider`), `rustls` 0.23 (`ring`,
+  `std`, `tls12`), `webpki-roots` 1, `http` 1, `tokio` 1 (`time`), and
+  `biscuit-file` (path, `file-reference`); Unix `libc` 0.2 and Windows
+  `windows` 0.62 check the protected configuration file's owner and access.
+  New to the lockfile: `object_store`, `quick-xml` 0.41, `md-5` 0.11, `spin`.
+  `aws-lc-rs` is not in either evidence-client package's graph.
+- `evidence-client` uses `base64` for pinned GitHub Contents, `tempfile` for atomic authority cache writes, and `serde_json` for GitHub facts.
+- `evidence-client` (library) uses `uuid` 1 with `v4` for one-use revision attempt IDs.
+  `biscuit-hash` gains `Sha256Hasher` (incremental SHA-256) in its existing
+  `sha256` feature; no new crate.
+- `evidence-client` (library) adds `roxmltree` 0.21.1 (`std` only), `zip` 6
+  (`deflate-flate2` only), and `flate2` 1.1 (`rust_backend` only), all with
+  default features off (2026-11-15): JUnit counts for hook receipts, and the
+  GitHub Actions artifact archives hosted ingestion reads, inflated in pure
+  Rust on every OS. All three were already in the lockfile; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `toml` 1 (2026-11-21): an attempt's observed
+  build settings tell a neutral Cargo configuration setting outside the
+  checkout from one that changes the build. Already in the lockfile, unified
+  with the workspace's `toml` 1; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `quick-xml` 0.38 (2026-11-23): the failure
+  reports' strict Nextest JUnit reader, which keeps per-test timings and
+  diagnostics and locates a refusal by byte offset. Already in the lockfile
+  through `repo-deps`; its `slow-tests` now reads the slow threshold through
+  the library's `failure_reports::threshold`. See
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client/lib` and `evidence-client/cli` are new workspace crates
+  (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
+  storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed
+  object bodies), and `thiserror` 2; the CLI on `clap` 4.5 and `serde_json` 1.
+  `repo-deps` gains `evidence-client` as an optional dependency of its
+  `local-tools` feature only, so `ci-rollup` and the `build-tools` binaries do
+  not compile it. Every crate was already in the lockfile; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `gix` `=0.90.0` with default features off
+  and only `sha1` and `parallel` (2026-11-15), for the committed tree entries,
+  blobs, and ancestry of the gate-input identity; `tempfile` 3 joins its
+  dev-dependencies for throwaway test repositories. Both were already in the
+  lockfile at these versions. The embedded `scripts/ci/gate-input-policy.json`
+  is read by the crate's own strict JSON loader, so `serde_json` stays a
+  dev-dependency.
+- `evidence-client` (library) adds `biscuit-hash` (path, `sha256` only) for
+  canonical identities and blob digests, and `unicode-general-category` 1.1
+  (2026-11-15) to reproduce Python's `str.isprintable` in the frozen
+  original-generation problem strings. Both were already in the lockfile.
+
 - `darkmatter` adds a path dependency on `tree-hugger` with only the Core
   grammar tier (2026-12-17), and `tree-hugger` makes each of its sixteen
   `tree-sitter-<language>` grammar crates optional behind a `lang-<name>`
@@ -35,7 +124,7 @@
   `Win32_System_Console`, `Win32_System_JobObjects`,
   `Win32_System_Threading`). gix does the repository reads; git2 covers only
   the writes gix 0.90 has no API for (a detached linked worktree for a
-  committed-tree review, a scope note). `libc` and `windows-sys` let
+  committed-tree review). `libc` and `windows-sys` let
   `ci-push` own its children's process tree and signals. It carries the
   `libgit2-sys >=0.18.3, <0.18.6` ceiling that sniff and tree-hugger carry,
   because sniff's `hyperpolyglot` links `pcre2-sys` and a newer bundled
@@ -126,6 +215,10 @@
   version changed. `json` does not request serde_json's `preserve_order`; the
   crate's dev-dependency on `serde_json` does, so its own tests can build maps
   with explicit insertion order.
+- `biscuit-hash` adds an optional `sha256` feature (2026-11-15) that enables
+  optional `sha2` 0.10.9 for lowercase-hex SHA-256 (`sha256_hash_bytes`,
+  `sha256_hash_reader`). `sha2` 0.10.9 was already in the workspace graph
+  through `biscuit-terminal-cli`; default features are unchanged.
 - `darkmatter` enables `serde_json`'s `preserve_order`, `raw_value`, and
   `float_roundtrip` features (2026-10-22). `preserve_order` unifies into every
   package that links `darkmatter` (Claudine, DMLS, `md`, `messenger`,
@@ -345,18 +438,20 @@
   three feature levels: `build-tools` carries `biscuit-hash`,
   `biscuit-terminal`, `object`, and `find-msvc-tools`; the default `local-tools`
   includes `build-tools` and adds `cargo_metadata`, `ctrlc`, and `sniff`, plus
-  `ci-push`'s `gix`, `git2`, `chrono`, `dirs`, `tempfile`, `libc`, and
-  `windows-sys`; and
+  `ci-push`'s `gix`, `git2`, `chrono`, `dirs`, `tempfile`, `tokio`,
+  `async-trait`, `libc`, and `windows-sys`; and
   the always-runs merge-gate build stays
   `cargo build -p repo-deps --no-default-features --bin ci-rollup`, which links
   none of them.
 - `repo-deps` gains a path dependency on `biscuit-hash`. The `ci-build`
   compiler-work counter names its event files by an xxHash digest of the rustc
-  command line, and `scripts/ci/affected_scope.py` computes every planned build
-  key through the same boundary — two hashing implementations in one contract is
-  how digests silently diverge. No crate was added for this; `biscuit-hash` and
+  command line, and the Python planner (`scripts/ci/affected_scope.py`, since
+  retired) computed every planned build key through the same boundary — two
+  hashing implementations in one contract is how digests silently diverge.
+  The Rust `ci-planner` now calls the same `biscuit_hash::planned_build_key`
+  in-process. No crate was added for this; `biscuit-hash` and
   `biscuit-terminal` moved into the `build-tools` feature that `local-tools` now
-  includes. The split exists because the planner calls `ci-build` on every scope
+  includes. The split exists because the Python planner called `ci-build` on every scope
   calculation, including the pre-push hook's: gating it at `local-tools` would
   make resolving a plan compile sniff's duckdb and gix closure to answer a hash.
   `ci-rollup`, the always-runs merge-gate binary, still links none of the
@@ -385,8 +480,8 @@
 - `tools/evidence-store` is a TypeScript pnpm-workspace member (registered in
   the root `pnpm-workspace.yaml`, pinned through the root `pnpm-lock.yaml`),
   not a Cargo package. It depends on `jose` 6.2.17 (GitHub OIDC JWT
-  verification) and `@noble/hashes` 2.4.0 (incremental SHA-256 over upload
-  parts and synchronous identity hashing), with `wrangler` 4.160.1,
+  verification); SHA-256 comes from the runtime (`node:crypto`, which the
+  Worker gets through `nodejs_compat`, and Web Crypto), with `wrangler` 4.160.1,
   `@cloudflare/vitest-plugin` 1.7.0 (Workers-runtime tests; it replaces the
   deprecated `vitest-pool-workers`), `@cloudflare/workers-types`, `vitest`
   4.1.12 (newer than `test-audit`'s 3.2.4 because the plugin requires
@@ -416,9 +511,9 @@
   `clap`/`sysinfo`: it resolves to `rustix`/`windows-sys`, which every
   dev-dependent already builds. Its adopters — `playa-cli`, `biscuit-speaks/lib`,
   `claudine/lib`, and `claudine-cli` — dropped their own `fs4` dev dependencies
-  and their divergent local copies of the guard. `serde_json` moved from a
-  development dependency to a regular one for `archive_guard`, which reads the
-  CI planner's canonical resolved plan from library code; the crate's existing
+  and their divergent local copies of the guard. `serde_json` is a regular
+  rather than a development dependency because `fake_editor` writes and reads
+  its JSON report from library code; the crate's existing
   `biscuit-test-harness` dependency already builds it, so the graph is
   unchanged. `toml` 1.x is a regular dependency for `test_layout`, the layout
   gate each consolidated package's Level 1 binary calls to read its
@@ -434,6 +529,10 @@
   prompt through a PTY (the prompt appears only when stdin is a terminal).
   `claudine-cli`, `sniff-detection-cli`, `biscuit-tui-cli`, and `biscuit-terminal`
   already build the same version.
+  `biscuit-hash` (default `xx_hash` feature) is a unix-only development
+  dependency for the kache fixture, which keys the fake executables it
+  shares across fixtures by content; it is the repository's hashing
+  authority, so the fixture uses it rather than `DefaultHasher`.
 - `biscuit-speaks-cli` uses `fs4` and `sysinfo` as development dependencies
   to wait for detached audio test ownership and terminate only fixture-owned
   executables when cooperative cleanup times out.
@@ -688,7 +787,11 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, quick-xml, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, uuid, webpki-roots, zip)
+- `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`) (async-trait, biscuit-terminal, clap, renderable, reqwest, serde_json, tokio)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
+- `change-detection/lib/Cargo.toml` - Advisory change and blast-radius reports over Git comparisons (sniff, tree-hugger, biscuit-file, biscuit-hash, gix, cap-primitives, similar, glob, serde, serde_json)
+- `change-detection/cli/Cargo.toml` - Change report CLI (`change`) (clap, biscuit-terminal, renderable, serde_json)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)
 - `content-policy/cli/Cargo.toml` - Content policy CLI (`policy`) (clap, clap_complete, biscuit-terminal, chrono)
 - `biscuit-icon/lib/Cargo.toml` - Curated offline domain icons + on-demand Iconify lookup (renderable, biscuit-terminal, rusqlite bundled, reqwest, strum)
@@ -768,6 +871,18 @@ This is a Rust workspace with the following modules:
     _CLI tool for hashing files and strings._
 
     _Tags: workspace, cli, hashing_
+
+- [change-detection](./change-detection/lib) _v0.1.0_
+
+    _Advisory change detection and blast-radius reports over Git comparisons: changed files, configuration keys, Rust declarations, Cargo dependencies and tests, with declared and possible effects and the limits of the analysis. Runs no `git` process or repository code; see [`change-detection/docs/dependencies.md`](./change-detection/docs/dependencies.md)._
+
+    _Tags: workspace, library, git, change-detection_
+
+- [change-detection-cli](./change-detection/cli) _v0.1.0_
+
+    _CLI (`change`) for change reports as text or JSON._
+
+    _Tags: workspace, cli, git, change-detection_
 
 - [content-policy](./content-policy/lib) _v0.1.0_
 
@@ -858,6 +973,18 @@ This is a Rust workspace with the following modules:
     _Stable staging and diagnostics for the DMLS Zed extension._
 
     _Tags: workspace, cli, lsp, zed_
+
+- [evidence-client](./evidence-client) _v0.1.0_
+
+    _Reads, qualifies, and records CI evidence in the repository's private R2 bucket, over injected storage, Git, and forge traits._
+
+    _Tags: workspace, library, ci, evidence_
+
+- [evidence-client-cli](./evidence-client/cli) _v0.1.0_
+
+    _CLI for the evidence client (`evidence-client`)._
+
+    _Tags: workspace, cli, ci, evidence_
 
 - [homelab](./homelab) _v0.1.0_
 
@@ -1236,6 +1363,12 @@ This is a Rust workspace with the following modules:
     _Tags: file-type, mime, magic-bytes_
 
 ### Filesystem
+
+- [cap-primitives](https://github.com/bytecodealliance/cap-std) _v4.0_ [📄](https://docs.rs/cap-primitives)
+
+    _Capability-based filesystem primitives: opens beneath an anchored directory handle without following symbolic links. Used by `change-detection` for worktree capture._
+
+    _Tags: filesystem, security, io_
 
 - [dirs](https://github.com/dirs-dev/dirs-rs) _v6.0_ [📄](https://docs.rs/dirs)
 
@@ -2031,3 +2164,8 @@ This is a Rust workspace with the following modules:
   package-keyed artifacts from a shared compilation job.
 
 - `schematic-gen` uses `biscuit-hash` with the `blake3` feature as a dev dependency for canonical definition and schema baseline fingerprints. This adds no runtime dependency or new external crate.
+
+The production evidence client lives in `evidence-client/` and shares the
+workspace's Rust dependencies. Its [dependency guide](../evidence-client/docs/dependencies.md)
+describes the storage, Git, and proof-parsing boundaries. The TypeScript
+demonstration service remains available during the protected cutover.

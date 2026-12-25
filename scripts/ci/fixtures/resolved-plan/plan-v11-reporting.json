@@ -1,0 +1,1097 @@
+{
+  "accepted_evidence": [
+    {
+      "environment": "macos-latest",
+      "evidence": "refs/notes/ci-local/macos-latest",
+      "gate": "L1",
+      "origin": "local",
+      "outcome": "pass",
+      "package": "schematic-gen"
+    }
+  ],
+  "areas": [
+    {
+      "area": "alpha",
+      "execution_path": "rows",
+      "packages": [
+        "alpha"
+      ],
+      "selection_reason": "source change under alpha/"
+    },
+    {
+      "area": "gamma",
+      "execution_path": "rows",
+      "packages": [
+        "gamma"
+      ],
+      "selection_reason": "source change under gamma/"
+    },
+    {
+      "area": "schematic",
+      "execution_path": "rows",
+      "packages": [
+        "schematic-gen"
+      ],
+      "selection_reason": "source change under schematic/"
+    }
+  ],
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "builds": [
+    {
+      "artifact": "build-alpha-macos-latest-a2a2a2a2a2a2a2a2",
+      "compatibility_reason": "aarch64-apple-darwin archive produced on macos-latest",
+      "compatible_environments": [
+        "macos-latest"
+      ],
+      "consumers": [
+        {
+          "environment": "macos-latest",
+          "gate": "L1"
+        }
+      ],
+      "identity": {
+        "archive_format": "tar.zst",
+        "archive_includes": [],
+        "cargo_config": [],
+        "features": "",
+        "host": "aarch64-apple-darwin",
+        "linker": "cc",
+        "lockfile": "fedcba9876543210",
+        "native": [],
+        "nextest": "latest",
+        "package": "alpha",
+        "profile": "test",
+        "rust": "1.97.1",
+        "rustflags": "",
+        "sidecars": [],
+        "source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "target": "aarch64-apple-darwin",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "key": "a2a2a2a2a2a2a2a2",
+      "package": "alpha",
+      "producer": "macos-latest"
+    },
+    {
+      "artifact": "build-alpha-ubuntu-latest-a1a1a1a1a1a1a1a1",
+      "compatibility_reason": "x86_64-unknown-linux-gnu archive produced on ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "L1"
+        }
+      ],
+      "identity": {
+        "archive_format": "tar.zst",
+        "archive_includes": [],
+        "cargo_config": [],
+        "features": "",
+        "host": "x86_64-unknown-linux-gnu",
+        "linker": "cc",
+        "lockfile": "fedcba9876543210",
+        "native": [],
+        "nextest": "latest",
+        "package": "alpha",
+        "profile": "test",
+        "rust": "1.97.1",
+        "rustflags": "",
+        "sidecars": [],
+        "source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "target": "x86_64-unknown-linux-gnu",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "key": "a1a1a1a1a1a1a1a1",
+      "package": "alpha",
+      "producer": "ubuntu-latest"
+    },
+    {
+      "artifact": "build-gamma-ubuntu-latest-9a9a9a9a9a9a9a9a",
+      "compatibility_reason": "x86_64-unknown-linux-gnu archive produced on ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "browser"
+        }
+      ],
+      "identity": {
+        "archive_format": "tar.zst",
+        "archive_includes": [],
+        "cargo_config": [],
+        "features": "",
+        "host": "x86_64-unknown-linux-gnu",
+        "linker": "cc",
+        "lockfile": "fedcba9876543210",
+        "native": [],
+        "nextest": "latest",
+        "package": "gamma",
+        "profile": "test",
+        "rust": "1.97.1",
+        "rustflags": "",
+        "sidecars": [],
+        "source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "target": "x86_64-unknown-linux-gnu",
+        "target_kinds": [
+          "test"
+        ]
+      },
+      "key": "9a9a9a9a9a9a9a9a",
+      "package": "gamma",
+      "producer": "ubuntu-latest"
+    },
+    {
+      "artifact": "build-schematic-gen-ubuntu-latest-5c5c5c5c5c5c5c5c",
+      "compatibility_reason": "x86_64-unknown-linux-gnu archive produced on ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "L1"
+        }
+      ],
+      "identity": {
+        "archive_format": "tar.zst",
+        "archive_includes": [],
+        "cargo_config": [],
+        "features": "",
+        "host": "x86_64-unknown-linux-gnu",
+        "linker": "cc",
+        "lockfile": "fedcba9876543210",
+        "native": [
+          "libssl-dev"
+        ],
+        "nextest": "latest",
+        "package": "schematic-gen",
+        "profile": "test",
+        "rust": "1.97.1",
+        "rustflags": "",
+        "sidecars": [],
+        "source_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "target": "x86_64-unknown-linux-gnu",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "key": "5c5c5c5c5c5c5c5c",
+      "package": "schematic-gen",
+      "producer": "ubuntu-latest"
+    }
+  ],
+  "cells": [
+    {
+      "area": "alpha",
+      "build": "a2a2a2a2a2a2a2a2",
+      "compile_coverage_from": "L1",
+      "environment": "macos-latest",
+      "execution": "execute",
+      "gate": "L1",
+      "origin": "ci",
+      "package": "alpha",
+      "profile": "ci",
+      "reusable": true,
+      "selection_reason": "a changed test input selected these tests",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "test_filter": "test(=reads_the_changed_fixture)"
+    },
+    {
+      "area": "alpha",
+      "compile_coverage_from": "L1",
+      "dependents": [],
+      "environment": "macos-latest",
+      "execution": "execute",
+      "gate": "check",
+      "origin": "ci",
+      "package": "alpha",
+      "reusable": true,
+      "selection_reason": "source package on a required environment",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ]
+    },
+    {
+      "area": "alpha",
+      "build": "a1a1a1a1a1a1a1a1",
+      "compile_coverage_from": "L1",
+      "environment": "ubuntu-latest",
+      "execution": "execute",
+      "gate": "L1",
+      "origin": "ci",
+      "package": "alpha",
+      "profile": "ci",
+      "reusable": true,
+      "selection_reason": "a changed test input selected these tests",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "test_filter": "test(=reads_the_changed_fixture)"
+    },
+    {
+      "area": "alpha",
+      "compile_coverage_from": "L1",
+      "dependents": [],
+      "environment": "ubuntu-latest",
+      "execution": "execute",
+      "gate": "check",
+      "origin": "ci",
+      "package": "alpha",
+      "reusable": true,
+      "selection_reason": "source package on a required environment",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ]
+    },
+    {
+      "area": "alpha",
+      "companions": [
+        {
+          "counts": null,
+          "counts_reason": "a lint gate reports no test counts",
+          "environment": "ubuntu-latest",
+          "name": "archive-path-guard",
+          "recipe": "just -f tools/test-toolkit/justfile archive-guard-lint"
+        }
+      ],
+      "compile_coverage_from": "lint",
+      "environment": "ubuntu-latest",
+      "execution": "execute",
+      "gate": "lint",
+      "origin": "ci",
+      "package": "alpha",
+      "reusable": false,
+      "selection_reason": "source package on a required environment",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ]
+    },
+    {
+      "area": "gamma",
+      "compile_coverage_from": "browser",
+      "environment": "macos-latest",
+      "execution": "omit",
+      "gap": {
+        "capability": "headless_browser",
+        "expiry": "2099-01-31",
+        "governed": true,
+        "owner": "@example",
+        "policy": ".github/ci/environments.json",
+        "reason": "no headless browser on the hosted macOS runner"
+      },
+      "gate": "browser",
+      "origin": "none",
+      "package": "gamma",
+      "reusable": false,
+      "selection_reason": "source package on a required environment",
+      "state": "accepted-gap",
+      "target_kinds": [
+        "test"
+      ]
+    },
+    {
+      "area": "gamma",
+      "build": "9a9a9a9a9a9a9a9a",
+      "compile_coverage_from": "browser",
+      "environment": "ubuntu-latest",
+      "execution": "execute",
+      "gate": "browser",
+      "origin": "ci",
+      "package": "gamma",
+      "profile": "ci",
+      "reusable": true,
+      "selection_reason": "source package on a required environment",
+      "state": "pending",
+      "target_kinds": [
+        "test"
+      ]
+    },
+    {
+      "area": "schematic",
+      "compile_coverage_from": "L1",
+      "environment": "macos-latest",
+      "evidence": {
+        "environment": "macos-latest",
+        "evidence": "refs/notes/ci-local/macos-latest",
+        "gate": "L1",
+        "origin": "local",
+        "outcome": "pass",
+        "package": "schematic-gen"
+      },
+      "execution": "reuse",
+      "gate": "L1",
+      "origin": "local",
+      "package": "schematic-gen",
+      "reusable": true,
+      "selection_reason": "source package on a required environment",
+      "state": "reused",
+      "target_kinds": [
+        "lib",
+        "test"
+      ]
+    },
+    {
+      "area": "schematic",
+      "build": "5c5c5c5c5c5c5c5c",
+      "compile_coverage_from": "L1",
+      "environment": "ubuntu-latest",
+      "execution": "execute",
+      "gate": "L1",
+      "origin": "ci",
+      "package": "schematic-gen",
+      "profile": "ci",
+      "reusable": true,
+      "selection_reason": "source package on a required environment",
+      "state": "pending",
+      "target_kinds": [
+        "lib",
+        "test"
+      ]
+    }
+  ],
+  "change_class": "package",
+  "change_inventory": {
+    "counts": {
+      "configuration": 0,
+      "documentation": 0,
+      "other": 0,
+      "source": 1,
+      "total": 1
+    },
+    "deleted": [],
+    "diff_available": true,
+    "paths": {
+      "configuration": [],
+      "documentation": [],
+      "other": [],
+      "source": [
+        "alpha/src/lib.rs"
+      ]
+    }
+  },
+  "deferred_environments": [
+    {
+      "events": [
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "windows-latest"
+    },
+    {
+      "events": [
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "wsl2-ubuntu"
+    }
+  ],
+  "environments": [
+    {
+      "build": {
+        "executes": [
+          "ubuntu-latest",
+          "wsl2-ubuntu"
+        ],
+        "host": "x86_64-unknown-linux-gnu",
+        "profile": "test",
+        "target": "x86_64-unknown-linux-gnu"
+      },
+      "capabilities": {
+        "archive_only": false,
+        "headless_browser": true,
+        "node_pnpm": true,
+        "tmux": true
+      },
+      "events": [
+        "pull_request",
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "ubuntu-latest",
+      "native_key": "ubuntu-latest",
+      "runner": "ubuntu-latest"
+    },
+    {
+      "build": {
+        "executes": [
+          "macos-latest"
+        ],
+        "host": "aarch64-apple-darwin",
+        "profile": "test",
+        "target": "aarch64-apple-darwin"
+      },
+      "capabilities": {
+        "archive_only": false,
+        "headless_browser": {
+          "available": false,
+          "expiry": "2099-01-31",
+          "owner": "@example",
+          "reason": "no headless browser on the hosted macOS runner"
+        },
+        "node_pnpm": false,
+        "tmux": true
+      },
+      "events": [
+        "pull_request",
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "macos-latest",
+      "native_key": "macos-latest",
+      "runner": "macos-latest"
+    }
+  ],
+  "event": "pull_request",
+  "flags": {},
+  "fresh_output_guards": [
+    {
+      "native": [],
+      "producer": "macos-latest"
+    },
+    {
+      "native": [
+        "libssl-dev"
+      ],
+      "producer": "ubuntu-latest"
+    }
+  ],
+  "full_scope": false,
+  "full_scope_gates": [],
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "job_estimate": 8,
+  "packages": [
+    {
+      "archive_includes": [],
+      "area": "alpha",
+      "check_args": "-p alpha",
+      "companion_suites": [],
+      "gates": [
+        "lint",
+        "check",
+        "L1"
+      ],
+      "input_paths": [
+        "alpha"
+      ],
+      "l1_include_slow": false,
+      "l2_backends": [],
+      "native": {},
+      "package": "alpha",
+      "runner_tools": [],
+      "selection_reason": "source change under alpha/",
+      "sidecars": [],
+      "targets": [
+        "lib",
+        "test"
+      ],
+      "test_args": "",
+      "tiers": [
+        "L1"
+      ]
+    },
+    {
+      "archive_includes": [],
+      "area": "delta",
+      "check_args": "-p delta",
+      "companion_suites": [],
+      "gates": [
+        "L1"
+      ],
+      "l1_include_slow": false,
+      "l2_backends": [],
+      "native": {},
+      "package": "delta",
+      "reporting_only": true,
+      "runner_tools": [],
+      "selection_reason": "windows-only source change under delta/",
+      "sidecars": [],
+      "targets": [
+        "lib",
+        "test"
+      ],
+      "test_args": "",
+      "tiers": [
+        "L1"
+      ]
+    },
+    {
+      "archive_includes": [],
+      "area": "gamma",
+      "check_args": "-p gamma",
+      "companion_suites": [],
+      "gates": [
+        "browser"
+      ],
+      "l1_include_slow": false,
+      "l2_backends": [],
+      "native": {},
+      "package": "gamma",
+      "runner_tools": [],
+      "selection_reason": "source change under gamma/",
+      "sidecars": [],
+      "targets": [
+        "lib",
+        "test"
+      ],
+      "test_args": "",
+      "tiers": [
+        "browser"
+      ]
+    },
+    {
+      "archive_includes": [],
+      "area": "schematic",
+      "check_args": "-p schematic-gen",
+      "companion_suites": [],
+      "gates": [
+        "L1"
+      ],
+      "l1_include_slow": false,
+      "l2_backends": [],
+      "native": {
+        "macos-latest": [],
+        "ubuntu-latest": [
+          "libssl-dev"
+        ]
+      },
+      "package": "schematic-gen",
+      "runner_tools": [],
+      "selection_reason": "source change under schematic/",
+      "sidecars": [],
+      "targets": [
+        "lib",
+        "test"
+      ],
+      "test_args": "",
+      "tiers": [
+        "L1"
+      ]
+    }
+  ],
+  "policy_gaps": [
+    {
+      "area": "gamma",
+      "capability": "headless_browser",
+      "environment": "macos-latest",
+      "expiry": "2099-01-31",
+      "gate": "browser",
+      "governed": true,
+      "owner": "@example",
+      "package": "gamma",
+      "policy": ".github/ci/environments.json",
+      "reason": "no headless browser on the hosted macOS runner"
+    }
+  ],
+  "preflight_os": [
+    "ubuntu-latest",
+    "macos-latest"
+  ],
+  "preflight_reason": "package-local change",
+  "prohibited_cells": [],
+  "reporting_environments": [
+    {
+      "build": {
+        "executes": [
+          "macos-latest"
+        ],
+        "host": "aarch64-apple-darwin",
+        "profile": "test",
+        "target": "aarch64-apple-darwin"
+      },
+      "capabilities": {
+        "archive_only": false,
+        "headless_browser": {
+          "available": false,
+          "expiry": "2099-01-31",
+          "owner": "@example",
+          "reason": "no headless browser on the hosted macOS runner"
+        },
+        "node_pnpm": false,
+        "tmux": true
+      },
+      "events": [
+        "pull_request",
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "macos-latest",
+      "native_key": "macos-latest",
+      "runner": "macos-latest"
+    },
+    {
+      "build": {
+        "executes": [
+          "ubuntu-latest",
+          "wsl2-ubuntu"
+        ],
+        "host": "x86_64-unknown-linux-gnu",
+        "profile": "test",
+        "target": "x86_64-unknown-linux-gnu"
+      },
+      "capabilities": {
+        "archive_only": false,
+        "headless_browser": true,
+        "node_pnpm": true,
+        "tmux": true
+      },
+      "events": [
+        "pull_request",
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "ubuntu-latest",
+      "native_key": "ubuntu-latest",
+      "runner": "ubuntu-latest"
+    },
+    {
+      "build": {
+        "executes": [
+          "windows-latest"
+        ],
+        "host": "x86_64-pc-windows-msvc",
+        "profile": "test",
+        "target": "x86_64-pc-windows-msvc"
+      },
+      "capabilities": {
+        "archive_only": false,
+        "headless_browser": false,
+        "node_pnpm": false,
+        "tmux": false
+      },
+      "events": [
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "windows-latest",
+      "native_key": "windows-latest",
+      "runner": "windows-latest"
+    },
+    {
+      "capabilities": {
+        "archive_only": true,
+        "headless_browser": false,
+        "node_pnpm": false,
+        "tmux": false
+      },
+      "events": [
+        "push",
+        "workflow_dispatch"
+      ],
+      "name": "wsl2-ubuntu",
+      "native_key": "ubuntu-latest",
+      "runner": "windows-latest"
+    }
+  ],
+  "reporting_requirements": [
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ],
+        "test_filter": "test(=reads_the_changed_fixture)"
+      },
+      "environment": "macos-latest",
+      "gate": "L1",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "dependents": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "macos-latest",
+      "gate": "check",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ],
+        "test_filter": "test(=reads_the_changed_fixture)"
+      },
+      "environment": "ubuntu-latest",
+      "gate": "L1",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "dependents": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "ubuntu-latest",
+      "gate": "check",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [
+          "archive-path-guard"
+        ],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "ubuntu-latest",
+      "gate": "lint",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ],
+        "test_filter": "test(=reads_the_changed_fixture)"
+      },
+      "environment": "windows-latest",
+      "gate": "L1",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "dependents": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "native",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "windows-latest",
+      "gate": "check",
+      "package": "alpha"
+    },
+    {
+      "area": "alpha",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p alpha",
+          "runner_tools": []
+        },
+        "mode": "archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ],
+        "test_filter": "test(=reads_the_changed_fixture)"
+      },
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "package": "alpha"
+    },
+    {
+      "area": "delta",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p delta",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "windows-latest",
+      "gate": "L1",
+      "package": "delta"
+    },
+    {
+      "area": "delta",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p delta",
+          "runner_tools": []
+        },
+        "mode": "archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "package": "delta"
+    },
+    {
+      "area": "gamma",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": {
+          "capability": "headless_browser",
+          "expiry": "2099-01-31",
+          "governed": true,
+          "owner": "@example",
+          "policy": ".github/ci/environments.json",
+          "reason": "no headless browser on the hosted macOS runner"
+        },
+        "invocation": {
+          "check_args": "-p gamma",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "test"
+        ]
+      },
+      "environment": "macos-latest",
+      "gate": "browser",
+      "package": "gamma"
+    },
+    {
+      "area": "gamma",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p gamma",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "test"
+        ]
+      },
+      "environment": "ubuntu-latest",
+      "gate": "browser",
+      "package": "gamma"
+    },
+    {
+      "area": "gamma",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": {
+          "capability": "headless_browser",
+          "governed": false,
+          "policy": ".github/ci/environments.json"
+        },
+        "invocation": {
+          "check_args": "-p gamma",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "test"
+        ]
+      },
+      "environment": "windows-latest",
+      "gate": "browser",
+      "package": "gamma"
+    },
+    {
+      "area": "schematic",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p schematic-gen",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "macos-latest",
+      "gate": "L1",
+      "package": "schematic-gen"
+    },
+    {
+      "area": "schematic",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p schematic-gen",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "ubuntu-latest",
+      "gate": "L1",
+      "package": "schematic-gen"
+    },
+    {
+      "area": "schematic",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p schematic-gen",
+          "runner_tools": []
+        },
+        "mode": "native-or-archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "windows-latest",
+      "gate": "L1",
+      "package": "schematic-gen"
+    },
+    {
+      "area": "schematic",
+      "coverage": {
+        "companions": [],
+        "features": "",
+        "gap": null,
+        "invocation": {
+          "check_args": "-p schematic-gen",
+          "runner_tools": []
+        },
+        "mode": "archive",
+        "profile": "ci",
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "package": "schematic-gen"
+    }
+  ],
+  "reverse_dependencies": [],
+  "rust_toolchain": "1.98.1",
+  "schema_version": 11,
+  "skip_policy": {
+    "content_hash": "0123456789abcdef",
+    "entries": [],
+    "source": ".github/ci/ci-baseline.toml"
+  },
+  "source_packages": [
+    "alpha",
+    "delta",
+    "gamma",
+    "schematic-gen"
+  ]
+}

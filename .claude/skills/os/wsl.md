@@ -18,6 +18,11 @@ or toolchain. Path rules for archive-executed tests (`bin_exe!`,
 `manifest_dir!()`, `archive_path_guard.rs`) are in the `rust-testing` skill's
 [ci-execution.md](../rust-testing/ci-execution.md). What is WSL-specific:
 
+- **Only a relocated archive proves `wsl2-ubuntu`.** A native run in a WSL2
+  guest (the pre-push hook on a WSL2 machine, `cross-check --os wsl --mode
+  native`) is smoke, and the evidence verifier refuses its proof
+  (`execution-mode`). WSL2 is recognized by the plan environment's `wsl2-`
+  name prefix alone ([ci-evidence.md](ci-evidence.md#evidence-counts-for-the-environment-it-ran-in)).
 - **Symptom of a baked builder path:** `Os { code: 2, kind: NotFound }` before
   the test observes anything.
 - **No `cargo`/`rustc` at test time.** Recipes reach nextest through the
@@ -127,9 +132,13 @@ unknown (other projects see the same on Windows runners).
 
 - Treat it as an unexplained failure, not noise; do not amend criteria or
   rerun by hand to clear it.
-- `.github/workflows/ci-infra-retry.yml` reruns the job once automatically,
-  only when every failure in the run was a lost runner. Fix any real failure
-  first.
+- `.github/workflows/ci-infra-retry.yml` retries once automatically, only on
+  attempt 1 and only when every failure in the run was a lost runner. A pull
+  request or `mode: full` dispatch reruns its failed jobs; a post-merge push
+  or re-check reruns its admission job (and everything after it) only while
+  the admitted head is still `main`'s tip, and otherwise leaves the cell to
+  the next push or `gh workflow run ci.yml --ref main -f mode=recheck`. Fix
+  any real failure first.
 - Find the dying phase from the job's step list (`gh api
   .../actions/jobs/<id>` survives the loss); record it here when it recurs.
 
@@ -143,7 +152,11 @@ python3`. Non-obvious entries:
   binaries link.
 - **`python3`** runs `scripts/ci/completion.py` inside the guest, because the
   reports and listing live on guest ext4 the host cannot read. It is stdlib
-  Python because there is no compiler there.
+  Python because there is no compiler there. It also runs
+  `scripts/ci/companion_suites.py` as the `biscuit` user, so a maintenance
+  check's Bash cases run on the guest. A companion-only row (`cargo_work`
+  empty in the cell contract) skips every archive step and needs no Linux
+  producer.
 - Both are proven executable in the step that installs them, so a broken
   package fails provisioning instead of looking like a validator defect later.
 
@@ -216,3 +229,20 @@ Measured 2026-10-11 on the WSL guest:
   `max_queued_events` 16384; `BUILD_LINUX` allows 65536 instances). Each inotify instance counts, so
   many concurrent watchers hit `EMFILE` there long before they would on
   `BUILD_LINUX`.
+
+## A closed loopback port never refuses
+
+Measured 2026-11-21 on `BUILD_WSL` (`networkingMode=mirrored`,
+`firewall=true` in the Windows user's `.wslconfig`): a connect to a closed
+IPv4 loopback port gets no reset. The SYN is dropped and the connect waits
+out its whole timeout. `curl -x http://127.0.0.1:0` and `-x
+http://127.0.0.1:9` both took the full `-m 15`, while `-x http://[::1]:9`
+was refused in 2 ms. Native Linux and macOS refuse at once.
+
+A test that points `HTTPS_PROXY` at `http://127.0.0.1:0` so a request
+"fails fast" therefore waits out the client's timeout on WSL2. The
+evidence-client CLI tests waited 10 s each, the authority reader's deadline.
+Serve a live loopback listener that accepts and closes each connection
+instead (`evidence-client/cli/tests/l1/common.rs` `offline_proxy`): the
+tunnel fails at once on every OS. Do not rely on `::1` refusing, because a
+host without IPv6 loopback answers differently.

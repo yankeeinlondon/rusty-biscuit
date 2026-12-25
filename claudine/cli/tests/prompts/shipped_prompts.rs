@@ -47,7 +47,7 @@ fn shipped_prompt_corpus_parses_frontmatter() {
     let implement_plan = std::fs::read_to_string(prompts.join("_implement/implement-plan.md"))
         .expect("shipped implementation prompt");
     assert!(
-        implement_plan.contains("frontmatter(log, 'message_to_agent')"),
+        implement_plan.contains("frontmatter(log, 'message-to-agent')"),
         "the passive corpus must include the shipped handoff reader"
     );
     assert!(
@@ -193,8 +193,8 @@ fn shipped_implement_plan_reads_persisted_handoff_before_provider_launch() {
     let plan = case.join("plan.md");
     let log = case.join("implementation-log.md");
     write(&spec, "---\nimplemented: false\n---\n# Spec\n");
-    write(&plan, "---\ntotal_phases: 2\nphase: 2\n---\n# Plan\n");
-    let original_log = "---\nmessage_to_agent: PRIOR-HANDOFF\n---\n# Implementation Log\n";
+    write(&plan, "---\ntotal-phases: 2\nphase: 2\n---\n# Plan\n");
+    let original_log = "---\nmessage-to-agent: PRIOR-HANDOFF\n---\n# Implementation Log\n";
     write(&log, original_log);
 
     let capture = fixture.cwd().join("delivered-prompt.txt");
@@ -210,7 +210,7 @@ exit 17
     );
     let original_prompt = std::fs::read_to_string(&target).unwrap();
     assert!(
-        original_prompt.contains("frontmatter(log, 'message_to_agent')"),
+        original_prompt.contains("frontmatter(log, 'message-to-agent')"),
         "the regression must execute the shipped persisted handoff reader"
     );
 
@@ -409,7 +409,7 @@ fn stage_implement_plan_case(fixture: &CliProcessFixture, phase: u32, total_phas
     let spec = case.join("spec.md");
     let plan = case.join("plan.md");
     write(&spec, "---\nimplemented: false\n---\n# Spec\n");
-    write(&plan, &format!("---\ntotal_phases: {total_phases}\nphase: {phase}\n---\n# Plan\n"));
+    write(&plan, &format!("---\ntotal-phases: {total_phases}\nphase: {phase}\n---\n# Plan\n"));
     (prompts.join("_implement/implement-plan.md"), plan, spec)
 }
 
@@ -484,7 +484,7 @@ fn shipped_implement_plan_final_phase_delivers_completion_flags() {
         if is_final {
             assert!(spec.ends_with("fixes/case/spec.md"));
             assert!(delivered.contains("on the spec (fixes/case/spec.md)"), "the spec must be named:\n{delivered}");
-            assert!(delivered.contains("`completed_phase`: `2`"), "{delivered}");
+            assert!(delivered.contains("`completed-phase`: `2`"), "{delivered}");
             assert_eq!(delivered.matches("`implemented`: `true`").count(), 2, "plan/log and spec:\n{delivered}");
         } else {
             assert!(!delivered.contains("`implemented`: `true`"), "a non-final phase must not mark completion:\n{delivered}");
@@ -505,7 +505,7 @@ fn shipped_implement_plan_warns_when_final_phase_exits_without_flags() {
         let (target, plan, spec) = stage_implement_plan_case(&fixture, 2, 2);
         let script = if writes_flags {
             format!(
-                "#!/bin/sh\ncat > /dev/null\nprintf -- '---\\ntotal_phases: 2\\nphase: 2\\nimplemented: true\\n---\\n# Plan\\n' > '{}'\nprintf -- '---\\nimplemented: true\\n---\\n# Spec\\n' > '{}'\nexit 0\n",
+                "#!/bin/sh\ncat > /dev/null\nprintf -- '---\\ntotal-phases: 2\\nphase: 2\\nimplemented: true\\n---\\n# Plan\\n' > '{}'\nprintf -- '---\\nimplemented: true\\n---\\n# Spec\\n' > '{}'\nexit 0\n",
                 plan.display(),
                 spec.display()
             )

@@ -2,7 +2,7 @@
 """The planner's path arguments, derived from one `git diff --name-status -z`.
 
 Every selection boundary — `.github/workflows/ci.yml`, `just/ci-local.just`,
-and the pre-push hook's `ci-push` — feeds `affected_scope.py` the same two
+and the pre-push hook's `ci-push` — feeds `ci-planner` the same two
 lists, and a name-only diff cannot produce the second of them: it prints a
 removed path and a modified path identically, so `change_inventory.deleted`
 stayed empty and the archive-path guard had to guess whether an absent file was

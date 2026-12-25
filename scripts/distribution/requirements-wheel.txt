@@ -1,0 +1,4 @@
+# The wheel tools `pypi_wheel.py` runs with on a macOS build runner, installed
+# by `build.sh` into a temporary venv with `--require-hashes --only-binary :all:`.
+# Digests are PyPI's recorded SHA-256 of each wheel.
+packaging==25.0 --hash=sha256:29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484

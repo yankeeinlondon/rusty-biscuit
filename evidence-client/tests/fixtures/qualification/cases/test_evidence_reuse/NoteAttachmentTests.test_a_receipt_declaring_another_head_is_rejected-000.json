@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ea43d81dcfc7894a9b5d083196641047445df9ce47719a8fde8de0c0c1e8487e.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "9ba6aa1261a33bff561a1bbde991f7fe343c3092"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "NoteAttachmentTests.test_a_receipt_declaring_another_head_is_rejected-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt058-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "revision-mismatch: the receipt on 8fa24cff2 declares head 6e623047e and tree fce3fdb92, which is not the commit it is attached to"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NoteAttachmentTests.test_a_receipt_declaring_another_head_is_rejected-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "NoteAttachmentTests.test_a_receipt_declaring_another_head_is_rejected",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "fetch": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=5"
+          ],
+          "result": {
+            "$bytes": "eyJ0b3RhbF9jb3VudCI6IDEsICJ3b3JrZmxvd19ydW5zIjogW3siaWQiOiAxMDAsICJldmVudCI6ICJzY2hlZHVsZSIsICJwYXRoIjogIi5naXRodWIvd29ya2Zsb3dzL290aGVyLnltbCIsICJoZWFkX2JyYW5jaCI6ICJtYWluIiwgInN0YXR1cyI6ICJjb21wbGV0ZWQiLCAiY29uY2x1c2lvbiI6ICJmYWlsdXJlIiwgInJlcG9zaXRvcnkiOiB7ImZ1bGxfbmFtZSI6ICJvd25lci9yZXBvIn19XX0="
+          }
+        }
+      ]
+    },
+    "limit": 5,
+    "repository": "owner/repo"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.recent_scheduled_runs",
+  "filesystem": {
+    "file": "snapshots/3148ea959920e08de8c97439782d55edcd20eb88e5012a2c9506cc323d7355ba.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected-022",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt041-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": [],
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected-022",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected",
+  "test_outcome": "pass"
+}

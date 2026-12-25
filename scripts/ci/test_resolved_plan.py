@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Regression fixtures for the canonical area-aware execution plan.
 
-Every fixture here runs the *real* planner against the *real* workspace, so a
-fixture cannot drift from the shipped policy.
+Every fixture here runs the *real* planner, the `ci-planner` binary built from
+this checkout (`real_planner`), against the *real* workspace, so a fixture
+cannot drift from the shipped policy.
 
 Baseline for these numbers: `fixes/2026-09-11-cicd-cleanup/baseline-2026-09-11.md`.
 """
@@ -10,50 +11,195 @@ Baseline for these numbers: `fixes/2026-09-11-cicd-cleanup/baseline-2026-09-11.m
 from __future__ import annotations
 
 import copy
-import importlib.util
+import functools
 import json
-import os
 import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
-import build_key  # noqa: E402
 import cell_contract  # noqa: E402
 import schema  # noqa: E402
+from real_planner import real_planner  # noqa: E402
 from tool_guard import require_tools  # noqa: E402
-from pending_contracts import pending  # noqa: E402
-from affected_scope import (  # noqa: E402
-    ENVIRONMENTS_CONFIG,
-    ROOT,
-    apply_accepted_cells,
-    area_slug,
-    build_owner_matrix,
-    calculate_scope,
-    archive_producers,
-    legacy_scope_document,
-    load_environments,
-    load_metadata,
-    manifest_directory,
-    package_ci_policy,
-    workspace_packages,
-)
 
-TODAY = date(2026, 7, 27)
+ROOT = Path(__file__).resolve().parents[2]
+SUITE_REGISTRY = json.loads(
+    (ROOT / "ci-planner" / "lib" / "src" / "tables" / "suite_registry.json").read_text(encoding="utf-8")
+)
+ARCHIVE_GUARD_SUITE = "archive-path-guard"
+#: The one environment that compiles `check` cells and lint.
+CHECK_ENVIRONMENT = "ubuntu-latest"
+#: The planner's name for the area sniff spells as the empty string.
+ROOT_AREA = "root"
+PLANNER_ENFORCED_BY = "the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)"
+
+
+class PlannerError(RuntimeError):
+    """A planner run that exited non-zero; the message is its stderr."""
+
+
+class Planner:
+    """The `ci-planner` CLI, one subprocess per distinct request.
+
+    Plans are cached as canonical text, so a request repeated across tests
+    costs one run and every caller gets its own copy.
+    """
+
+    def __init__(self, binary: Path) -> None:
+        self.binary = binary
+        self.cache: dict[str, str] = {}
+
+    def run(self, *args: str) -> str:
+        completed = subprocess.run(
+            [str(self.binary), *args], cwd=ROOT, capture_output=True, text=True, timeout=300
+        )
+        if completed.returncode != 0:
+            raise PlannerError(completed.stderr.strip().removeprefix("ci-planner: "))
+        return completed.stdout
+
+    def cached(self, key: object, produce) -> dict:
+        token = json.dumps(key, sort_keys=True, default=str)
+        if token not in self.cache:
+            self.cache[token] = produce()
+        return json.loads(self.cache[token])
+
+    def select(
+        self,
+        files: tuple[str, ...],
+        *,
+        force_all: bool = False,
+        event: str | None = None,
+        all_environments: bool = False,
+        plan_generation: int | None = None,
+        prohibitions: dict | None = None,
+    ) -> dict:
+        def produce() -> str:
+            with tempfile.TemporaryDirectory() as directory:
+                args = ["select", "--resolved-plan"]
+                if force_all:
+                    args.append("--all")
+                if event:
+                    args += ["--event", event]
+                if all_environments:
+                    args.append("--all-environments")
+                if plan_generation is not None:
+                    args += ["--plan-generation", str(plan_generation)]
+                if prohibitions:
+                    store = Path(directory) / "constraints"
+                    for environment, record in prohibitions.items():
+                        # One directory per environment: two may share a source name.
+                        path = store / environment / record["source"]
+                        path.parent.mkdir(parents=True)
+                        body = {key: record[key] for key in ("owner", "reason", "expiry")}
+                        path.write_text(json.dumps({"environment": environment, **body}), encoding="utf-8")
+                    args += ["--constraints", str(store)]
+                output = Path(directory) / "plan.json"
+                self.run(*args, "--plan-out", str(output), "--", *files)
+                return output.read_text(encoding="utf-8")
+
+        return self.cached(
+            ["select", files, force_all, event, all_environments, plan_generation, prohibitions], produce
+        )
+
+    def apply(
+        self,
+        plan: dict,
+        accepted: list[dict],
+        rejections: list[str] = (),
+        *,
+        plan_generation: int | None = None,
+        failure_decision: Path | None = None,
+    ) -> dict:
+        """`apply --selection`: the overlay CI runs on a carried plan."""
+        text = schema.canonical(plan)
+
+        def produce() -> str:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "plan.json").write_text(text, encoding="utf-8")
+                (root / "accepted.json").write_text(json.dumps(accepted), encoding="utf-8")
+                args = ["apply", "--selection", str(root / "plan.json"), "--resolved-plan",
+                        "--accepted-cells", str(root / "accepted.json")]
+                if rejections:
+                    (root / "rejections.json").write_text(json.dumps(list(rejections)), encoding="utf-8")
+                    args += ["--evidence-rejections", str(root / "rejections.json")]
+                if plan_generation is not None:
+                    args += ["--plan-generation", str(plan_generation)]
+                if failure_decision is not None:
+                    args += ["--failure-decision", str(failure_decision)]
+                self.run(*args, "--plan-out", str(root / "applied.json"))
+                return (root / "applied.json").read_text(encoding="utf-8")
+
+        if failure_decision is not None:
+            return json.loads(produce())
+        return self.cached(["apply", text, accepted, list(rejections), plan_generation], produce)
+
+    def project(self, plan: dict, *, resolved: bool = False) -> dict:
+        """`project --plan`: the legacy scope document, or the recomputed plan."""
+        text = schema.canonical(plan)
+
+        def produce() -> str:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "plan.json"
+                path.write_text(text, encoding="utf-8")
+                return self.run("project", "--plan", str(path), *(["--resolved-plan"] if resolved else []))
+
+        return self.cached(["project", text, resolved], produce)
+
+
+@functools.cache
+def workspace_members() -> dict[str, dict]:
+    """`cargo metadata`'s workspace members, by package name."""
+    metadata = json.loads(
+        subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout
+    )
+    members = set(metadata["workspace_members"])
+    return {package["name"]: package for package in metadata["packages"] if package["id"] in members}
+
+
+def declared_companions() -> dict[str, list[str]]:
+    """Each member's `[package.metadata.ci.tests] companion-suites`, where non-empty."""
+    declared = {}
+    for name, package in workspace_members().items():
+        suites = (((package.get("metadata") or {}).get("ci") or {}).get("tests") or {}).get("companion-suites", [])
+        if suites:
+            declared[name] = list(suites)
+    return declared
+
+
+def archive_producers(environments: list[dict]) -> set[str]:
+    """The environments that produce archives: those declaring `build.executes`."""
+    return {entry["name"] for entry in environments if "executes" in entry.get("build", {})}
+
+
+def estimate_jobs(cells: list[dict], environments: list[dict]) -> int:
+    """The plan's job estimate before guard-only owners: an archive-only cell is two jobs."""
+    def archive_only(entry: dict) -> bool:
+        value = entry["capabilities"]["archive_only"]
+        return value if isinstance(value, bool) else bool(value.get("available"))
+
+    guests = {entry["name"] for entry in environments if archive_only(entry)}
+    return sum(2 if cell["environment"] in guests else 1 for cell in cells if cell["execution"] == "execute")
+
+
+def rust_channel() -> str:
+    return tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
 
 
 def dispatched_rows(plan: dict, package: str) -> list[dict]:
     """Every dispatch row `ci.yml` hands out for `package`, across row sets."""
     return [
         row
-        for document in affected_scope.row_sets(plan).values()
+        for document in plan["rows"].values()
         for name in schema.ROW_SET_NAMES
         for row in document[name]
         if row["package"] == package
@@ -129,6 +275,29 @@ def sniff_package_area(directory: Path) -> str:
     return planner_area_name(json.loads(completed.stdout)["name"])
 
 
+def sniff_package_areas() -> dict[Path, str]:
+    """The area sniff reports for each package it discovers, by its directory.
+
+    One whole-repository discovery answers every member at once: from a
+    package's own directory, `sniff repo package-area` answers that package's
+    `package_area` (`RepoInfo::package_area_for_dir`), the field read here. A
+    member sniff does not discover as a package is absent, and only
+    `sniff_package_area` answers for it.
+    """
+    completed = subprocess.run(
+        ["sniff", "filesystem", "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=180,
+    )
+    return {
+        Path(package["path"]).resolve(): planner_area_name(package["package_area"])
+        for package in json.loads(completed.stdout)["repo"]["packages"]
+    }
+
+
 def planner_area_name(sniff_area: str) -> str:
     """Sniff's area name as the planner spells it.
 
@@ -136,34 +305,37 @@ def planner_area_name(sniff_area: str) -> str:
     empty string, which cannot be a matrix key, so the planner names it
     `ROOT_AREA`. A sniff that still answers `root` there maps to itself.
     """
-    return sniff_area or affected_scope.ROOT_AREA
+    return sniff_area or ROOT_AREA
 
 
 class PlannerFixture(unittest.TestCase):
-    """Shared workspace load. `cargo metadata` runs once for the whole module."""
+    """One planner binary, and one `cargo metadata` load, for the whole module."""
+
+    planner: Planner | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.metadata = load_metadata(ROOT)
-        cls.packages = workspace_packages(cls.metadata)
-        cls.environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
-        cls.policy = package_ci_policy(
-            cls.packages,
-            runner_labels={environment["runner"] for environment in cls.environments},
-            root=ROOT,
-            today=TODAY,
-        )
+        if PlannerFixture.planner is None:
+            PlannerFixture.planner = Planner(real_planner(enforced_by=PLANNER_ENFORCED_BY))
+        cls.packages = workspace_members()
 
-    def plan(self, *files: str, force_all: bool = False, **resolution) -> dict:
-        return calculate_scope(
-            list(files),
-            ROOT,
-            self.metadata,
-            self.environments,
-            self.policy,
-            force_all,
-            **resolution,
-        )
+    def plan(self, *files: str, force_all: bool = False, accepted_cells: list[dict] | None = None,
+             **resolution) -> dict:
+        """`ci-planner select`, then, with `accepted_cells`, `apply` on its plan."""
+        plan = self.planner.select(files, force_all=force_all, **resolution)
+        if accepted_cells is None:
+            return plan
+        return self.planner.apply(plan, list(accepted_cells))
+
+    def apply(self, plan: dict, accepted: list[dict], rejections: list[str] = (), **options) -> dict:
+        return self.planner.apply(plan, list(accepted), rejections, **options)
+
+    def project(self, plan: dict) -> dict:
+        """The legacy scope document `ci.yml` reads, from `ci-planner project`."""
+        return self.planner.project(plan)
+
+    def build_owners(self, plan: dict) -> list[dict]:
+        return self.project(plan)["build_owners"]
 
     # -- shape-tolerant readers ---------------------------------------------
     #
@@ -223,8 +395,8 @@ class SelectionTests(PlannerFixture):
     def test_claudine_and_playa_source_selects_only_those_packages(self) -> None:
         # `test-toolkit` is the third name because a Rust file is source the
         # archive-path guard scans, and the guard is selected by what it
-        # checks. That selection is lint-only and is pinned in
-        # `test_affected_scope.py::ArchiveGuardOnlyCellTests`.
+        # checks. That selection is lint-only and is pinned in ci-planner's
+        # selection tests.
         plan = self.plan("claudine/lib/src/lib.rs", "playa/lib/src/lib.rs")
         self.assertEqual(
             ["claudine", "playa", "test-toolkit"], self.job_packages(plan)
@@ -271,10 +443,10 @@ class SelectionTests(PlannerFixture):
     def test_ci_tooling_change_schedules_its_owner_and_nothing_else(self) -> None:
         # Until `scripts/` joined the root workspace these suites ran in a job
         # no plan selected. `repo-deps` owns them now, so the change reaches CI
-        # as an ordinary package job. `affected_scope.py` is ALSO a declared
-        # input of the archive-path guard — it is where the guard's selection
-        # rule lives — so it selects that guard's lint-only owner beside it.
-        plan = self.plan("scripts/ci/affected_scope.py")
+        # as an ordinary package job. `cell_contract.py` is ALSO a declared
+        # input of the archive-path guard — it builds the rows the guard's
+        # cell runs from — so it selects that guard's lint-only owner beside it.
+        plan = self.plan("scripts/ci/cell_contract.py")
         self.assertEqual(["repo-deps", "test-toolkit"], self.job_packages(plan))
         record = self.package_record(plan, "repo-deps")
         self.assertEqual("root", record["area"])
@@ -284,7 +456,7 @@ class SelectionTests(PlannerFixture):
 class SuiteOwnershipCorpusTests(PlannerFixture):
     """AC4/AC5 against the shipped registry, manifests, and workspace graph.
 
-    `test_affected_scope.py` validates the registry as a table. These fixtures
+    ci-planner's policy tests validate the registry as a table. These fixtures
     are what stop the table from being internally consistent and wrong about
     the repository: an owner that is not a member, a manifest claiming a suite
     the registry gives to someone else, or a trigger that selects the wrong
@@ -296,7 +468,7 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
         orphans = sorted(
             {
                 entry["owner"]
-                for entry in affected_scope.SUITE_REGISTRY.values()
+                for entry in SUITE_REGISTRY.values()
                 if entry["owner"] not in members
             }
         )
@@ -307,14 +479,20 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
         )
 
     def test_every_declared_companion_is_registered_to_its_declarer(self) -> None:
-        declarations = {
-            name: record["companion_suites"]
-            for name, record in self.policy.items()
-            if record["companion_suites"]
-        }
-        for package, suites in sorted(declarations.items()):
+        # A maintenance registration is compiled into the planner rather than
+        # listed in the JSON table; the planner attaching it, with its
+        # `maintenance` record, to the declarer's own cells is its registration.
+        attached: dict[str, set[str]] = {}
+        for cell in self.plan(force_all=True)["cells"]:
+            for companion in cell.get("companions", []):
+                if "maintenance" in companion:
+                    attached.setdefault(companion["name"], set()).add(cell["package"])
+        for package, suites in sorted(declared_companions().items()):
             for suite in suites:
-                entry = affected_scope.SUITE_REGISTRY.get(suite, {})
+                if suite not in SUITE_REGISTRY and suite in attached:
+                    self.assertEqual({package}, attached[suite], f"maintenance suite '{suite}' attaches elsewhere")
+                    continue
+                entry = SUITE_REGISTRY.get(suite, {})
                 self.assertEqual(
                     package,
                     entry.get("owner"),
@@ -322,67 +500,62 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
                     f"to {entry.get('owner')!r}",
                 )
 
-    def test_every_shipped_declaration_validates_against_the_registry(self) -> None:
-        declarations = {
-            name: list(record["companion_suites"])
-            for name, record in self.policy.items()
-            if record["companion_suites"]
-        }
-        # Only the declared subset: a registered suite no manifest claims yet is
-        # the separate defect `test_affected_scope.py` pins on the whole table.
-        declared = {
-            name: entry
-            for name, entry in affected_scope.SUITE_REGISTRY.items()
-            if any(name in suites for suites in declarations.values())
-        }
+    # Ownership is the whole-tier selection. Several of these files are
+    # also read by `test-toolkit`'s contract tests, `ci-planner`'s policy and
+    # input tests, `evidence-client`'s, `sniff`'s lockfile
+    # parser tests, or `darkmatter`'s shipped schema corpus tests, which a
+    # changed test input schedules separately as one
+    # narrowed Linux L1 cell; that is
+    # the second column, and it never widens into ownership.
+    TOOLING_TRIGGERS = {
+        ".github/ci/ci-baseline.toml": (["repo-deps"], ["ci-planner", "test-toolkit"]),
+        ".github/ci/environments.json": (["repo-deps"], ["ci-planner", "evidence-client", "test-toolkit"]),
+        "scripts/Cargo.toml": (["repo-deps"], ["ci-planner", "test-toolkit"]),
+        ".github/workflows/ci.yml": (["test-toolkit"], ["ci-planner"]),
+        ".github/workflows/_area-ci.yml": (["test-toolkit"], ["ci-planner"]),
+        "tools/test-audit/package.json": (["test-toolkit"], ["ci-planner"]),
+        "pnpm-lock.yaml": (["test-toolkit"], ["sniff"]),
+        "pnpm-workspace.yaml": (["test-toolkit"], ["repo-deps"]),
+        "tools/test-toolkit/Cargo.toml": (["test-toolkit"], ["ci-planner"]),
+        "docs/topics/ci-cd.md": ([], ["ci-planner", "darkmatter", "test-toolkit"]),
+        "darkmatter/README.md": ([], ["darkmatter"]),
+    }
+
+    def check_the_tooling_trigger_selects_exactly_its_owner(self, path: str) -> None:
+        owners, readers = self.TOOLING_TRIGGERS[path]
+        plan = self.plan(path)
+        narrowed = sorted(
+            {cell["package"] for cell in self.cells(plan) if cell.get("test_filter")}
+        )
+        self.assertEqual(readers, narrowed)
         self.assertEqual(
-            [], affected_scope.validate_suite_registry(declared, declarations)
+            owners,
+            [
+                package
+                for package in self.job_packages(plan)
+                if any(
+                    cell["package"] == package and not cell.get("test_filter")
+                    for cell in self.cells(plan)
+                )
+            ],
         )
 
-    def test_each_tooling_trigger_selects_exactly_its_owner(self) -> None:
-        # Ownership is the whole-tier selection. Several of these files are
-        # also read by `test-toolkit`'s contract tests, `sniff`'s lockfile
-        # parser tests, or `darkmatter`'s shipped schema corpus tests, which a
-        # changed test input schedules separately as one
-        # narrowed Linux L1 cell; that is
-        # the second column, and it never widens into ownership.
-        for path, owners, readers in (
-            (".github/ci/ci-baseline.toml", ["repo-deps"], ["test-toolkit"]),
-            (".github/ci/environments.json", ["repo-deps"], ["test-toolkit"]),
-            ("scripts/Cargo.toml", ["repo-deps"], ["test-toolkit"]),
-            (".github/workflows/ci.yml", ["test-toolkit"], []),
-            (".github/workflows/_area-ci.yml", ["test-toolkit"], []),
-            ("tools/test-audit/package.json", ["test-toolkit"], []),
-            ("pnpm-lock.yaml", ["test-toolkit"], ["sniff"]),
-            ("pnpm-workspace.yaml", ["test-toolkit"], []),
-            ("tools/test-toolkit/Cargo.toml", ["test-toolkit"], []),
-            ("docs/topics/ci-cd.md", [], ["darkmatter", "test-toolkit"]),
-            ("darkmatter/README.md", [], ["darkmatter"]),
-        ):
-            with self.subTest(path=path):
-                plan = self.plan(path)
-                narrowed = sorted(
-                    {cell["package"] for cell in self.cells(plan) if cell.get("test_filter")}
-                )
-                self.assertEqual(readers, narrowed)
-                self.assertEqual(
-                    owners,
-                    [
-                        package
-                        for package in self.job_packages(plan)
-                        if any(
-                            cell["package"] == package and not cell.get("test_filter")
-                            for cell in self.cells(plan)
-                        )
-                    ],
-                )
+    def test_every_tooling_trigger_has_its_own_test(self) -> None:
+        expected = {tooling_trigger_test_name(path) for path in self.TOOLING_TRIGGERS}
+        stamped = {
+            name for name in dir(type(self)) if name.startswith(f"{TOOLING_TRIGGER_PREFIX}__")
+        }
+        self.assertEqual([], sorted(expected - stamped), "triggers without their own test")
+        self.assertEqual([], sorted(stamped - expected), "tests whose trigger is gone")
 
     def test_a_trigger_selection_compiles_no_reverse_dependents(self) -> None:
         # A workflow edit says nothing about test-toolkit's public API, so the
         # dependent seam its own source change carries must not appear here —
         # that seam compiles eleven consumers on Linux.
+        # `ci-planner` rides along as one narrowed L1 cell: its tests read
+        # the workflow.
         triggered = self.plan(".github/workflows/_area-ci.yml")
-        self.assertEqual(["test-toolkit"], self.job_packages(triggered))
+        self.assertEqual(["ci-planner", "test-toolkit"], self.job_packages(triggered))
         self.assertEqual([], triggered["reverse_dependencies"])
         self.assertNotIn(
             "dependent_seam", self.package_record(triggered, "test-toolkit")
@@ -403,6 +576,26 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
             self.package_record(sourced, "test-toolkit"),
             "a real source change must still carry the seam",
         )
+
+
+TOOLING_TRIGGER_PREFIX = "test_each_tooling_trigger_selects_exactly_its_owner"
+
+
+def tooling_trigger_test_name(path: str) -> str:
+    return f"{TOOLING_TRIGGER_PREFIX}__{re.sub(r'[^0-9A-Za-z]+', '_', path).strip('_').lower()}"
+
+
+# One discovered test per trigger, so the matrix never shares one test's
+# Level 1 time budget; `test_every_tooling_trigger_has_its_own_test` guards it.
+for _path in SuiteOwnershipCorpusTests.TOOLING_TRIGGERS:
+
+    def _test(self: SuiteOwnershipCorpusTests, path: str = _path) -> None:
+        self.check_the_tooling_trigger_selects_exactly_its_owner(path)
+
+    _test.__name__ = tooling_trigger_test_name(_path)
+    if hasattr(SuiteOwnershipCorpusTests, _test.__name__):
+        raise RuntimeError(f"{_test.__name__} would test two triggers")
+    setattr(SuiteOwnershipCorpusTests, _test.__name__, _test)
 
 
 class DependentSeamTests(PlannerFixture):
@@ -480,13 +673,6 @@ class AreaGroupingTests(PlannerFixture):
         zed = self.plan("darkmatter/dmls/zed-dmls-cli/src/main.rs")
         self.assertEqual(["darkmatter/dmls", "tools"], self.selected_areas(zed))
 
-    def test_a_directory_named_like_the_root_area_is_refused(self) -> None:
-        # `root` is the planner's own name for the area sniff leaves empty, so a
-        # real `root/` directory would merge two areas into one matrix entry.
-        self.assertEqual("root", affected_scope.package_area("renderable"))
-        with self.assertRaisesRegex(RuntimeError, "would share one area"):
-            affected_scope.package_area("root/lib")
-
     def test_the_planners_area_matches_sniff_for_every_layout_the_repo_uses(
         self,
     ) -> None:
@@ -498,6 +684,9 @@ class AreaGroupingTests(PlannerFixture):
         plan = self.plan(force_all=True)
         self.selected_areas(plan)
         derived = {entry["package"]: entry["area"] for entry in plan["packages"]}
+        # The all-member contract reads these answers from one discovery; each
+        # layout is where that reading could part from the per-directory one.
+        discovered = sniff_package_areas()
         mismatched = []
         for name in (
             "claudine",  # area/lib
@@ -509,9 +698,12 @@ class AreaGroupingTests(PlannerFixture):
             if name not in derived:
                 mismatched.append((name, "absent from the plan", ""))
                 continue
-            actual = sniff_package_area(self.manifest_directory(name))
+            directory = self.manifest_directory(name)
+            actual = sniff_package_area(directory)
             if derived[name] != actual:
                 mismatched.append((name, derived[name], actual))
+            if discovered.get(directory.resolve(), actual) != actual:
+                mismatched.append((name, "one discovery", discovered[directory.resolve()]))
         self.assertEqual([], mismatched)
 
     def test_every_workspace_members_area_matches_sniff(self) -> None:
@@ -522,7 +714,7 @@ class AreaGroupingTests(PlannerFixture):
         plan = self.plan(force_all=True)
         derived = {entry["package"]: entry["area"] for entry in plan["packages"]}
         directories = {
-            record["name"]: ROOT / str(manifest_directory(ROOT, record))
+            record["name"]: Path(record["manifest_path"]).parent
             for record in self.packages.values()
         }
         self.assertEqual(
@@ -532,15 +724,17 @@ class AreaGroupingTests(PlannerFixture):
         )
 
         names = sorted(directories)
-        # 8 is where the wall time stops improving: 10.9s serial, 7.1s at four,
-        # 6.2s at eight, 6.1s at sixteen. The ~70s of system time is inside
-        # sniff's own per-invocation walk and is flat across every pool width,
-        # so narrowing the pool buys nothing and costs 4.7s (measured
-        # 2026-09-15, `reviews/2026-09-15-python-test-code/spike-4-results.md`).
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            answers = dict(
-                zip(names, pool.map(sniff_package_area, [directories[n] for n in names]))
+        # One discovery, not one per member: each `sniff repo package-area`
+        # repeats the whole-repository walk.
+        discovered = sniff_package_areas()
+        answers = {
+            name: (
+                discovered[directories[name].resolve()]
+                if directories[name].resolve() in discovered
+                else sniff_package_area(directories[name])
             )
+            for name in names
+        }
 
         mismatched = {
             name: (derived[name], answers[name])
@@ -630,7 +824,7 @@ class TargetCoverageTests(PlannerFixture):
         record = self.package_record(plan, "biscuit-speaks")
         self.assertEqual(["lib", "test", "example"], record["targets"], "fixture: examples only")
         self.assertEqual(
-            [affected_scope.CHECK_ENVIRONMENT], self.check_environments(plan, "biscuit-speaks")
+            [CHECK_ENVIRONMENT], self.check_environments(plan, "biscuit-speaks")
         )
         for cell in self.cells(plan):
             if cell["package"] == "biscuit-speaks" and cell["gate"] == "check":
@@ -660,7 +854,7 @@ class TargetCoverageTests(PlannerFixture):
                 # One check environment, like lint (fixes/2026-09-18-ci-cadence,
                 # decision 3): the example and bench kinds compile once.
                 self.assertEqual(
-                    [affected_scope.CHECK_ENVIRONMENT] if expected else [],
+                    [CHECK_ENVIRONMENT] if expected else [],
                     self.check_environments(plan, record["package"]),
                 )
                 shapes_seen.add(tuple(expected))
@@ -688,7 +882,7 @@ class TargetCoverageTests(PlannerFixture):
                 if cell["package"] == "biscuit-speaks"
             }
 
-        check = affected_scope.CHECK_ENVIRONMENT
+        check = CHECK_ENVIRONMENT
         # biscuit-speaks has unchanged direct dependents, so its one check
         # cell also compiles their seam — which no local run builds, so the
         # Linux L1 pass covers the L1 cell and never the check.
@@ -808,13 +1002,14 @@ class PlanDocumentTests(PlannerFixture):
 class StoredPlanDocumentTests(unittest.TestCase):
     """Resolved plans that live outside `scripts/ci` move with the schema.
 
-    The pre-push hook's five fixtures and its stub planner are resolved plans
-    no planner run produces, so a schema bump cannot break them where the
+    The pre-push hook's stored fixtures are resolved plans no planner run
+    produces, so a schema bump cannot break them where the
     author would see it. It broke them silently once: version 5 landed while
     all six stayed on version 4, and 22 hook tests failed with
     `unknown-schema-version` in a suite the schema's author had no reason to
     run (`fixes/2026-09-19-less-brittle`). Reading them from the schema's own
-    suite is what makes the next bump fail at its source.
+    suite is what makes the next bump fail at its source. The hook now plans
+    in process, so no stub planner remains to check.
     """
 
     HOOK_FIXTURES = ROOT / "scripts" / "ci" / "fixtures" / "pre-push"
@@ -828,16 +1023,6 @@ class StoredPlanDocumentTests(unittest.TestCase):
             with self.subTest(fixture=path.name):
                 document = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual([], schema.validate_resolved_plan(document))
-
-    def test_the_hook_stub_planner_emits_valid_plans(self) -> None:
-        source = self.HOOK_FIXTURES / "affected_scope_stub.py"
-        spec = importlib.util.spec_from_file_location("affected_scope_stub", source)
-        stub = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(stub)
-        for name in ("fixed_plan", "empty_plan"):
-            with self.subTest(plan=name):
-                plan = getattr(stub, name)("a" * 40, "b" * 40)
-                self.assertEqual([], schema.validate_resolved_plan(plan))
 
 
 class ClosurePathTests(PlannerFixture):
@@ -985,7 +1170,7 @@ class ResultCompletenessTests(PlannerFixture):
     """
 
     def scheduled(self, plan: dict) -> dict:
-        return legacy_scope_document(plan)
+        return self.project(plan)
 
     def test_every_resolved_cell_belongs_to_a_scheduled_area(self) -> None:
         plans = {
@@ -1065,7 +1250,7 @@ class ResultCompletenessTests(PlannerFixture):
             len(slugs), len(set(slugs.values())), "two areas share one slice name"
         )
         for area, slug in slugs.items():
-            self.assertEqual(area_slug(area), slug)
+            self.assertEqual(area.replace("/", "--"), slug)
             self.assertNotIn("/", f"ci-results-{slug}.json")
 
 
@@ -1190,7 +1375,7 @@ class BuildOwnershipTests(PlannerFixture):
             for cell in plan["cells"]
             if cell["execution"] == "execute" and cell["gate"] in schema.BUILD_GATES
         ]
-        applied = apply_accepted_cells(plan, accepted, [])
+        applied = self.apply(plan, accepted, [])
         self.assertEqual([], schema.validate_resolved_plan(applied))
         self.assertEqual([], applied["builds"], "a satisfied cell demands no compile")
         self.assertTrue(all("build" not in cell for cell in applied["cells"]))
@@ -1198,7 +1383,7 @@ class BuildOwnershipTests(PlannerFixture):
     def test_evidence_for_one_environment_leaves_the_other_owners_standing(self) -> None:
         plan = self.plan(self.THREE_TIER_SOURCE)
         before = self.builds_of(plan, self.THREE_TIER_PACKAGE)
-        applied = apply_accepted_cells(
+        applied = self.apply(
             plan,
             [
                 {
@@ -1222,7 +1407,7 @@ class BuildOwnershipTests(PlannerFixture):
 
     def test_partial_evidence_shrinks_a_shared_records_consumer_list(self) -> None:
         plan = self.plan(self.THREE_TIER_SOURCE)
-        applied = apply_accepted_cells(
+        applied = self.apply(
             plan,
             [
                 {
@@ -1266,28 +1451,22 @@ class BuildOwnershipTests(PlannerFixture):
             2, len({record["key"] for record in linux}), "one key per package"
         )
 
-    def test_a_different_feature_graph_splits_the_key(self) -> None:
-        # The isolated feature graph is a keyed input, so the same package
-        # compiled with other features is a different build rather than a
-        # silent union.
+    def test_a_different_identity_splits_the_key(self) -> None:
+        # Each producer compiles for its own host and target, so one package's
+        # records carry distinct identities, and each must carry its own key
+        # rather than a silent union. The digest rule itself (XXH64 of the
+        # canonical identity) is pinned in Rust: `biscuit_hash::planned_build_key`,
+        # ci-planner's build-record tests, and the `ci-build key` contract.
         plan = self.plan(self.THREE_TIER_SOURCE)
-        record = self.builds_of(plan, self.THREE_TIER_PACKAGE)["ubuntu-latest"]
-        base = build_key.planned_key(record["identity"])
-        self.assertEqual(record["key"], base)
-        for field, value in (
-            ("features", "--no-default-features"),
-            ("target_kinds", ["lib"]),
-            ("rustflags", "-C debuginfo=0"),
-            ("sidecars", ["messenger-desktop-stubs"]),
-            ("archive_includes", ["fixtures/"]),
-            ("lockfile", "0000000000000000"),
-        ):
-            other = {**record["identity"], field: value}
-            self.assertNotEqual(
-                base,
-                build_key.planned_key(other),
-                f"changing {field} must split the build key",
-            )
+        records = list(self.builds_of(plan, self.THREE_TIER_PACKAGE).values())
+        self.assertGreater(len(records), 1, "the package compiles on more than one producer")
+        for record in records:
+            self.assertRegex(record["key"], r"^[0-9a-f]{16}$")
+        self.assertEqual(
+            len({schema.canonical(record["identity"]) for record in records}),
+            len({record["key"] for record in records}),
+            "one key per distinct identity",
+        )
 
     def test_no_unchanged_reverse_dependent_becomes_an_owner_or_a_consumer(self) -> None:
         plan = self.plan("darkmatter/lib/src/lib.rs")
@@ -1299,7 +1478,7 @@ class BuildOwnershipTests(PlannerFixture):
             "a reported dependent must receive no build record",
         )
         areas = {record["area"] for record in plan["areas"]}
-        owners = build_owner_matrix(plan)
+        owners = self.build_owners(plan)
         self.assertTrue(owners)
         for owner in owners:
             for package in owner["packages"]:
@@ -1311,7 +1490,7 @@ class BuildOwnershipTests(PlannerFixture):
 
     def test_the_owner_matrix_is_derived_only_from_the_final_plan(self) -> None:
         plan = self.plan(self.THREE_TIER_SOURCE)
-        owners = build_owner_matrix(plan)
+        owners = self.build_owners(plan)
         cutover = self.cutover(plan)
         self.assertEqual(sorted(cutover), [owner["environment"] for owner in owners])
         runners = {
@@ -1338,7 +1517,7 @@ class BuildOwnershipTests(PlannerFixture):
         # Windows own their archives exactly as Linux already did, each on its
         # own runner, and each package's matrix entry names all three.
         plan = self.plan(self.THREE_TIER_SOURCE)
-        owners = {owner["environment"]: owner for owner in build_owner_matrix(plan)}
+        owners = {owner["environment"]: owner for owner in self.build_owners(plan)}
         self.assertEqual(
             ["macos-latest", "ubuntu-latest", "windows-latest"], sorted(owners)
         )
@@ -1370,7 +1549,7 @@ class BuildOwnershipTests(PlannerFixture):
         # owner, in the matrix or in a package's build references — which is
         # what would send a consumer looking for an artifact nobody uploads.
         plan = self.plan(self.THREE_TIER_SOURCE)
-        owners = {owner["environment"] for owner in build_owner_matrix(plan)}
+        owners = {owner["environment"] for owner in self.build_owners(plan)}
         self.assertNotIn("wsl2-ubuntu", owners)
         self.assertEqual(owners, self.cutover(plan))
         contracts = producer_contracts(plan, self.THREE_TIER_PACKAGE)
@@ -1408,11 +1587,11 @@ class BuildOwnershipTests(PlannerFixture):
                 self.assertEqual(record["key"], contract["build_key"], consumer)
                 self.assertEqual(record["artifact"], contract["build_artifact"], consumer)
                 self.assertEqual("true", contract["consumes_archive"], consumer)
-        self.assertEqual(legacy_scope_document(plan)["build_owners"], build_owner_matrix(plan))
+        self.assertEqual(self.project(plan)["build_owners"], self.build_owners(plan))
 
     def test_the_owner_slices_flatten_to_the_workflow_matrix(self) -> None:
         plan = self.plan(self.THREE_TIER_SOURCE)
-        scoped = legacy_scope_document(plan)
+        scoped = self.project(plan)
         owners = scoped["build_owners"]
         slices = scoped["build_slices"]
         self.assertEqual(
@@ -1436,7 +1615,7 @@ class BuildOwnershipTests(PlannerFixture):
 
     def test_an_owner_leg_carries_its_own_native_prerequisites(self) -> None:
         plan = self.plan(self.THREE_TIER_SOURCE)
-        scoped = legacy_scope_document(plan)
+        scoped = self.project(plan)
         for entry in scoped["build_slices"]:
             declared = self.package_record(plan, entry["package"])["native"]
             self.assertEqual(
@@ -1475,7 +1654,7 @@ class BuildOwnershipTests(PlannerFixture):
 
         # The two environments reach the SAME artifact through the workflow
         # projections, and remain two distinct result cells.
-        scoped = legacy_scope_document(plan)
+        scoped = self.project(plan)
         contracts = producer_contracts(plan, self.THREE_TIER_PACKAGE)
         for cell in (("ubuntu-latest", "L1"), ("wsl2-ubuntu", "L1")):
             self.assertEqual(record["artifact"], contracts[cell]["build_artifact"], cell)
@@ -1500,9 +1679,10 @@ class BuildOwnershipTests(PlannerFixture):
         self.assertIn(("ubuntu-latest", "L1"), cells)
 
     def test_a_documentation_change_schedules_no_owner_at_all(self) -> None:
-        plan = self.plan("docs/architecture.md")
+        # A document no test reads: one a test reads schedules that test.
+        plan = self.plan("docs/comment-quality.md")
         self.assertEqual([], plan["builds"])
-        scoped = legacy_scope_document(plan)
+        scoped = self.project(plan)
         self.assertEqual([], scoped["build_owners"])
         self.assertEqual([], scoped["build_slices"])
         self.assertEqual([], scoped["build_artifacts"])
@@ -1519,7 +1699,7 @@ class ScopeReceiptMigrationTests(PlannerFixture):
     """
 
     def receipt(self, plan: dict, plan_schema_version: int) -> dict:
-        projection = legacy_scope_document(plan)
+        projection = self.project(plan)
         return {
             "schema_version": schema.SCOPE_RECEIPT_SCHEMA_VERSION,
             "plan_schema_version": plan_schema_version,
@@ -1560,13 +1740,28 @@ class ScopeReceiptMigrationTests(PlannerFixture):
         receipt = self.receipt(plan, schema.RESOLVED_PLAN_SCHEMA_VERSION)
         self.assertEqual([], schema.validate_scope_receipt(receipt))
 
+    def test_a_receipt_from_before_the_guard_scope_left_the_plan_misses_once(self) -> None:
+        # The live migration case for the archive-path guard's full-tree scan:
+        # a receipt the previous planner wrote carries a version-8 or -9 plan
+        # that still holds `archive_guard`. It misses as `scope-schema` alone
+        # and is left as found, never stripped and relabeled in place.
+        for retired in (8, 9):
+            with self.subTest(retired=retired):
+                receipt = self.receipt(self.plan("docs/testing-strategy.md"), retired)
+                receipt["plan"]["schema_version"] = retired
+                receipt["plan"]["archive_guard"] = {"selected": False, "reason": "previous generation"}
+                problems = schema.validate_scope_receipt(receipt)
+                self.assertEqual(1, len(problems), problems)
+                self.assertTrue(problems[0].startswith("scope-schema:"), problems)
+                self.assertEqual(retired, receipt["plan"]["schema_version"])
+                self.assertIn("archive_guard", receipt["plan"])
+
 
 class ChangeInventoryEndToEndTests(PlannerFixture):
     """AC10 through the shipped planner and its normal invocation path.
 
-    The unit fixtures in `test_affected_scope.py` build a synthetic workspace.
-    These run the real script the way `ci.yml` and `just/ci-local.just` run it,
-    against the real checkout, so a change that only works in a temporary tree
+    ci-planner's own unit tests build a synthetic workspace. These run the `ci-planner` binary through the `select` and `apply`
+    commands `ci.yml` and `just/ci-local.just` invoke, against the real checkout, so a change that only works in a temporary tree
     is still caught.
     """
 
@@ -1581,23 +1776,58 @@ class ChangeInventoryEndToEndTests(PlannerFixture):
     }
 
     def run_planner(self, *args: str) -> dict:
-        completed = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "ci" / "affected_scope.py"),
-                "--resolved-plan",
-                *args,
-            ],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        return json.loads(completed.stdout)
+        return json.loads(self.planner.run(*args[:1], "--resolved-plan", *args[1:]))
+
+    def test_main_failure_decision_removes_only_its_producer_and_round_trips(self) -> None:
+        plan = self.plan("queue/cli/src/main.rs")
+        plan["event"] = "push"
+        plan["head"] = "1" * 40
+        cell = next(cell for cell in plan["cells"] if cell["package"] == "queue-cli"
+                    and cell["gate"] == "L1" and cell["environment"] == "ubuntu-latest")
+        coords = {field: cell[field] for field in ("package", "environment", "gate")}
+        failure = {
+            **coords, "outcome": "fail", "origin": "local", "reason": "verified failing observation",
+            "evidence": {"ref": "r2:rb/main/queue#observed", "observation": "observed", "commit": "1" * 40},
+        }
+        text = schema.canonical(plan)
+        decision = {
+            "kind": "decision", "schema_version": 1, "scope": "main", "head": plan["head"],
+            "plan_sha256": schema.identity(text), "known_failures": [failure],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            carried, evidence, output = (root / name for name in ("plan.json", "decision.json", "applied.json"))
+            carried.write_text(text, encoding="utf-8")
+            evidence.write_text(schema.canonical(decision), encoding="utf-8")
+            applied = self.run_planner(
+                "apply", "--selection", str(carried), "--failure-decision", str(evidence), "--plan-out", str(output)
+            )
+            self.assertEqual(schema.canonical(applied), output.read_text(encoding="utf-8"))
+            self.assertEqual([], schema.validate_resolved_plan(applied))
+            record = next(cell for cell in applied["cells"] if all(cell[key] == value for key, value in coords.items()))
+            self.assertEqual(("omit", "known-failure"), (record["execution"], record["state"]))
+            self.assertEqual(failure, record["evidence"])
+            self.assertNotIn(("ubuntu-latest", "L1"), producer_contracts(applied, "queue-cli"))
+            self.assertIn(("macos-latest", "L1"), producer_contracts(applied, "queue-cli"))
+            self.assertTrue(any(package["package"] == "queue-cli" and package["gates"] for package in applied["packages"]))
+            reread = self.run_planner("apply", "--selection", str(output))
+            self.assertEqual(schema.canonical(applied), schema.canonical(reread))
+            for invalid in (None, 1, [], [{"reason": None}], [failure, 1], [failure, failure]):
+                with self.subTest(known_failures=invalid):
+                    candidate = {**decision, "known_failures": invalid}
+                    evidence.write_text(schema.canonical(candidate), encoding="utf-8")
+                    apply = ("apply", "--selection", str(carried), "--failure-decision", str(evidence))
+                    if invalid == []:
+                        self.assertEqual(text, schema.canonical(self.run_planner(*apply)))
+                    else:
+                        with self.assertRaisesRegex(PlannerError, "/known_failures"):
+                            self.run_planner(*apply)
+            evidence.write_text(schema.canonical({**decision, "plan_sha256": "0" * 64}), encoding="utf-8")
+            with self.assertRaisesRegex(PlannerError, "this exact main plan"):
+                self.run_planner("apply", "--selection", str(carried), "--failure-decision", str(evidence))
 
     def test_the_cli_buckets_the_real_paths_it_was_handed(self) -> None:
-        plan = self.run_planner(*self.FILES.values())
+        plan = self.run_planner("select", "--", *self.FILES.values())
         self.assertEqual([], schema.validate_resolved_plan(plan))
         self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, plan["schema_version"])
         inventory = plan["change_inventory"]
@@ -1608,7 +1838,7 @@ class ChangeInventoryEndToEndTests(PlannerFixture):
         self.assertEqual(len(self.FILES), inventory["counts"]["total"])
 
     def test_the_cli_records_no_diff_inventory_for_a_full_scope_run(self) -> None:
-        inventory = self.run_planner("--all")["change_inventory"]
+        inventory = self.run_planner("select", "--all")["change_inventory"]
         self.assertIs(False, inventory["diff_available"])
         self.assertTrue(inventory["reason"])
         self.assertNotIn("paths", inventory)
@@ -1620,9 +1850,9 @@ class ChangeInventoryEndToEndTests(PlannerFixture):
         # evidence to it. The inventory describes what changed, which evidence
         # cannot alter, so it must reach the fan-out byte-identical.
         first = schema.canonical(self.plan(*self.FILES.values()))
-        applied = apply_accepted_cells(json.loads(first), [], [])
+        applied = self.apply(json.loads(first), [], [])
         second = schema.canonical(applied)
-        third = schema.canonical(apply_accepted_cells(json.loads(second), [], []))
+        third = schema.canonical(self.apply(json.loads(second), [], []))
         self.assertEqual(
             json.loads(first)["change_inventory"],
             json.loads(second)["change_inventory"],
@@ -1644,18 +1874,16 @@ class ChangeInventoryEndToEndTests(PlannerFixture):
 
 
 class RowAdapterOracleTests(PlannerFixture):
-    """Pending contracts for the area-local row adapter (Phase 3 implements).
+    """Contracts for the area-local row adapter.
 
-    The adapter the direct-cell-execution feature adds is a pure function
-    `affected_scope.row_sets(plan) -> {area: {test: [...], check: [...],
-    lint: [...], wsl: [...], has_test_rows: bool, has_check_rows: bool,
-    has_lint_rows: bool, has_wsl_rows: bool}}`, derived only from the final
-    resolved plan. A row is `{package, gate, environment, runner}` in exactly
-    that key order (ruling R1) and nothing else. An executing cell's row goes
-    to `wsl` when its environment is `wsl2-ubuntu`, to `check` or `lint` by its
-    gate, and to `test` otherwise (native L1/L2/browser). Every fixture below
-    fails today because no such function exists; each recorded reason is the
-    oracle Phase 3 implements.
+    The plan's `rows` member is `{area: {test: [...], check: [...], lint: [...],
+    wsl: [...], has_test_rows: bool, has_check_rows: bool, has_lint_rows: bool,
+    has_wsl_rows: bool}}`, derived only from the final resolved plan; the
+    fixtures read it as `ci-planner project --resolved-plan` recomputes it. A
+    row is `{package, gate, environment, runner}` in exactly that key order
+    (ruling R1) and nothing else. An executing cell's row goes to `wsl` when
+    its environment is `wsl2-ubuntu`, to `check` or `lint` by its gate, and to
+    `test` otherwise (native L1/L2/browser).
     """
 
     ROW_ORACLE = "the plan carries no row adapter"
@@ -1663,14 +1891,11 @@ class RowAdapterOracleTests(PlannerFixture):
     ROW_KEYS = ["package", "gate", "environment", "runner"]
 
     def row_sets(self, plan: dict) -> dict:
-        adapter = getattr(affected_scope, "row_sets", None)
-        if adapter is None:
-            raise AssertionError(
-                f"{self.ROW_ORACLE}: `affected_scope.row_sets` is not defined, "
-                "so no matrix row can be derived from the plan's cells and "
-                "the workflows must keep reading environment lists"
-            )
-        rows = adapter(plan)
+        # Recomputed by `ci-planner project`, so a synthesized plan's rows come
+        # from its cells rather than from the `rows` it was copied with.
+        rows = self.planner.project(plan, resolved=True).get("rows")
+        if rows is None:
+            raise AssertionError(f"{self.ROW_ORACLE}: the recomputed plan has no `rows`")
         self.assertIsInstance(rows, dict)
         return rows
 
@@ -1891,7 +2116,7 @@ class RowAdapterOracleTests(PlannerFixture):
         self.assertTrue(gap_cells, "the full-workspace plan carries no gap cells")
 
         rows = self.row_sets(document)
-        scheduled = legacy_scope_document(document)["scheduled_areas"]
+        scheduled = self.project(document)["scheduled_areas"]
         for area in scheduled:
             self.assertIn(area, rows, "a gap-only area keeps its row document")
             for name in self.ROW_SETS:
@@ -1904,8 +2129,8 @@ class RowAdapterOracleTests(PlannerFixture):
 class RowSetBoundaryTests(PlannerFixture):
     """The four inputs one area hands its execution call partition its cells.
 
-    The boundary, not the adapter: `RowAdapterOracleTests` proves `row_sets`
-    itself, and this proves that what `_area-ci.yml` actually FORWARDS is the
+    The boundary, not the adapter: `RowAdapterOracleTests` proves the plan's
+    `rows` itself, and this proves that what `_area-ci.yml` actually FORWARDS is the
     same four sets — read out of the shipped YAML rather than restated here, so
     a forwarding expression that started naming the wrong key fails.
     """
@@ -1963,7 +2188,7 @@ class RowSetBoundaryTests(PlannerFixture):
         # into `scope.json`, expanded by GitHub, and each row is then joined
         # back to a cell. Nothing recomputes the partition downstream.
         plan = self.plan(force_all=True)
-        rows = affected_scope.row_sets(plan)
+        rows = plan["rows"]
         forwarded = self.forwarded_sets()
         executing: dict[str, set] = {}
         for cell in plan["cells"]:
@@ -1997,7 +2222,7 @@ class RowSetBoundaryTests(PlannerFixture):
         # one forwarded input is exactly the PR #76 defect this feature exists
         # to remove.
         plan = self.plan(force_all=True)
-        rows = affected_scope.row_sets(plan)
+        rows = plan["rows"]
         area = next(
             area
             for area, document in rows.items()
@@ -2064,7 +2289,7 @@ class CellContractTests(PlannerFixture):
 
     def a_row(self, plan: dict, name: str) -> dict:
         """One dispatch row of the given set, from the real adapter."""
-        for _, document in sorted(affected_scope.row_sets(plan).items()):
+        for _, document in sorted(plan["rows"].items()):
             if document[name]:
                 return document[name][0]
         raise AssertionError(f"the full-workspace plan dispatches no {name} rows")
@@ -2082,7 +2307,7 @@ class CellContractTests(PlannerFixture):
 
     def test_every_dispatched_row_resolves_to_its_own_cell(self) -> None:
         plan = self.workspace_plan
-        rows = affected_scope.row_sets(plan)
+        rows = plan["rows"]
         # One representative per (set, gate) pair rather than all 374: the
         # tool is a subprocess and the partition itself is proved above.
         sampled: dict[tuple[str, str], dict] = {}
@@ -2133,6 +2358,8 @@ class CellContractTests(PlannerFixture):
         self.assertEqual(cell["build"], published["build_key"])
         self.assertTrue(published["build_artifact"])
         self.assertEqual("true", published["consumes_archive"])
+        self.assertEqual("true", published["cargo_work"])
+        self.assertEqual("true", published["requires_nextest"])
 
     def test_the_result_artifact_names_are_derived_once(self) -> None:
         plan = self.workspace_plan
@@ -2166,7 +2393,7 @@ class CellContractTests(PlannerFixture):
         # only where a reverse dependency was NOT selected, which a
         # force-everything plan never produces.
         plan = self.plan("biscuit-hash/lib/src/lib.rs")
-        rows = affected_scope.row_sets(plan)
+        rows = plan["rows"]
         row = next(
             row
             for document in rows.values()
@@ -2191,7 +2418,7 @@ class CellContractTests(PlannerFixture):
 
     def test_a_guest_row_takes_the_linux_native_prerequisites(self) -> None:
         plan = self.workspace_plan
-        rows = affected_scope.row_sets(plan)
+        rows = plan["rows"]
         row = next(
             row
             for document in rows.values()
@@ -2310,6 +2537,82 @@ class CellContractTests(PlannerFixture):
         self.assertEqual(1, code)
         self.assert_refused("cell-contract-build", stderr, published)
 
+    # --- the Bash-only route: explicit Cargo and archive decisions ----------
+
+    def row_of(self, plan: dict, package: str, environment: str, gate: str) -> dict:
+        """The dispatch row the planner derived for one cell."""
+        for document in plan["rows"].values():
+            for name in ("test", "check", "lint", "wsl"):
+                for row in document[name]:
+                    if (row["package"], row["environment"], row["gate"]) == (package, environment, gate):
+                        return row
+        raise AssertionError(f"the plan dispatches no row {package}/{environment}/{gate}")
+
+    def assert_bash_only(self, published: dict) -> None:
+        """A row with no Cargo work: no toolchain, archive, nextest, or native library."""
+        for name in ("cargo_work", "requires_toolchain", "requires_nextest", "consumes_archive",
+                     "build_key", "build_producer", "build_artifact", "profile"):
+            self.assertEqual("", published[name], name)
+        self.assertEqual("[]", published["native_packages"])
+        self.assertEqual("[]", published["target_kinds"])
+        self.assertEqual("true", published["companions_only"])
+        self.assertEqual("true", published["maintenance"])
+        self.assertEqual('["sweep"]', published["companion_suites"])
+
+    def test_a_companion_only_test_row_names_no_cargo_work(self) -> None:
+        # A pull request: the one event that plans macOS.
+        plan = self.plan("scripts/sweep.sh", event="pull_request")
+        self.assertEqual([], plan["builds"])
+        for environment in ("ubuntu-latest", "macos-latest"):
+            with self.subTest(environment=environment):
+                code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", environment, "L1"))
+                self.assertEqual(0, code, stderr)
+                self.assert_bash_only(published)
+
+    def test_a_companion_only_wsl2_row_needs_no_build_and_no_producer(self) -> None:
+        plan = self.plan("scripts/sweep.sh", event="push")
+        row = self.row_of(plan, "repo-deps", "wsl2-ubuntu", "L1")
+        self.assertIn(row, plan["rows"]["root"]["wsl"], "the guest's Bash row stays a WSL2 row")
+        code, published, stderr = self.run_tool(plan, row)
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+        self.assertEqual("", published["target"], "no archive, so no producer's target")
+        self.assertEqual("status-repo-deps-L1-wsl2-ubuntu", published["status_artifact"])
+
+    def test_a_maintenance_only_lint_row_needs_no_toolchain(self) -> None:
+        plan = self.plan("scripts/sweep.sh", event="push")
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "ubuntu-latest", "lint"))
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+
+    def test_a_mixed_row_keeps_its_cargo_work_beside_the_attachment(self) -> None:
+        plan = self.plan("scripts/sweep.sh", "scripts/lib.rs", event="push")
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "ubuntu-latest", "L1"))
+        self.assertEqual(0, code, stderr)
+        for name in ("cargo_work", "requires_nextest", "consumes_archive", "maintenance", "requires_toolchain"):
+            self.assertEqual("true", published[name], name)
+        self.assertEqual("", published["companions_only"])
+        self.assertTrue(published["build_key"])
+        self.assertIn("sweep", json.loads(published["companion_suites"]))
+        # The guest's half of the same change is Bash-only under its Cargo gap.
+        wsl = next(cell for cell in plan["cells"] if (cell["package"], cell["environment"], cell["gate"])
+                   == ("repo-deps", "wsl2-ubuntu", "L1"))
+        self.assertIn("cargo_gap", wsl)
+        code, published, stderr = self.run_tool(plan, self.row_of(plan, "repo-deps", "wsl2-ubuntu", "L1"))
+        self.assertEqual(0, code, stderr)
+        self.assert_bash_only(published)
+
+    def test_a_guard_only_lint_row_keeps_its_nextest_and_toolchain(self) -> None:
+        plan = self.plan("claudine/lib/src/lib.rs", event="pull_request")
+        row = self.row_of(plan, "test-toolkit", "ubuntu-latest", "lint")
+        code, published, stderr = self.run_tool(plan, row)
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("true", published["companions_only"])
+        self.assertIn(ARCHIVE_GUARD_SUITE, json.loads(published["companion_suites"]))
+        self.assertEqual("true", published["cargo_work"], "the guard compiles and runs a nextest binary")
+        self.assertEqual("true", published["requires_nextest"])
+        self.assertEqual("", published["maintenance"])
+
     def test_the_contract_is_appended_and_is_byte_identical_on_a_rerun(self) -> None:
         # The tool appends to `$GITHUB_OUTPUT`, which a job may already have
         # written to. Two runs of the same row must publish the same bytes, or
@@ -2323,27 +2626,22 @@ class CellContractTests(PlannerFixture):
 
 
 class ArchiveGuardCorpusTests(PlannerFixture):
-    """The guard's scope against the shipped workspace and registry.
+    """The guard's registration against the shipped workspace.
 
-    `test_affected_scope.py` pins the trigger table and the guard-only cell.
+    ci-planner's input and selection tests pin the trigger table and the
+    guard-only cell.
     These are the cases only the real checkout can answer: that the registered
-    suite has the owner it claims, that the real recipe it names exists, and
-    that a plan resolved over the real workspace still validates.
+    suite has the owner it claims and that the real recipe it names exists.
     """
 
     def test_the_registered_guard_is_owned_and_declared_by_test_toolkit(self) -> None:
-        entry = affected_scope.SUITE_REGISTRY[affected_scope.ARCHIVE_GUARD_SUITE]
+        # The registry's own validation of this entry is the Rust planner's
+        # (`policy::suites_the_shipped_registry_validates_against_the_workspace_manifests_claims`).
+        entry = SUITE_REGISTRY[ARCHIVE_GUARD_SUITE]
         self.assertEqual("test-toolkit", entry["owner"])
-        self.assertEqual(
-            [],
-            affected_scope.validate_suite_registry(
-                {affected_scope.ARCHIVE_GUARD_SUITE: entry},
-                {"test-toolkit": [affected_scope.ARCHIVE_GUARD_SUITE]},
-            ),
-        )
         self.assertIn(
-            affected_scope.ARCHIVE_GUARD_SUITE,
-            self.policy["test-toolkit"]["companion_suites"],
+            ARCHIVE_GUARD_SUITE,
+            declared_companions()["test-toolkit"],
             "the owner's manifest must claim the suite, or nothing schedules it",
         )
 
@@ -2351,33 +2649,431 @@ class ArchiveGuardCorpusTests(PlannerFixture):
         # `validate_package_ci` already enforces this for every declared suite;
         # naming it here is what makes a renamed recipe fail as a guard defect
         # rather than as an unattributed manifest error.
-        for directory, recipe in affected_scope.SUITE_REGISTRY[
-            affected_scope.ARCHIVE_GUARD_SUITE
+        for directory, recipe in SUITE_REGISTRY[
+            ARCHIVE_GUARD_SUITE
         ]["just"]:
             with self.subTest(recipe=recipe):
                 justfile = (ROOT / directory / "justfile").read_text(encoding="utf-8")
                 self.assertRegex(justfile, rf"(?m)^{recipe}(?::|\s)")
 
-    def test_the_real_workspace_plan_carries_a_valid_guard_scope(self) -> None:
-        plan = self.plan("claudine/lib/src/lib.rs")
-        self.assertEqual([], schema.validate_resolved_plan(plan))
-        guard = plan["archive_guard"]
-        self.assertTrue(guard["selected"])
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual(["claudine/lib/src/lib.rs"], guard["paths"])
 
-    def test_the_guard_scope_survives_a_persist_read_persist_cycle(self) -> None:
-        # The scope describes what will be scanned, which applying evidence
-        # cannot alter, so it must reach the fan-out byte-identical.
-        first = schema.canonical(self.plan("claudine/lib/src/lib.rs"))
-        applied = apply_accepted_cells(json.loads(first), [], [])
-        second = schema.canonical(applied)
+REPORTING = schema.REPORTING_PLAN_SCHEMA_VERSION
+SCHEMATIC = "schematic/gen/src/lib.rs"
+
+
+def keys(cells: list[dict]) -> list[tuple[str, str, str]]:
+    return sorted((cell["package"], cell["environment"], cell["gate"]) for cell in cells)
+
+
+def passes(plan: dict, gates: tuple[str, ...] = ("lint", "check", "L1", "L2", "browser")) -> list[dict]:
+    """A verified pass for every cell of `plan` on `gates`, as the verifier reports one."""
+    return [
+        {
+            "package": cell["package"], "environment": cell["environment"], "gate": cell["gate"],
+            "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"},
+            **({"test_filter": cell["test_filter"]} if "test_filter" in cell else {}),
+        }
+        for cell in plan["cells"]
+        if cell["gate"] in gates and cell["execution"] == "execute"
+    ]
+
+
+def reporting_facts(plan: dict) -> str:
+    """The arrays no overlay may change, plus the reporting-only records, as bytes."""
+    return schema.canonical({
+        **{name: plan[name] for name in schema.REPORTING_PLAN_FIELDS},
+        "reporting_only": [entry for entry in plan["packages"] if entry.get("reporting_only")],
+    })
+
+
+class ReportingGenerationTests(PlannerFixture):
+    """The reporting generation selects first and projects execution second.
+
+    Its requirement and guard arrays are the selection before evidence or a
+    constraint, so they are equal however the dispatch view was reached:
+    planned with evidence, or planned without and overlaid afterwards.
+    """
+
+    #: Inputs spanning the selection paths: an ordinary change with a dependent
+    #: seam and the archive-path guard, Schematic, no change, and the full
+    #: workspace. Source paths only: a non-source path makes the planner search
+    #: every test for readers, which costs seconds per plan; ci-planner's
+    #: synthetic selection tests cover a narrowed test input.
+    CORPUS = (
+        (("claudine/lib/src/lib.rs",), {}),
+        ((SCHEMATIC,), {}),
+        ((), {}),
+        ((), {"force_all": True}),
+    )
+    EVENTS = (
+        {"event": "pull_request"},
+        {"event": "pull_request", "all_environments": True},
+        {"event": "push"},
+    )
+
+    def v11(self, *files: str, **resolution) -> dict:
+        plan = self.plan(*files, plan_generation=REPORTING, **resolution)
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def corpus(self):
+        for files, extra in self.CORPUS:
+            for event in self.EVENTS:
+                yield files, {**extra, **event}
+
+    def test_version_10_stays_the_default_and_states_no_reporting_facts(self) -> None:
+        default = self.plan("claudine/lib/src/lib.rs", event="pull_request")
+        explicit = self.plan(
+            "claudine/lib/src/lib.rs", event="pull_request", plan_generation=schema.RESOLVED_PLAN_SCHEMA_VERSION
+        )
+        self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, default["schema_version"])
+        self.assertEqual(schema.canonical(default), schema.canonical(explicit))
+        for name in schema.REPORTING_PLAN_FIELDS:
+            self.assertNotIn(name, default)
+        for retired in (7, 8, 9):
+            with self.subTest(retired=retired), self.assertRaises(RuntimeError):
+                self.plan("claudine/lib/src/lib.rs", plan_generation=retired)
+
+    def test_every_reporting_plan_validates_and_dispatches_what_version_10_does(self) -> None:
+        # The one dispatch difference is Rule 9's eligibility flag: the
+        # verifier proves lint and companion activity, so those cells become
+        # reusable. Rows, builds, areas, and packages are the same document;
+        # version 11 alone also states the toolchain attempts are compared with.
+        for files, resolution in self.corpus():
+            with self.subTest(files=files, **resolution):
+                old = self.plan(*files, **resolution)
+                new = self.v11(*files, **resolution)
+                stripped = {k: v for k, v in new.items() if k not in schema.REPORTING_PLAN_FIELDS}
+                stripped["schema_version"] = old["schema_version"]
+                self.assertEqual(new["rust_toolchain"], rust_channel())
+                self.assertNotIn("rust_toolchain", old)
+                del stripped["rust_toolchain"]
+                for plan in (old, stripped):
+                    for cell in plan["cells"]:
+                        cell.pop("reusable")
+                self.assertEqual(schema.canonical(old), schema.canonical(stripped))
+
+    def test_an_ordinary_pull_request_reports_every_environment_but_dispatches_two(self) -> None:
+        plan = self.v11(SCHEMATIC, event="pull_request")
+        names = [entry["name"] for entry in plan["reporting_environments"]]
+        policy = json.loads((ROOT / ".github" / "ci" / "environments.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(entry["name"] for entry in policy["environments"]), names)
+        deferred = {entry["name"] for entry in plan["deferred_environments"]}
+        self.assertEqual({"windows-latest", "wsl2-ubuntu"}, deferred)
+        required = {row["environment"] for row in plan["reporting_requirements"]}
+        self.assertTrue(deferred <= required, required)
+        # Advisory only: a deferred requirement has no cell, row, build, or owner.
+        self.assertFalse(deferred & {cell["environment"] for cell in plan["cells"]})
+        self.assertFalse(deferred & {entry["name"] for entry in plan["environments"]})
+        self.assertFalse(deferred & {
+            row["environment"] for row in dispatched_rows(plan, "schematic-gen")
+        })
+        self.assertFalse(deferred & {
+            consumer["environment"] for build in plan["builds"] for consumer in build["consumers"]
+        })
+        wsl = next(
+            row for row in plan["reporting_requirements"]
+            if row["environment"] == "wsl2-ubuntu" and row["package"] == "schematic-gen"
+        )
+        self.assertEqual("archive", wsl["coverage"]["mode"])
+
+    def test_an_all_os_pull_request_requires_exactly_what_it_dispatches(self) -> None:
+        plan = self.v11(SCHEMATIC, event="pull_request", all_environments=True)
         self.assertEqual(
-            json.loads(first)["archive_guard"], json.loads(second)["archive_guard"]
+            sorted(entry["name"] for entry in plan["environments"]),
+            [entry["name"] for entry in plan["reporting_environments"]],
+        )
+        self.assertEqual(keys(plan["cells"]), keys(plan["reporting_requirements"]))
+
+    def test_an_empty_plan_states_zero_requirements_explicitly(self) -> None:
+        plan = self.v11(event="pull_request")
+        self.assertEqual([], plan["cells"])
+        self.assertEqual([], plan["reporting_requirements"])
+        self.assertEqual([], plan["fresh_output_guards"])
+        self.assertEqual(4, len(plan["reporting_environments"]))
+
+    def test_planning_with_evidence_equals_overlaying_it_and_keeps_the_requirements(self) -> None:
+        for files, resolution in self.corpus():
+            plain = self.v11(*files, **resolution)
+            for label, accepted in (("all", passes(plain)), ("tests", passes(plain, ("L1",)))):
+                with self.subTest(files=files, evidence=label, **resolution):
+                    direct = self.v11(*files, accepted_cells=accepted, **resolution)
+                    overlaid = self.apply(plain, accepted, [])
+                    self.assertEqual(schema.canonical(direct), schema.canonical(overlaid))
+                    self.assertEqual(reporting_facts(plain), reporting_facts(overlaid))
+
+    def test_all_reused_execution_keeps_requirements_and_guard_demand(self) -> None:
+        plain = self.v11(SCHEMATIC, event="pull_request")
+        reused = self.apply(plain, passes(plain), [])
+        executing = [cell for cell in reused["cells"] if cell["execution"] == "execute"]
+        # Only what no attempt elsewhere can prove still runs: the guard's
+        # lint cell. Every Schematic build is pruned, its guard demand is not.
+        self.assertEqual([("test-toolkit", "ubuntu-latest", "lint")], keys(executing))
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        self.assertEqual(plain["fresh_output_guards"], reused["fresh_output_guards"])
+        self.assertEqual(reporting_facts(plain), reporting_facts(reused))
+
+    def test_a_constraint_changes_dispatch_but_not_the_requirements(self) -> None:
+        constraint = {"owner": "ken", "reason": "busy", "expiry": "2099-01-01", "source": "c.json"}
+        for files, resolution in self.corpus():
+            with self.subTest(files=files, **resolution):
+                plain = self.v11(*files, **resolution)
+                constrained = self.v11(
+                    *files, prohibitions={"macos-latest": constraint, "ubuntu-latest": constraint},
+                    **resolution,
+                )
+                self.assertEqual(reporting_facts(plain), reporting_facts(constrained))
+
+    def test_an_accepted_deferred_result_creates_and_removes_no_work(self) -> None:
+        plain = self.v11(SCHEMATIC, event="pull_request")
+        advisory = [
+            {"package": row["package"], "environment": row["environment"], "gate": row["gate"],
+             "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"}}
+            for row in plain["reporting_requirements"]
+            if row["environment"] in ("windows-latest", "wsl2-ubuntu")
+        ]
+        self.assertTrue(advisory)
+        self.assertEqual(
+            schema.canonical(plain), schema.canonical(self.apply(plain, advisory, []))
         )
         self.assertEqual(
-            second, schema.canonical(apply_accepted_cells(json.loads(second), [], []))
+            schema.canonical(plain),
+            schema.canonical(self.v11(SCHEMATIC, event="pull_request", accepted_cells=advisory)),
         )
+
+    def test_a_version_10_receipt_on_the_reporting_path_is_a_scope_schema_miss(self) -> None:
+        carried = self.plan(SCHEMATIC, event="pull_request")
+        receipt_problems = schema.validate_scope_receipt(
+            ScopeReceiptMigrationTests.receipt(self, carried, schema.RESOLVED_PLAN_SCHEMA_VERSION)  # type: ignore[arg-type]
+        )
+        self.assertEqual([], receipt_problems, "the receipt itself is a readable generation")
+        with self.assertRaisesRegex(PlannerError, r"^error: scope-schema:"):
+            self.apply(carried, [], [], plan_generation=REPORTING)
+        fresh = self.v11(SCHEMATIC, event="pull_request")
+        self.assertEqual(REPORTING, fresh["schema_version"])
+        self.assertEqual(keys(carried["cells"]), keys(fresh["cells"]))
+        # Without a required generation the overlay keeps the carried one.
+        self.assertEqual(
+            schema.RESOLVED_PLAN_SCHEMA_VERSION, self.apply(carried, [], [])["schema_version"]
+        )
+
+
+class ReportingCommandEvidenceTests(PlannerFixture):
+    """Rule 9: on the reporting generation lint and check take the verifier's answer."""
+
+    def lint_and_check(self, plan: dict) -> dict[str, dict]:
+        return {
+            cell["gate"]: cell
+            for cell in plan["cells"]
+            if cell["package"] == "schematic-gen" and cell["gate"] in ("lint", "check")
+        }
+
+    def test_a_check_is_not_substituted_from_l1_on_the_reporting_generation(self) -> None:
+        l1 = [entry for entry in passes(self.plan(SCHEMATIC, event="pull_request"), ("L1",))
+              if entry["package"] == "schematic-gen"]
+        old = self.lint_and_check(self.plan(SCHEMATIC, event="pull_request", accepted_cells=l1))
+        new = self.lint_and_check(
+            self.plan(SCHEMATIC, event="pull_request", accepted_cells=l1, plan_generation=REPORTING)
+        )
+        self.assertEqual("L1", old["check"]["evidence"]["covered_by"])
+        self.assertEqual("execute", new["check"]["execution"])
+
+    def test_direct_lint_and_check_results_are_reused_on_the_reporting_generation(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        direct = [entry for entry in passes(plain, ("lint", "check")) if entry["package"] == "schematic-gen"]
+        self.assertEqual(2, len(direct))
+        for plan in (
+            self.apply(plain, direct, []),
+            self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct, plan_generation=REPORTING),
+        ):
+            cells = self.lint_and_check(plan)
+            self.assertEqual({"reuse"}, {cell["execution"] for cell in cells.values()})
+        # Version 8 keeps lint non-reusable and ignores a direct check result.
+        old = self.lint_and_check(self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct))
+        self.assertEqual({"execute"}, {cell["execution"] for cell in old.values()})
+
+    def test_a_dependent_check_and_a_guard_cell_execute_whatever_is_accepted(self) -> None:
+        plain = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=REPORTING)
+        accepted = passes(plain)
+        pinned = {("claudine", "ubuntu-latest", "check"), ("test-toolkit", "ubuntu-latest", "lint")}
+        self.assertTrue(pinned <= set(keys(plain["cells"])))
+        for plan in (
+            self.apply(plain, accepted, []),
+            self.plan("claudine/lib/src/lib.rs", event="pull_request", accepted_cells=accepted,
+                      plan_generation=REPORTING),
+        ):
+            executing = keys([cell for cell in plan["cells"] if cell["execution"] == "execute"])
+            self.assertEqual(sorted(pinned), executing)
+        guard = next(cell for cell in plain["cells"] if cell["package"] == "test-toolkit")
+        self.assertIs(True, guard["companions_only"])
+        self.assertIs(False, guard["reusable"])
+
+
+class ReportingFreshOutputGuardTests(PlannerFixture):
+    """Rule 12: guard demand is the selection's, not the pruned builds'."""
+
+    def guards(self, *files: str, **resolution) -> list[dict]:
+        plan = self.plan(*files, plan_generation=REPORTING, **resolution)
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan["fresh_output_guards"]
+
+    def native(self, producer: str) -> list[str]:
+        plan = self.plan(SCHEMATIC, event="push")
+        record = next(entry for entry in plan["packages"] if entry["package"] == "schematic-gen")
+        return sorted(record["native"].get(producer, []))
+
+    def test_each_selected_producer_runs_the_guard_once(self) -> None:
+        self.assertEqual(
+            [{"producer": name, "native": self.native(name)} for name in ("macos-latest", "ubuntu-latest")],
+            self.guards(SCHEMATIC, event="pull_request"),
+        )
+        # A push schedules Windows, whose producer compiles for itself, and no
+        # macOS; the WSL2 guest's archive comes from the Linux producer.
+        self.assertEqual(
+            ["ubuntu-latest", "windows-latest"],
+            [entry["producer"] for entry in self.guards(SCHEMATIC, event="push")],
+        )
+
+    def test_an_empty_or_unrelated_selection_runs_no_guard(self) -> None:
+        self.assertEqual([], self.guards(event="pull_request"))
+        self.assertEqual([], self.guards("claudine/lib/src/lib.rs", event="pull_request"))
+
+    def test_reused_tests_keep_the_guard_demand(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        tests = [entry for entry in passes(plain, ("L1", "L2")) if entry["package"] == "schematic-gen"]
+        reused = self.plan(SCHEMATIC, event="pull_request", accepted_cells=tests, plan_generation=REPORTING)
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        self.assertEqual(plain["fresh_output_guards"], reused["fresh_output_guards"])
+        guarded = [owner["environment"] for owner in self.build_owners(reused) if owner["fresh_output_guard"]]
+        self.assertEqual([entry["producer"] for entry in plain["fresh_output_guards"]], guarded)
+
+
+
+class GuardOwnerTests(PlannerFixture):
+    """Rule 12: an owner runs the fresh-output guard whether or not it builds.
+
+    `build_owner_matrix` unions the guard demand with the surviving records, so
+    reusing every test a producer would build for still schedules that
+    producer's owner, as a guard-only owner with no records.
+    """
+
+    def owners(self, plan: dict) -> dict[str, dict]:
+        return {owner["environment"]: owner for owner in self.build_owners(plan)}
+
+    def reuse_tests(self, plain: dict, environment: str | None = None) -> dict:
+        accepted = [
+            entry for entry in passes(plain, ("L1", "L2", "browser"))
+            if environment is None or entry["environment"] == environment
+        ]
+        return self.apply(plain, accepted, [])
+
+    def guard_native(self, plan: dict, producer: str) -> list[str]:
+        record = next(entry for entry in plan["packages"] if entry["package"] == "schematic-gen")
+        return sorted(record["native"].get(producer, []))
+
+    def test_a_reused_schematic_producer_keeps_a_guard_only_owner(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        reused = self.reuse_tests(plain, "macos-latest")
+        self.assertEqual([], schema.validate_resolved_plan(reused))
+        self.assertFalse([b for b in reused["builds"] if b["producer"] == "macos-latest"])
+        macos = self.owners(reused)["macos-latest"]
+        self.assertEqual(
+            {"environment": "macos-latest", "runner": "macos-latest", "packages": [], "builds": [],
+             "fresh_output_guard": True, "native": self.guard_native(reused, "macos-latest")},
+            macos,
+        )
+        # No cell stands for that job, so the accounting adds it: its runner is
+        # preflighted and it is counted once.
+        self.assertFalse(any(
+            cell["environment"] == "macos-latest" and cell["execution"] == "execute"
+            for cell in reused["cells"]
+        ))
+        self.assertIn("macos-latest", reused["preflight_os"])
+        self.assertEqual(
+            estimate_jobs(reused["cells"], reused["environments"]) + 1,
+            reused["job_estimate"],
+        )
+        # Planning with the evidence reaches the same document as overlaying it.
+        direct = self.plan(
+            SCHEMATIC, event="pull_request", plan_generation=REPORTING,
+            accepted_cells=[e for e in passes(plain, ("L1", "L2", "browser")) if e["environment"] == "macos-latest"],
+        )
+        self.assertEqual(schema.canonical(direct), schema.canonical(reused))
+        # A guard-only owner contributes no artifact to the inventories.
+        scoped = self.project(reused)
+        self.assertIn(macos, scoped["build_owners"])
+        self.assertFalse([entry for entry in scoped["build_slices"] if entry["producer"] == "macos-latest"])
+        self.assertFalse([name for name in scoped["build_artifacts"] if "-macos-latest-" in name])
+
+    def test_a_guard_plus_build_owner_is_one_owner_counted_by_its_cells(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        owners = self.owners(plain)
+        self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+        for producer, owner in owners.items():
+            with self.subTest(producer=producer):
+                self.assertIs(True, owner["fresh_output_guard"])
+                self.assertIn("schematic-gen", owner["packages"])
+                self.assertTrue(set(self.guard_native(plain, producer)) <= set(owner["native"]))
+        self.assertEqual(
+            estimate_jobs(plain["cells"], plain["environments"]), plain["job_estimate"]
+        )
+
+    def test_an_empty_selection_schedules_no_owner(self) -> None:
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
+            with self.subTest(generation=generation):
+                plan = self.plan(event="pull_request", plan_generation=generation)
+                self.assertEqual([], self.build_owners(plan))
+                self.assertEqual([], self.project(plan)["build_owners"])
+
+    def test_an_unrelated_change_selects_no_guard(self) -> None:
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
+            with self.subTest(generation=generation):
+                plan = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=generation)
+                owners = self.build_owners(plan)
+                self.assertTrue(owners)
+                self.assertEqual([], [owner for owner in owners if owner["fresh_output_guard"]])
+                self.assertTrue(all(owner["builds"] for owner in owners))
+
+    def test_an_older_plan_falls_back_to_every_schematic_producer(self) -> None:
+        # The default generation states no guard selection, and its pruned
+        # `builds` cannot say one existed: the conservative rule schedules it.
+        plain = self.plan(SCHEMATIC, event="pull_request")
+        self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, plain["schema_version"])
+        reused = self.reuse_tests(plain)
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        owners = self.owners(reused)
+        self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+        for owner in owners.values():
+            self.assertEqual(([], True), (owner["builds"], owner["fresh_output_guard"]))
+        # The generations before 10 are no longer read at all.
+        for version in (8, 7):
+            with self.subTest(version=version), self.assertRaisesRegex(PlannerError, "schema-version"):
+                self.owners({**copy.deepcopy(reused), "schema_version": version})
+        self.assertEqual(["macos-latest", "ubuntu-latest"], reused["preflight_os"])
+
+    def test_guard_only_owners_leave_the_archive_path_guard_and_dependent_checks_executing(self) -> None:
+        # The companion runs on an ordinary lint cell (test-toolkit changed)
+        # and on its guard-only lint cell (another source changed); a check
+        # compiling unchanged dependents runs in both. Everything else reused.
+        for files, check in (
+            ((SCHEMATIC, "tools/test-toolkit/src/lib.rs"), "test-toolkit"),
+            ((SCHEMATIC, "claudine/lib/src/lib.rs"), "claudine"),
+        ):
+            with self.subTest(files=files):
+                plain = self.plan(*files, event="pull_request", plan_generation=REPORTING)
+                reused = self.apply(plain, passes(plain), [])
+                executing = {
+                    (cell["package"], cell["environment"], cell["gate"]): cell
+                    for cell in reused["cells"]
+                    if cell["execution"] == "execute"
+                }
+                lint = executing[("test-toolkit", "ubuntu-latest", "lint")]
+                self.assertIn("archive-path-guard", [entry["name"] for entry in lint["companions"]])
+                self.assertEqual(check == "claudine", bool(lint.get("companions_only")))
+                self.assertTrue(executing[(check, "ubuntu-latest", "check")]["dependents"])
+                owners = self.owners(reused)
+                self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+                self.assertTrue(all(owner["fresh_output_guard"] and not owner["builds"] for owner in owners.values()))
 
 
 if __name__ == "__main__":

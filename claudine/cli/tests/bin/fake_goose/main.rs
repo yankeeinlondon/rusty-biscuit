@@ -105,6 +105,9 @@ fn main() {
             if previous.as_deref() == Some("-t") {
                 prompt = argument.clone();
             }
+            if previous.as_deref() == Some("--instructions") && argument == "-" {
+                std::io::stdin().read_to_string(&mut prompt).expect("read Goose's prompt from stdin");
+            }
             previous = Some(argument);
         }
     }

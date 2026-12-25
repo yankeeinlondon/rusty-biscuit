@@ -1,0 +1,54 @@
+{
+  "argument_files": {},
+  "argv": [
+    "--repo",
+    "{root}",
+    "--environment",
+    "windows-latest",
+    "--resolved-plan",
+    "--head",
+    "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+    "--plan-out",
+    "{out}/plan.json"
+  ],
+  "canned": {},
+  "description": "a seed request without --all is a usage error: exit 2, no plan",
+  "environment": {
+    "BISCUIT_EVIDENCE_CLIENT": "evidence-client",
+    "CARGO_NET_OFFLINE": "true",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_AUTHOR_EMAIL": "ci@example.com",
+    "GIT_AUTHOR_NAME": "CI Test",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_EMAIL": "ci@example.com",
+    "GIT_COMMITTER_NAME": "CI Test",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C.UTF-8",
+    "PYTHONHASHSEED": "0",
+    "TZ": "UTC"
+  },
+  "expected": {
+    "error": null,
+    "exit": 2,
+    "plan_sha256": null,
+    "stderr": "usage: affected_scope.py [-h] [--all] [--apply-to FILE]\n                         [--failure-decision FILE] [--blocking-evidence FILE]\n                         [--accepted-cells FILE] [--accepted-environment NAME]\n                         [--resolved-plan] [--plan-generation VERSION]\n                         [--plan-out FILE] [--constraints DIR]\n                         [--evidence-rejections FILE] [--anchors FILE]\n                         [--full-recovery-anchors REASON]\n                         [--artifact-repo OWNER/NAME] [--repo REPO]\n                         [--release-comparison RELEASE_COMPARISON]\n                         [--release-guard RELEASE_GUARD] [--base BASE]\n                         [--head HEAD]\n                         [--event {pull_request,push,schedule,workflow_dispatch}]\n                         [--all-environments] [--proven-event EVENT]\n                         [--environment NAME] [--deleted PATH]\n                         [--renamed-from PATH] [--arguments-file FILE]\n                         [--release-packages-file FILE]\n                         [files ...]\naffected_scope.py: error: --environment selects the full workspace: it requires --all and --resolved-plan\n",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "inputs": {
+    "files": {},
+    "listings": {},
+    "minimization": "structure",
+    "stats": {}
+  },
+  "name": "refuse-environment-without-all",
+  "path_lists": null,
+  "policy_date": "2026-11-25",
+  "tapes": [],
+  "tree": {
+    "base": "0000000000000000000000000000000000000000",
+    "head": "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+    "kind": "real"
+  }
+}

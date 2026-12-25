@@ -1406,7 +1406,10 @@ components:
       description: |
         One primary-database read. `generation` changes on restore and
         `retention_epoch` on pruning; a read pinned to an older value answers 409
-        `stale_snapshot` or `snapshot_pruned`.
+        `stale_snapshot` or `snapshot_pruned`. A history or change-feed page is
+        checked again after its rows are read, and answers 409 `snapshot_pruned`
+        (or `cursor_expired` past the replay horizon) rather than a page a
+        concurrent prune or tombstone expiry made incomplete.
       properties:
         repository_id: { $ref: "#/components/schemas/RepositoryId" }
         generation: { type: string, minLength: 1 }

@@ -1,0 +1,2 @@
+# The repository ignores *.tgz; this genuine registry tarball is a test fixture.
+!detect-libc-2.1.2.tgz

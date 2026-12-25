@@ -27,6 +27,44 @@ export async function readRepository(db: D1Database, repositoryId: string): Prom
     .first<RepositoryRow>();
 }
 
+/** The counters a page's snapshot is checked against once its rows are read. */
+export interface SnapshotValidity {
+  generation: string;
+  retention_epoch: number;
+  observation_event_horizon: number;
+  location_event_horizon: number;
+  /** 1 when an observation tombstone lies beyond the given watermark. */
+  observations_pruned_after: number;
+  /** 1 when a location tombstone lies beyond the given watermark. */
+  locations_pruned_after: number;
+}
+
+/**
+ * One read of the repository's counters and whether either stream holds a
+ * `pruned` tombstone beyond the given watermarks. A tombstone beyond a
+ * snapshot's watermark means a row that snapshot bounded was deleted after
+ * it was taken, even when the retention epoch had already advanced (a
+ * snapshot taken while a job was deleting rows).
+ */
+export async function readSnapshotValidity(
+  db: D1Database,
+  repositoryId: string,
+  observationWatermark: number,
+  locationWatermark: number,
+): Promise<SnapshotValidity | null> {
+  return db
+    .prepare(
+      `SELECT generation, retention_epoch, observation_event_horizon, location_event_horizon,
+              EXISTS (SELECT 1 FROM observation_events
+                      WHERE repository_id = ?1 AND seq > ?2 AND kind = 'pruned') AS observations_pruned_after,
+              EXISTS (SELECT 1 FROM location_events
+                      WHERE repository_id = ?1 AND seq > ?3 AND kind = 'pruned') AS locations_pruned_after
+       FROM repositories WHERE repository_id = ?1`,
+    )
+    .bind(repositoryId, observationWatermark, locationWatermark)
+    .first<SnapshotValidity>();
+}
+
 // `sequence` is the observation's latest `accepted` event: an ID ingested
 // again after it was pruned has two, and only the later one describes the
 // stored row. Heads arrive as one JSON parameter (D1 caps bound parameters at
@@ -70,7 +108,7 @@ export async function readHistory(db: D1Database, repositoryId: string, range: H
 /** Sorted IDs of the observations whose `retry_of` names `observationId`. */
 export async function readRetriedBy(db: D1Database, repositoryId: string, observationId: string): Promise<string[]> {
   const { results } = await db
-    .prepare("SELECT observation_id FROM observations WHERE repository_id = ?1 AND retry_of = ?2 ORDER BY observation_id")
+    .prepare("SELECT observation_id FROM observations INDEXED BY observations_retry WHERE repository_id = ?1 AND retry_of = ?2 ORDER BY observation_id")
     .bind(repositoryId, observationId)
     .all<{ observation_id: string }>();
   return results.map((row) => row.observation_id);
@@ -193,7 +231,9 @@ export interface LocationStreamRow {
 
 // The tombstone that removed an event's row is the first `pruned` event for
 // its event ID after it; checking the tombstone first keeps an event ID that
-// was reused after pruning from being rendered with the newer row.
+// was reused after pruning from being rendered with the newer row. Only
+// tombstones within the watermark count: a later one belongs to a state
+// after the snapshot, which the caller refuses rather than renders.
 const SELECT_LOCATION_STREAM = `
 SELECT e.seq, e.kind, e.observation_id, e.location_key,
        CASE WHEN e.kind = 'pruned' THEN e.job_id ELSE p.job_id END AS tombstone_job_id,
@@ -208,7 +248,7 @@ LEFT JOIN location_events p
   ON e.kind <> 'pruned'
  AND p.seq = (SELECT MIN(q.seq) FROM location_events q
               WHERE q.repository_id = e.repository_id AND q.event_id = e.event_id
-                AND q.kind = 'pruned' AND q.seq > e.seq)
+                AND q.kind = 'pruned' AND q.seq > e.seq AND q.seq <= ?3)
 LEFT JOIN report_locations l
   ON e.kind <> 'pruned' AND p.seq IS NULL
  AND l.repository_id = e.repository_id AND l.event_id = e.event_id

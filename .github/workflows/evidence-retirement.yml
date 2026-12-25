@@ -1,0 +1,73 @@
+name: Evidence retirement
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Inspect the exact targets or apply a successful protected inventory.
+        type: choice
+        options: [inventory, apply]
+        required: true
+      expected-main:
+        description: Full current main commit SHA.
+        type: string
+        required: true
+      inventory-run-id:
+        description: Successful inventory run at expected-main (required for apply).
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: evidence-retirement
+  cancel-in-progress: false
+
+jobs:
+  operation:
+    name: Protected retirement (${{ inputs.operation }})
+    if: github.repository == 'yankeeinlondon/rusty-biscuit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: evidence-operator
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the pinned evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Run retirement operation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          OPERATION: ${{ inputs.operation }}
+          INVENTORY_RUN_ID: ${{ inputs.inventory-run-id }}
+          CLOUDFLARE_RETIREMENT_API_TOKEN: ${{ secrets.CLOUDFLARE_RETIREMENT_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$INVENTORY_RUN_ID" ]]; then
+            args+=(--inventory-run-id "$INVENTORY_RUN_ID")
+          fi
+          python3 scripts/ci/evidence_retirement.py --operation "$OPERATION" --expected-main "$EXPECTED_MAIN" \
+            "${args[@]}" --output "$RUNNER_TEMP/retirement"
+      - name: Keep retirement proof
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: retirement-${{ inputs.operation }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retirement/
+          if-no-files-found: error
+      - name: Keep a partial journal
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: retirement-diagnostics-${{ inputs.operation }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retirement/
+          if-no-files-found: ignore

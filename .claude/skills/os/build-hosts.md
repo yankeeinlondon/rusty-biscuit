@@ -9,9 +9,9 @@ planning cross-OS evidence, and say which hosts were declared when you report.
 
 | Variable | Provides | Notes |
 |---|---|---|
-| `BUILD_LINUX` | Native Linux | Has `tmux` and `wezterm`, but no `Xvfb`, `kitty`, or `xdotool`, so X11 Level 3 tests skip there. Run those in Docker instead ([macos.md](macos.md)). It has no `rsync` (copy a tree with `tar` over `ssh`) and no Chrome or Chromium, so a Linux browser reading runs in Docker too. Do not install packages on it. |
+| `BUILD_LINUX` | Native Linux | Has `tmux` and `wezterm`, but no `Xvfb`, `kitty`, or `xdotool`, so X11 Level 3 tests skip there. Run those in Docker instead ([macos.md](macos.md)). It has no `rsync` (copy a tree with `tar` over `ssh`) and no Chrome or Chromium, so a Linux browser reading runs in Docker too. It has no Docker either, so the distribution build's pinned container runs on this Mac instead. Its Python has neither `pip` nor `ensurepip`, so `python3 -m venv` fails. For a throwaway install, use `python3 -m venv --without-pip venv` and run pip from a copied pip wheel (`venv/bin/python pip-24.2-py3-none-any.whl/pip install …`). Do not install packages on it. |
 | `BUILD_WIN` | Native Windows, with PowerShell as the remote shell | Git's stderr appears as a red `NativeCommandError`; ignore it. Redirecting a native program with `*>` wraps each stderr line in a `RemoteException` record hard-wrapped at console width, so a long line splits; read structured output from a file the program writes. `scp` to a non-system drive spells the drive in the path: `"${BUILD_WIN}":/B:/coding/…`. |
-| `BUILD_WSL` | A WSL2 Ubuntu guest | `cross-check` runs CI's archive mode here ([wsl.md](wsl.md)). For ad hoc commands, wrap them in `bash -lc`: non-login shells do not have `~/.cargo/bin` on `PATH`. |
+| `BUILD_WSL` | A WSL2 Ubuntu guest | `cross-check` runs CI's archive mode here ([wsl.md](wsl.md)). For ad hoc commands, wrap them in `bash -lc`: non-login shells do not have `~/.cargo/bin` on `PATH`. It has no Docker. `pip3` exists, but `ensurepip` does not, so `python3 -m venv` fails there too; use the `--without-pip` approach above. |
 | `BUILD_MACOS` | A macOS host other than this one | Same flow as Linux. |
 
 Each value is an SSH destination (an `~/.ssh/config` alias or `user@host`).
@@ -52,11 +52,18 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   and remote shells: the run fails with a shell syntax error, no test runs,
   and the summary still prints `pass`. Confirm the `Summary` line's test
   count before trusting a narrowed run.
-- **Archive vs native mode.** The `wsl` leg runs CI's nextest archive mode,
-  with the builder's target dir hidden. It catches failures that only the
-  `wsl2-ubuntu` CI leg would see. Any Cargo build flag (`--features`,
+- **Archive vs native mode.** By default every leg runs CI's nextest archive
+  mode, with the builder's target dir hidden; on `wsl` it catches failures
+  that only the `wsl2-ubuntu` CI leg would see. `--mode native` runs the
+  native `just _expected_manifest` / `just _test` recipes in the standing
+  clone (PowerShell on `windows`, never a WSL process) with the plan's
+  features, after `git clean -fdxq -e /target` removes every ignored file
+  but `target/`; on `wsl` it is always smoke, since CI runs WSL2 only from
+  an archive. Either mode can prove `windows-latest`; `just ci-seed` runs
+  Windows legs native, which skips producing an archive. `--mode archive` is explicit archive, and refuses a build flag
+  (exit 2). Without `--mode`, any Cargo build flag (`--features`,
   `--all-features`, `--no-default-features`) switches *every* host to plain
-  `cargo nextest run`, with no tier filter, no receipt, and no published
+  `cargo nextest run`, with no tier filter, no capture, and no published
   observation. In archive mode a target selector (`--test l1`, `--lib`) gets a
   usage error from `--archive-file` and the leg fails.
 - **Filtering.** Positional args are nextest test-name substrings, and
@@ -93,13 +100,40 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
 
 ### Publication
 
-A leg publishes a `rig` observation for its own environment only
-(`wsl2-ubuntu` or `windows-latest`), and only when all of these hold:
+A captured leg builds the tested revision's own `evidence-client` on the
+host and runs `capture begin` in the checkout its tests read, once before
+the tests and once after. It ships both sessions (and an archive leg's
+verified build manifest) in `<reports>/capture`. Under `r2` and `paused`,
+`evidence-client publish-receipt --kind rig` judges the leg by those facts,
+not by its host. The run reads the activation once (`evidence_client.py
+activation`, printed as `evidence generations: …`). Unless it is `active`
+the script requests version-1 records, which are still filed for
+`wsl2-ubuntu` and `windows-latest` only, so a Linux or macOS leg prints
+`<environment> is not a rig environment for a version-1 record`; `active`
+passes `--plan-generation 13` and `--proof-writes attempt-proof`, and any
+environment can then be filed. When the activation refuses writes, no leg is
+offered to the client at all. It publishes a `rig` observation for the leg's own
+environment only when all of these hold:
 
-- the remote tested tree is exactly the outgoing `HEAD`'s tree;
-- the remote worktree is clean;
-- the run is unfiltered and in archive mode;
+- the captured tree is exactly the outgoing `HEAD`'s tree (an uncommitted
+  throwaway tree prints `the remote tested tree … is not this head's tree`),
+  and both sessions bind the same plan and cell;
+- the head has a scope, decided by where it is and never by the rig:
+  `main` when `origin/main` reaches it, else the current branch the script
+  passes as `--branch` (a detached unmerged head, or a local `main` ahead of
+  `origin/main`, has none), and the plan has the leg's cell;
+- the checkout was clean before the run and unchanged after it;
+- the capture is not smoke: the filter is none or exactly the planner's
+  `BISCUIT_TEST_NARROW` narrowing (forwarded nextest arguments are always
+  smoke), features match the plan, and a native leg is not on `wsl2-ubuntu`;
+- an archive leg's archive passed `_ci_build_verify`;
 - the leg reported `cross-check-manifest-exit: 0`.
+
+Under `paused` a qualifying leg is kept as a local pending bundle (exit 4)
+and nothing is uploaded; `r2` submits it to the public Git inbox. Under
+`notes` the legacy `observation_notes.py` publisher still records
+archive-mode `wsl2-ubuntu` and `windows-latest` legs only, from the tree,
+dirty, and filter markers.
 
 Any other run prints `cross-check: publishing no <environment> observation -
 <reason>`. A completed failure is published as a failing observation. A
@@ -109,9 +143,8 @@ its tests publishes nothing.
 The leg leaves its staging dir (`manifest.jsonl`, `L1/<package>.xml`,
 `expected-L1.json`) at `<clone dir>/cross-check-<run id>-reports`. The
 orchestrating host fetches it and then deletes it remotely. `completion.py`
-and the publisher (`scripts/ci/observation_notes.py publish-receipt --kind
-rig`) run on the orchestrating host, because the Windows host has no usable
-`python3`. Evidence lands under
+and the publisher run on the orchestrating host, because the Windows host
+has no usable `python3`. Evidence lands under
 `${BISCUIT_CI_EVIDENCE_DIR:-~/.rusty-biscuit/ci-evidence}/<head>/<environment>/`.
 
 Exit statuses:

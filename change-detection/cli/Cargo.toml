@@ -1,0 +1,37 @@
+[package]
+name = "change-detection-cli"
+description = "The `change` command: advisory change and blast-radius reports."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/yankeeinlondon/rusty-biscuit"
+homepage = "https://github.com/yankeeinlondon/rusty-biscuit/tree/main/change-detection"
+readme = "../README.md"
+autotests = false
+
+[[bin]]
+name = "change"
+path = "src/main.rs"
+
+[dependencies]
+change-detection = { path = "../lib" }
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+serde = "1.0"
+serde_json = "1.0"
+# Human output: `Prose` and `UnorderedList`, with plain rendering.
+biscuit-terminal = { path = "../../biscuit-terminal/lib" }
+# `OutputOptions`, `TerminalProfile` and `Width`, which build the plain and
+# degraded terminals the components render on.
+renderable = { path = "../../renderable" }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+test-toolkit = { path = "../../tools/test-toolkit" }
+tempfile = "3"
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]

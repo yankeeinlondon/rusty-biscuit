@@ -100,6 +100,14 @@ impl Found {
 
 /// The paths `arms` (each arm's declarations) declare from differing files.
 pub(super) fn contested_paths(arms: &[Vec<Found>]) -> Vec<Vec<String>> {
+    // Every property of every schema a process prepares comes through here, and
+    // nearly all have one arm or one declaring file, so the table is built only
+    // for arms that can differ.
+    let mut sites = arms.iter().flatten().map(|found| &found.site.file);
+    let first = sites.next();
+    if arms.len() < 2 || sites.all(|file| Some(file) == first) {
+        return Vec::new();
+    }
     let mut files: BTreeMap<&Vec<String>, (usize, &Option<PathBuf>, bool)> = BTreeMap::new();
     for (index, found) in arms.iter().enumerate() {
         for Found { path, site } in found {

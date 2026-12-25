@@ -189,6 +189,21 @@ describe("runInventory", () => {
     expect(report.notes.note_blob_bytes.count).toBe(2);
   });
 
+  it("reads only per-environment refs, so a retired scope-receipt ref is not inventoried", async () => {
+    const base = snapshot([{ annotated: "c1", text: collection(observation("o1", "a", "pass")), at: NOW - DAY }]);
+    // Frozen history: a version-1 scope receipt on the retired scope ref.
+    const receipt = JSON.stringify({ schema_version: 1, base: "b", head: "h", tree: "t", plan_schema_version: 10, plan: {}, scope: {} });
+    const withScope: NotesSnapshot = {
+      refs: [...base.refs, { ref: "refs/notes/ci-local/scope", tip: "tip2", versions: [{ annotated: "c1", blob: "s0", written_at: NOW - DAY }], current: { c1: "s0" } }],
+      blobs: { ...base.blobs, s0: receipt },
+    };
+    const report = await runInventory(options, sources(withScope));
+    expect(report.notes.refs.map((ref) => ref.ref)).toEqual(["refs/notes/ci-local/ubuntu-latest"]);
+    expect(report.notes.unparseable_notes).toBe(0);
+    expect(report.notes.observations).toBe(1);
+    expect(report.notes.note_blob_bytes.count).toBe(1);
+  });
+
   it("treats an empty scan as a missing baseline, not a zero estimate", async () => {
     const report = await runInventory(options, sources(snapshot([])));
     expect(report.feasible).toBe(false);

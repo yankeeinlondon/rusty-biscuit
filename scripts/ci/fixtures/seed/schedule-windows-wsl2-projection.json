@@ -1,0 +1,181 @@
+{
+  "cells": [
+    [
+      "alpha-core",
+      "windows-latest",
+      "L1"
+    ],
+    [
+      "alpha-core",
+      "windows-latest",
+      "L2"
+    ],
+    [
+      "alpha-core",
+      "wsl2-ubuntu",
+      "L1"
+    ],
+    [
+      "alpha-core",
+      "wsl2-ubuntu",
+      "L2"
+    ],
+    [
+      "featured",
+      "windows-latest",
+      "L1"
+    ],
+    [
+      "featured",
+      "wsl2-ubuntu",
+      "L1"
+    ],
+    [
+      "web-server",
+      "windows-latest",
+      "L1"
+    ],
+    [
+      "web-server",
+      "wsl2-ubuntu",
+      "L1"
+    ]
+  ],
+  "packages": {
+    "alpha-core": {
+      "features": "",
+      "profiles": [
+        "ci"
+      ]
+    },
+    "featured": {
+      "features": "--features ci-helper",
+      "profiles": [
+        "ci"
+      ]
+    },
+    "web-server": {
+      "features": "",
+      "profiles": [
+        "ci"
+      ]
+    }
+  },
+  "builds": [
+    {
+      "package": "alpha-core",
+      "producer": "ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "wsl2-ubuntu",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-unknown-linux-gnu",
+      "profile": "test",
+      "features": ""
+    },
+    {
+      "package": "alpha-core",
+      "producer": "windows-latest",
+      "compatible_environments": [
+        "windows-latest"
+      ],
+      "consumers": [
+        {
+          "environment": "windows-latest",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-pc-windows-msvc",
+      "profile": "test",
+      "features": ""
+    },
+    {
+      "package": "featured",
+      "producer": "ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "wsl2-ubuntu",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-unknown-linux-gnu",
+      "profile": "test",
+      "features": "--features ci-helper"
+    },
+    {
+      "package": "featured",
+      "producer": "windows-latest",
+      "compatible_environments": [
+        "windows-latest"
+      ],
+      "consumers": [
+        {
+          "environment": "windows-latest",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-pc-windows-msvc",
+      "profile": "test",
+      "features": "--features ci-helper"
+    },
+    {
+      "package": "web-server",
+      "producer": "ubuntu-latest",
+      "compatible_environments": [
+        "ubuntu-latest",
+        "wsl2-ubuntu"
+      ],
+      "consumers": [
+        {
+          "environment": "wsl2-ubuntu",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-unknown-linux-gnu",
+      "profile": "test",
+      "features": ""
+    },
+    {
+      "package": "web-server",
+      "producer": "windows-latest",
+      "compatible_environments": [
+        "windows-latest"
+      ],
+      "consumers": [
+        {
+          "environment": "windows-latest",
+          "gate": "L1"
+        }
+      ],
+      "target": "x86_64-pc-windows-msvc",
+      "profile": "test",
+      "features": ""
+    }
+  ],
+  "producing_environments": [
+    {
+      "name": "ubuntu-latest",
+      "for": [
+        "wsl2-ubuntu"
+      ]
+    }
+  ],
+  "build_owners": [
+    "ubuntu-latest",
+    "windows-latest"
+  ],
+  "preflight_os": [
+    "ubuntu-latest",
+    "windows-latest"
+  ]
+}

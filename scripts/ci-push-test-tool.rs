@@ -73,6 +73,10 @@
 //!   `--` (a `cargo run ... -- <args>` stand-in), in this cwd and environment,
 //!   with this process's stdin (the recorded bytes when `read_stdin` consumed
 //!   them), and exit with its status. Its stdout and stderr are inherited.
+//! - `project_plan`: answer `project --plan FILE` as `ci-planner project`
+//!   does, with the planner library this package links: the projection on
+//!   stdout, or the refusal on stderr and exit 1 (the `ci-local` recipe's
+//!   carried-plan call, which a test has no built `ci-planner` for).
 //! - `exit`: the exit code (default 0).
 
 use std::collections::BTreeMap;
@@ -122,6 +126,8 @@ struct Behavior {
     refuse_stdin_containing: Option<String>,
     #[serde(default)]
     hang: bool,
+    #[serde(default)]
+    project_plan: bool,
     #[serde(default)]
     exit: u8,
     #[serde(default)]
@@ -283,7 +289,40 @@ fn act(exe: &Path, behavior: &Behavior, argv: &[String], stdin: Option<&[u8]>) -
     if behavior.hang {
         hang();
     }
+    if behavior.project_plan {
+        return project_plan(argv);
+    }
     ExitCode::from(behavior.exit)
+}
+
+fn project_plan(argv: &[String]) -> ExitCode {
+    use evidence_client::plan_contract::{load_plan, PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS};
+    let [command, flag, path] = argv else {
+        eprintln!("ci-push-test-tool: project_plan answers only `project --plan FILE`, not {argv:?}");
+        return ExitCode::from(2);
+    };
+    if command != "project" || flag != "--plan" {
+        eprintln!("ci-push-test-tool: project_plan answers only `project --plan FILE`, not {argv:?}");
+        return ExitCode::from(2);
+    }
+    let today = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let today = PolicyDate::parse(&today).expect("today is a policy date");
+    let projected = std::fs::read(path)
+        .map_err(|error| format!("{path}: {error}"))
+        .and_then(|bytes| {
+            load_plan(&bytes, READABLE_PLAN_SCHEMA_VERSIONS).map_err(|problem| format!("{path}: {problem}"))
+        })
+        .and_then(|plan| ci_planner::project_workflow(&plan, today).map_err(|error| error.to_string()));
+    match projected {
+        Ok(outcome) => {
+            println!("{}", ci_planner::doc::compact(&outcome.stdout));
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("ci-planner: error: {message}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn forward(program: &Path, argv: &[String], stdin: Option<&[u8]>) -> ExitCode {

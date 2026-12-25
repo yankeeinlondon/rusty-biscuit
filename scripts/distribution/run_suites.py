@@ -3,7 +3,7 @@
 
 This is what `just distribution-test` runs inside its temporary pinned Python
 environment, and what CI runs as `repo-deps`'s `distribution` companion suite
-(`SUITE_REGISTRY` in `scripts/ci/affected_scope.py`).
+(`ci-planner/lib/src/tables/suite_registry.json`).
 
 Two rules make a green run mean the suites ran:
 
@@ -51,8 +51,12 @@ SUITES: tuple[tuple[Path, str], ...] = (
     (HERE, "test_inspect"),
     (HERE, "test_installers"),
     (HERE, "test_licenses"),
+    (HERE, "test_npm_package"),
+    (HERE, "test_pypi_wheel"),
+    (HERE, "test_registry_publish"),
     (HERE, "test_tap"),
     (HERE, "test_verify_binstall"),
+    (HERE, "test_verify_registry_install"),
     (HERE, "test_verify_runtime"),
 )
 

@@ -1,0 +1,144 @@
+{
+  "arguments": {
+    "existing": [],
+    "new": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 1,
+            "passed": 3,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "exit_code": 100,
+          "failed_tests": [
+            "suite::boom"
+          ],
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "fail",
+          "package": "alpha",
+          "report": "alpha-L1-fail-12.xml"
+        },
+        "completion": "complete",
+        "observation_id": "e51f5b0ff132d660bcf242cf7fb5cf842710b57ad84c3659d5d9c8598aa36c0a",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 36,
+            "path": "alpha-L1-fail-12.xml",
+            "sha256": "6199e88cd28d83b98dffaf3b6bc7e12ff92d92c96385bdfe35e0ea2d6ab3c48f",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/3c04491a5bc50a0e2ad62af6a97e445eb61a2186ea904cb4cc24f264ff2217a8.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "15b238757d427ed7a70127becd25703fa3d56386",
+      "1bcbe7cc9e98569fc3a1444b6af4a24f17d7c62a",
+      "1f1ddc5d2e1fa32b727e85728f71d4e921b89aec",
+      "2105c2b694089b1c016ff1faad49035d0311e38b",
+      "301ebfd24b20476a09682f43e51cd7694b94b28e",
+      "48ac7194dd9d8fa765adc175e314796032f2e133",
+      "5757e29a4db705234e0b8e5d6f9afb87f2211f0a",
+      "605d00a3f573b6a9029479eefa6639114f9ede78",
+      "6a238edb413e3bbfa32e32476cea98a697e70f35",
+      "81d76d5bffb13fdbe443caa93bead3c3b97ca111",
+      "956fed3cdbb6a24c5240d53daaac958e930531ae",
+      "96e827a3d3a785172cc5778c013d51dd5bcfeb02",
+      "b06936b9fd9aebc9ce304b7315847f68b1d91cff",
+      "be12eb8b1b069945c010c2a3b6c2f8327fe71320",
+      "cf7865e961f255277581985f17c163b316d981e2",
+      "e069029091919d12b58315842d1d80a474732333",
+      "e5e7e6f7cb6de18958b725102b0ae3e157239c21",
+      "e87a566fbbdc4f9bd73582c605330d230af1c1d2"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/09843b923d9c28bbcd3690fed7f9de183c43f74f6fcc2a04df3b369dbc224b05.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt107-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 1,
+          "passed": 3,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 12,
+        "exit_code": 100,
+        "failed_tests": [
+          "suite::boom"
+        ],
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "fail",
+        "package": "alpha",
+        "report": "alpha-L1-fail-12.xml"
+      },
+      "completion": "complete",
+      "observation_id": "e51f5b0ff132d660bcf242cf7fb5cf842710b57ad84c3659d5d9c8598aa36c0a",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 36,
+          "path": "alpha-L1-fail-12.xml",
+          "sha256": "6199e88cd28d83b98dffaf3b6bc7e12ff92d92c96385bdfe35e0ea2d6ab3c48f",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_retry_naming_its_predecessor_supersedes_it",
+  "test_outcome": "pass"
+}

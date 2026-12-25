@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "<root>/elsewhere",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/a4c48f82637d9d4e8ab38e5633a2a45ba6ce776a64876f6e189f0eaa01b2a3a9.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_a_report_dir_that_does_not_hold_the_reports_is_refused-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt122-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "raised": {
+    "message": "<root>/elsewhere does not retain L1/alpha.xml; a receipt must not name reports that are not there",
+    "type": "builtins.ValueError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_a_report_dir_that_does_not_hold_the_reports_is_refused-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_a_report_dir_that_does_not_hold_the_reports_is_refused",
+  "test_outcome": "pass"
+}

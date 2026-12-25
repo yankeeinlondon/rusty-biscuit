@@ -1,0 +1,114 @@
+set dotenv-load
+set positional-arguments
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+
+BOLD := '\033[1m'
+DIM := '\033[2m'
+ITALIC := '\033[3m'
+RESET := '\033[0m'
+RED := '\033[31m'
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo "ci-planner Library & CLI"
+    echo "========================"
+    echo
+    just --list | grep -v 'default'
+
+# build library and CLI
+build *args="":
+    @just _build ci-planner "CI Planner Library" {{args}}
+    @just _build ci-planner-cli "CI Planner CLI" {{args}}
+
+# --- Canonical lifecycle recipe set -----------------------------------------
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "ci-planner; ci-planner-cli"
+
+# test library and CLI
+test *args="":
+    @just _test_all "ci-planner; ci-planner-cli" {{args}}
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{ args }}
+
+# not applicable: ci-planner has no real-terminal (Level-2) tests
+test-l2:
+    @echo "test-l2: not applicable for ci-planner"
+
+# not applicable: ci-planner has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for ci-planner"
+
+# not applicable: ci-planner emits no HTML
+test-browser:
+    @echo "test-browser: not applicable for ci-planner"
+
+# not applicable: ci-planner has no tests that need a live service
+test-real:
+    @echo "test-real: not applicable for ci-planner"
+
+# Lint the library and CLI
+lint:
+    @just _lint ci-planner
+    @just _lint ci-planner-cli
+
+# not applicable: ci-planner has no benchmarks
+bench:
+    @echo "bench: not applicable for ci-planner"
+
+# Per-package LCOV coverage for the library and CLI.
+coverage *args="":
+    @just _coverage ci-planner {{args}}
+    @just _coverage ci-planner-cli {{args}}
+
+# Doctests for the library and CLI.
+doctest *args="":
+    @just _doctest ci-planner {{args}}
+    @just _doctest ci-planner-cli {{args}}
+
+# not applicable: ci-planner has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for ci-planner"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# Replay the frozen reference corpus through the Rust planner
+reference-replay *args="":
+    @cargo nextest run -p ci-planner -E 'test(/^reference::/)' {{args}}
+
+# install CLI binary
+install *args="":
+    @just build --release
+    @just _install "./cli" "CI Planner" "ci-planner" {{args}}
+
+# run CLI in development mode
+cli *args="":
+    @cargo run -p ci-planner-cli -- {{args}}
+
+# No-op recipe: reference color vars so linters won't report them as unused.
+# Run `just _colors` if you want to exercise this (it does nothing).
+_colors:
+    @: {{BOLD}} {{ITALIC}} {{RESET}} {{RED}} {{DIM}} >/dev/null || true

@@ -1,0 +1,65 @@
+{
+  "arguments": {
+    "cell_id": "beta/ubuntu-latest/L1",
+    "completion_path": {
+      "$path": "<tmp>/tmpt022-00/scratch/002-beta-ubuntu-latest-100-1-cancelled/completion/completion.json"
+    },
+    "gate_outcome": "cancelled",
+    "plan": {
+      "$value": "values/2957a44883c325c2355f9aa824cd35dc3cabbf4e8608649f531a0a988d577bd5.json"
+    },
+    "run": {
+      "$dataclass": "RunContext",
+      "fields": {
+        "attempt": 1,
+        "host_kernel": "",
+        "host_os": "",
+        "run_id": "100",
+        "workflow": ".github/workflows/ci.yml"
+      }
+    },
+    "stage": {
+      "$path": "<tmp>/tmpt022-00/scratch/002-beta-ubuntu-latest-100-1-cancelled/stage"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "checkout"
+  ],
+  "entry_point": "hosted_observations.build_observation",
+  "filesystem": {
+    "file": "snapshots/9d97ad49961585e077b4923aa73ed4466b44a5e8e9a0789c151082df6c190d54.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "45dce171dd01d00788e1dd9b9f3b04ce135bbc2d",
+      "5bcf2911e0dd1628619f6f436a5ac2ae0d737fe9",
+      "b2d3b0bc8260ea259e689bd0861e06fe8a8a5d9c"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/dce89be929fb1f04f359e1a113c1424cdfd8a22928cee80aea80cfa91c82fc1c.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublishTests.test_a_cancelled_run_publishes_only_what_was_uploaded-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt022-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "raised": {
+    "message": "the gate step of beta/ubuntu-latest/L1 ended cancelled; interrupted work earns no observation",
+    "type": "hosted_observations.HostedError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PublishTests.test_a_cancelled_run_publishes_only_what_was_uploaded-002",
+  "suite": "test_hosted_observations",
+  "test_id": "PublishTests.test_a_cancelled_run_publishes_only_what_was_uploaded",
+  "test_outcome": "pass"
+}

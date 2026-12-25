@@ -1,0 +1,143 @@
+{
+  "info": {
+    "name": "uv",
+    "package_url": "https://pypi.org/project/uv/",
+    "project_url": "https://pypi.org/project/uv/",
+    "release_url": "https://pypi.org/project/uv/0.9.5/",
+    "requires_python": ">=3.8",
+    "summary": "An extremely fast Python package and project manager, written in Rust.",
+    "version": "0.9.5",
+    "yanked": false,
+    "yanked_reason": null
+  },
+  "last_serial": 43775968,
+  "ownership": {
+    "organization": null,
+    "roles": []
+  },
+  "releases": {
+    "0.1.0": [
+      {
+        "comment_text": "",
+        "core-metadata": {
+          "sha256": "a37acbec8e08531dc715c8a2c144a7274021ce039385ad138e2531a10077b0a2"
+        },
+        "digests": {
+          "blake2b_256": "0ce3415f40a86918316951b69b42661731bf6c5e5007f4063bc564773aec4815",
+          "md5": "1b2bdf4f82219f3131e4833ccba91c96",
+          "sha256": "71291b3b3222da25a6af5ab9dfaec3bdd97fd4f0d21cf38a04cbd63000fa9da5"
+        },
+        "downloads": -1,
+        "filename": "uv-0.1.0-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+        "has_sig": false,
+        "md5_digest": "1b2bdf4f82219f3131e4833ccba91c96",
+        "packagetype": "bdist_wheel",
+        "python_version": "py3",
+        "requires_python": ">=3.8",
+        "size": 18578356,
+        "upload_time": "2024-02-15T19:44:47",
+        "upload_time_iso_8601": "2024-02-15T19:44:47.783250Z",
+        "url": "https://files.pythonhosted.org/packages/0c/e3/415f40a86918316951b69b42661731bf6c5e5007f4063bc564773aec4815/uv-0.1.0-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ],
+    "0.9.5": [
+      {
+        "comment_text": null,
+        "core-metadata": {
+          "sha256": "c03e15ddeb07b1701988b8279f96f062daa124c3cba5c2479df20bfd88d93695"
+        },
+        "digests": {
+          "blake2b_256": "b226bd6438cf6d84a6b0b608bcbe9f353d8e424f8fe3b1b73a768984a76bf80b",
+          "md5": "5edcb99463373c2f80b09853c91a2db0",
+          "sha256": "8603bb902e578463c50c3ddd4ee376ba4172ccdf4979787f8948747d1bb0e18b"
+        },
+        "downloads": -1,
+        "filename": "uv-0.9.5-py3-none-macosx_11_0_arm64.whl",
+        "has_sig": false,
+        "md5_digest": "5edcb99463373c2f80b09853c91a2db0",
+        "packagetype": "bdist_wheel",
+        "python_version": "py3",
+        "requires_python": ">=3.8",
+        "size": 18309280,
+        "upload_time": "2025-10-21T16:47:47",
+        "upload_time_iso_8601": "2025-10-21T16:47:47.919345Z",
+        "url": "https://files.pythonhosted.org/packages/b2/26/bd6438cf6d84a6b0b608bcbe9f353d8e424f8fe3b1b73a768984a76bf80b/uv-0.9.5-py3-none-macosx_11_0_arm64.whl",
+        "yanked": false,
+        "yanked_reason": null
+      },
+      {
+        "comment_text": null,
+        "core-metadata": false,
+        "digests": {
+          "blake2b_256": "6e6afab7dd47e7344705158cc3fcbe70b4814175902159574c3abb081ebaba88",
+          "md5": "9bc46397edba3d858a8f7f036422cc26",
+          "sha256": "d8835d2c034421ac2235fb658bb4f669a301a0f1eb00a8430148dd8461b65641"
+        },
+        "downloads": -1,
+        "filename": "uv-0.9.5.tar.gz",
+        "has_sig": false,
+        "md5_digest": "9bc46397edba3d858a8f7f036422cc26",
+        "packagetype": "sdist",
+        "python_version": "source",
+        "requires_python": ">=3.8",
+        "size": 3700444,
+        "upload_time": "2025-10-21T16:48:26",
+        "upload_time_iso_8601": "2025-10-21T16:48:26.847141Z",
+        "url": "https://files.pythonhosted.org/packages/6e/6a/fab7dd47e7344705158cc3fcbe70b4814175902159574c3abb081ebaba88/uv-0.9.5.tar.gz",
+        "yanked": false,
+        "yanked_reason": null
+      }
+    ]
+  },
+  "urls": [
+    {
+      "comment_text": null,
+      "core-metadata": {
+        "sha256": "c03e15ddeb07b1701988b8279f96f062daa124c3cba5c2479df20bfd88d93695"
+      },
+      "digests": {
+        "blake2b_256": "b226bd6438cf6d84a6b0b608bcbe9f353d8e424f8fe3b1b73a768984a76bf80b",
+        "md5": "5edcb99463373c2f80b09853c91a2db0",
+        "sha256": "8603bb902e578463c50c3ddd4ee376ba4172ccdf4979787f8948747d1bb0e18b"
+      },
+      "downloads": -1,
+      "filename": "uv-0.9.5-py3-none-macosx_11_0_arm64.whl",
+      "has_sig": false,
+      "md5_digest": "5edcb99463373c2f80b09853c91a2db0",
+      "packagetype": "bdist_wheel",
+      "python_version": "py3",
+      "requires_python": ">=3.8",
+      "size": 18309280,
+      "upload_time": "2025-10-21T16:47:47",
+      "upload_time_iso_8601": "2025-10-21T16:47:47.919345Z",
+      "url": "https://files.pythonhosted.org/packages/b2/26/bd6438cf6d84a6b0b608bcbe9f353d8e424f8fe3b1b73a768984a76bf80b/uv-0.9.5-py3-none-macosx_11_0_arm64.whl",
+      "yanked": false,
+      "yanked_reason": null
+    },
+    {
+      "comment_text": null,
+      "core-metadata": false,
+      "digests": {
+        "blake2b_256": "6e6afab7dd47e7344705158cc3fcbe70b4814175902159574c3abb081ebaba88",
+        "md5": "9bc46397edba3d858a8f7f036422cc26",
+        "sha256": "d8835d2c034421ac2235fb658bb4f669a301a0f1eb00a8430148dd8461b65641"
+      },
+      "downloads": -1,
+      "filename": "uv-0.9.5.tar.gz",
+      "has_sig": false,
+      "md5_digest": "9bc46397edba3d858a8f7f036422cc26",
+      "packagetype": "sdist",
+      "python_version": "source",
+      "requires_python": ">=3.8",
+      "size": 3700444,
+      "upload_time": "2025-10-21T16:48:26",
+      "upload_time_iso_8601": "2025-10-21T16:48:26.847141Z",
+      "url": "https://files.pythonhosted.org/packages/6e/6a/fab7dd47e7344705158cc3fcbe70b4814175902159574c3abb081ebaba88/uv-0.9.5.tar.gz",
+      "yanked": false,
+      "yanked_reason": null
+    }
+  ],
+  "vulnerabilities": []
+}

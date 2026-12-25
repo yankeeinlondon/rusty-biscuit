@@ -17,6 +17,7 @@ pub fn install_goose(fixture: &CliProcessFixture) {
         &format!(
             "#!/bin/sh\n\
              printf '%s\\n' \"$*\" > \"$HOME/provider-prompt\"\n\
+             case \" $* \" in *' --instructions - '*) cat >> \"$HOME/provider-prompt\";; esac\n\
              if [ -n \"$CLAUDINE_INLINE_TARGET\" ]; then\n\
              CLAUDINE_DOC=\"$CLAUDINE_INLINE_TARGET\"\n\
              CLAUDINE_ADD=''\n\
@@ -40,9 +41,14 @@ pub fn install_goose(fixture: &CliProcessFixture) {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .expect("a home directory for the provider prompt");
+    let mut prompt = format!("{}\n", args.join(" "));
+    if args.windows(2).any(|pair| pair == ["--instructions", "-"]) {
+        use std::io::Read as _;
+        std::io::stdin().read_to_string(&mut prompt).expect("read Goose instructions");
+    }
     std::fs::write(
         std::path::Path::new(&home).join("provider-prompt"),
-        format!("{}\n", args.join(" ")),
+        prompt,
     )
     .expect("write provider prompt");
     if let Ok(target) = std::env::var("CLAUDINE_INLINE_TARGET") {

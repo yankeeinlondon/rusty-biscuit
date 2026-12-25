@@ -1,0 +1,56 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b44a8006470279d321080a3687eb5fefb20ed41d93b5d96c45c3f130f527bb3d.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0e3f60c7338fa479c3d80edb8ea00706c939134a",
+      "6adc6f0aaa567ff244d8c7ac3576381e2d909367",
+      "6e829521f4d6bbe7d4c6d2b117de2d503ab8a47f",
+      "7716e73c20e5ea36136b7356c43f5bd51a36e0b0",
+      "79e3bfb01619798ce56466832421b6e1764d94df",
+      "7a685a6281510254e1fb27c1ef56054f2e8be6ff",
+      "9b3960d6a12b63d4252ad3da9f151f25ade98d49",
+      "e300858fb4069261c86602e55196d413fbb712b4"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/40b4fbc1bad1f55aa014b989c5d7082e5d4f542be73de1401d9370ec7c174ce0.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "5fb6377b914eb3a1e6e47cf28ecbe1536312550f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_producer_and_proof_fields-047",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt081-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: observation 41dd5fde70d7 proof completion_record_digest must be a non-empty string (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_producer_and_proof_fields-047",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_producer_and_proof_fields",
+  "test_outcome": "pass"
+}

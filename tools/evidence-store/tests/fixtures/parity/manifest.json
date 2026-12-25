@@ -83,7 +83,7 @@
       "receipt_problems": []
     },
     {
-      "error": "$HOME/ci-evidence/bbbbbbbbb does not retain claudine-L1.xml: [Errno 2] No such file or directory: '$HOME/ci-evidence/bbbbbbbbb/claudine-L1.xml'",
+      "error": "$HOME/ci-evidence/bbbbbbbbb does not retain claudine-L1.xml",
       "files": [
         "adapter-v2-missing-report.json"
       ],
@@ -92,6 +92,7 @@
       "kind": "receipt-adapter",
       "name": "adapter-v2-missing-report",
       "note": "A complete cell whose report is not retained: the adapter refuses.",
+      "os_error": "FileNotFoundError",
       "receipt_problems": []
     },
     {
@@ -134,13 +135,13 @@
         "collection-hosted-fail.json",
         "collection-hosted-fail.canonical"
       ],
-      "identity": "4182cb3257c3c1a0016634fc3b9b3300ba3a41b5011d110202337555e5ace718",
+      "identity": "79a5849992183b95da01cf3f8a6012de099914c0ea7880b0f31b86f335fd1c99",
       "input": "collection-hosted-fail.json",
       "kind": "collection",
       "name": "collection-hosted-fail",
       "note": "A hosted fail observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "4fac2dabb94138c9355fd54e958856edbba34b66463b11391b53030fc3473490"
+        "9a6e5bf857e27d3e8be60b0ed5773e911137ccdaa6aef0d6854afcf789f8a54d"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"
@@ -151,13 +152,13 @@
         "collection-hosted-pass.json",
         "collection-hosted-pass.canonical"
       ],
-      "identity": "873db447bb689195a9d9e18aa879ae5e6d9a2ecc04a5a0dd6ba9a050d73207d6",
+      "identity": "894310e49d7d83b896c5afa443f8d16ecc7982cfd659e5633cd783f875f9fbb4",
       "input": "collection-hosted-pass.json",
       "kind": "collection",
       "name": "collection-hosted-pass",
       "note": "A hosted pass observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "f79b799723774b88f25cc10e3f49c4a5d02411be61cb7cbbbc45694aead16b21"
+        "7296b834764b5e302cc8e3a89b57ad1028c6034f28e186b8439a64a9e35bd1d7"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"
@@ -311,7 +312,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 1 column 6 (char 5)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-bare-fraction.txt"
@@ -324,7 +325,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 1 column 1 (char 0)",
+      "category": "empty-document",
       "exception": "JSONDecodeError",
       "files": [
         "loader-blank.txt"
@@ -337,7 +338,7 @@
     },
     {
       "accepts": false,
-      "error": "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)",
+      "category": "byte-order-mark",
       "exception": "JSONDecodeError",
       "files": [
         "loader-bom.txt"
@@ -350,7 +351,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting ',' delimiter: line 1 column 8 (char 7)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-comment.txt"
@@ -363,7 +364,7 @@
     },
     {
       "accepts": false,
-      "error": "Extra data: line 1 column 8 (char 7)",
+      "category": "trailing-content",
       "exception": "JSONDecodeError",
       "files": [
         "loader-concatenated.txt"
@@ -376,7 +377,7 @@
     },
     {
       "accepts": false,
-      "error": "Extra data: line 2 column 1 (char 8)",
+      "category": "trailing-content",
       "exception": "JSONDecodeError",
       "files": [
         "loader-concatenated-newline.txt"
@@ -389,7 +390,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting ',' delimiter: line 1 column 7 (char 6)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-dangling-point.txt"
@@ -402,6 +403,7 @@
     },
     {
       "accepts": false,
+      "category": "duplicate-key",
       "error": "duplicate key 'a'",
       "exception": "ValueError",
       "files": [
@@ -415,6 +417,7 @@
     },
     {
       "accepts": false,
+      "category": "duplicate-key",
       "error": "duplicate key 'a'",
       "exception": "ValueError",
       "files": [
@@ -428,7 +431,7 @@
     },
     {
       "accepts": false,
-      "error": "'utf-8' codec can't decode byte 0xed in position 6: invalid continuation byte",
+      "category": "invalid-utf8",
       "exception": "UnicodeDecodeError",
       "files": [
         "loader-encoded-surrogate.txt"
@@ -441,6 +444,7 @@
     },
     {
       "accepts": false,
+      "category": "nonfinite-number",
       "error": "Infinity is not a JSON number",
       "exception": "ValueError",
       "files": [
@@ -454,7 +458,7 @@
     },
     {
       "accepts": false,
-      "error": "Invalid \\escape: line 1 column 7 (char 6)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-invalid-escape.txt"
@@ -467,7 +471,7 @@
     },
     {
       "accepts": false,
-      "error": "'utf-8' codec can't decode byte 0xff in position 6: invalid start byte",
+      "category": "invalid-utf8",
       "exception": "UnicodeDecodeError",
       "files": [
         "loader-invalid-utf8.txt"
@@ -491,7 +495,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting ',' delimiter: line 1 column 7 (char 6)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-leading-zero.txt"
@@ -515,6 +519,7 @@
     },
     {
       "accepts": false,
+      "category": "nonfinite-number",
       "error": "NaN is not a JSON number",
       "exception": "ValueError",
       "files": [
@@ -528,6 +533,7 @@
     },
     {
       "accepts": false,
+      "category": "nonfinite-number",
       "error": "NaN is not a JSON number",
       "exception": "ValueError",
       "files": [
@@ -541,6 +547,7 @@
     },
     {
       "accepts": false,
+      "category": "nonfinite-number",
       "error": "-Infinity is not a JSON number",
       "exception": "ValueError",
       "files": [
@@ -565,7 +572,7 @@
     },
     {
       "accepts": false,
-      "error": "'utf-8' codec can't decode byte 0xc0 in position 6: invalid start byte",
+      "category": "invalid-utf8",
       "exception": "UnicodeDecodeError",
       "files": [
         "loader-overlong-utf8.txt"
@@ -578,7 +585,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 1 column 6 (char 5)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-plus-sign.txt"
@@ -591,7 +598,7 @@
     },
     {
       "accepts": false,
-      "error": "Invalid control character at: line 1 column 7 (char 6)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-raw-control.txt"
@@ -626,7 +633,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-single-quotes.txt"
@@ -650,7 +657,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting property name enclosed in double quotes: line 1 column 8 (char 7)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-trailing-comma.txt"
@@ -663,7 +670,7 @@
     },
     {
       "accepts": false,
-      "error": "Extra data: line 1 column 9 (char 8)",
+      "category": "trailing-content",
       "exception": "JSONDecodeError",
       "files": [
         "loader-trailing-garbage.txt"
@@ -687,7 +694,7 @@
     },
     {
       "accepts": false,
-      "error": "'utf-8' codec can't decode bytes in position 6-7: invalid continuation byte",
+      "category": "invalid-utf8",
       "exception": "UnicodeDecodeError",
       "files": [
         "loader-truncated-utf8.txt"
@@ -700,7 +707,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-unterminated.txt"
@@ -713,7 +720,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 1 column 6 (char 5)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-uppercase-literal.txt"
@@ -726,7 +733,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 3 column 1 (char 5)",
+      "category": "empty-document",
       "exception": "JSONDecodeError",
       "files": [
         "loader-whitespace-only.txt"
@@ -739,7 +746,7 @@
     },
     {
       "accepts": false,
-      "error": "Expecting value: line 1 column 1 (char 0)",
+      "category": "syntax",
       "exception": "JSONDecodeError",
       "files": [
         "loader-yaml.txt"
@@ -1954,7 +1961,7 @@
     },
     {
       "codes": null,
-      "exception": "TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'",
+      "exception": "TypeError",
       "files": [
         "v-counts-part-null.json"
       ],
@@ -1967,7 +1974,7 @@
     },
     {
       "codes": null,
-      "exception": "TypeError: unsupported operand type(s) for +: 'int' and 'str'",
+      "exception": "TypeError",
       "files": [
         "v-counts-part-string.json"
       ],

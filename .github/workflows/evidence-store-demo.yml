@@ -1,6 +1,6 @@
 name: evidence-store-demo
 
-# MANUAL-ONLY. Submits one explicitly named, already retained nightly CI cell
+# MANUAL-ONLY. Submits one explicitly named, already retained CI cell
 # to the evidence store, authenticating with this job's GitHub OIDC token. It is
 # the only OIDC workflow the service trusts (`oidc.trusted_workflows` in the
 # service configuration names this file on `refs/heads/main`), so it runs
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "ID of the nightly ci.yml run that retained the cell"
+        description: "ID of the ci.yml run that retained the cell"
         required: true
         type: string
       observation:

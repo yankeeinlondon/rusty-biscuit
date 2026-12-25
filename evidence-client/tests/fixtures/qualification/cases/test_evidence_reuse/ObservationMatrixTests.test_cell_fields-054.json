@@ -1,0 +1,72 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0d99adff37414ff18f063d2516a88868ca1d6c15",
+      "1cfa74408ae522fc8c99a28f2ecb25d8040500f8",
+      "1e2d274df6bbdbb3781e6513f475947aa73e8a07",
+      "220689889eeb7ddb475ab314d405cc2bab7cf97e",
+      "26b7648237e18c2b3bf23ab0911267b3dfeeade2",
+      "2b07548896135d8d93841c2bf204fc0fc355454c",
+      "3146161d51cb479fa5a543d23dd620e293a7b0b3",
+      "43a54a60a0c29ff70e6e94ece5b8eef1f54cbbdc",
+      "4a74e4062e545b5d5920cb5253d8ed8a964763d7",
+      "56b493bb1c4afa18359313c4812479971b2cee7b",
+      "8cad6177e6440dc39b02763ec981c084ba9180ce",
+      "a6c13037ce693eea98aa7540e2174f8c85b35c9f",
+      "aabd23c0e23c8ca422311bf13bd44887e8ab6bce",
+      "abecd26f6787fd5907b83f3745b1dc03e3f5b2ad",
+      "b14a0a3414a512ee1a718e35f5dfce6af78fe466",
+      "c76a0c46723a988c0908fed66dd3cdf93bed8a3f",
+      "c8321fb1b31cc77ddef4015a2dbb4b3d4cfde538",
+      "cc38800c665601626c9d2e57bbb91089589f3b1d",
+      "d83a4e75476a1b0edf7e3e35e734e1757d0e7030",
+      "dc3b0e3082e17542b4e416dea4e924b277653c7f",
+      "e8290ad624e2f7b778f59bb332adfa5fad5f86ec",
+      "ea31c5e044409cf34ab698e4bc8ca5e4ff697f07",
+      "f26177ac25180e58bdafd95c5bc95a895562a2ad",
+      "f293a7f338d6c3e2f8c4d1fdc883f54767305f13"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ccafe6ec528429a3ec951e810a0c79aa335a8a9631bdb48c81de733b70952143.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "cd2943ca8c6dd9bb4a74eafca10c313122b6191e"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_cell_fields-054",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt078-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: the macos-latest note on 8fa24cff2 is not valid JSON (duplicate key 'failed_tests')"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_cell_fields-054",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_cell_fields",
+  "test_outcome": "pass"
+}

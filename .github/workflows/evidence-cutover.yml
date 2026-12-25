@@ -1,0 +1,116 @@
+name: Evidence cutover
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Full current main commit SHA.
+        type: string
+        required: true
+      operation:
+        description: Cutover operation to run.
+        type: choice
+        required: true
+        options: [acceptance, export-rehearsal, inventory, import, compare, export]
+      setup-receipt-ref:
+        description: Commit holding .github/ci/evidence-setup-receipt.json (acceptance).
+        type: string
+      setup-receipt-sha256:
+        description: SHA-256 of that setup receipt (acceptance).
+        type: string
+      inventory-run-id:
+        description: Successful inventory dispatch at expected-main (import, compare, export).
+        type: string
+      import-run-id:
+        description: Successful import dispatch citing that inventory (compare).
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: evidence-cutover
+  cancel-in-progress: false
+
+jobs:
+  operation:
+    name: Protected cutover (${{ inputs.operation }})
+    if: github.repository == 'yankeeinlondon/rusty-biscuit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: evidence-operator
+    env:
+      EXPECTED_MAIN: ${{ inputs.expected-main }}
+      OPERATION: ${{ inputs.operation }}
+      INVENTORY_RUN_ID: ${{ inputs.inventory-run-id }}
+      IMPORT_RUN_ID: ${{ inputs.import-run-id }}
+      SETUP_RECEIPT_REF: ${{ inputs.setup-receipt-ref }}
+      SETUP_RECEIPT_SHA256: ${{ inputs.setup-receipt-sha256 }}
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GIT_TERMINAL_PROMPT: "0"
+      PYTHONDONTWRITEBYTECODE: "1"
+      RUSTC_WRAPPER: ""
+      EVIDENCE_CLIENT_REAL_R2_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify dispatch SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+      - name: Set up the pinned evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Set up Just
+        if: inputs.operation == 'acceptance'
+        uses: extractions/setup-just@v4
+      - name: Set up nextest
+        if: inputs.operation == 'acceptance' || inputs.operation == 'export-rehearsal'
+        uses: taiki-e/install-action@nextest
+      - name: Run the read-only or isolated operation
+        if: inputs.operation != 'acceptance' && inputs.operation != 'import'
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/evidence_cutover.py --operation "$OPERATION" --expected-main "$EXPECTED_MAIN" \
+            --inventory-run-id "$INVENTORY_RUN_ID" --import-run-id "$IMPORT_RUN_ID" \
+            --setup-receipt-ref "$SETUP_RECEIPT_REF" --setup-receipt-sha256 "$SETUP_RECEIPT_SHA256" \
+            --output "$RUNNER_TEMP/cutover"
+      - name: Run the protected write
+        if: inputs.operation == 'acceptance' || inputs.operation == 'import'
+        shell: bash
+        env:
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/evidence_cutover.py --operation "$OPERATION" --expected-main "$EXPECTED_MAIN" \
+            --inventory-run-id "$INVENTORY_RUN_ID" --import-run-id "$IMPORT_RUN_ID" \
+            --setup-receipt-ref "$SETUP_RECEIPT_REF" --setup-receipt-sha256 "$SETUP_RECEIPT_SHA256" \
+            --output "$RUNNER_TEMP/cutover"
+      - name: Keep the operation receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: cutover-${{ inputs.operation }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/
+          if-no-files-found: error
+      - name: Keep diagnostics for a refused operation
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cutover-diagnostics-${{ inputs.operation }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutover/
+          if-no-files-found: ignore

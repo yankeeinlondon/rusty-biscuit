@@ -1,0 +1,184 @@
+{
+  "schema_version": 5,
+  "run_id": "900",
+  "scope": [
+    "alpha"
+  ],
+  "areas": [
+    "alpha"
+  ],
+  "area_scope": [
+    "alpha"
+  ],
+  "accepted_evidence": [
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "tier": "L1",
+      "area": "alpha",
+      "origin": "local",
+      "measurements": "not recorded (v1 receipt)",
+      "evidence": {
+        "ref": "r2:main/macos-latest",
+        "commit": "004f0dbd6a69a59f962693ea78e0bdc3095c2a70",
+        "measurements": "not recorded (v1 receipt)"
+      }
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "tier": "L1",
+      "area": "alpha",
+      "origin": "local",
+      "measurements": "a qualified failure of alpha L1 on windows-latest",
+      "evidence": {
+        "ref": "r2:main/windows-latest",
+        "measurements": "a qualified failure of alpha L1 on windows-latest"
+      }
+    }
+  ],
+  "scope_degraded": false,
+  "scheduled": [
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "tier": "L1"
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "tier": "L1"
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "tier": "L1"
+    },
+    {
+      "package": "alpha",
+      "environment": "wsl2-ubuntu",
+      "tier": "L1"
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "tier": "lint"
+    }
+  ],
+  "records": [],
+  "cells": [
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "tier": "L1",
+      "area": "alpha",
+      "state": "PASS",
+      "origin": "local",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "compile_coverage_from": "L1",
+      "evidence": {
+        "ref": "r2:main/macos-latest",
+        "commit": "004f0dbd6a69a59f962693ea78e0bdc3095c2a70",
+        "measurements": "not recorded (v1 receipt)"
+      },
+      "scheduled": true,
+      "skip_evidence_degraded": true,
+      "reasons": [
+        "reused local evidence from r2:main/macos-latest: not recorded (v1 receipt)"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "tier": "L1",
+      "area": "alpha",
+      "state": "MISSING",
+      "origin": "none",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "compile_coverage_from": "L1",
+      "scheduled": true,
+      "skip_evidence_degraded": false,
+      "completion": {
+        "problems": [
+          "no completion record: nothing uploaded `completion-alpha-L1-ubuntu-latest`, so nothing certifies that this cell ran every test its listing expected"
+        ]
+      },
+      "reasons": [
+        "scheduled but produced no report at all"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "tier": "lint",
+      "area": "alpha",
+      "state": "MISSING",
+      "origin": "none",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "scheduled": true,
+      "skip_evidence_degraded": false,
+      "completion": {
+        "problems": [
+          "no completion record: nothing uploaded `completion-alpha-lint-ubuntu-latest`, so nothing certifies that this cell ran every test its listing expected"
+        ]
+      },
+      "reasons": [
+        "scheduled but uploaded no producer status; the job never reported a result"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "tier": "L1",
+      "area": "alpha",
+      "state": "FAIL",
+      "origin": "local",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "compile_coverage_from": "L1",
+      "evidence": {
+        "ref": "r2:main/windows-latest",
+        "measurements": "a qualified failure of alpha L1 on windows-latest"
+      },
+      "scheduled": true,
+      "skip_evidence_degraded": true,
+      "reasons": [
+        "reused local evidence from r2:main/windows-latest: a qualified failure of alpha L1 on windows-latest"
+      ]
+    },
+    {
+      "package": "alpha",
+      "environment": "wsl2-ubuntu",
+      "tier": "L1",
+      "area": "alpha",
+      "state": "MISSING",
+      "origin": "none",
+      "target_kinds": [
+        "lib",
+        "test"
+      ],
+      "compile_coverage_from": "ubuntu-latest archive build",
+      "scheduled": true,
+      "skip_evidence_degraded": false,
+      "completion": {
+        "problems": [
+          "no completion record: nothing uploaded `completion-alpha-L1-wsl2-ubuntu`, so nothing certifies that this cell ran every test its listing expected"
+        ]
+      },
+      "reasons": [
+        "scheduled but produced no report at all"
+      ]
+    }
+  ]
+}

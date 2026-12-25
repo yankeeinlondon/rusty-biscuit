@@ -12,6 +12,7 @@ Only a completed, successful run of this repository's ci.yml can supply it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -145,6 +146,30 @@ def check_validation(
         return "", "Validation evidence could not be verified; running normal CI."
 
 
+def superseded(repo: str, before: str, api: Callable[[str], Any] = github_api) -> str:
+    """Why the merge before this one may be untested, or "" when its run finished.
+
+    The post-merge queue replaces a pending request, which GitHub records as a
+    cancelled run. This push's receipt covers only its own pull request, so it
+    must not excuse the replaced merge as well.
+    """
+    runs = api(
+        f"repos/{repo}/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={before}&per_page=20"
+    )["workflow_runs"]
+    runs = [run for run in runs if run.get("event") == "push" and run.get("head_sha") == before]
+    if not runs:
+        return "The previous merge has no post-merge run on record."
+    newest = max(runs, key=lambda run: int(run["id"]))
+    if newest.get("status") != "completed" or newest.get("conclusion") not in ("success", "failure"):
+        return "The previous merge's post-merge run was replaced or did not finish."
+    return ""
+
+
+def proof_digest(tree: str, before: str, run_id: str) -> str:
+    """The `--whole-run-proof` the planner binds a narrowed plan to."""
+    return hashlib.sha256(f"{tree}\0{before}\0{int(run_id)}".encode()).hexdigest()
+
+
 def git_is_ancestor(sha: str) -> bool:
     return subprocess.run(
         ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
@@ -206,7 +231,7 @@ def scheduled_environments(table: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [entry for entry in table if "schedule" in schedule_events(entry)]
 
 
-def eligible_runs(runs: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
+def eligible_runs(runs: list[dict[str, Any]], repo: str, events: tuple[str, ...] = ("schedule",)) -> list[dict[str, Any]]:
     """Successful scheduled runs of this workflow on `main`, newest first.
 
     A foreign repository, another workflow path, another branch, or a run that
@@ -215,7 +240,7 @@ def eligible_runs(runs: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]
     """
     kept = [
         run for run in runs
-        if run.get("event") == "schedule"
+        if run.get("event") in events
         and run.get("path") == WORKFLOW_PATH
         and run.get("head_branch") == "main"
         and run.get("status") == "completed"
@@ -229,7 +254,7 @@ def eligible_runs(runs: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]
 
 
 def list_nightlies(
-    repo: str, api: Callable[[str], Any]
+    repo: str, api: Callable[[str], Any], event: str = "schedule"
 ) -> tuple[list[dict[str, Any]], bool]:
     """`(runs, exhausted)` from the bounded, paginated list of successful nightlies.
 
@@ -240,7 +265,7 @@ def list_nightlies(
     for page in range(1, NIGHTLY_MAX_PAGES + 1):
         document = api(
             f"repos/{repo}/actions/workflows/ci.yml/runs"
-            f"?event=schedule&branch=main&status=success&per_page={NIGHTLY_PAGE_SIZE}&page={page}"
+            f"?event={event}&branch=main&status=success&per_page={NIGHTLY_PAGE_SIZE}&page={page}"
         )
         batch = document["workflow_runs"]
         total = int(document.get("total_count", len(batch)))
@@ -287,7 +312,7 @@ def run_certification(
         document["run_id"] == run["id"]
         and document["head"] == sha
         and document["environment"] == environment["name"]
-        and document["event"] == "schedule"
+        and document["event"] == run["event"]
         and document["workflow_path"] == WORKFLOW_PATH
         and document["environments_digest"] == digest
         and document["coverage_policy_version"] >= schema.COVERAGE_POLICY_VERSION
@@ -329,6 +354,8 @@ def resolve_anchors(
     is_ancestor: Callable[[str], bool] = git_is_ancestor,
     environments_at: Callable[[str], list[dict[str, Any]] | None] = git_environments_at,
     download: Callable[[str, int], Any] = download_certification,
+    *,
+    recheck: bool = False,
 ) -> list[dict[str, Any]]:
     """Each scheduled environment's comparison anchor, with the reason for it.
 
@@ -348,7 +375,8 @@ def resolve_anchors(
     from silence. Lookup failures degrade to `api-failure` full scope for the
     affected environments; nothing here ever narrows scope on a guess.
     """
-    scheduled = scheduled_environments(table)
+    event = "workflow_dispatch" if recheck else "schedule"
+    scheduled = [entry for entry in table if event in schedule_events(entry)]
     anchors: list[dict[str, Any]] = []
 
     def fallback(environment: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -361,9 +389,13 @@ def resolve_anchors(
 
     try:
         runs, exhausted = list_nightlies(repo, api)
+        if recheck:
+            dispatches, dispatches_exhausted = list_nightlies(repo, api, event)
+            runs.extend(dispatches)
+            exhausted = exhausted or dispatches_exhausted
     except Exception:
         return _document([fallback(environment, "api-failure") for environment in scheduled])
-    candidates = eligible_runs(runs, repo)
+    candidates = eligible_runs(runs, repo, ("schedule", event))
     if not candidates and not exhausted:
         return _document([fallback(environment, "bootstrap-no-run") for environment in scheduled])
 
@@ -387,6 +419,9 @@ def resolve_anchors(
                     }
                     break
                 if state == "invalid":
+                    uncertified = True
+                    continue
+                if run["event"] != "schedule":
                     uncertified = True
                     continue
                 # No certification for THIS environment: a legacy run is
@@ -453,6 +488,7 @@ def certification_document(
     table: list[dict[str, Any]],
     audits: tuple[int, int],
     gate_passed: bool,
+    event: str = "schedule",
 ) -> dict[str, Any]:
     """The certification one environment of a finished nightly earns.
 
@@ -517,7 +553,7 @@ def certification_document(
         "run_id": run_id,
         "attempt": attempt,
         "workflow_path": WORKFLOW_PATH,
-        "event": "schedule",
+        "event": event,
         "head": head,
         "tree": tree,
         "environment": environment,
@@ -525,7 +561,7 @@ def certification_document(
         "environments_digest": schema.policy_digest(record),
         "plan_identity": schema.identity(schema.canonical(plan)),
         "anchors_used": [
-            {key: value for key, value in a.items() if key != "required_cells"}
+            schema.certification_anchor(a)
             for a in sorted(anchors, key=lambda entry: entry["environment"])
         ],
         "certified": bool(gate_passed and required == passed),
@@ -592,6 +628,7 @@ def certify(args: argparse.Namespace) -> None:
             plan, anchor["environment"], run_id=run_id,
             attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]), head=head, tree=tree,
             table=table, audits=audits, gate_passed=args.gate_result == "success",
+            event=os.environ["GITHUB_EVENT_NAME"],
         )
         invalid = schema.validate_certification(document)
         if invalid:
@@ -612,6 +649,7 @@ def certify(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("record", "check", "nightly-anchors", "certify"))
+    parser.add_argument("--recheck", action="store_true", help="resolve anchors for a main re-check")
     parser.add_argument("--plan", help="certify: the run's resolved plan")
     parser.add_argument("--out", help="certify: directory the certification artifacts are written under")
     parser.add_argument("--gate-result", default="failure", help="certify: the final gate's result")
@@ -624,6 +662,7 @@ def main() -> None:
         document = resolve_anchors(
             os.environ["GITHUB_REPOSITORY"],
             json.loads((ROOT / ENVIRONMENTS_PATH).read_text(encoding="utf-8"))["environments"],
+            recheck=args.recheck,
         )
         print(json.dumps(document, separators=(",", ":")))
         summary = nightly_anchors_summary(document)
@@ -648,8 +687,18 @@ def main() -> None:
         os.environ["GITHUB_REPOSITORY"], sha,
         wait=pending_waiter(args.wait_minutes),
     )
+    proof = ""
+    if run_id:
+        try:
+            unproved = superseded(os.environ["GITHUB_REPOSITORY"], event["before"])
+        except Exception:
+            unproved = "The previous merge's post-merge run could not be read; running normal CI."
+        if unproved:
+            run_id, reason = "", unproved
+        else:
+            proof = proof_digest(git_revision("HEAD^{tree}"), event["before"], run_id)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\n")
+        output.write(f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\nproof={proof}\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write(f"## PR validation reuse\n\n{reason}\n")
         if run_id:

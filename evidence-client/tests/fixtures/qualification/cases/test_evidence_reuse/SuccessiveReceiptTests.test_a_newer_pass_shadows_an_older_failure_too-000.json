@@ -1,0 +1,78 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/669ad64e6cd5b2f9a09398eb823f11a7791d636fe1d6435abcabbdba58050dab.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/020f3cfedc1439b28ad1b7f6fe4c90c6bc0bcd4cf65247bafe2823324671f6db.json",
+    "refs": {
+      "refs/heads/main": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+      "refs/notes/ci-local/wsl2-ubuntu": "4a2ecca41dba11b2d6c32ce64baf364dfccd95ae"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt176-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      [
+        "failed-cell: alpha/wsl2-ubuntu/L1 failed; failing evidence is diagnostic only (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too",
+  "test_outcome": "pass"
+}

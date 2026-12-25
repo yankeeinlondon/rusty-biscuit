@@ -103,6 +103,10 @@ The immediate benefits of wrapped execution are:
 - **Compositional Flow Features**
     - We'll cover this in the next section
 
+For phased implementation, the repository's [phase driver](docs/topics/flow-control/lifecycle.md#verify-a-phase-on-disk-before-advancing)
+advances a phase only after the agent records a complete result for it. It
+saves progress in the worktree unless you explicitly authorize signed commits.
+
 ### Steering a Running Session
 
 `claudine steer "message"` sends one message to one running agent session, to

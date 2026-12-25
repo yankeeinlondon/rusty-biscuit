@@ -1,0 +1,41 @@
+name: Set up the CI planner
+description: >-
+  Install the ci-planner release asset .github/ci/ci-planner-pin.json names
+  for this runner, verified by size and SHA-256 before extraction and by its
+  --version and compatibility --json output after, then put it on PATH and
+  name it in BISCUIT_CI_PLANNER.
+
+# A missing or invalid pin, an unavailable asset, and any verification
+# mismatch fail this step; there is no fallback build and no skip. The planner
+# ships macOS and GNU Linux assets only, so a Windows runner fails with
+# `no Windows asset`. The installer is install.py beside this file
+# (standard-library Python, so no Rust toolchain is needed);
+# ci-planner/docs/installation.md explains it.
+
+inputs:
+  pin:
+    description: "The pin file. Default: the pin of the checkout that holds this action."
+    default: ""
+  token:
+    description: "Sent as the download's Authorization header; never printed."
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned CI planner
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PIN: ${{ inputs.pin }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then
+          echo "::error title=Set up the CI planner::no Windows asset: ci-planner ships macOS and GNU Linux assets only"
+          echo "setup-ci-planner: no Windows asset: ci-planner ships macOS and GNU Linux assets only; native Windows builds it from source" >&2
+          exit 1
+        fi
+        # Relative to the action, so a checkout under `current/` uses its own pin.
+        pin="${PIN:-${ACTION_PATH}/../../ci/ci-planner-pin.json}"
+        python3 -I "${ACTION_PATH}/install.py" --pin "${pin}"

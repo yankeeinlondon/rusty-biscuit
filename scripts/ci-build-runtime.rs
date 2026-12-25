@@ -90,6 +90,10 @@ fn dependencies(file: &Path, files: &[PathBuf], found: &mut BTreeMap<String, Str
         let name_path = Path::new(name);
         if files.iter().any(|p| p == name_path || (name.starts_with('@') && p.file_name() == name_path.file_name())) { continue; }
         if found.contains_key(name) { continue; }
+        // A workspace dylib is linked by its install name, an absolute path
+        // into the producer's target directory, which a consumer lacks. The
+        // archive supplies it when a shipped library declares that same name.
+        if files.iter().any(|p| p.file_name() == name_path.file_name() && install_name(p).as_deref() == Some(name)) { continue; }
         let identity = if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") {
             // These files can exist only in dyld's cache; filesystem existence
             // and otool alone cannot establish whether the host provides them.
@@ -115,6 +119,22 @@ fn dependencies(file: &Path, files: &[PathBuf], found: &mut BTreeMap<String, Str
         }
     }
     Ok(())
+}
+
+/// The install name (`LC_ID_DYLIB`) a thin 64-bit Mach-O library declares.
+#[cfg(target_os = "macos")]
+fn install_name(path: &Path) -> Option<String> {
+    use object::read::macho::{LoadCommandVariant, MachHeader};
+    let data = fs::read(path).ok()?;
+    let header = object::macho::MachHeader64::<object::Endianness>::parse(data.as_slice(), 0).ok()?;
+    let endian = header.endian().ok()?;
+    let mut commands = header.load_commands(endian, data.as_slice(), 0).ok()?;
+    while let Ok(Some(command)) = commands.next() {
+        if let Ok(LoadCommandVariant::IdDylib(dylib)) = command.variant() {
+            return command.string(endian, dylib.dylib.name).ok().map(|name| String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    None
 }
 
 #[cfg(windows)]

@@ -1,0 +1,6 @@
+mod ingest_classification;
+mod session_lifecycle;
+mod signal_projection;
+mod stalled_generation_progress;
+mod stdout_stderr_coordination;
+mod usage_retry_guards;

@@ -1,0 +1,9 @@
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+// Each scenario is its own `#[test]` so nextest spreads them over the
+/// Generates module `$module` with one `#[test]` per listed case, gated on
+                #[test]
+#[test]

@@ -1,0 +1,2 @@
+{"tier": "L1", "package": "sniff", "xml": "L1/sniff.xml", "exit_code": 0, "environment": "", "duration_s": 10, "report_present": true}
+{"tier": "L1", "package": "tree-hugger", "xml": "L1/tree-hugger.xml", "exit_code": 0, "environment": "", "duration_s": 50, "report_present": true}

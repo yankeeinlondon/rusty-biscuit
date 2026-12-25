@@ -18,7 +18,9 @@ the `test_today_*` fixtures below pin that narrower job.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -26,18 +28,36 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
+import hosted_observations  # noqa: E402
 import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import test_completion  # noqa: E402
-from affected_scope import change_inventory  # noqa: E402
+from real_planner import real_planner  # noqa: E402
 from local_evidence import NOTES_PREFIX, verified_environment  # noqa: E402
+from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
+
+
+#: What the planner reports for a two-file source diff, frozen from
+#: `ci-planner select --resolved-plan -- alpha/src/lib.rs beta/src/lib.rs`
+#: (the `change_inventory` member) so the fixture plan has the emitted shape.
+CHANGE_INVENTORY = {
+    "diff_available": True,
+    "paths": {
+        "configuration": [],
+        "documentation": [],
+        "source": ["alpha/src/lib.rs", "beta/src/lib.rs"],
+        "other": [],
+    },
+    "counts": {"configuration": 0, "documentation": 0, "source": 2, "other": 0, "total": 2},
+    "deleted": [],
+}
 
 
 def target(name: str):
@@ -170,14 +190,7 @@ class EvidenceFixture(unittest.TestCase):
             "base": self.base,
             "head": self.head,
             "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
-            "archive_guard": plan_fixtures.archive_guard(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"]
-            ),
+            "change_inventory": CHANGE_INVENTORY,
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -395,9 +408,8 @@ class JustRecipeIdentityTests(EvidenceFixture):
 
     The fixture's justfile has one recipe per CI gate, a helper the test gate
     reaches through a `just <name>` call inside a module, and two recipes CI
-    never runs. Every case asserts the identity and the planner's
-    `just_change_gates` answer for the same edit, which is the contract: the
-    two consumers read one classification.
+    never runs. Every case asserts which planner gates (`lint`, `check`,
+    `test`) the identity moves for one edit.
     """
 
     JUSTFILE = (
@@ -455,26 +467,13 @@ class JustRecipeIdentityTests(EvidenceFixture):
             if earlier[gate] != later[gate]
         }
 
-    def selected(self, relative: str, before: str) -> set[str]:
-        """What the planner schedules for the same edit, from the same tree."""
-        gates = affected_scope.just_change_gates(
-            relative,
-            before,
-            self.root,
-            reader=lambda ref, path: self.git("show", f"{ref}:{path}"),
-        )
-        self.assertIsNotNone(gates)
-        return gates
-
     def test_a_recipe_no_gate_reaches_moves_nothing(self) -> None:
         before = self.head
         after = self.edit("just/devops.just", self.DEVOPS.replace("echo {{ message }}", "say {{ message }}"))
         self.assertEqual(set(), self.moved(before, after))
-        self.assertEqual(set(), self.selected("just/devops.just", before))
 
         after_root = self.edit("justfile", self.JUSTFILE.replace("just ci-local --l2", "just ci-local"))
         self.assertEqual(set(), self.moved(before, after_root))
-        self.assertEqual(set(), self.selected("justfile", after))
 
     def test_a_helper_the_test_gate_calls_moves_only_the_test_tiers(self) -> None:
         # `_tier_filter` is reached from `_test` through a `just` call in a
@@ -482,25 +481,21 @@ class JustRecipeIdentityTests(EvidenceFixture):
         before = self.head
         after = self.edit("just/devops.just", self.DEVOPS.replace("level2_", "browser_"))
         self.assertEqual({"test"}, self.moved(before, after))
-        self.assertEqual({"test"}, self.selected("just/devops.just", before))
 
     def test_the_lint_recipe_moves_only_lint(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("-D warnings", "-W warnings"))
         self.assertEqual({"lint"}, self.moved(before, after))
-        self.assertEqual({"lint"}, self.selected("justfile", before))
 
     def test_text_outside_every_recipe_moves_every_gate(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("'bash', '-cu'", "'bash', '-eu'"))
-        self.assertEqual(set(affected_scope.GATES), self.moved(before, after))
-        self.assertEqual(set(affected_scope.GATES), self.selected("justfile", before))
+        self.assertEqual({"lint", "check", "test"}, self.moved(before, after))
 
     def test_a_comment_only_edit_moves_nothing(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("# CI's test gate", "# the L1 gate"))
         self.assertEqual(set(), self.moved(before, after))
-        self.assertEqual(set(), self.selected("justfile", before))
 
     def test_command_order_inside_a_recipe_is_part_of_the_identity(self) -> None:
         before = self.head
@@ -1669,7 +1664,6 @@ class GateGlobalInputTests(EvidenceFixture):
             ".github/workflows/_package-ci.yml",
             ".github/workflows/_wsl-ci.yml",
             ".github/workflows/ci.yml",
-            "scripts/ci/affected_scope.py",
             ".github/actions",
         }
         for gate in schema.GATES:
@@ -1814,6 +1808,28 @@ class ObservationFixture(EvidenceFixture):
 
 
 class ObservationCollectionTests(ObservationFixture):
+    def test_a_cell_with_a_maintenance_check_needs_a_result_that_ran_it(self) -> None:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        (cell,) = [entry for entry in plan["cells"]
+                   if (entry["package"], entry["environment"], entry["gate"]) == ("alpha", "macos-latest", "L1")]
+        cell["companions"] = [{
+            "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "macos-latest",
+            "counts": None, "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {"cases": ["one"], "inputs": ["docs/unrelated.md"]},
+        }]
+        self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
+        identity = hosted_observations.maintenance_gate_identity(plan, cell, self.head)
+
+        # The same tree, but a run that never executed the check.
+        self.add_note("macos-latest", self.collection([self.observation("alpha")]))
+        accepted, rejections = self.verify()
+        self.assertEqual([], self.keys(accepted))
+        self.assertIn("does not record the maintenance check(s) sweep", "\n".join(rejections))
+
+        ran = self.observation("alpha", gate_input_identity=identity)
+        self.add_note("macos-latest", self.collection([ran]))
+        self.assertEqual(["alpha/macos-latest/L1"], self.accepted_keys())
+
     def test_a_collection_credits_every_package_it_holds(self) -> None:
         self.add_note(
             "macos-latest",
@@ -2250,6 +2266,76 @@ def _dumps_with_duplicate(value, path, key):
     return json.dumps(value)
 
 
+MATRIX_ALL_REJECT = {"absent": "R", "null": "R", "whole-type": "R"}
+_MATRIX_REJECT = {**MATRIX_ALL_REJECT, "empty": "R"}
+OBSERVATION_BASE = ("observations", 0)
+
+#: The collection's top-level fields and each shape's expected outcome.
+#: `observations` records its outcomes; `check_envelope_field` tests it
+#: without `walk`.
+ENVELOPE_FIELDS = {
+    "schema_version": _MATRIX_REJECT,
+    "environment": _MATRIX_REJECT,
+    "head": _MATRIX_REJECT,
+    "tree": _MATRIX_REJECT,
+    "observations": {**MATRIX_ALL_REJECT, "one-element": None, "empty": "E"},
+}
+
+#: The fields of an observation's first report reference.
+REPORT_REFERENCE_FIELDS = {
+    "path": _MATRIX_REJECT,
+    "sha256": _MATRIX_REJECT,
+    "bytes": _MATRIX_REJECT,
+    "store": _MATRIX_REJECT,
+}
+
+#: Every field of an observation and each shape's expected outcome. The
+#: `observation_id` and `retry_of` rows document their outcomes; their test
+#: edits them without `walk` (see `check_observation_field`), and `retry_of`'s
+#: absent outcome is the hook control itself.
+OBSERVATION_FIELDS = {
+    "observation_id": _MATRIX_REJECT,
+    "retry_of": {"absent": "D", "null": "R", "whole-type": "R", "empty": "R"},
+    "producer": _MATRIX_REJECT,
+    "base": _MATRIX_REJECT,
+    "scope_identity": _MATRIX_REJECT,
+    "completion": _MATRIX_REJECT,
+    "cell": _MATRIX_REJECT,
+    "reports": {**MATRIX_ALL_REJECT, "one-element": "R", "every-element": "R", "empty": "R"},
+    "features": {"absent": "D", "null": "R", "whole-type": "R"},
+}
+
+#: Paths below the observation, `/`-separated, and each shape's expected outcome.
+PRODUCER_AND_PROOF_FIELDS = {
+    "producer/kind": _MATRIX_REJECT,
+    "producer/host": _MATRIX_REJECT,
+    "producer/host/os": _MATRIX_REJECT,
+    "producer/host/kernel": _MATRIX_REJECT,
+    "producer/host/report_dir": MATRIX_ALL_REJECT,
+    "proof": _MATRIX_REJECT,
+    "proof/nextest_version": _MATRIX_REJECT,
+    "proof/target": _MATRIX_REJECT,
+    "proof/expected_listing_digest": _MATRIX_REJECT,
+    "proof/completion_record_digest": _MATRIX_REJECT,
+}
+
+CELL_FIELDS = {
+    "package": _MATRIX_REJECT,
+    "gate": _MATRIX_REJECT,
+    "outcome": _MATRIX_REJECT,
+    "exit_code": _MATRIX_REJECT,
+    "completion": _MATRIX_REJECT,
+    "counts": {**_MATRIX_REJECT, "one-element": None},
+    "duration_s": MATRIX_ALL_REJECT,
+    "gate_input_identity": _MATRIX_REJECT,
+    "backends": {**MATRIX_ALL_REJECT, "empty": "E"},
+    "report": _MATRIX_REJECT,
+    "failed_tests": {"absent": "D", "null": "R", "whole-type": "R", "empty": "E"},
+    "build": {"absent": "D", "null": "R", "whole-type": "R"},
+    "test_filter": {"absent": "D", "null": "R", "whole-type": "R"},
+}
+
+
 class ObservationMatrixTests(ObservationFixture):
     """The input robustness matrix, walked through `verify_cells`.
 
@@ -2320,9 +2406,12 @@ class ObservationMatrixTests(ObservationFixture):
             return None
         return document
 
+    def assert_control_credited(self, kind: str) -> None:
+        credited, rejections = self.credited(schema.canonical(self.control(kind)))
+        self.assertTrue(credited, rejections)
+
     def walk(self, kind: str, fields: dict[tuple, dict[str, str]]) -> None:
-        control_credited, control_rejections = self.credited(schema.canonical(self.control(kind)))
-        self.assertTrue(control_credited, control_rejections)
+        """Every applicable shape of every field; the control is checked separately."""
         for path, outcomes in fields.items():
             for shape in (self.ABSENT, self.NULL, self.WHOLE, self.ONE, self.EVERY, self.EMPTY):
                 expected = outcomes.get(shape)
@@ -2354,18 +2443,12 @@ class ObservationMatrixTests(ObservationFixture):
                 self.assertFalse(credited)
                 self.assertTrue(rejections)
 
-    R = "R"
-    ALL_REJECT = {"absent": "R", "null": "R", "whole-type": "R"}
-
-    def test_collection_envelope(self) -> None:
-        envelope = {
-            ("schema_version",): {**self.ALL_REJECT, "empty": "R"},
-            ("environment",): {**self.ALL_REJECT, "empty": "R"},
-            ("head",): {**self.ALL_REJECT, "empty": "R"},
-            ("tree",): {**self.ALL_REJECT, "empty": "R"},
-            ("observations",): {**self.ALL_REJECT, "one-element": None, "empty": "E"},
-        }
-        self.walk("hook", {k: v for k, v in envelope.items() if k != ("observations",)})
+    # `observations` is not walked: its empty shape is a valid zero proof that
+    # credits nothing, which `walk`'s credited/refused outcomes cannot express.
+    def check_envelope_field(self, field: str) -> None:
+        if field != "observations":
+            self.walk("hook", {(field,): ENVELOPE_FIELDS[field]})
+            return
         # An empty collection is a real "zero proof": valid, and credits nothing.
         empty = self.control("hook")
         empty["observations"] = []
@@ -2378,57 +2461,57 @@ class ObservationMatrixTests(ObservationFixture):
             self.assertFalse(credited, shape)
             self.assertTrue(rejections, shape)
 
-    def test_observation_fields(self) -> None:
-        base = ("observations", 0)
-        fields = {
-            (*base, "observation_id"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "retry_of"): {"absent": "D", "null": "R", "whole-type": "R", "empty": "R"},
-            (*base, "producer"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "base"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "scope_identity"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "completion"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "cell"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "reports"): {**self.ALL_REJECT, "one-element": "R", "every-element": "R", "empty": "R"},
-            (*base, "features"): {"absent": "D", "null": "R", "whole-type": "R"},
-        }
-        # retry_of / observation_id edits are tested on their own below: the
-        # reseal step would otherwise repair a deliberately wrong id.
-        controllable = {k: v for k, v in fields.items() if k[-1] not in ("observation_id", "retry_of")}
-        self.walk("hook", controllable)
-        for shape in ("null", "whole-type", "empty"):
-            document = self.control("hook")
-            observation = document["observations"][0]
-            observation["retry_of"] = None if shape == "null" else 123 if shape == "whole-type" else ""
-            document = self.reseal(document)
-            credited, rejections = self.credited(schema.canonical(document))
-            self.assertFalse(credited, shape)
-            self.assertTrue(rejections, shape)
-        for shape in ("absent", "null", "whole-type", "empty"):
-            document = self.control("hook")
-            observation = document["observations"][0]
-            if shape == "absent":
-                del observation["observation_id"]
-            else:
-                observation["observation_id"] = None if shape == "null" else 123 if shape == "whole-type" else ""
-            credited, rejections = self.credited(schema.canonical(document))
-            self.assertFalse(credited, shape)
-            self.assertTrue(rejections, shape)
+    def test_every_envelope_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_envelope_field", ENVELOPE_FIELDS)
 
-    def test_producer_and_proof_fields(self) -> None:
-        base = ("observations", 0)
-        fields = {
-            (*base, "producer", "kind"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "producer", "host"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "producer", "host", "os"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "producer", "host", "kernel"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "producer", "host", "report_dir"): {"absent": "R", "null": "R", "whole-type": "R"},
-            (*base, "proof"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "proof", "nextest_version"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "proof", "target"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "proof", "expected_listing_digest"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "proof", "completion_record_digest"): {**self.ALL_REJECT, "empty": "R"},
-        }
-        self.walk("rig", fields)
+    # retry_of / observation_id edits are tested by their own loops in
+    # `check_observation_field`: the reseal step `walk` performs would
+    # otherwise repair a deliberately wrong id.
+    def check_observation_field(self, field: str) -> None:
+        if field == "retry_of":
+            for shape in ("null", "whole-type", "empty"):
+                with self.subTest(shape=shape):
+                    document = self.control("hook")
+                    observation = document["observations"][0]
+                    observation["retry_of"] = None if shape == "null" else 123 if shape == "whole-type" else ""
+                    document = self.reseal(document)
+                    credited, rejections = self.credited(schema.canonical(document))
+                    self.assertFalse(credited, shape)
+                    self.assertTrue(rejections, shape)
+            return
+        if field == "observation_id":
+            for shape in ("absent", "null", "whole-type", "empty"):
+                with self.subTest(shape=shape):
+                    document = self.control("hook")
+                    observation = document["observations"][0]
+                    if shape == "absent":
+                        del observation["observation_id"]
+                    else:
+                        observation["observation_id"] = None if shape == "null" else 123 if shape == "whole-type" else ""
+                    credited, rejections = self.credited(schema.canonical(document))
+                    self.assertFalse(credited, shape)
+                    self.assertTrue(rejections, shape)
+            return
+        self.walk("hook", {(*OBSERVATION_BASE, field): OBSERVATION_FIELDS[field]})
+
+    def test_hook_control_is_credited(self) -> None:
+        """The unedited control every envelope, observation, and report
+        reference row edits."""
+        self.assert_control_credited("hook")
+
+    def test_every_observation_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_observation_field", OBSERVATION_FIELDS)
+
+    # The producer/proof and cell matrices each give every field its own test
+    # (stamped below the class), so no one test carries a whole matrix.
+    def check_producer_or_proof_field(self, field: str) -> None:
+        self.walk("rig", {(*OBSERVATION_BASE, *field.split("/")): PRODUCER_AND_PROOF_FIELDS[field]})
+
+    def test_producer_and_proof_control_is_credited(self) -> None:
+        self.assert_control_credited("rig")
+
+    def test_every_producer_and_proof_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_producer_or_proof_field", PRODUCER_AND_PROOF_FIELDS)
 
     def test_a_hook_observation_carries_no_proof_and_the_others_must(self) -> None:
         hook = self.control("hook")
@@ -2437,47 +2520,52 @@ class ObservationMatrixTests(ObservationFixture):
         self.assertFalse(credited)
         self.assertTrue(rejections)
 
-    def test_report_reference_fields(self) -> None:
-        base = ("observations", 0, "reports", 0)
-        fields = {
-            (*base, "path"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "sha256"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "bytes"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "store"): {**self.ALL_REJECT, "empty": "R"},
-        }
-        self.walk("hook", fields)
+    def check_report_reference_field(self, field: str) -> None:
+        self.walk("hook", {(*OBSERVATION_BASE, "reports", 0, field): REPORT_REFERENCE_FIELDS[field]})
 
-    def test_cell_fields(self) -> None:
-        base = ("observations", 0, "cell")
-        reject = {**self.ALL_REJECT, "empty": "R"}
-        fields = {
-            (*base, "package"): reject,
-            (*base, "gate"): reject,
-            (*base, "outcome"): reject,
-            (*base, "exit_code"): reject,
-            (*base, "completion"): reject,
-            (*base, "counts"): {**reject, "one-element": None},
-            (*base, "duration_s"): {"absent": "R", "null": "R", "whole-type": "R"},
-            (*base, "gate_input_identity"): reject,
-            (*base, "backends"): {"absent": "R", "null": "R", "whole-type": "R", "empty": "E"},
-            (*base, "report"): reject,
-            (*base, "failed_tests"): {"absent": "D", "null": "R", "whole-type": "R", "empty": "E"},
-            (*base, "build"): {"absent": "D", "null": "R", "whole-type": "R"},
-            (*base, "test_filter"): {"absent": "D", "null": "R", "whole-type": "R"},
-        }
-        # Edits to a cell that do not exist in the control need a baseline.
+    def test_every_report_reference_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_report_reference_field", REPORT_REFERENCE_FIELDS)
+
+    def use_cell_control(self) -> None:
+        """Replace the control with one carrying every optional cell field, so
+        an absent edit of those fields has something to remove."""
         control = self.control("hook")
         cell = control["observations"][0]["cell"]
         cell["failed_tests"] = []
         cell["build"] = {"key": "ab" * 8, "digest": "cd" * 8}
         cell["backends"] = ["tmux"]
         self.reseal(control)
-        original = self.control
         self.control = lambda kind="hook": json.loads(json.dumps(control))
-        try:
-            self.walk("hook", fields)
-        finally:
-            self.control = original
+
+    def check_cell_field(self, field: str) -> None:
+        self.use_cell_control()
+        self.walk("hook", {(*OBSERVATION_BASE, "cell", field): CELL_FIELDS[field]})
+
+    def test_cell_control_is_credited(self) -> None:
+        self.use_cell_control()
+        self.assert_control_credited("hook")
+
+    def test_every_cell_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_cell_field", CELL_FIELDS)
+
+
+stamp_row_tests(
+    ObservationMatrixTests,
+    "test_producer_or_proof_field",
+    PRODUCER_AND_PROOF_FIELDS,
+    ObservationMatrixTests.check_producer_or_proof_field,
+)
+stamp_row_tests(ObservationMatrixTests, "test_cell_field", CELL_FIELDS, ObservationMatrixTests.check_cell_field)
+stamp_row_tests(
+    ObservationMatrixTests, "test_observation_field", OBSERVATION_FIELDS, ObservationMatrixTests.check_observation_field
+)
+stamp_row_tests(ObservationMatrixTests, "test_envelope_field", ENVELOPE_FIELDS, ObservationMatrixTests.check_envelope_field)
+stamp_row_tests(
+    ObservationMatrixTests,
+    "test_report_reference_field",
+    REPORT_REFERENCE_FIELDS,
+    ObservationMatrixTests.check_report_reference_field,
+)
 
 
 class PublicationTests(ObservationFixture):
@@ -3252,9 +3340,46 @@ class RigQualificationTests(RigCellFixture):
 
     def test_an_unreachable_remote_keeps_the_proof_local_and_others_scheduled(self) -> None:
         self.git("remote", "set-url", "origin", str(self.root / "missing.git"))
-        completed = self.publish_rig("wsl2-ubuntu", self.fetched("alpha"))
-        self.assertEqual(4, completed.returncode, completed.stdout + completed.stderr)
-        self.assertIn("locally; it could not be pushed", completed.stderr)
+        # In-process, so the retries skip production's randomized backoff; the
+        # CLI wiring is covered by the successful and `--no-push` rig tests.
+        real_publish = observation_notes.publish
+        backoffs: list[float] = []
+
+        def unhurried(*args, **kwargs):
+            return real_publish(*args, **kwargs, sleep=backoffs.append)
+
+        stderr = io.StringIO()
+        previous = Path.cwd()
+        os.chdir(self.root)
+        try:
+            with unittest.mock.patch.object(observation_notes, "publish", unhurried), \
+                    contextlib.redirect_stderr(stderr):
+                code = observation_notes.publish_rig_cell(
+                    remote="origin",
+                    plan_path=str(self.plan_path),
+                    package="alpha",
+                    environment="wsl2-ubuntu",
+                    reports_dir=str(self.fetched("alpha")),
+                    evidence_dir=str(self.evidence),
+                    run_id="run-1",
+                    head=self.head,
+                    base=self.base,
+                    tested_tree=self.head_tree,
+                    remote_dirty=False,
+                    run_filters="",
+                    exit_code=0,
+                    duration_s=61,
+                    host_label="",
+                    build_key="0f1e2d3c4b5a6978",
+                    build_digest="9a8b7c6d5e4f3021",
+                )
+        finally:
+            os.chdir(previous)
+        self.assertEqual(4, code, stderr.getvalue())
+        self.assertIn("locally; it could not be pushed", stderr.getvalue())
+        self.assertEqual(
+            observation_notes.MAX_ATTEMPTS - 1, len(backoffs), "every failed attempt but the last backs off"
+        )
         self.assertEqual(["alpha/wsl2-ubuntu/L1"], self.accepted_keys(), "proof stays on this host")
         # A reader who only has the remote sees nothing, so the cell stays scheduled.
         clone = self.root / "clone"
@@ -3318,10 +3443,29 @@ class PartialRecoveryTests(ObservationFixture):
             package, kind="rig", report_dir=self.retained_dir(f"rig-{package}-{len(kwargs)}"), **kwargs
         )
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.planner = real_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
+
     def overlaid(self, **kwargs) -> dict[str, tuple[str, str]]:
+        """The verifier's decision overlaid by the real `ci-planner apply`,
+        exactly as `just ci-local --plan` overlays it."""
         accepted, rejections = self.verify(report_probe=lambda report, observation: True, **kwargs)
-        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
-        applied = affected_scope.apply_accepted_cells(plan, accepted, rejections)
+        accepted_file = self.root / "accepted.json"
+        rejected_file = self.root / "rejections.json"
+        accepted_file.write_text(json.dumps(accepted), encoding="utf-8")
+        rejected_file.write_text(json.dumps(rejections), encoding="utf-8")
+        completed = subprocess.run(
+            [
+                str(self.planner), "apply", "--selection", str(self.plan_path),
+                "--accepted-cells", str(accepted_file),
+                "--evidence-rejections", str(rejected_file), "--resolved-plan",
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        applied = json.loads(completed.stdout)
         self.assertEqual([], schema.validate_resolved_plan(applied))
         return {
             f"{c['package']}/{c['environment']}/{c['gate']}": (c["execution"], c["state"])

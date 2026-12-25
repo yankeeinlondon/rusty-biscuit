@@ -20,9 +20,13 @@ Two consumers, one classification:
   narrows the synthesis to one area's packages, so an area-owned rollup
   attributes its own producers and nobody else's.
 - `ci-infra-retry.yml` runs `decide` once the run has completed (the rerun
-  endpoint refuses an in-progress run). It reruns the failed jobs only when
-  this is attempt 1 AND every failed job is runner-lost: a real test failure
-  is never retried, and a second loss is left for a human.
+  endpoint refuses an in-progress run). It retries only when this is attempt
+  1 AND every failed job is runner-lost: a real test failure is never
+  retried, and a second loss is left for a human. `retry_route` then picks
+  how: a pull request or a positively identified full dispatch reruns its
+  failed jobs; a scoped request (a push, or a re-check dispatch) reruns its
+  admission job, and only while its trusted admitted head is still `main`'s
+  tip, which `fence` checks against a tip read just before the POST.
 
 Every failure also carries the STEP that failed and the stage it belongs to.
 A job whose tests passed and whose artifact upload then failed is a
@@ -43,13 +47,18 @@ tests never touch the network.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+import post_merge_report
+import schema
 
 RUNNER_LOST_MARKER = "lost communication with the server"
 
@@ -136,10 +145,14 @@ WSL_GUEST_SEGMENT = "Run guest tests"
 # `Report CI results (advisory)` is the current advisory label;
 # `ci-reporting (advisory)` and the older `infrastructure summary (advisory)`
 # are kept for the same reason as the legacy rollup one: a retry decision may
-# be taken over a run created before a rename.
+# be taken over a run created before a rename. The post-merge record job is
+# advisory too, and listed by its id as well because a job without a `name:`
+# is labelled with its id.
 NON_PRODUCER_JOBS = {
     "ci-gate",
     "Report CI results (advisory)",
+    "Record post-merge observations (advisory)",
+    "post-merge-record",
     "ci-reporting (advisory)",
     "infrastructure summary (advisory)",
 }
@@ -346,6 +359,280 @@ def should_rerun(classification: dict[str, Any], attempt: int) -> tuple[bool, st
             "a retry would only re-run the infrastructure failures"
         )
     return True, f"all {len(lost)} failed job(s) lost their runner; rerunning them once"
+
+
+# ---------------------------------------------------------------------------
+# Retry routing (Rule 10 of 2026-11-06-merge-triggered-os-runs)
+# ---------------------------------------------------------------------------
+
+#: The `validation` job's display name. It admits a scoped request and is the
+#: only job whose steps say which dispatch mode ran.
+ADMISSION_JOB_NAME = "Admit CI request"
+
+#: The admission job's step that runs only for `workflow_dispatch` with
+#: `mode: full`; every other request reports it `skipped`.
+MODE_FULL_STEP = "mode-full"
+
+#: Largest `admission.json` read from a downloaded artifact. The document is a
+#: few hundred bytes; the cap exists so a hostile zip cannot exhaust memory.
+ADMISSION_MEMBER_LIMIT = 64 * 1024
+
+ROUTE_FAILED_JOBS = "failed-jobs"
+ROUTE_ADMISSION = "admission"
+
+#: `fence` exit code for a scoped retry whose admitted head is no longer
+#: `main`'s tip, matching `post_merge_report.py admission recheck`.
+EXIT_STALE = 3
+
+
+class AdmissionUnavailable(Exception):
+    """No trusted admitted head: the retry declines and recovery is left to
+    the next push or re-check (ruling `stale-retry-recovery`)."""
+
+
+def decline(reason: str) -> dict[str, Any]:
+    return {"route": None, "reason": reason, "admission_job_id": None, "admission_attempt": None}
+
+
+def admission_job(jobs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """The exact attempt's single admission job, or `None` and why not."""
+    matches = [job for job in jobs if job.get("name") == ADMISSION_JOB_NAME]
+    if not matches:
+        return None, f"the attempt lists no `{ADMISSION_JOB_NAME}` job"
+    if len(matches) > 1:
+        return None, f"the attempt lists {len(matches)} `{ADMISSION_JOB_NAME}` jobs"
+    return matches[0], ""
+
+
+def mode_full_conclusion(job: dict[str, Any]) -> tuple[str | None, str]:
+    """The `mode-full` step's conclusion; `None` with a reason when absent or ambiguous."""
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None, f"`{ADMISSION_JOB_NAME}` reports no steps"
+    matches = [step for step in steps if isinstance(step, dict) and step.get("name") == MODE_FULL_STEP]
+    if not matches:
+        return None, f"`{ADMISSION_JOB_NAME}` has no `{MODE_FULL_STEP}` step"
+    if len(matches) > 1:
+        return None, f"`{ADMISSION_JOB_NAME}` has {len(matches)} `{MODE_FULL_STEP}` steps"
+    conclusion = matches[0].get("conclusion")
+    if not isinstance(conclusion, str):
+        return None, f"`{MODE_FULL_STEP}` has no conclusion"
+    return conclusion, ""
+
+
+def retry_route(event: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    """How a qualifying lost-runner retry reruns, from the exact attempt's jobs.
+
+    `route` is `failed-jobs` for a pull request or a full dispatch, whose
+    retained outputs carry no admitted head; `admission` for a scoped request,
+    whose admission job must rerun so its dependents see a fresh admission
+    (the failed-jobs endpoint would keep the old one); `None` to decline. A
+    dispatch is full only on a `mode-full` step that concluded `success`:
+    missing or ambiguous evidence declines rather than being read as full.
+    """
+    if event == "pull_request":
+        return {**decline(""), "route": ROUTE_FAILED_JOBS,
+                "reason": "a pull-request run reruns its failed jobs"}
+    if event not in ("push", "workflow_dispatch"):
+        return decline(f"a `{event}` run has no automatic retry route")
+    job, problem = admission_job(jobs)
+    if job is None:
+        if event == "workflow_dispatch":
+            return decline(f"dispatch mode evidence is missing: {problem}; a dispatch is never assumed full")
+        return decline(f"no trusted admission: {problem}")
+    conclusion, problem = mode_full_conclusion(job)
+    if event == "workflow_dispatch":
+        if conclusion is None:
+            return decline(f"dispatch mode evidence is missing: {problem}; a dispatch is never assumed full")
+        if conclusion == "success":
+            return {**decline(""), "route": ROUTE_FAILED_JOBS,
+                    "reason": "a full dispatch reruns its failed jobs"}
+        if conclusion != "skipped":
+            return decline(f"dispatch mode evidence is ambiguous: `{MODE_FULL_STEP}` concluded `{conclusion}`")
+    elif conclusion not in (None, "skipped"):
+        return decline(f"a push's `{MODE_FULL_STEP}` concluded `{conclusion}`; its mode is ambiguous")
+    job_id, attempt = job.get("id"), job.get("run_attempt")
+    if type(job_id) is not int or job_id <= 0 or type(attempt) is not int or attempt <= 0:
+        return decline(f"no trusted admission: `{ADMISSION_JOB_NAME}` lacks a job id or run attempt")
+    return {
+        "route": ROUTE_ADMISSION,
+        "reason": "a scoped request reruns its admission job",
+        "admission_job_id": job_id,
+        "admission_attempt": attempt,
+    }
+
+
+def admission_artifact_name(attempt: int) -> str:
+    return f"{post_merge_report.ADMISSION_ARTIFACT}-{attempt}"
+
+
+def admission_artifact_id(listing: Any, name: str, run_id: int) -> int:
+    """The id of the one unexpired artifact `name` this run uploaded.
+
+    ## Errors
+
+    Raises `AdmissionUnavailable` when the listing is malformed, or names no
+    such artifact, several, or one from another run.
+    """
+    artifacts = listing.get("artifacts") if isinstance(listing, dict) else None
+    if not isinstance(artifacts, list):
+        raise AdmissionUnavailable("the artifact listing has no artifacts list")
+    matches = [entry for entry in artifacts if isinstance(entry, dict) and entry.get("name") == name]
+    if not matches:
+        raise AdmissionUnavailable(f"run {run_id} uploaded no `{name}` artifact")
+    if len(matches) > 1:
+        raise AdmissionUnavailable(f"run {run_id} lists {len(matches)} `{name}` artifacts")
+    [artifact] = matches
+    workflow_run = artifact.get("workflow_run")
+    if not isinstance(workflow_run, dict) or workflow_run.get("id") != run_id:
+        raise AdmissionUnavailable(f"`{name}` is not recorded as an artifact of run {run_id}")
+    if artifact.get("expired") is not False:
+        raise AdmissionUnavailable(f"`{name}` has expired or reports no expiry")
+    identifier = artifact.get("id")
+    if type(identifier) is not int or identifier <= 0:
+        raise AdmissionUnavailable(f"`{name}` has no artifact id")
+    return identifier
+
+
+def admission_from_archive(archive: bytes, name: str) -> dict[str, Any]:
+    """The strictly read `admission.json`, the archive's only member.
+
+    ## Errors
+
+    Raises `AdmissionUnavailable` for an unreadable archive or other members,
+    and `post_merge_report.AdmissionError` for an invalid document.
+    """
+    member = post_merge_report.ADMISSION_MEMBER
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+            files = [info for info in zipped.infolist() if not info.is_dir()]
+            if [info.filename for info in files] != [member]:
+                raise AdmissionUnavailable(
+                    f"`{name}` holds {[info.filename for info in files]}, expected [{member!r}]"
+                )
+            if files[0].file_size > ADMISSION_MEMBER_LIMIT:
+                raise AdmissionUnavailable(f"`{name}/{member}` exceeds {ADMISSION_MEMBER_LIMIT} bytes")
+            text = zipped.read(files[0]).decode("utf-8")
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError, UnicodeDecodeError) as error:
+        raise AdmissionUnavailable(f"`{name}` cannot be read: {error}") from None
+    return post_merge_report.read_admission(text, f"{name}/{member}")
+
+
+def bound_admitted_head(admission: dict[str, Any], run_document: Any, run_id: int, attempt: int) -> str:
+    """The admitted head, once the admission names this run and attempt and
+    binds to GitHub's `/actions/runs/{run_id}/attempts/{attempt}` document.
+
+    ## Errors
+
+    Raises `AdmissionUnavailable` or `post_merge_report.AdmissionError`.
+    """
+    if admission["run_id"] != run_id or admission["attempt"] != attempt:
+        raise AdmissionUnavailable(
+            f"the admission names run {admission['run_id']} attempt {admission['attempt']}, "
+            f"not run {run_id} attempt {attempt}"
+        )
+    source = f"/actions/runs/{run_id}/attempts/{attempt}"
+    return post_merge_report.bind_admission(admission, run_document, source)
+
+
+def read_admitted_head(
+    repo: str,
+    run_id: int,
+    attempt: int,
+    fetch_text: Callable[[str], str],
+    fetch_bytes: Callable[[str], bytes],
+) -> tuple[str | None, str]:
+    """`(admitted head, reason)`, or `(None, why not)` for any untrusted input.
+
+    The fetchers are the only network access, so tests pass fakes.
+    """
+    name = admission_artifact_name(attempt)
+    try:
+        listing = schema.loads_strict(
+            fetch_text(f"repos/{repo}/actions/runs/{run_id}/artifacts?name={name}&per_page=100")
+        )
+        identifier = admission_artifact_id(listing, name, run_id)
+        admission = admission_from_archive(
+            fetch_bytes(f"repos/{repo}/actions/artifacts/{identifier}/zip"), name
+        )
+        run_document = schema.loads_strict(fetch_text(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"))
+        head = bound_admitted_head(admission, run_document, run_id, attempt)
+    except (AdmissionUnavailable, post_merge_report.AdmissionError, ValueError, RuntimeError) as error:
+        # A fetch failure is a missing admission too: declining leaves the
+        # request to the next admission, which a crash here would not.
+        return None, f"no trusted admission: {error}"
+    return head, f"admitted head {head} is bound to run {run_id} attempt {attempt}"
+
+
+def rerun_endpoint(repo: str, run_id: int, route: dict[str, Any]) -> str:
+    if route["route"] == ROUTE_FAILED_JOBS:
+        return f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"
+    return f"repos/{repo}/actions/jobs/{route['admission_job_id']}/rerun"
+
+
+def fence(decision: dict[str, Any], main_tip: str) -> tuple[str | None, str]:
+    """`(endpoint to POST, reason)`, or `(None, reason)` when nothing may rerun.
+
+    `main_tip` must be read immediately before the POST. A failed-jobs route
+    ignores it; an admission route reruns only while its admitted head is
+    still the tip (ruling `stale-retry-recovery`), never the trigger SHA.
+
+    ## Errors
+
+    Raises `post_merge_report.AdmissionError` for a malformed `main_tip`.
+    """
+    if decision.get("rerun") is not True or not isinstance(decision.get("endpoint"), str):
+        return None, str(decision.get("reason", "the decision plans no rerun"))
+    if decision.get("route") == ROUTE_FAILED_JOBS:
+        return decision["endpoint"], decision["reason"]
+    if decision.get("route") != ROUTE_ADMISSION or not isinstance(decision.get("admitted_head"), str):
+        return None, "the decision carries no trusted admitted head"
+    try:
+        post_merge_report.require_current(decision["admitted_head"], main_tip)
+    except post_merge_report.StaleAdmission as error:
+        return None, str(error)
+    return decision["endpoint"], f"admitted head {decision['admitted_head']} is still main's tip"
+
+
+def decide(
+    classification: dict[str, Any],
+    *,
+    repo: str,
+    run_id: int,
+    attempt: int,
+    event: str,
+    jobs: list[dict[str, Any]],
+    fetch_text: Callable[[str], str],
+    fetch_bytes: Callable[[str], bytes],
+) -> dict[str, Any]:
+    """The retry decision: `should_rerun`, then `retry_route`, then, for a
+    scoped route, the trusted admitted head. `rerun` is true only when a
+    POST is planned; `fence` still has the final word for a scoped one."""
+    rerun, reason = should_rerun(classification, attempt)
+    basis = f"all {len(classification['runner_lost'])} failed job(s) lost their runner"
+    decision: dict[str, Any] = {
+        "event": event, "rerun": False, "reason": reason, "route": None,
+        "endpoint": None, "admitted_head": None, "admission_job_id": None, "admission_attempt": None,
+    }
+    if not rerun:
+        return decision
+    route = retry_route(event, jobs)
+    decision.update(route)
+    if route["route"] is None:
+        decision["reason"] = f"{basis}; not retried: {route['reason']}"
+        return decision
+    if route["route"] == ROUTE_ADMISSION:
+        head, why = read_admitted_head(repo, run_id, route["admission_attempt"], fetch_text, fetch_bytes)
+        if head is None:
+            decision["reason"] = f"{basis}; not retried: {why}; the next push or re-check recovers it"
+            return decision
+        decision["admitted_head"] = head
+    decision.update(
+        rerun=True,
+        endpoint=rerun_endpoint(repo, run_id, route),
+        reason=f"{basis}; {route['reason']} once",
+    )
+    return decision
 
 
 def status_directory(cell: dict[str, str | None]) -> str:
@@ -569,12 +856,16 @@ def fetch_annotations(repo: str, jobs: list[dict[str, Any]]) -> dict[int, list[d
     }
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["attribute", "decide"])
-    parser.add_argument("--repo", required=True, help="owner/name")
-    parser.add_argument("--run-id", type=int, required=True)
-    parser.add_argument("--attempt", type=int, required=True)
+    parser.add_argument("command", choices=["attribute", "decide", "fence"])
+    parser.add_argument("--repo", help="attribute, decide: owner/name")
+    parser.add_argument("--run-id", type=int, help="attribute, decide")
+    parser.add_argument("--attempt", type=int, help="attribute, decide")
+    parser.add_argument(
+        "--event",
+        help="decide: the run's triggering event (`github.event.workflow_run.event`)",
+    )
     parser.add_argument(
         "--artifacts",
         help="attribute: the ci-rollup artifacts root to synthesize status.json into",
@@ -597,7 +888,18 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--out", help="write the classification JSON here as well")
-    return parser.parse_args()
+    parser.add_argument("--decision", help="fence: the decision JSON `decide --out` wrote")
+    parser.add_argument("--main-tip", help="fence: main's tip, read immediately before the POST")
+    args = parser.parse_args(argv)
+    needed = {
+        "attribute": ("repo", "run_id", "attempt", "artifacts"),
+        "decide": ("repo", "run_id", "attempt", "event"),
+        "fence": ("decision", "main_tip"),
+    }[args.command]
+    missing = [f"--{name.replace('_', '-')}" for name in needed if getattr(args, name) is None]
+    if missing:
+        parser.error(f"{args.command} requires {', '.join(missing)}")
+    return args
 
 
 def selected_packages(raw: list[str]) -> set[str] | None:
@@ -619,8 +921,31 @@ def concerns(job: dict[str, Any], packages: set[str]) -> bool:
     return cell is not None and cell["package"] in packages
 
 
-def main() -> int:
-    args = parse_args()
+def fetch_bytes(path: str) -> bytes:
+    """`gh api` bytes for an artifact zip, through the hosted-observation seam."""
+    from hosted_observations import HostedError, gh_fetch
+
+    try:
+        return gh_fetch(path)
+    except HostedError as error:
+        raise RuntimeError(str(error)) from None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.command == "fence":
+        decision = json.loads(Path(args.decision).read_text(encoding="utf-8"))
+        try:
+            endpoint, reason = fence(decision, args.main_tip)
+        except post_merge_report.AdmissionError as error:
+            print(f"runner_loss: {error}", file=sys.stderr)
+            return 1
+        if endpoint is None:
+            print(reason, file=sys.stderr)
+            return EXIT_STALE
+        print(endpoint)
+        return 0
+
     jobs = fetch_jobs(args.repo, args.run_id, args.attempt)
     selected = selected_packages(args.package)
     if args.command == "attribute" and selected is not None:
@@ -628,13 +953,10 @@ def main() -> int:
         # per-failed-job annotation requests from multiplying by the area count.
         jobs = [job for job in jobs if concerns(job, selected)]
     classification = classify(jobs, fetch_annotations(args.repo, jobs))
-    rerun, reason = should_rerun(classification, args.attempt)
-    report = {**classification, "attempt": args.attempt, "rerun": rerun, "reason": reason}
 
     if args.command == "attribute":
-        if not args.artifacts:
-            print("attribute requires --artifacts", file=sys.stderr)
-            return 2
+        rerun, reason = should_rerun(classification, args.attempt)
+        report = {**classification, "attempt": args.attempt, "rerun": rerun, "reason": reason}
         report["synthesized"] = synthesize_status(
             classification["runner_lost"], Path(args.artifacts), selected
         )
@@ -644,6 +966,21 @@ def main() -> int:
             plan_builds(args.plan),
             selected,
         )
+    else:
+        report = {
+            **classification,
+            "attempt": args.attempt,
+            **decide(
+                classification,
+                repo=args.repo,
+                run_id=args.run_id,
+                attempt=args.attempt,
+                event=args.event,
+                jobs=jobs,
+                fetch_text=gh_api,
+                fetch_bytes=fetch_bytes,
+            ),
+        }
 
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

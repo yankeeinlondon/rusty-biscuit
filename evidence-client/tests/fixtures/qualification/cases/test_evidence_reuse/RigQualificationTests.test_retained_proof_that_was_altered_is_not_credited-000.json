@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/a65e8245bd9e765c620a890190ab8fae033d78536cd87c0f5798bedf36e364e0.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/bb14812b98577a7ab7ac13933159b36790a77c73cc942c621993e81a41d7f672.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/windows-latest": "26dfbcd91a1b550a7d87694fe4a4e6d442d388a0",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigQualificationTests.test_retained_proof_that_was_altered_is_not_credited-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt166-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation-report-unavailable: alpha/L1 observation a15b4a99ff11 cites 'alpha-L1.completion.json', whose bytes differ from its completion_record_digest (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigQualificationTests.test_retained_proof_that_was_altered_is_not_credited-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigQualificationTests.test_retained_proof_that_was_altered_is_not_credited",
+  "test_outcome": "pass"
+}

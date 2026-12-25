@@ -193,6 +193,69 @@ Methods on `TreeFile`:
 | `symbol_index_v2()` | The complete `FileSymbolIndex`: every pass, diagnostics included |
 | `query(&SymbolQuery)` | Only what the query asks for |
 | `diagnostics()`, `lint_diagnostics()`, `syntax_diagnostics()`, `dead_code()` | See [Diagnostics](#diagnostics) |
+| `captured_rust_module_declarations()` | Rust only. Out-of-line module syntax from an existing tree |
+| `captured_rust_analysis()` | Rust only: facts about text that is not a file on disk (see below) |
+
+### Analyzing text that is not on disk
+
+Analyze text from an old commit or the Git index without reading the
+working tree. Parse the captured text once, then choose a projection from
+the resulting tree.
+
+- `SourceFile::from_identified_source(identity, language, source)` builds a
+  `SourceFile` from text you already hold. Records refer to the supplied
+  `identity`, which can be a path that has never existed.
+- `TreeFile::captured_rust_module_declarations()` returns the out-of-line
+  `mod name;` declarations in source order, with enclosing inline modules,
+  written `#[path]` attributes, and conditional and literal `cfg(test)`
+  gates. Use this projection for module placement. It walks the existing
+  tree without running symbol or reference queries and includes modules
+  recovered after a syntax error.
+- `TreeFile::captured_rust_analysis()` returns a `CapturedRustAnalysis` for a
+  Rust file: the file's `FileSymbolIndex` with occurrences, semantics,
+  structured docs, reexports and flags, plus the spans of syntax errors,
+  attributes, doc comments, ordinary comments and macro invocations, every
+  `impl` block with its header and whether it implements a trait, and every
+  out-of-line `mod name;` declaration with its enclosing inline modules,
+  literal or uncertain `#[path]`, and the conditional and literal
+  `cfg(test)` context of the import. It also locates inner conditional
+  attributes and the syntax regions they govern, such as a file or an
+  inline module body. It returns `UnsupportedLanguage` for other languages.
+- `CapturedRustAnalysis::declaration_spans` maps every record's ID to its
+  whole declaration item. A record's own `source.declaration_span` is only
+  the name for a `const`, a `macro_rules!` definition, a struct or union
+  field, or an enum variant; use `declaration_spans` when you compare
+  declaration text, so an edited initializer, rule, field type or
+  discriminant falls inside the span. Outer attributes and doc comments are
+  never included.
+
+Compare single Rust identifier segments with `rust_identifier_key`. It
+removes an `r#` prefix and normalizes Unicode to NFC. For example,
+`rust_identifier_key("r#helper")` and `rust_identifier_key("helper")` compare
+equal. Keep the captured name when showing the written spelling. The
+`is_rust_test_attribute` and `is_rust_conditional_attribute` helpers also
+recognize raw spellings, such as `r#test` and `r#cfg`.
+
+```rust
+use std::path::PathBuf;
+use tree_hugger::{ProgrammingLanguage, SourceFile};
+
+let text = String::from("pub fn parse() {}\n#[cfg(test)]\nmod helpers;\n");
+let file = SourceFile::from_identified_source(PathBuf::from("captured.rs"), ProgrammingLanguage::Rust, text)
+    .parse()?;
+let modules = file.captured_rust_module_declarations()?;
+assert_eq!(modules[0].name, "helpers");
+assert!(modules[0].test_only);
+
+let analysis = file.captured_rust_analysis()?;
+let parse = &analysis.index.symbols[0];
+let whole = &analysis.declaration_spans[&parse.id];
+assert_eq!((whole.start_byte, whole.end_byte), (0, 17)); // `pub fn parse() {}`
+```
+
+The index is **unfinished**: names are in-file qualified names and no
+file-wide test rule is applied, because that rule looks for the nearest
+`Cargo.toml` on disk. Decide test roles from your own package facts instead.
 
 ## Selective analysis with `SymbolQuery`
 
@@ -444,9 +507,9 @@ the import renames, and the `source` module. Its `is_reexport` flag is
 `true` for an import that a `syntax` or `declared` entry of the file's
 re-export report forwards (Rust `pub use`, `pub(crate) use`, a TypeScript
 `export { x }` of an import, a Python `from m import a as a`), in every
-language the report covers; a Rust `pub(self) use` is not a re-export. An
-import that is only exposed at runtime (a Python import with no `__all__`)
-is not flagged. `TreeFile::reexports()` returns the report itself. Exports come from export
+language the report covers. Rust `pub(self)` and `pub(in self)` keep the
+import private. A Python import exposed at runtime by the absence of
+`__all__` has separate evidence in `TreeFile::reexports()`. Exports come from export
 syntax (Rust `pub` at module level, JavaScript `export`, and so on), not
 from a `Public` visibility level: `Point::norm` above is public but not
 exported. The same imports and exports are on every query result as

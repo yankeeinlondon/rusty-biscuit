@@ -1,0 +1,45 @@
+[package]
+name = "biscuit-test-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1.0"
+tempfile = "3"
+unicode-width = "0.2"
+
+# XTEST key presses on a private Xvfb display (`src/xvfb.rs`). Pure Rust; no
+# default features, only the `xtest` extension.
+[target.'cfg(windows)'.dependencies]
+# `process_is_alive` asks the kernel whether a pid is running; a `kill -0`
+# child resolves to Cygwin's or MSYS's `kill`, which reads Cygwin pids.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
+
+[dev-dependencies]
+serial_test = "3"
+
+# Opt-out of benchmarking: this crate has no algorithmic hot paths.
+[package.metadata.benchmarks]
+required = false
+reason = "Test/dev infrastructure crate; no measurable hot paths."
+
+# `biscuit-harness-broker` spawns shared terminal panes once per
+# `_test_l2` invocation so nextest child processes can attach instead of
+# paying a 2-3 s spawn cost per test. Invoked from `just/devops.just`.
+[[bin]]
+name = "biscuit-harness-broker"
+path = "src/bin/broker.rs"
+
+# CI exclusion: 92 L1 tests that currently run in no CI job, pending work on
+# the package.
+[package.metadata.ci]
+gates = false
+exclusion-class = "promotion-pending"
+owner = "@yankeeinlondon"
+reason = "92 L1 tests that currently run in NO CI job. Promotion waits on work on the package; transitive exercise by consumer packages is not the same as running these tests."

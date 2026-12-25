@@ -1,0 +1,289 @@
+{
+  "verdict": "reduce",
+  "reasons": [
+    "ingestion: the advertised maximum exceeded the budget; lower it to the largest passing bound",
+    "report finalization: the advertised maximum exceeded the budget; lower it to the largest passing bound",
+    "proof finalization: the advertised maximum exceeded the budget; lower it to the largest passing bound"
+  ],
+  "ran_at": "2026-11-14T00:17:26.202Z",
+  "wrangler": "4.160.1",
+  "budget": {
+    "cpu_ms": 10,
+    "settings": {
+      "kind": "native"
+    },
+    "calibration": "resource_limit",
+    "calibration_burns": 27,
+    "rung_sends": 54,
+    "source": "free-plan-native"
+  },
+  "advertised": {
+    "collection_observations": 256,
+    "request_json_bytes": 1048576,
+    "upload_part_bytes": 1048576,
+    "upload_object_max_bytes": 67108864,
+    "page_max_records": 256,
+    "page_max_encoded_bytes": 1048576,
+    "reachable_heads": 256
+  },
+  "ingestion": [
+    {
+      "observations": 256,
+      "request_bytes": 1048576,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 128,
+      "request_bytes": 524288,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 64,
+      "request_bytes": 262144,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 32,
+      "request_bytes": 131072,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 16,
+      "request_bytes": 65536,
+      "outcome": "pass",
+      "status": 200,
+      "detail": null,
+      "sends": 54
+    }
+  ],
+  "finalization": {
+    "report": [
+      {
+        "object_bytes": 67108864,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/0f72b42a4487accfbd69ef8cb7494600/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 33554432,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/4dc643b7cf3ce80edd0f11911e0522af/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 16777216,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/396b07fcf2a0252195281af313ae372d/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 8388608,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/a7486b5d56594a6801a6c3411ff3ab03/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 4194304,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/72ba176dd4a51616c4a4db95f783f355/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 2097152,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/df64949c1939af65ee9a55afbc784d8e/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 1048576,
+        "step": "setup",
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 524288,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/dd85ed428e674a225498bcebcf5a0b27/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 262144,
+        "step": null,
+        "parts": "pass",
+        "finalize": "pass",
+        "outcome": "pass",
+        "detail": null,
+        "sends": 54
+      }
+    ],
+    "expected-listing": [
+      {
+        "object_bytes": 67108864,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/e20c36660764a1a6d20380a74778e25e/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 3
+      },
+      {
+        "object_bytes": 33554432,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/b3436d19506f06032241fa3eb1502c7c/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 16777216,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/3a4857d4d8f43d880c634e4ae0a7b425/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 8388608,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/c331d7551c38be1e42a67b4e34491f3a/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 4194304,
+        "step": "finalize",
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/795ca3c9eca1cca3fc2ba4334b36afe0/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 2097152,
+        "step": null,
+        "parts": "pass",
+        "finalize": "pass",
+        "outcome": "pass",
+        "detail": null,
+        "sends": 54
+      }
+    ]
+  },
+  "reads": {
+    "seed": {
+      "collection_id": "c33d4292a36bb4ad775e96318562f3aa7a42cf1c2d9e2f6d4c235e5c3334f82f",
+      "collections": 32,
+      "observations": 512,
+      "location_events": 512,
+      "failure": null
+    },
+    "authentication": "host-token",
+    "history": [
+      {
+        "page_records": 256,
+        "reachable_heads": 256,
+        "outcome": "pass",
+        "status": 200,
+        "items": 233,
+        "response_bytes": 1044625,
+        "continuation": "pass",
+        "detail": null,
+        "sends": 54
+      }
+    ],
+    "export": [
+      {
+        "page_records": 256,
+        "outcome": "pass",
+        "status": 200,
+        "items": 16,
+        "response_bytes": 65784,
+        "continuation": null,
+        "detail": null,
+        "sends": 54
+      }
+    ],
+    "observation-changes": [
+      {
+        "page_records": 256,
+        "outcome": "pass",
+        "status": 200,
+        "items": 256,
+        "response_bytes": 94008,
+        "continuation": "pass",
+        "detail": null,
+        "sends": 54
+      }
+    ],
+    "location-changes": [
+      {
+        "page_records": 256,
+        "outcome": "pass",
+        "status": 200,
+        "items": 256,
+        "response_bytes": 174425,
+        "continuation": "pass",
+        "detail": null,
+        "sends": 54
+      }
+    ]
+  },
+  "scheduled": {
+    "outcome": "pass",
+    "status": 200,
+    "detail": null,
+    "scheduled_offset_hours": 49
+  },
+  "largest_passing": {
+    "collection_observations": 16,
+    "request_json_bytes": 65536,
+    "report_object_bytes": 262144,
+    "proof_object_bytes": 2097152,
+    "history_page_records": 256,
+    "history_reachable_heads": 256,
+    "export_page_records": 256,
+    "observation_changes_page_records": 256,
+    "location_changes_page_records": 256
+  },
+  "failure": null
+}

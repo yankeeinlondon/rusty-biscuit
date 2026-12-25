@@ -1,0 +1,17 @@
+mod backend;
+mod config;
+mod envelope;
+mod error;
+mod factory;
+mod guard;
+mod types;
+#[cfg(all(target_os = "macos", feature = "audio-ducking-macos"))]
+mod macos;
+#[cfg(all(target_os = "macos", feature = "audio-ducking-macos"))]
+mod media_keys;
+#[cfg(all(target_os = "windows", feature = "audio-ducking-windows"))]
+mod windows;
+#[cfg(all(target_os = "linux", feature = "audio-ducking-linux"))]
+mod linux;
+#[cfg(test)]
+mod tests;

@@ -28,7 +28,8 @@
 # `--lint-only` first — it is minutes, not tens of minutes, and it caught four
 # of the seven CI rounds of 2026-08-27.
 #
-# Scope comes from `scripts/ci/affected_scope.py`, the same script CI uses, fed
+# Scope comes from the `ci-planner` CLI, the same planner CI uses, run through
+# `scripts/ci/ci-planner.sh` (which builds it from this checkout first) and fed
 # the files that differ from the base ref (committed, staged, unstaged, and
 # untracked). Global inputs are scoped per GATE there, as in CI: `Cargo.toml`,
 # the toolchain, `.cargo/`, and the CI workflows widen every gate; `clippy.toml`
@@ -37,14 +38,30 @@
 # `pre-push` or `plan.just` edit gates nothing). `--lint-only` keeps a genuine
 # full scope tractable.
 #
-# Also replicated: preflight's CI-infra self-test suite (the contract schemas,
-# scope calculation, the resolved plan, local concurrency/routing, and the
-# execution-constraint store). These catch a stale scope fixture, a serial L2
-# regression, or an unenforced constraint locally, before validation evidence is
-# published.
+# The repository's CI suites (`scripts/ci/test_*.py`) run only where a planned
+# cell names them as companions, so a change no cell attaches them to runs none
+# of them. The two local-only suites no registry carries, `test_consolidation.py`
+# and `test_evidence_index.py`, run through `just test-ci-local-only`.
 #
-# Not replicated: L3/browser tiers, WSL archives, companion suites, and other
-# operating systems. `--l2` adds the source packages' hostable L2 tier.
+# Not replicated: L3/browser tiers, WSL archives, and other operating systems.
+# `--l2` adds the source packages' hostable L2 tier. Under the hook's proof
+# staging the planned companion suites of each executed lint, L1, and L2 cell
+# run too (`companion_suites.py`, missing tools fail rather than skip), and
+# their results are recorded beside the gates' reports; a companion failure
+# is reported, leaves the cell unproved, and never fails the gate here.
+#
+# A maintenance attachment (a registered Bash check, such as `sweep`) is the
+# exception. It runs in every plan-driven run, for an executing cell of this
+# host's environment only, staged under `companions/<gate>/<package>/` of the
+# run's report directory, and a failed or missing result FAILS the gate: it
+# needs nothing beyond Bash, so no local tool gap can excuse it. A
+# companion-only cell runs no Clippy, Cargo, or nextest at all, and its
+# `completion.py` verdict is the gate's result. A narrowed reader sharing a
+# cell with an attachment stages both into that one directory, and under proof
+# staging gets one completion verdict covering both. Attachments planned for
+# another environment are listed as OUTSTANDING; no local result stands in for
+# them. Only a proof-staging run's stage reaches the hook's recorder; every
+# other run's results are local feedback.
 #
 # `--plan` is the developer's WORKING-TREE preview of the pre-trigger review
 # (spec section 4). It resolves the canonical plan — every `{package,
@@ -69,17 +86,51 @@
 # `--plan-in <path>` (or `BISCUIT_CI_PLAN_IN`, the form the hook uses) runs the
 # gates FROM a resolved plan instead of computing one: the planner's selection
 # never runs, the package list is the scope projection of that plan
-# (`affected_scope.py --apply-to`, which reads nothing from the checkout), the
+# (`ci-planner project`, which validates the plan and reads nothing from the
+# checkout, run by the first already-built planner that can read the plan's
+# generation, so a carried run needs no Cargo build when one exists), the
 # gates and test arguments are its package records, and for this host's environment an L1/L2 cell runs only
 # when the plan says it EXECUTES — or when it was reused from prior evidence
 # whose outcome is a FAILURE, since a local rerun is cheap and the fresh result
 # supersedes the old one (spec ruling D2). Lint stages no report and is never
-# reusable, so it runs as always. This is how a clean-checkout push runs only
+# reusable, so it runs as always. The plan was reviewed against the execution
+# constraint store when it was resolved, but a record may have landed since,
+# so the work this run is about to execute on this host is checked against the
+# store again, and a ban stops the run before any gate. This is how a clean-checkout push runs only
 # the cells prior passing evidence does not already cover: the hook feeds the
 # reviewed, evidence-overlaid plan of the outgoing head, then records a receipt
-# for the cells that actually ran against that same plan and base. A dirty
-# checkout or an RUSTY_BISCUIT_PRE_PUSH_AREAS override keeps the working-tree
-# replan below, which is wider feedback and never published as evidence.
+# for the cells that actually ran against that same plan and base. The hook
+# starts that run in a private detached worktree of the outgoing head, never in
+# the developer checkout, and binds it with a capture before launch
+# (`evidence-client/docs/recording.md#capturing-a-run`). A dirty checkout or an
+# RUSTY_BISCUIT_PRE_PUSH_AREAS override keeps the working-tree replan below,
+# which is wider feedback (smoke) and never published as evidence.
+#
+# Evidence is recorded only through the hook. A bare `just ci-local` on a
+# clean, committed branch with an `origin` remote hands itself to the hook
+# (`.githooks/pre-push`, strict, with the update line a push of this branch
+# would send), so it validates the outgoing head in the hook's private
+# worktree and `target/ci-push` cache and records exactly what that push
+# would; the activation decides whether anything is written. Every other
+# hand-started run is smoke and prints why: `--smoke`, `--dry-run`/`--plan`,
+# `--plan-in` (a hand-fed plan is not the reviewed one), selectors or `--all`,
+# a narrowing flag, `--base`, a dirty checkout, a detached HEAD, no hook, or
+# no `origin`. It reads this checkout and records nothing.
+#
+# Under the hook's proof staging (`BISCUIT_CI_STAGE_PUBLIC_PROOF` with a
+# reports directory and a fed plan), lint runs with CI's `-D warnings`
+# RUSTFLAGS, and each lint and check records `commands/{pkg}-{gate}/`:
+# `status.json`, the `argv.json` it ran, and, for a pass whose planned
+# companions passed, `completion.py`'s record bound to the capture session
+# (`BISCUIT_CI_RUN_ID`, attempt 1). The hook turns those into local command
+# observations (`evidence-client/docs/recording.md#local-commands`).
+# When the hook names a reports directory
+# (`BISCUIT_CI_REPORTS_OUT`), the recipe also writes `build-facts.json` there:
+# the rustc release and host target, the nextest version, the Cargo profile
+# its test tiers build (`test`), and the Cargo, rustc, and home variables of
+# the environment the gates run with, read in the checkout the gates run in.
+# The capture derives the effective flags, linker, and Cargo configuration
+# from those (`evidence-client/docs/recording.md#observing-the-execution`).
 #
 # Gate execution uses a report-producing local Nextest profile and runs rustc
 # unwrapped. Where a rustc wrapper is in effect (`kache-host.sh wrapper`), it
@@ -109,7 +160,8 @@
 # may have selected `py -3` precisely to avoid it.
 #
 # Usage:
-#   just ci-local                       affected packages vs origin/main
+#   just ci-local                       validate this branch's head as its push would
+#   just ci-local --smoke               run the gates in this checkout, record nothing
 #   just ci-local --lint-only           clippy gates only
 #   just ci-local --test-only           L1 gates only
 #   just ci-local --l2                  add hostable L2 tests
@@ -143,25 +195,32 @@ ci-local *args="":
     plan_in="${BISCUIT_CI_PLAN_IN:-}"
     constraints_dir="${BISCUIT_CI_CONSTRAINTS_DIR:-}"
     selectors=()
+    smoke_flag=0
+    base_given=0
+    if [[ -n "${CI_LOCAL_BASE:-}" ]]; then
+        base_given=1
+    fi
+    narrowing_flags=()
     set -- {{ args }}
     while (( $# > 0 )); do
         case "$1" in
-            --lint-only) run_test=0; run_check=0; run_l2=0 ;;
-            --test-only) run_lint=0; run_check=0; run_l2=0 ;;
+            --lint-only) run_test=0; run_check=0; run_l2=0; narrowing_flags+=("$1") ;;
+            --test-only) run_lint=0; run_check=0; run_l2=0; narrowing_flags+=("$1") ;;
             --l2) run_l2=1 ;;
-            --scope-out) shift; scope_out="${1:?--scope-out needs a path}" ;;
-            --scope-out=*) scope_out="${1#--scope-out=}" ;;
-            --plan-out) shift; plan_out="${1:?--plan-out needs a path}" ;;
-            --plan-out=*) plan_out="${1#--plan-out=}" ;;
+            --smoke) smoke_flag=1 ;;
+            --scope-out) shift; scope_out="${1:?--scope-out needs a path}"; narrowing_flags+=(--scope-out) ;;
+            --scope-out=*) scope_out="${1#--scope-out=}"; narrowing_flags+=(--scope-out) ;;
+            --plan-out) shift; plan_out="${1:?--plan-out needs a path}"; narrowing_flags+=(--plan-out) ;;
+            --plan-out=*) plan_out="${1#--plan-out=}"; narrowing_flags+=(--plan-out) ;;
             --plan-in) shift; plan_in="${1:?--plan-in needs a path}" ;;
             --plan-in=*) plan_in="${1#--plan-in=}" ;;
-            --constraints) shift; constraints_dir="${1:?--constraints needs a path}" ;;
-            --constraints=*) constraints_dir="${1#--constraints=}" ;;
+            --constraints) shift; constraints_dir="${1:?--constraints needs a path}"; narrowing_flags+=(--constraints) ;;
+            --constraints=*) constraints_dir="${1#--constraints=}"; narrowing_flags+=(--constraints) ;;
             --all) select_all=1 ;;
             --dry-run) dry_run=1 ;;
             --plan) show_plan=1 ;;
-            --base) shift; base="${1:?--base needs a ref}" ;;
-            --base=*) base="${1#--base=}" ;;
+            --base) shift; base="${1:?--base needs a ref}"; base_given=1 ;;
+            --base=*) base="${1#--base=}"; base_given=1 ;;
             -h|--help) just --list | grep -A1 '^\s*ci-local'; exit 0 ;;
             -*) echo "ci-local: unknown flag $1" >&2; exit 2 ;;
             *) selectors+=("$1") ;;
@@ -199,12 +258,29 @@ ci-local *args="":
         exit 2
     else
         if ! command -v python3 > /dev/null 2>&1; then
-            echo "ci-local: python3 is required (scripts/ci/affected_scope.py); run 'just init'." >&2
+            echo "ci-local: python3 is required (the scripts/ci helpers); run 'just init'." >&2
             exit 2
         fi
         python=(python3)
     fi
     ci_repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+    # The planner runs with the caller's own Cargo target and wrapper, not the
+    # gates' (set below): it is tooling, and the developer's warm build of it
+    # is the one to reuse.
+    # `env` takes its `-u` options before any assignment.
+    planner_unset=()
+    planner_set=()
+    for variable in CARGO_TARGET_DIR RUSTC_WRAPPER; do
+        if [[ -n "${!variable+set}" ]]; then
+            planner_set+=("${variable}=${!variable}")
+        else
+            planner_unset+=(-u "${variable}")
+        fi
+    done
+    planner() {
+        env ${planner_unset[@]+"${planner_unset[@]}"} ${planner_set[@]+"${planner_set[@]}"} \
+            bash "${ci_repo_root}/scripts/ci/ci-planner.sh" "$@"
+    }
     # The reserved directory exists because of a rustc wrapper (see above).
     # With none in effect, the gates build in the normal target directory and
     # reuse the developer's warm build. A wrapper of any kind, or a decision
@@ -234,6 +310,49 @@ ci-local *args="":
         --repository "$(git remote get-url origin 2>/dev/null || true)" \
         --directory "${constraints_dir}")"
 
+    # A standalone run (see the header) earns reuse only as the pre-push hook's
+    # own validation of HEAD: that path isolates the run, binds it with a
+    # capture, and records it through the shared recorder. Everything else a
+    # standalone run is asked to do is smoke, and says why.
+    smoke_reason=""
+    if [[ -z "${BISCUIT_CI_REPORTS_OUT:-}" ]]; then
+        launcher="${ci_repo_root}/.githooks/pre-push"
+        if (( smoke_flag == 1 )); then
+            smoke_reason="--smoke was given"
+        elif (( dry_run == 1 || show_plan == 1 )); then
+            smoke_reason="--dry-run and --plan run no gate"
+        elif [[ -n "${plan_in}" ]]; then
+            smoke_reason="a supplied plan is not the plan the push's review resolves; run without --plan-in for a reusable run"
+        elif (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
+            smoke_reason="package selectors and --all replace the push's selection"
+        elif (( ${#narrowing_flags[@]} > 0 )); then
+            smoke_reason="${narrowing_flags[0]} changes what the push's validation would run or read"
+        elif (( base_given == 1 )); then
+            smoke_reason="--base (or CI_LOCAL_BASE) compares against another base than the push's review"
+        elif [[ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null || echo unreadable)" ]]; then
+            smoke_reason="the checkout has uncommitted or untracked changes, so no commit is the tree under test"
+        elif ! ci_branch="$(git symbolic-ref -q --short HEAD)"; then
+            smoke_reason="HEAD is detached, so no branch scope can hold the evidence"
+        elif [[ ! -f "${launcher}" ]]; then
+            smoke_reason="this checkout has no pre-push launcher (.githooks/pre-push)"
+        elif ! ci_remote_url="$(git remote get-url origin 2>/dev/null)"; then
+            smoke_reason="the checkout has no origin remote to record the branch's evidence for"
+        else
+            ci_head="$(git rev-parse HEAD)"
+            ci_remote_tip="$(git rev-parse -q --verify "refs/remotes/origin/${ci_branch}^{commit}" 2>/dev/null || true)"
+            if [[ -z "${ci_remote_tip}" ]]; then
+                ci_remote_tip="${ci_head//?/0}"
+            fi
+            echo "Evidence: reusable: validating ${ci_head:0:9} on ${ci_branch} exactly as its push would"
+            echo "  (the pre-push hook's review, a private worktree, the reviewed plan's gates with L2, and its"
+            echo "  recording and publication; pass --smoke to run the gates in this checkout instead)"
+            # The update line Git hands the hook for `git push origin <branch>`.
+            printf 'refs/heads/%s %s refs/heads/%s %s\n' "${ci_branch}" "${ci_head}" "${ci_branch}" "${ci_remote_tip}" \
+                | env -u RUSTY_BISCUIT_PRE_PUSH_AREAS RUSTY_BISCUIT_PRE_PUSH=strict sh "${launcher}" origin "${ci_remote_url}"
+            exit 0
+        fi
+    fi
+
     scope_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-scope.XXXXXX")"
     plan_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-plan.XXXXXX")"
     accepted_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-accepted.XXXXXX")"
@@ -254,12 +373,47 @@ ci-local *args="":
         plan_view="${plan_file}"
     fi
 
+    # `--plan` previews the plan the push's review would resolve, so it takes
+    # its generation and credit from the decision the hook reads. Off `r2`
+    # that decision is `legacy` without a client; on `r2` it is
+    # `evidence_client.py activation` reading canonical main's authority and
+    # pin, whose unreadable answer withholds credit. Generation 13 is asked of
+    # the planner and the overlay only when the decision is `active`. A
+    # smoke run records nothing and reuses nothing, so it needs no decision.
+    preview_authority=""
+    preview_credit="false"
+    preview_refusal=""
+    generation_args=()
+    if (( show_plan == 1 )) && [[ -z "${plan_in}" ]] && [[ -f scripts/ci/evidence_client.py ]]; then
+        preview_authority="$("${python[@]}" scripts/ci/evidence_client.py authority)" || preview_authority="paused"
+        case "${preview_authority}" in
+            notes) preview_credit="true" ;;
+            r2)
+                decision="$("${python[@]}" scripts/ci/evidence_client.py activation 2> /dev/null \
+                    | "${python[@]}" -c 'import json, sys; d = json.load(sys.stdin); print(d["authority"], d["state"], d["reason"], d["plan_generation"], "true" if d["credit"] else "false")' \
+                    2> /dev/null)" || decision=""
+                read -r decided_authority decided_state decided_reason decided_generation decided_credit <<< "${decision:-}" || true
+                if [[ "${decided_authority:-}" != "r2" ]]; then
+                    preview_refusal="the activation decision could not be read for the r2 authority"
+                elif [[ "${decided_credit}" != "true" ]]; then
+                    preview_refusal="the activation decision is ${decided_state} (${decided_reason})"
+                else
+                    preview_credit="true"
+                fi
+                if [[ "${decided_authority:-}" == "r2" && "${decided_generation:-}" == "13" ]]; then
+                    generation_args=(--plan-generation "${decided_generation}")
+                fi
+                ;;
+        esac
+        scope_args+=(${generation_args[@]+"${generation_args[@]}"})
+    fi
+
     merge_base=""
     if [[ -n "${plan_in}" ]]; then
         # A fed plan IS the selection. Its cells already carry the evidence the
-        # caller verified, so the planner never runs here: the legacy shape the
-        # gate loop reads is projected from the plan by `--apply-to` with no
-        # accepted cells, which reads nothing from the checkout.
+        # caller verified, so the planner's selection never runs here: the
+        # legacy shape the gate loop reads is `project`ed from the plan, which
+        # validates it and reads nothing from the checkout.
         if (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
             echo "ci-local: --plan-in runs the given plan; it cannot be combined with --all or package selectors." >&2
             exit 2
@@ -269,12 +423,15 @@ ci-local *args="":
             exit 2
         fi
         cp "${plan_in}" "${plan_file}"
-        "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" > "${scope_file}"
+        if ! planner carried project --plan "${plan_file}" > "${scope_file}"; then
+            echo "ci-local: the plan at '${plan_in}' (--plan-in / BISCUIT_CI_PLAN_IN) is not a valid resolved plan." >&2
+            exit 2
+        fi
         plan_view="${plan_file}"
         echo
         echo "Plan supplied by the caller: ${plan_in}"
     elif (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
-        "${python[@]}" scripts/ci/affected_scope.py "${scope_args[@]}" --all > "${scope_file}"
+        planner calc select "${scope_args[@]}" --all > "${scope_file}"
     else
         if ! merge_base="$(git merge-base "${base}" HEAD 2>/dev/null)"; then
             echo "ci-local: cannot resolve base ref '${base}' (set --base or CI_LOCAL_BASE)." >&2
@@ -314,31 +471,117 @@ ci-local *args="":
         # The revision pair is part of the plan: a receipt records the head it
         # tested, and a reviewer reconciles the plan against the outgoing work.
         scope_args+=(--base "${merge_base}" --head "$(git rev-parse HEAD)")
-        "${python[@]}" scripts/ci/affected_scope.py "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
+        # The push's review plans a branch as a pull request (an open one, or
+        # the provisional one against main), and the bound overlay below
+        # refuses a plan whose event is not its context's.
+        if (( show_plan == 1 )); then
+            scope_args+=(--event pull_request)
+        fi
+        planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
         echo
         echo "Changed vs ${base} (${merge_base:0:9}): ${changed_count} file(s)"
     fi
 
     # `--plan` resolves published evidence first, so a reviewer sees the cells
     # that are already satisfied rather than the cells that would run without
-    # them. The accepted set is overlaid on the plan just resolved — the same
-    # operation CI performs on a carried receipt — rather than re-selecting.
+    # them. The verified evidence is overlaid on the plan just resolved — the
+    # same operation CI performs on a carried receipt — rather than
+    # re-selecting: `apply` reads the stored selection and no checkout.
     # An ordinary working-tree run does not consume evidence: its tree is not
     # necessarily any committed head's, so nothing can be verified against it.
     # The run that does consume evidence is the one fed a plan (`--plan-in`),
     # whose caller — the hook — verified and overlaid the evidence already, so
-    # `merge_base` is empty and this block is skipped for it. `plan_file` is
-    # read and rewritten by the one Python process, and stdout goes to the
-    # separate `scope_file`.
-    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -f scripts/ci/local_evidence.py ]]; then
+    # `merge_base` is empty and this block is skipped for it. The verifier
+    # follows the evidence authority read above: `notes` is
+    # `local_evidence.py` and the historical accepted-cell overlay; `paused`
+    # or a withheld credit reuses nothing. On `r2` the overlay is BOUND, as
+    # the scope job's is: `evidence-client verify --output json`'s whole
+    # decision, read at `main`, goes to `apply --verification` with this
+    # preview's own planning context, and the planner reuses a cell only when
+    # that decision is for this selection's bytes, this context's head and
+    # tree, the `main` scope, and every cell in order. A verifier or binding
+    # that fails leaves the pristine plan in place, reuses nothing, and says
+    # why.
+    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -n "${preview_authority}" ]]; then
         head_sha="$(git rev-parse HEAD)"
-        if "${python[@]}" scripts/ci/local_evidence.py verify --cells \
-            --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
-            --rejections "${rejected_file}" > "${accepted_file}" 2>/dev/null; then
-            "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" \
-                --accepted-cells "${accepted_file}" \
-                --evidence-rejections "${rejected_file}" \
-                --resolved-plan --plan-out "${plan_file}" > "${scope_file}"
+        verifier=()
+        bound=0
+        case "${preview_authority}" in
+            notes)
+                if [[ -f scripts/ci/local_evidence.py ]]; then
+                    verifier=("${python[@]}" scripts/ci/local_evidence.py verify --cells)
+                fi
+                ;;
+            r2)
+                if [[ "${preview_credit}" == "true" ]]; then
+                    bound=1
+                else
+                    echo "ci-local: evidence credit is withheld (${preview_refusal}); the preview reuses no evidence." >&2
+                fi
+                ;;
+            *) echo "ci-local: evidence authority is ${preview_authority}; the preview reuses no evidence." >&2 ;;
+        esac
+        if (( bound == 1 )); then
+            verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
+            context_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-context.XXXXXX")"
+            decision_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-decision.XXXXXX")"
+            applied_plan="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-applied.XXXXXX")"
+            applied_view="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-view.XXXXXX")"
+            # The context is the receiver's own: the request this preview
+            # planned, the repository's GitHub ID (the planner refuses any
+            # other), and main as its integration branch, as the hook's
+            # provisional review keys it. Nothing in it comes from the
+            # decision it will be checked against.
+            failure=""
+            step_status=0
+            planner calc context --context-out "${context_file}" \
+                --repository-id 1131837348 --integration-ref refs/heads/main \
+                ${generation_args[@]+"${generation_args[@]}"} --event pull_request \
+                --base "${merge_base}" --head "${head_sha}" "${path_args[@]}" \
+                > /dev/null 2> "${verify_errors}" || step_status=$?
+            if (( step_status != 0 )); then
+                failure="the planning context could not be written (exit ${step_status})"
+            else
+                "${python[@]}" scripts/ci/evidence_client.py exec -- verify --plan "${plan_file}" \
+                    --base "${merge_base}" --head "${head_sha}" --repo "${ci_repo_root}" --output json \
+                    > "${decision_file}" 2> "${verify_errors}" || step_status=$?
+                if (( step_status != 0 )); then
+                    failure="evidence verification failed (exit ${step_status})"
+                else
+                    planner calc apply --selection "${plan_file}" --context "${context_file}" \
+                        --verification "${decision_file}" --scope main \
+                        ${generation_args[@]+"${generation_args[@]}"} \
+                        --resolved-plan --plan-out "${applied_plan}" > "${applied_view}" 2> "${verify_errors}" \
+                        || step_status=$?
+                    if (( step_status != 0 )); then
+                        failure="the planner refused the verification (exit ${step_status})"
+                    fi
+                fi
+            fi
+            if [[ -z "${failure}" ]]; then
+                mv "${applied_plan}" "${plan_file}"
+                mv "${applied_view}" "${scope_file}"
+            else
+                echo "ci-local: warning: ${failure}; the preview reuses no evidence." >&2
+                sed 's/^/  /' "${verify_errors}" >&2
+            fi
+            rm -f "${verify_errors}" "${context_file}" "${decision_file}" "${applied_plan}" "${applied_view}"
+        elif (( ${#verifier[@]} > 0 )); then
+            verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
+            verify_status=0
+            "${verifier[@]}" --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
+                --rejections "${rejected_file}" > "${accepted_file}" 2> "${verify_errors}" || verify_status=$?
+            if (( verify_status == 0 )); then
+                planner calc apply --selection "${plan_file}" \
+                    --accepted-cells "${accepted_file}" \
+                    --evidence-rejections "${rejected_file}" \
+                    ${generation_args[@]+"${generation_args[@]}"} \
+                    --resolved-plan --plan-out "${plan_file}" > "${scope_file}"
+            else
+                echo "ci-local: warning: evidence verification failed (exit ${verify_status}); the preview reuses no evidence." >&2
+                sed 's/^/  /' "${verify_errors}" >&2
+            fi
+            rm -f "${verify_errors}"
         fi
     fi
 
@@ -414,22 +657,27 @@ ci-local *args="":
                     ($i.paths // {} | to_entries[] | select(.value | length > 0)
                       | "  \(.key) (\(.value | length)) — \(.value | join(", "))")
                   end' "${plan_view}"
-            # Parity with `ci-plan`'s `ArchiveGuard::summary`: a reviewer must
-            # be able to tell a changed-file scan from a full-tree one on both
-            # surfaces, because only the full-tree one is repository-wide proof.
+            # Parity with `ci-plan`'s `guard_intent`: the guard's intent comes
+            # from the ubuntu-latest lint cells that carry it, the same cells
+            # CI dispatches. It describes the plan, never a scan result. Only
+            # an omitted `companions` array defaults; the planner admitted the
+            # rest.
             echo
-            jq -r '.archive_guard as $g
-                | if ($g.selected // false) | not then
-                    "Archive-path guard: not selected — \($g.reason // "no reason recorded")"
-                  elif $g.mode == "changed" then
-                    "Archive-path guard: changed-file scan of \(($g.paths // []) | length) file(s) — \($g.reason // "")"
+            jq -r '[.cells[] | select(.gate == "lint" and .environment == "ubuntu-latest")
+                    | select(any((.companions // [])[]; .name == "archive-path-guard"))] as $guarded
+                | if any($guarded[]; .execution == "execute") then
+                    "Archive-path guard — full-tree scan of the eligible corpus planned."
+                  elif any($guarded[]; .state == "prohibited") then
+                    "Archive-path guard — full-tree scan prohibited."
                   else
-                    "Archive-path guard: full-tree scan of the eligible corpus — \($g.reason // "")"
+                    "Archive-path guard — no guard execution planned."
                   end' "${plan_view}"
             echo
             echo "Resolved plan (cell / execution / origin / state)"
             echo "------------------------------------------------"
-            jq -r '.cells[] | "  \(.package)/\(.environment)/\(.gate)  \(.execution)  \(.origin)  \(.state)  — \(.selection_reason)"' "${plan_view}"
+            jq -r '.cells[] | [(.companions // [])[] | select(.maintenance != null) | .name] as $checks
+                | "  \(.package)/\(.environment)/\(.gate)  \(.execution)  \(.origin)  \(.state)  — \(.selection_reason)"
+                  + (if ($checks | length) > 0 then "  [checks: \($checks | join(", "))\(if .companions_only == true then "; no Cargo work" else "" end)]" else "" end)' "${plan_view}"
             if [[ "$(jq -r '.cells | length' "${plan_view}")" == "0" ]]; then
                 echo "  No package test is required: the resolved plan schedules no package cell."
             fi
@@ -462,6 +710,9 @@ ci-local *args="":
         echo "No package test is required: the resolved plan schedules no package cell."
     fi
     echo "Gates   : $([[ ${run_lint} == 1 ]] && printf 'lint ')$([[ ${run_check} == 1 ]] && printf 'check ')$([[ ${run_test} == 1 ]] && printf 'L1 ')$([[ ${run_l2} == 1 ]] && printf 'L2')"
+    if [[ -n "${smoke_reason}" ]]; then
+        echo "Evidence: none (smoke): ${smoke_reason}; this run reads this checkout and records nothing"
+    fi
     echo "------------------------------------------------"
     if (( dry_run == 1 )); then
         while IFS= read -r package; do
@@ -498,6 +749,21 @@ ci-local *args="":
     rm -f "${reports_dir}/interrupted"
     # Just may normalize a recipe's exit status; the marker preserves the
     # incomplete-run decision across the outer recipe and hook processes.
+    stage_public_listing() {
+        local tier="$1" package="$2" out
+        shift 2
+        if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" != "1" || ! "${package}" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            return 0
+        fi
+        out="${reports_dir}/public-listings/${tier}/${package}.json"
+        mkdir -p "$(dirname "${out}")" || return 0
+        if ! BISCUIT_CI_ENVIRONMENT="${local_environment}" BISCUIT_CI_EXPECTED_OUTPUT="${out}" \
+            just _expected_manifest "${tier}" "${package}" "$@"; then
+            rm -f "${out}"
+            echo "ci-local: no public listing for ${package}/${tier}; private test reports are retained." >&2
+        fi
+    }
+
     abort_if_interrupted() {
         local status="$1"
         # Tier recipes may fold TERM's status into 1 after recording the raw
@@ -550,6 +816,207 @@ ci-local *args="":
             exit 2
         fi
     fi
+    # A fed plan's local bans, rechecked (see the header) on exactly the work
+    # the loop below will run on this host: lint for every package the plan
+    # gives a lint gate, the L1/L2 cells it runs or reruns here, and a
+    # narrowed L1 cell, which runs here whatever environment it was planned
+    # for. Each becomes an executing cell of this host's environment, so a
+    # constraint on this environment (and gate) binds it. A detached worktree
+    # names no branch, and a record bound to a branch then applies.
+    if [[ -n "${plan_in}" ]]; then
+        local_work="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-work.XXXXXX")"
+        jq --arg e "${local_environment}" --argjson lint "${run_lint}" --argjson test "${run_test}" --argjson l2 "${run_l2}" '
+            {cells: (
+              [if $lint == 1 then .packages[] | select(any(.gates[]; . == "lint")) | {environment: $e, gate: "lint", execution: "execute"} else empty end]
+              + [.cells[]
+                 | select(((.gate == "L1" and $test == 1) or (.gate == "L2" and $l2 == 1))
+                     and (((.test_filter // "") == "" and .environment == $e
+                           and (.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")))
+                          or (.gate == "L1" and (.test_filter // "") != "" and .execution == "execute")))
+                 | {environment: $e, gate, execution: "execute"}]
+              | unique)}' "${plan_file}" > "${local_work}"
+        ban_branch=()
+        if current_branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)"; then
+            ban_branch=(--branch "${current_branch}")
+        fi
+        ban_status=0
+        "${python[@]}" scripts/ci/constraints.py check --directory "${constraints_dir}" \
+            --repository "$(git remote get-url origin 2>/dev/null || true)" \
+            ${ban_branch[@]+"${ban_branch[@]}"} --plan "${local_work}" || ban_status=$?
+        rm -f "${local_work}"
+        if (( ban_status != 0 )); then
+            echo "ci-local: the supplied plan would run work on ${local_environment} that a recorded execution constraint forbids; nothing was run." >&2
+            exit 1
+        fi
+    fi
+
+    # The capture's command and companion records (see the header), written
+    # only for a hook run that stages public proof of a fed plan. Its lint
+    # builds as CI's lint job does, with `-D warnings` in RUSTFLAGS (the
+    # evidence client's `LINT_FLAGS`), so the recorded build is the planned one.
+    proof_staging=0
+    lint_rustflags="${RUSTFLAGS:-}"
+    if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" == "1" && -n "${BISCUIT_CI_REPORTS_OUT:-}" && -n "${plan_in}" ]]; then
+        proof_staging=1
+        lint_rustflags="${RUSTFLAGS:+${RUSTFLAGS} }-D warnings"
+    fi
+    # The planned companion suites of this host's `<package>/<gate>` cell,
+    # run by the runner CI's jobs use from the records the plan carries on the
+    # cell, with CI's hard-fail declarations so a
+    # suite that cannot find a tool fails rather than skipping green. A suite
+    # that does not pass here is reported and leaves the cell unproved (its
+    # proof records the failed activity); it is not a gate failure, because a
+    # missing local tool is not a failure CI would see. The archive-path guard
+    # and maintenance attachments run on their own below. `--install-node`
+    # installs the pnpm workspace in
+    # this checkout first when a selected suite needs Node: the hook's private
+    # worktree starts with no `node_modules`, and the author's installation in
+    # their own checkout cannot reach it. Only a bound capture
+    # (`BISCUIT_CI_RUN_ID`) is known to run in that worktree; a run whose
+    # worktree could not be materialized runs in the author's checkout, which
+    # is never installed into.
+    run_companions() {
+        local gate="$1" package="$2" suites out
+        local -a install=()
+        (( proof_staging == 1 )) || return 0
+        [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] && install=(--install-node)
+        suites="$(jq -c --arg p "${package}" --arg e "${local_environment}" --arg g "${gate}" '[.cells[]
+            | select(.package == $p and .environment == $e and .gate == $g and (.test_filter // "") == "")
+            | (.companions // [])[] | select(.maintenance == null) | .name | select(. != "archive-path-guard")] | unique' "${plan_file}")"
+        [[ "${suites}" != "[]" ]] || return 0
+        out="${reports_dir}/companions/${package}-${gate}.json"
+        mkdir -p "$(dirname "${out}")"
+        if BISCUIT_FRONTEND_REQUIRED=1 BISCUIT_REQUIRE_CARGO=1 BISCUIT_REQUIRE_JUST=1 BISCUIT_REQUIRE_JQ=1 BISCUIT_REQUIRE_BASH=1 \
+            "${python[@]}" scripts/ci/companion_suites.py --suites "${suites}" --environment "${local_environment}" \
+            --gate "${gate}" --plan "${plan_file}" --package "${package}" ${install[@]+"${install[@]}"} --out "${out}"; then
+            passed+=("companions ${package}/${gate} (recorded with the cell's proof)")
+        else
+            abort_if_interrupted "$?"
+            echo "ci-local: companion suite(s) of ${package}/${local_environment}/${gate} did not all pass here; the cell stays unproved and runs in CI." >&2
+        fi
+    }
+    # The status, completion record, and argv of a lint or check this host
+    # ran, for the hook to record as a command observation of its capture
+    # session (`BISCUIT_CI_RUN_ID`). A pass whose companion suites did not
+    # all pass gets no completion record and is not recorded at all: CI's
+    # lint fails such a cell, and a local tool gap must not publish a failure.
+    record_command() {
+        local gate="$1" package="$2" result="$3" argv="$4" dir companions
+        (( proof_staging == 1 )) && [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] || return 0
+        dir="${reports_dir}/commands/${package}-${gate}"
+        companions="${reports_dir}/companions/${package}-${gate}.json"
+        mkdir -p "${dir}"
+        jq -n --arg package "${package}" --arg job "${gate}" --arg environment "${local_environment}" --arg result "${result}" \
+            --argjson dependents "$(jq -c --arg p "${package}" --arg e "${local_environment}" --arg g "${gate}" \
+                'first(.cells[] | select(.package == $p and .environment == $e and .gate == $g) | .dependents // []) // []' "${plan_file}")" \
+            '{package: $package, job: $job, environment: $environment, result: $result}
+             + (if $job == "check" then {dependents: ($dependents | sort)} else {} end)' > "${dir}/status.json"
+        printf '%s\n' "${argv}" > "${dir}/argv.json"
+        [[ "${result}" == "success" ]] || return 0
+        if ! "${python[@]}" scripts/ci/completion.py --plan "${plan_file}" --cell "${package}/${local_environment}/${gate}" \
+            --artifacts "${reports_dir}" --companions "${companions}" --run "${BISCUIT_CI_RUN_ID}" --attempt 1 \
+            --out "${dir}/completion.json"; then
+            echo "ci-local: ${package}/${local_environment}/${gate} is not recorded: its completion was not certified." >&2
+            rm -rf "${dir}"
+        fi
+    }
+
+    # The maintenance attachments of this host's executing `<package>/<gate>`
+    # cell (see the header), staged where the gates stage their reports. Call
+    # it after the cell's Cargo component, if any: a cell that has one is then
+    # complete, and a proof-staging run gives it its one combined verdict.
+    # Only a cell whose whole work is its attachments is judged by
+    # `completion.py` outside proof staging; elsewhere the attachments' own
+    # result decides, because the other components' inputs (a public listing,
+    # ordinary companions) exist only under proof staging.
+    run_maintenance() {
+        local gate="$1" package="$2" facts checks component ordinary label status=0 results verdict
+        [[ -n "${local_environment}" ]] || return 0
+        facts="$(jq -r --arg p "${package}" --arg e "${local_environment}" --arg g "${gate}" '
+            first(.cells[] | select(.package == $p and .environment == $e and .gate == $g
+                and (.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")))) // null
+            | if . == null then empty else
+                ([(.companions // [])[] | select(.maintenance != null) | .name] | tojson),
+                (if .companions_only == true then "none" elif $g == "L1" and (.test_filter // "") != "" then "narrowed" else "Cargo" end),
+                ([(.companions // [])[] | select(.maintenance == null)] | length)
+              end' "${plan_file}")"
+        [[ -n "${facts}" ]] || return 0
+        { read -r checks; read -r component; read -r ordinary; } <<< "${facts}"
+        [[ "${checks}" != "[]" ]] || return 0
+        label="${package}/${local_environment}/${gate}"
+        verdict="${reports_dir}/completions/${package}-${gate}.json"
+        results="${reports_dir}/companions/${gate}/${package}/companions.json"
+        rm -f "${results}" "${verdict}"
+        "${python[@]}" scripts/ci/companion_suites.py --suites "${checks}" --environment "${local_environment}" \
+            --gate "${gate}" --plan "${plan_file}" --package "${package}" --stage "${reports_dir}" || status=$?
+        if (( status != 0 )); then
+            abort_if_interrupted "${status}"
+        fi
+        checks="$(jq -r 'join(", ")' <<< "${checks}")"
+        if [[ "${component}" == "none" && "${ordinary}" == "0" ]]; then
+            complete_cell "${label}" "${verdict}" "checks ${label} (${checks})" required
+        else
+            if (( status == 0 )) && [[ -s "${results}" ]]; then
+                passed+=("checks ${label} (${checks})")
+            elif [[ ! -s "${results}" ]]; then
+                failed+=("checks ${label} (${checks}): no result was staged")
+            else
+                failed+=("checks ${label} (${checks})")
+            fi
+            # The shared cell's one verdict. It decides the gate only for a
+            # narrowed reader whose other work is all attachments: a full tier
+            # already gated on its own result, and ordinary companions keep
+            # their leniency (see `run_companions`), so there a refusal leaves
+            # the cell unproved.
+            if (( proof_staging == 1 )) && [[ "${gate}" == "L1" ]]; then
+                complete_cell "${label}" "${verdict}" "cell ${label} (${component} tests and ${checks})" \
+                    "$([[ "${component}" == "narrowed" && "${ordinary}" == "0" ]] && echo required || echo advisory)" \
+                    --expected-manifest "${reports_dir}/public-listings/L1/${package}.json" \
+                    --target "$(rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
+            fi
+        fi
+    }
+    # `completion.py`'s verdict on `label`, written to `verdict`. A `required`
+    # verdict that refuses fails the gate; an `advisory` one is reported.
+    complete_cell() {
+        local label="$1" verdict="$2" name="$3" weight="$4" status=0 package gate
+        shift 4
+        package="${label%%/*}"
+        gate="${label##*/}"
+        local -a companions=()
+        if [[ -s "${reports_dir}/companions/${package}-${gate}.json" ]]; then
+            companions=(--companions "${reports_dir}/companions/${package}-${gate}.json")
+        fi
+        mkdir -p "$(dirname "${verdict}")"
+        "${python[@]}" scripts/ci/completion.py --plan "${plan_file}" --cell "${label}" \
+            --artifacts "${reports_dir}" "$@" ${companions[@]+"${companions[@]}"} \
+            --run "${BISCUIT_CI_RUN_ID:-local}" --attempt 1 --out "${verdict}" || status=$?
+        if (( status == 0 )); then
+            passed+=("${name}: complete")
+            return 0
+        fi
+        abort_if_interrupted "${status}"
+        if [[ "${weight}" == "required" ]]; then
+            failed+=("${name}: not complete")
+        else
+            echo "ci-local: ${label} stays unproved: its completion was refused." >&2
+        fi
+    }
+
+    # The capture's build facts (see the header). Best-effort: a fact that
+    # cannot be read is left empty, and the hook then stages no bundle.
+    if [[ -n "${BISCUIT_CI_REPORTS_OUT:-}" ]] && command -v jq > /dev/null 2>&1; then
+        rustc_facts="$(rustc -vV 2>/dev/null | tr -d '\r' || true)"
+        nextest_version="$(cargo nextest --version 2>/dev/null | tr -d '\r' | sed -n '1p' || true)"
+        jq -n \
+            --arg rust "$(sed -n 's/^release: //p' <<< "${rustc_facts}")" \
+            --arg target "$(sed -n 's/^host: //p' <<< "${rustc_facts}")" \
+            --arg nextest "${nextest_version}" \
+            --arg lint_rustflags "${lint_rustflags}" \
+            '{rust: $rust, target: $target, nextest: $nextest, profile: "test", lint_rustflags: $lint_rustflags,
+              env: ($ENV | with_entries(select(.key | test("^(CARGO_|RUSTC|RUSTFLAGS$|HOME$|USERPROFILE$)"))))}' \
+            > "${reports_dir}/build-facts.json" || rm -f "${reports_dir}/build-facts.json"
+    fi
 
     # Every tier below runs in this process tree against one target directory,
     # so the cells sharing a planned build key are exactly the cells sharing
@@ -572,32 +1039,23 @@ ci-local *args="":
         echo "------------------------------------------------"
     fi
 
-    # Validate scheduling before treating package results as reusable evidence.
-    selftest_log="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-selftest.XXXXXX")"
-    # `test_resolved_plan.py` carries the sniff area-drift contract (AC15),
-    # which runs wherever sniff is installed: a developer host, and `ci.yml`'s
-    # `area-drift` job, which builds it. `test_runner_loss.py` derives every
-    # producer's composite job label from the shipped workflows, so a rename
-    # that would silently kill runner-loss attribution fails here rather than
-    # on a dead runner.
-    # `test_build_key.py` defends the single hashing boundary: a planner that
-    # fell back to a second digest would still emit a plan, and every
-    # downstream comparison against a producer's manifest would stop meaning
-    # anything. It is ~0.1s wherever `scripts/target` already holds `ci-build`.
-    # `test_consolidation.py` runs here and nowhere else: its toolkit is
-    # local-only by ruling, so it is deliberately absent from `SUITE_REGISTRY`
-    # (`2026-09-21-consolidated-test-binaries`, R1).
-    # `test_evidence_index.py` covers `just ci-evidence`, which reads the store
-    # this recipe's hook writes; it is local-only for the same reason.
-    for suite in test_schema.py test_affected_scope.py test_resolved_plan.py test_ci_local.py test_completion.py test_constraints.py test_publish_gaps.py test_runner_loss.py test_build_key.py test_consolidation.py test_evidence_index.py; do
-        if "${python[@]}" "scripts/ci/${suite}" > "${selftest_log}" 2>&1; then
-            passed+=("ci-infra ${suite}")
-        else
-            cat "${selftest_log}"
-            failed+=("ci-infra ${suite}")
-        fi
-    done
-    rm -f "${selftest_log}"
+    # Maintenance attachments planned for another environment: this host runs
+    # none of them, and says so before any gate starts (see the header).
+    outstanding=()
+    outstanding_lines="$(jq -r --arg e "${local_environment}" '.cells[]
+        | select(.environment != $e and (.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")))
+        | [(.companions // [])[] | select(.maintenance != null) | .name] as $checks
+        | select($checks | length > 0)
+        | "\(.package)/\(.environment)/\(.gate)  (\($checks | join(", ")))"' "${plan_file}" 2>/dev/null || true)"
+    if [[ -n "${outstanding_lines}" ]]; then
+        echo "Checks planned for other environments (OUTSTANDING; no result from ${local_environment:-this unidentified host} stands in for them):"
+        while IFS= read -r line; do
+            [[ -n "${line}" ]] || continue
+            outstanding+=("${line}")
+            printf '  outstanding  %s\n' "${line}"
+        done <<< "${outstanding_lines}"
+        echo "------------------------------------------------"
+    fi
 
     # With a fed plan, the L1/L2 cells this host runs: the ones the plan left
     # executing in this environment, plus the ones reused from a FAILURE, which
@@ -609,7 +1067,18 @@ ci-local *args="":
         # the package's whole tier.
         # One `jq` reads both: each cell's listing line (`P `), preceded by
         # `R ` and the cell's name when it runs here.
-        cell_lines="$(jq -r --arg e "${local_environment}" '.cells[] | select(.environment == $e and (.gate == "L1" or .gate == "L2")) | (select((.test_filter // "") == "") | select(.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")) | "R \(.package)/\(.gate)"), "P " + (if .execution == "execute" then "  run    \(.package)/\(.gate)" elif .execution == "reuse" and .evidence.outcome == "fail" then "  rerun  \(.package)/\(.gate)  (prior evidence is a failure; a fresh result supersedes it)" elif .execution == "reuse" then "  skip   \(.package)/\(.gate)  (reused: \(.origin) \(.evidence.outcome // "") on \((.evidence.evidence.commit // .evidence.commit // "this tree")[0:9]))" else "  skip   \(.package)/\(.gate)  (\(.state))" end)' "${plan_file}")"
+        # A lint cell is listed only when it carries a maintenance attachment;
+        # every lint runs anyway (see above).
+        cell_lines="$(jq -r --arg e "${local_environment}" '.cells[]
+            | [(.companions // [])[] | select(.maintenance != null) | .name] as $checks
+            | select(.environment == $e and (.gate == "L1" or .gate == "L2" or (.gate == "lint" and ($checks | length > 0))))
+            | (if .companions_only == true then "  (checks only: \($checks | join(", ")); no Cargo work)"
+               elif ($checks | length > 0) then "  (with checks: \($checks | join(", ")))" else "" end) as $note
+            | (select(.gate != "lint" and (.test_filter // "") == "") | select(.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")) | "R \(.package)/\(.gate)"),
+              "P " + (if .execution == "execute" then "  run    \(.package)/\(.gate)\($note)"
+                      elif .execution == "reuse" and .evidence.outcome == "fail" then "  rerun  \(.package)/\(.gate)  (prior evidence is a failure; a fresh result supersedes it)\($note)"
+                      elif .execution == "reuse" then "  skip   \(.package)/\(.gate)  (reused: \(.origin) \(.evidence.outcome // "") on \((.evidence.evidence.commit // .evidence.commit // "this tree")[0:9]))"
+                      else "  skip   \(.package)/\(.gate)  (\(.state))" end)' "${plan_file}")"
         echo "Cells for ${local_environment} from the supplied plan:"
         while IFS= read -r line; do
             case "${line}" in
@@ -637,14 +1106,19 @@ ci-local *args="":
         # plan does not carry, which then runs no gate. The plan spells each
         # test tier as its own gate; this loop runs them under one `test`
         # gate, with L2 selected separately below.
-        package_facts="$(jq -r --arg p "${package}" '
+        package_facts="$(jq -r --arg p "${package}" --arg e "${local_environment}" '
             (first(.packages[] | select(.package == $p)) // null) as $record
             | ($record | if . == null then "" else tojson end),
               ($record | if . == null then "" else .test_args // "" end),
               ($record | if . == null then "" else [.gates[] | if . == "lint" or . == "check" then . else "test" end] | unique | join(" ") end),
               ([.cells[] | select(.package == $p and .gate == "lint") | .companions_only // false] | any),
-              ([.cells[]? | select(.package == $p and .gate == "lint") | (.companions // [])[] | select(.name == "archive-path-guard")] | length > 0),
-              ([.cells[]? | select(.package == $p and .gate == "L1" and .execution == "execute") | .test_filter // empty] | first // "")
+              ([.cells[]? | select(.package == $p and .gate == "lint" and .environment == "ubuntu-latest" and .execution == "execute") | (.companions // [])[] | select(.name == "archive-path-guard")] | length > 0),
+              ([.cells[]? | select(.package == $p and .gate == "L1" and .execution == "execute") | .test_filter // empty] | first // ""),
+              ([.cells[]? | select(.package == $p and .gate == "L1" and (.test_filter // "") == "")] as $l1
+               | ($l1 | map(select(.environment == $e))) as $here
+               | if ($here | length) > 0 then any($here[]; .companions_only != true)
+                 elif ($l1 | length) > 0 then any($l1[]; .companions_only != true)
+                 else true end)
         ' "${plan_file}")"
         package_fact=()
         while IFS= read -r line; do
@@ -656,39 +1130,57 @@ ci-local *args="":
         companions_only="${package_fact[3]:-}"
         guard_planned="${package_fact[4]:-false}"
         narrow_filter="${package_fact[5]:-}"
+        # Whether this host's L1 has a Cargo component: false when its cell
+        # here (or, with no cell here, every L1 cell of the package) is
+        # companion-only, which then runs its attachments and nothing else.
+        l1_cargo="${package_fact[6]:-true}"
         # A package reached only through the check gate. Unreachable today (see
         # the recipe header): every gating package owns a lint cell, so `check`
         # is never a package's sole gate.
         if (( run_check == 1 )) && [[ " ${gates} " == " check " ]]; then
             check_args="$(jq -r '.check_args' <<< "${record}")"
+            check_argv="$(jq -cn --arg args "${check_args}" '["cargo", "check"] + ($args | split(" ") | map(select(. != "")))')"
             # shellcheck disable=SC2086
             if cargo check ${check_args}; then
                 passed+=("check ${package} (check-only selection)")
+                record_command check "${package}" success "${check_argv}"
             else
                 abort_if_interrupted "$?"
                 failed+=("check ${package} (check-only selection)")
+                record_command check "${package}" failure "${check_argv}"
             fi
         fi
         # A companions-only lint cell exists for a companion suite the change
         # selected, not for the package, so its producer skips clippy — see
         # `_package-ci.yml`'s lint job. Linting here anyway would run work CI
-        # will not run and report a gate that does not exist.
+        # will not run and report a gate that does not exist. Its maintenance
+        # attachment still runs, and so does an ordinary lint cell's, before
+        # the lint's completion is recorded.
         if (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]] && [[ "${companions_only}" != "true" ]]; then
-            if just _lint "${package}"; then
+            lint_argv="$(jq -cn --arg p "${package}" '["just", "_lint", $p]')"
+            lint_env=()
+            if (( proof_staging == 1 )); then
+                lint_env=(env "RUSTFLAGS=${lint_rustflags}")
+            fi
+            if ${lint_env[@]+"${lint_env[@]}"} just _lint "${package}"; then
                 passed+=("lint ${package}")
+                run_companions lint "${package}"
+                run_maintenance lint "${package}"
+                record_command lint "${package}" success "${lint_argv}"
             else
                 abort_if_interrupted "$?"
                 failed+=("lint ${package}")
+                run_maintenance lint "${package}"
+                record_command lint "${package}" failure "${lint_argv}"
             fi
+        elif (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]]; then
+            run_maintenance lint "${package}"
         fi
         # The archive-path guard, whenever the plan attached it to this
-        # package's lint cell. `companion_suites.py` is the same runner CI's
-        # lint job uses, so the recipe it runs is the registry's one canonical
-        # string rather than a second spelling that could drift from it.
-        #
-        # `BISCUIT_ARCHIVE_GUARD_PLAN` names the plan THIS run just resolved:
-        # the scan covers the files the planner selected, and the recipe
-        # computes no diff of its own (the spec's "one scheduler").
+        # package's executing ubuntu-latest lint cell; a prohibited cell never
+        # launches it. `companion_suites.py` is the same runner CI's lint job
+        # uses, so the recipe it runs is the registry's one canonical string
+        # rather than a second spelling that could drift from it.
         #
         # No receipt machinery is needed to keep this out of CI's evidence: a
         # lint cell is already `reusable=False` in the plan, so nothing here can
@@ -702,10 +1194,11 @@ ci-local *args="":
                 echo "  A pass here is a local check only; the planned ubuntu-latest execution of"
                 echo "  ${package}/ubuntu-latest/lint remains OUTSTANDING and no local result stands in for it."
             fi
-            if BISCUIT_ARCHIVE_GUARD_PLAN="${plan_file}" "${python[@]}" scripts/ci/companion_suites.py \
+            if "${python[@]}" scripts/ci/companion_suites.py \
                 --suites '["archive-path-guard"]' \
                 --environment ubuntu-latest \
                 --gate lint \
+                --plan "${plan_file}" --package "${package}" \
                 --out "${reports_dir}/archive-path-guard.json"; then
                 passed+=("archive-path-guard ${package}${guard_note}")
             else
@@ -713,14 +1206,16 @@ ci-local *args="":
                 failed+=("archive-path-guard ${package}")
             fi
         fi
-        if (( run_test == 1 )) && [[ " ${gates} " == *" test "* ]] && cell_runs_here "${package}" L1; then
+        if (( run_test == 1 )) && [[ " ${gates} " == *" test "* ]] && [[ "${l1_cargo}" == "true" ]] && cell_runs_here "${package}" L1; then
             # shellcheck disable=SC2086
+            stage_public_listing L1 "${package}" ${test_args}
             if just _test "${package}" --no-fail-fast ${test_args}; then
                 passed+=("test ${package}")
             else
                 abort_if_interrupted "$?"
                 failed+=("test ${package}")
             fi
+            run_companions L1 "${package}"
         fi
         # A changed test input's narrowed L1 cell (docs/cicd/test-inputs.md).
         # It is planned on ubuntu-latest, but its question does not depend on
@@ -737,6 +1232,8 @@ ci-local *args="":
                 narrow_slow=1
             fi
             # shellcheck disable=SC2086
+            BISCUIT_TEST_NARROW="${narrow_filter}" BISCUIT_L1_INCLUDE_SLOW="${narrow_slow}" \
+                stage_public_listing L1 "${package}" ${test_args}
             if BISCUIT_TEST_NARROW="${narrow_filter}" BISCUIT_L1_INCLUDE_SLOW="${narrow_slow}" \
                 just _test "${package}" --no-fail-fast ${test_args}; then
                 passed+=("test-input ${package}${narrow_note}")
@@ -744,6 +1241,11 @@ ci-local *args="":
                 abort_if_interrupted "$?"
                 failed+=("test-input ${package}")
             fi
+        fi
+        # This host's L1 attachments, after whichever Cargo component its cell
+        # has (the full tier above, the narrowed reader, or none).
+        if (( run_test == 1 )); then
+            run_maintenance L1 "${package}"
         fi
         if (( run_l2 == 1 )) && [[ " ${gates} " == *" test "* ]] && cell_runs_here "${package}" L2; then
             has_l2="$(jq -r '.tiers | index("L2") != null' <<< "${record}")"
@@ -780,12 +1282,14 @@ ci-local *args="":
                     # both halves to say a cell was backend-proven.
                     jq -c -n --arg p "${package}" --args '{package: $p, gate: "L2", backends: $ARGS.positional}' \
                         "${required[@]}" >> "${reports_dir}/gate-backends.jsonl"
+                    BISCUIT_TEST_REQUIRED_BACKENDS="${required_csv}" stage_public_listing L2 "${package}" ${test_args}
                     if BISCUIT_L2_THREADS="${l2_threads}" BISCUIT_TEST_REQUIRED_BACKENDS="${required_csv}" just _test_l2 "${package}" ${test_args}; then
                         passed+=("L2 ${package} (${required_csv})")
                     else
                         abort_if_interrupted "$?"
                         failed+=("L2 ${package} (${required_csv})")
                     fi
+                    run_companions L2 "${package}"
                 fi
             fi
         fi
@@ -796,6 +1300,7 @@ ci-local *args="":
     echo "------------------------------------------------"
     for gate in "${passed[@]:-}"; do [[ -n "${gate}" ]] && echo -e "  ✅ ${gate}"; done
     for gate in "${failed[@]:-}"; do [[ -n "${gate}" ]] && echo -e "  ❌ {{ red }}${gate}{{ reset }}"; done
+    for cell in "${outstanding[@]:-}"; do [[ -n "${cell}" ]] && echo "  ○ outstanding ${cell} — planned for another environment"; done
     if (( ${#failed[@]} > 0 )); then
         echo
         echo -e "{{ red }}${#failed[@]} gate(s) would fail in CI.{{ reset }}"
@@ -804,14 +1309,30 @@ ci-local *args="":
     echo
     echo -e "{{ green }}All ${#passed[@]} gate(s) passed for this host and scope.{{ reset }}"
 
-# List the local evidence store readably: one row per pushed commit, newest
-# first, with its branch, environments, cell count, result, total cell time and
-# subject. The store stays keyed by commit SHA because each receipt (a git note
-# on that commit) names its directory; this only joins it with Git history.
+# List the local evidence store readably: one row per run, newest first, with
+# its branch, environments, cell count, result, total cell time and subject,
+# including runs that were never published and commits Git no longer has.
+# `evidence-client inspect` reads only this host's store, so it needs no
+# storage configuration and runs under every evidence authority.
 #
 # Usage:
 #   just ci-evidence                 every run
 #   just ci-evidence --limit 10      the ten most recent runs
 #   just ci-evidence --json          machine-readable, with full paths
 ci-evidence *args="":
-    @python3 scripts/ci/evidence_index.py {{ args }}
+    @python3 scripts/ci/evidence_client.py exec -- inspect {{ args }}
+
+# Run the two CI-infrastructure suites no registry carries, so no planned cell
+# runs them: `test_consolidation.py` (its toolkit is local-only by ruling,
+# `2026-09-21-consolidated-test-binaries` R1) and `test_evidence_index.py`
+# (`evidence_index.py`, the store reader `just ci-evidence` used before
+# `evidence-client inspect`, kept until that module is retired).
+test-ci-local-only:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=0
+    for suite in test_consolidation.py test_evidence_index.py; do
+        echo "== scripts/ci/${suite}"
+        python3 "scripts/ci/${suite}" || failed=1
+    done
+    exit "${failed}"

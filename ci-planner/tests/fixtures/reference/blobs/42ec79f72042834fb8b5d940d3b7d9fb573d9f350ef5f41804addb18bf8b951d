@@ -1,0 +1,7 @@
+mod errors;
+mod generator;
+mod metadata_generator;
+mod models_dev;
+mod provider_metadata;
+    #[test]
+    #[tokio::test]

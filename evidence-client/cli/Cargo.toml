@@ -1,0 +1,44 @@
+[package]
+name = "evidence-client-cli"
+description = "Command-line front end of the evidence-client library."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/yankeeinlondon/rusty-biscuit"
+homepage = "https://github.com/yankeeinlondon/rusty-biscuit/tree/main/evidence-client"
+readme = "../README.md"
+autotests = false
+
+[[bin]]
+name = "evidence-client"
+path = "src/main.rs"
+
+[dependencies]
+release = { path = "../../release/lib" }
+evidence-client = { path = "../lib" }
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+serde_json = "1"
+# `GitHubForge` implements the library's injected `Forge` trait.
+async-trait = "0.1"
+# `--output`/`--width` dispatch and the human output's render tree.
+biscuit-terminal = { path = "../../biscuit-terminal/lib" }
+renderable = { path = "../../renderable" }
+# The release forge's GitHub REST client, on the library's ring TLS config.
+reqwest = { version = "0.13.2", default-features = false, features = ["http2", "rustls-no-provider"] }
+# `capture begin`'s host facts: OS, WSL2 runtime, and CPU architecture.
+sniff = { path = "../../sniff/lib" }
+# A current-thread runtime for the async library calls.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+test-toolkit = { path = "../../tools/test-toolkit" }
+# An empty Git repository and HOME for the release commands' wiring tests.
+tempfile = "3"
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]

@@ -1,0 +1,2 @@
+{"tier": "lint", "package": "alpha", "xml": "L1/alpha.xml", "exit_code": 0, "environment": "macos-latest", "duration_s": 12, "report_present": true}
+{"tier": "check", "package": "alpha", "xml": "L1/alpha.xml", "exit_code": 0, "environment": "macos-latest", "duration_s": 12, "report_present": true}

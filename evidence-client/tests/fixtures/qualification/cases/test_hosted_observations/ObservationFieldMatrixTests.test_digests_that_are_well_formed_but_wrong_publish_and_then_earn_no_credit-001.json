@@ -1,0 +1,61 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/fa0e79ff1f7188bf877e8e619194af941f69f34907eb00f8ecdeac6a0221fbaa.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0c1d1f9e85588c8cb5162dd35cbb3ffeff9ba4e4",
+      "0c7cd0ffdb5ede2e89e89268a584d208519dad03",
+      "1018b1283ae5290f952bfc454f68c1354bf7bf88",
+      "288192991317a60f5efc0ab64769530c5c1595d0",
+      "34d78316ef3a1d35ed9d581113884301ae06c3a6",
+      "4302165578c8ae24352891548477355b7458c221",
+      "433a83b96c64c0961f0c592b01a4aff207910d43",
+      "76ced782732a55f1a9e92196bd68f9e9e52a5d17",
+      "914327f998f148c0483e825be61f558826d41a2a",
+      "984c3e52b891ad95a7d671cab62e9e837f303b8d",
+      "9cc9efdf6da3e2fb6d9a5b0ff1443855cdb5f165",
+      "a5aa97973c4d728d3bf1c757497d9f36240fcf4c",
+      "af2adbd469c6d2d6c583a6dace8953d679c05c37",
+      "c80fd7af09dc5c59969a02e3187b1ca87ce623f4",
+      "e3fb11ee249da0febb9b44aa7a7373c635369d54"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/6db50c15dc727b10a40728f15371c59a1a6c13af5461f286c2c1b8f265315e61.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit-001",
+  "nested_in": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt019-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit-000",
+  "suite": "test_hosted_observations",
+  "test_id": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit",
+  "test_outcome": "pass"
+}

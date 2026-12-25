@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/b73568414a4f27e952bb581fbce7738d2e0ac77b8dbac7770d505d38ffd0de5f.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "7d9b29f617ada9980bec2e55d0ca1b8f18dffb8e",
+      "ac743f0e1fe862d8b9e86298d337c11cb3fc5700",
+      "be372dddac098b3e3345d4a396fcdc7e0c1331af"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/aa55e43a7a00a64fc5d03892f66cc638a3e74f43afd2946c6015c6a6cedce35f.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_a_complete_failure_is_published_for_diagnosis-001",
+  "nested_in": "ReceiptRecordingTests.test_a_complete_failure_is_published_for_diagnosis-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt118-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_a_complete_failure_is_published_for_diagnosis-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_a_complete_failure_is_published_for_diagnosis",
+  "test_outcome": "pass"
+}

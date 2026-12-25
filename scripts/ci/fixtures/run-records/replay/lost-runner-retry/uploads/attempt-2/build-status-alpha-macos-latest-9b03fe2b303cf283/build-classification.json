@@ -1,0 +1,23 @@
+{
+  "kind": "ci_build_classification",
+  "schema_version": 1,
+  "package": "alpha",
+  "key": "9b03fe2b303cf283",
+  "producer": "macos-latest",
+  "artifact": "build-alpha-macos-latest-9b03fe2b303cf283",
+  "outcome": "built",
+  "stage": null,
+  "completed_stages": [
+    "preflight",
+    "setup",
+    "compile",
+    "archive",
+    "manifest",
+    "upload"
+  ],
+  "archive": {
+    "realized_digest": "51275b52e5920359",
+    "archive_blake3": "51275b52e592035930ea4cd2e8c57d728e35bff694427ea37c0e8484b0f7b7d2"
+  },
+  "diagnostic": null
+}

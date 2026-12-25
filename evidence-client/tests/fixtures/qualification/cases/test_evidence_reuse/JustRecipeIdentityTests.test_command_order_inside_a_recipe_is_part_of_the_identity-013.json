@@ -1,0 +1,41 @@
+{
+  "arguments": {
+    "gate": "check",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "9fb73cda02db982bcf1466009627745d98207074"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": null,
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/a75117e02395cd7ce57a463c57e037b6b38a886b5e6ce047d0a7e90022c6fd6f.json",
+    "refs": {
+      "refs/heads/main": "9fb73cda02db982bcf1466009627745d98207074"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "JustRecipeIdentityTests.test_command_order_inside_a_recipe_is_part_of_the_identity-013",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt040-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f65ea695533e60ffa5bca37f777c3fd7230d423e26eb621d1ee19f133fef9a5b",
+  "schema": "qualification-case/v1",
+  "state_of": "JustRecipeIdentityTests.test_command_order_inside_a_recipe_is_part_of_the_identity-013",
+  "suite": "test_evidence_reuse",
+  "test_id": "JustRecipeIdentityTests.test_command_order_inside_a_recipe_is_part_of_the_identity",
+  "test_outcome": "pass"
+}
