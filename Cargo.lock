@@ -9006,6 +9006,7 @@ dependencies = [
  "serde_path_to_error",
  "sniff",
  "sqlx",
+ "subtle",
  "tempfile",
  "test-toolkit",
  "thiserror 2.0.21",

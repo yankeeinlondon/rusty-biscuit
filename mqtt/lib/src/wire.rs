@@ -188,8 +188,9 @@ macro_rules! arguments {
 arguments! {
     StatusQuery {
         ;
-        /// Also look up the receipt of this earlier mutation. The answer holds
-        /// none when no such mutation was recorded.
+        /// Also look up the receipt of the change that this request asked for.
+        /// Needs the control token it was made with. The answer holds none when
+        /// no such request of that token's owner is on record.
         request_id: Uuid,
     }
     ConnectionsQuery {
@@ -324,11 +325,15 @@ arguments! {
         profile: ProfileId,
         topic: TopicName,
         ;
+        /// The payload as text, at most 65536 bytes.
         payload: Redacted,
+        /// The payload as base64, at most 65536 bytes once decoded.
         payload_b64: Redacted,
-        /// 0 unless given.
+        /// 0 unless given: sent once, with no answer from the broker. With 1
+        /// the broker acknowledges it. 2 is not allowed.
         qos: Qos,
-        /// False unless given.
+        /// Have the broker keep the message for later subscribers: false unless
+        /// given.
         retain: bool,
         /// Required for a retained publish; must equal `topic`.
         confirm_topic: TopicName,
@@ -602,6 +607,9 @@ impl Request {
     pub fn time_limit(&self) -> Duration {
         match self {
             Request::Watch(query) => query.wait() + Duration::from_secs(5),
+            // Room for the archive to record the request and its outcome, and
+            // for the broker to answer in between.
+            _ if self.operation().is_control() => Duration::from_secs(15),
             _ => Duration::from_secs(10),
         }
     }
@@ -659,6 +667,11 @@ impl RequestFrame {
     #[must_use]
     pub fn new(request: Request) -> Self {
         Self { request_id: Uuid::new_v4(), request, control_token: None }
+    }
+
+    #[must_use]
+    pub fn with_token(self, control_token: ControlToken) -> Self {
+        Self { control_token: Some(control_token), ..self }
     }
 
     /// The JSON body of this frame.

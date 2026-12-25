@@ -7,7 +7,7 @@
 
 use mqtt::error::WarningCode;
 use mqtt::model::{
-    ConnectionPage, ConnectionState, Coverage, Gap, Message, MessageDetail, Page, Silence,
+    ConnectionPage, ConnectionState, ControlOutcome, ControlReceipt, Coverage, Gap, Message, MessageDetail, Page, Silence,
     SilentTopic, Stats, Status, StopReason, TopicPage, WatchBatch,
 };
 use mqtt::wire::Envelope;
@@ -57,6 +57,14 @@ fn explain(error: &Error) -> String {
         ErrorCode::CursorExpired => " Stored messages have expired since. Start again without a cursor.",
         ErrorCode::CursorInvalid => " Repeat the arguments of the call that returned the cursor.",
         ErrorCode::WatchUncovered => " mqtt_connections lists the accepted subscriptions.",
+        ErrorCode::ControlDenied => {
+            " Nothing was changed. The user decides in the configuration of mqttd what is allowed. Do \
+             not look for another way."
+        }
+        ErrorCode::PublishUnknown => {
+            " Do not repeat the call. Check the device, or call mqtt_status with the `request_id` of \
+             this result, and tell the user."
+        }
         _ if error.retryable() => " The same call may succeed later.",
         _ => "",
     };
@@ -115,7 +123,41 @@ impl Summary for Status {
         let ready = if self.ready { "ready" } else { "running but not ready" };
         let storage = if self.storage.writable { "" } else { " The archive cannot be written." };
         let gaps = plural(self.active_gaps, "interruption is", "interruptions are");
-        format!("mqttd is {ready}. {gaps} still going on.{storage}")
+        let receipt = match &self.receipt {
+            Some(receipt) => format!(" {}", receipt.summary()),
+            None => String::new(),
+        };
+        format!("mqttd is {ready}. {gaps} still going on.{storage}{receipt}")
+    }
+}
+
+impl Summary for ControlReceipt {
+    fn summary(&self) -> String {
+        let outcome = match self.outcome {
+            ControlOutcome::Pending => "accepted and is still under way.",
+            ControlOutcome::SessionRequested => {
+                "accepted: the profile will connect. mqtt_connections shows when it is ready."
+            }
+            ControlOutcome::Disconnected => {
+                "carried out: the profile is disconnected, and nothing is collected from it until \
+                 mqtt_connect."
+            }
+            ControlOutcome::Sent => {
+                "sent. Nothing confirms that the broker has it, or that a device acted on it."
+            }
+            ControlOutcome::Acknowledged => {
+                "acknowledged by the broker. This does not show that a device acted on it."
+            }
+            ControlOutcome::AcknowledgedNoSubscribers => {
+                "acknowledged by the broker, but nobody is subscribed to this topic."
+            }
+            ControlOutcome::Rejected => "rejected. Nothing was changed.",
+            ControlOutcome::Denied => "denied. Nothing was changed.",
+            ControlOutcome::Unknown => {
+                "left without a known outcome. Do not repeat it. Check the device, and tell the user."
+            }
+        };
+        format!("The request was {outcome}")
     }
 }
 

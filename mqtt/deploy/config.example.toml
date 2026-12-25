@@ -39,6 +39,6 @@ username = "historian"
 password_file = "/run/secrets/london"
 subscriptions = [{ filter = "zigbee2mqtt/#", qos = 1 }]
 
-# Nothing may publish or change a session.
+# Nothing may publish or change a session. To allow it, see mqtt/docs/control.md.
 [control]
 enabled = false

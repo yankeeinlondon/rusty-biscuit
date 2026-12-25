@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq as _;
 
 use crate::error::Violation;
 
@@ -30,7 +31,9 @@ impl fmt::Debug for Redacted {
 }
 
 /// A mounted control credential: 32 random bytes as lowercase hexadecimal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Comparing two takes the same time wherever they differ.
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Redacted", into = "Redacted")]
 pub struct ControlToken(Redacted);
 
@@ -42,6 +45,12 @@ impl ControlToken {
     #[must_use]
     pub fn expose(&self) -> &str {
         self.0.expose()
+    }
+}
+
+impl PartialEq for ControlToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.expose().as_bytes().ct_eq(other.expose().as_bytes()).into()
     }
 }
 

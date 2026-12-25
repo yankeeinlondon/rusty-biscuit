@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -357,6 +357,62 @@ impl Broker {
         if failed { Err(text) } else { Ok(text) }
     }
 
+    /// Create a login that may read and write only these topics.
+    pub fn allow(&self, user: &str, read: &[&str], write: &[&str]) {
+        let mut setup = format!("dynsec createRole {user};dynsec createClient {user} -p {}", self.password);
+        for topic in read {
+            for access in ["subscribePattern", "publishClientReceive"] {
+                write!(setup, ";dynsec addRoleACL {user} {access} '{topic}' allow").unwrap();
+            }
+        }
+        for topic in write {
+            write!(setup, ";dynsec addRoleACL {user} publishClientSend '{topic}' allow").unwrap();
+        }
+        write!(setup, ";dynsec addClientRole {user} {user}").unwrap();
+        self.shell(&setup).unwrap();
+    }
+
+    /// Take the right to write away again.
+    pub fn revoke(&self, user: &str, topic: &str) {
+        self.shell(&format!("dynsec removeRoleACL {user} publishClientSend '{topic}'")).unwrap();
+    }
+
+    fn subscriber(&self, topic: &str, more: &[&str]) -> Vec<String> {
+        let port = self.port.to_string();
+        let command = ["mosquitto_sub", "-h", "127.0.0.1", "-p", &port, "-u", "publisher", "-P", &self.password];
+        command.iter().chain(&["-q", "1", "-t", topic]).chain(more).map(ToString::to_string).collect()
+    }
+
+    /// What a new subscriber gets at once for `topic`.
+    pub fn retained(&self, topic: &str) -> Option<String> {
+        let command = self.subscriber(topic, &["--retained-only", "-C", "1", "-W", "2"]);
+        let output = self.container.exec(&command.iter().map(String::as_str).collect::<Vec<_>>());
+        let text = String::from_utf8(output.stdout).unwrap();
+        output.status.success().then(|| text.trim_end().to_string())
+    }
+
+    /// Follow a filter with a client of its own, from now on.
+    pub fn observe(&self, filter: &str) -> Observer {
+        let command = self.subscriber(filter, &["-F", "%t %p"]);
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        let mut child = self.container.interactive(&command);
+        let (seen, lines) = (Arc::new(Mutex::new(Vec::new())), child.stdout.take().unwrap());
+        let written = seen.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(lines).lines().map_while(Result::ok) {
+                written.lock().unwrap().push(line);
+            }
+        });
+        let observer = Observer { child, seen };
+        let start = format!("{}observer", filter.trim_end_matches('#'));
+        until("the observer to be subscribed", || {
+            self.publish(&start, "ready");
+            let seen = observer.seen.lock().unwrap();
+            if seen.is_empty() { Err("nothing seen".to_string()) } else { Ok(()) }
+        });
+        observer
+    }
+
     /// Publish and wait for the broker's answer.
     pub fn publish(&self, topic: &str, payload: &str) {
         let port = self.port.to_string();
@@ -366,6 +422,30 @@ impl Broker {
         ]);
         child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
         assert!(child.wait().unwrap().success());
+    }
+}
+
+/// A subscriber of the broker that has nothing to do with the service.
+pub struct Observer {
+    child: Child,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Observer {
+    /// Everything seen up to `last`, as `topic payload`.
+    pub fn until(&self, last: &str) -> Vec<String> {
+        until(last, || {
+            let seen = self.seen.lock().unwrap().clone();
+            let seen: Vec<String> = seen.into_iter().filter(|line| !line.ends_with("observer ready")).collect();
+            if seen.iter().any(|line| line == last) { Ok(seen) } else { Err(format!("{seen:?}")) }
+        })
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -480,7 +560,15 @@ pub struct Mcp {
 
 impl Mcp {
     pub fn start(container: &Container) -> Self {
-        let mut child = container.interactive(&["mqtt-mcp", "--runtime-dir", "/run/mqtt"]);
+        Self::launch(container, &[])
+    }
+
+    pub fn with_control(container: &Container, token_file: &str) -> Self {
+        Self::launch(container, &["--allow-control", "--control-token-file", token_file])
+    }
+
+    fn launch(container: &Container, more: &[&str]) -> Self {
+        let mut child = container.interactive(&[&["mqtt-mcp", "--runtime-dir", "/run/mqtt"], more].concat());
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut session = Self { child, stdin, stdout, next: 0 };

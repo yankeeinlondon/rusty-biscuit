@@ -86,6 +86,15 @@ pub(super) async fn start(
         .execute(&mut *tx)
         .await
         .map_err(failure)?;
+        // The previous run never learned what came of these, and nobody will.
+        sqlx::query(
+            "UPDATE control_log SET outcome = 'unknown', finished_us = max(started_us, ?)
+             WHERE finished_us IS NULL",
+        )
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(failure)?;
     }
 
     for profile in profiles {

@@ -15,7 +15,7 @@ expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
       "additionalProperties": false,
       "properties": {
         "request_id": {
-          "description": "Also look up the receipt of this earlier mutation. The answer holds none when no such mutation was recorded.",
+          "description": "Also look up the receipt of the change that this request asked for. Needs the control token it was made with. The answer holds none when no such request of that token's owner is on record.",
           "format": "uuid",
           "type": "string"
         }

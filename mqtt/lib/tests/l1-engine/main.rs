@@ -6,6 +6,7 @@ mod archive;
 mod broker;
 mod collection;
 mod common;
+mod control;
 #[path = "../common/corpus.rs"]
 mod corpus;
 mod ingestion;

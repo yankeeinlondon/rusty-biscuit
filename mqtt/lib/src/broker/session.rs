@@ -7,7 +7,7 @@ use async_tungstenite::tungstenite;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
-use super::{Event, Failure, io_problem, v4, v5};
+use super::{Event, Failure, Outgoing, io_problem, v4, v5};
 use crate::error::ConnectionProblem;
 use crate::model::GapReason;
 use crate::profile::{BrokerUrl, Subscription};
@@ -49,6 +49,15 @@ impl Client {
         }
     }
 
+    /// Send a message on this connection, or not at all.
+    pub fn publish(&self, message: Outgoing) -> Result<Notice, Unsent> {
+        let sent = match &self.requests {
+            Requests::V4(client) => v4::publish(client, message).map(Notice::V4),
+            Requests::V5(client) => v5::publish(client, message).map(Notice::V5),
+        };
+        sent.ok_or(Unsent::NoConnection)
+    }
+
     /// Say goodbye once the acknowledgements already queued are sent. The
     /// events then end with [`End::Closed`]. `false` when there is no room to.
     pub fn close(&self) -> bool {
@@ -63,6 +72,44 @@ impl Client {
     /// broker redelivers such a message only on a new connection.
     pub async fn overflowed(&self) {
         self.link.overflow.notified().await;
+    }
+}
+
+/// Why a message was certainly not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    /// The connection it was meant for has ended or cannot take it.
+    NoConnection,
+    /// The broker said beforehand that it refuses such a message.
+    Refused { reason_code: u8 },
+}
+
+/// Tells what became of one message.
+#[derive(Debug)]
+pub(crate) enum Notice {
+    V4(mqtt311::PublishNotice),
+    V5(mqtt5::PublishNotice),
+}
+
+/// What became of a message that was handed to a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fate {
+    /// QoS 0: written to the network.
+    Sent,
+    Acknowledged,
+    /// Acknowledged by a broker that knew of no subscriber.
+    NoSubscribers,
+    Refused { reason_code: u8 },
+    /// The connection ended first. The broker may or may not have it.
+    Unknown,
+}
+
+impl Notice {
+    pub async fn fate(self) -> Fate {
+        match self {
+            Notice::V4(notice) => v4::fate(notice).await,
+            Notice::V5(notice) => v5::fate(notice).await,
+        }
     }
 }
 

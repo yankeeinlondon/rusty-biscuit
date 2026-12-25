@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::error::{Error, ErrorCode};
-use crate::ipc::{Endpoint, ReadError, read_frame, write_frame};
+use crate::ipc::{ClientStream, Endpoint, ReadError, read_frame, write_frame};
 use crate::model::{
     ConnectionPage, Gap, Message, MessageDetail, Page, SilentTopic, Stats, Status, TopicPage,
     WatchBatch,
@@ -81,30 +81,32 @@ impl Client {
     /// Send any request. A failure to reach the daemon is reported in the
     /// reply too, so the caller always has the request's ID.
     ///
+    /// When the daemon has a request to publish and its answer is lost, the
+    /// error is `mqtt.publish.unknown`, because the message may be on its way.
+    /// Nothing is ever sent twice.
+    ///
     /// `T` is the operation's result type, or `serde_json::Value`.
     pub async fn request<T: DeserializeOwned>(&self, frame: &RequestFrame) -> Envelope<T> {
         let limit = frame.request.time_limit() + GRACE;
+        let request_id = frame.request_id;
+        let mut reached = false;
         let reply = async {
             frame.request.validate()?;
-            let reply = self.exchange(&frame.encode()?).await?;
-            accept(&reply, frame.request_id)
+            let body = frame.encode()?;
+            let mut stream = self.endpoint.connect().await?;
+            reached = true;
+            accept(&converse(&mut stream, &body).await?, request_id)
         };
-        timeout(limit, reply).await.unwrap_or_else(|_| Err(no_answer())).unwrap_or_else(|error| {
-            Envelope { request_id: frame.request_id, outcome: Err(error), warnings: Vec::new() }
+        let reply = timeout(limit, reply).await.unwrap_or_else(|_| Err(no_answer()));
+        reply.unwrap_or_else(|error| {
+            let publishes = matches!(frame.request, Request::Publish(_) | Request::ClearRetained(_));
+            let error = if reached && publishes { Error::publish_unknown(request_id) } else { error };
+            Envelope { request_id, outcome: Err(error), warnings: Vec::new() }
         })
     }
 
     async fn exchange(&self, body: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut stream = self.endpoint.connect().await?;
-        // A daemon that refuses a request may answer before it has read it all,
-        // so a failed write is not yet the end.
-        let _ = write_frame(&mut stream, body).await;
-        read_frame(&mut stream).await.map_err(|error| match error {
-            ReadError::TooLarge => misbehaving(),
-            ReadError::Closed => {
-                Error::new(ErrorCode::DaemonUnavailable, "the daemon hung up without answering")
-            }
-        })
+        converse(&mut self.endpoint.connect().await?, body).await
     }
 
     observations! {
@@ -133,6 +135,18 @@ impl Client {
         /// One page of an export.
         export(ExportQuery) -> Page<Message>;
     }
+}
+
+async fn converse(stream: &mut ClientStream, body: &[u8]) -> Result<Vec<u8>, Error> {
+    // A daemon that refuses a request may answer before it has read it all, so
+    // a failed write is not yet the end.
+    let _ = write_frame(stream, body).await;
+    read_frame(stream).await.map_err(|error| match error {
+        ReadError::TooLarge => misbehaving(),
+        ReadError::Closed => {
+            Error::new(ErrorCode::DaemonUnavailable, "the daemon hung up without answering")
+        }
+    })
 }
 
 /// Decode a reply and check that it answers this request. A daemon that could

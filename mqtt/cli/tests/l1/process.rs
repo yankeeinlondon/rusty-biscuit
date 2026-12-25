@@ -64,7 +64,9 @@ fn names_filters_and_bounds_follow_the_rules_of_the_library() {
         (&["silent", "--profile", "venice", "#"], "--since <TIME>"),
         (&["export", "--profile", "venice", "a", "--to", "a.json"], "must end in .jsonl or .csv"),
         (&["export", "--profile", "venice", "a"], "--to <FILE>"),
-        (&["publish", "--profile", "venice", "a"], "unrecognized subcommand"),
+        (&["publish", "--profile", "venice", "a", "--payload", "on"], "--control-token-file <FILE>"),
+        (&["publish", "--profile", "venice", "a", "--control-token-file", "t"], "--payload <TEXT>"),
+        (&["status", "--request-id", "2da691f2-048c-4dfe-b646-e6f2a715fc28"], "--control-token-file <FILE>"),
     ] {
         let stderr = refused(arguments);
         assert!(stderr.contains(reason), "{arguments:?}: {stderr}");
@@ -112,7 +114,7 @@ fn help_describes_each_command_on_standard_output() {
     assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
     for operation in mqtt::wire::Operation::ALL {
         let listed = help.stdout.lines().any(|line| line.trim_start().split(' ').next() == Some(operation.cli_name()));
-        assert_eq!(listed, !operation.is_control(), "{operation:?}: {}", help.stdout);
+        assert!(listed, "{operation:?}: {}", help.stdout);
     }
     let history = mqtt(None, &["history", "--help"]).stdout;
     assert!(history.contains("Usage: mqtt history") && history.contains("[default: 1h]"), "{history}");

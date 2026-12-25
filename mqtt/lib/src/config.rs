@@ -6,7 +6,7 @@
 //! [`Config::check_files`] is the separate step that reads the credential files
 //! the configuration names.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::hash::Hash;
 use std::io::{self, Read};
@@ -17,15 +17,19 @@ use serde::Deserialize;
 use sniff::filesystem::query::FileIdentity;
 use toml::Spanned;
 
+use crate::control::policy::{
+    Action, ControlGrant, MAX_GRANTS, Permission, Principal, TokenFile, read_token,
+};
 use crate::error::{ConfigError, Error, Location, PathProblem, Violation};
 use crate::private_dir;
 use crate::profile::{
     BrokerUrl, ClientId, ClientIdentity, Login, Profile, ProfileId, Protocol, Qos, Subscription,
     TlsFiles,
 };
-use crate::secret::Redacted;
+use crate::secret::{ControlToken, Redacted};
 use crate::strict::{join_path, reportable};
-use crate::topic::{MAX_TOPIC_BYTES, TopicFilter};
+use crate::topic::{MAX_TOPIC_BYTES, TopicFilter, TopicPrefix};
+use crate::wire::Operation;
 
 /// The largest configuration file that is read.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -54,6 +58,8 @@ pub struct Config {
     pub storage: Storage,
     pub limits: Limits,
     pub profiles: Vec<Profile>,
+    /// The grants in force: none unless `control.enabled` is true.
+    pub control: Vec<ControlGrant>,
 }
 
 /// How much history is kept and how it is written.
@@ -126,13 +132,14 @@ impl Config {
             let span = raw.runtime_dir.span();
             return Err(document.refuse("runtime_dir", span, Violation::SameDirectory));
         }
-        if let Some(control) = &raw.control {
-            document.control(control)?;
-        }
         let limits = document.limits(raw.limits.as_ref())?;
         let storage = document.storage(raw.storage.as_ref(), limits)?;
         let profiles = document.profiles(base, &raw.profiles)?;
-        Ok(Self { path: absolute, data_dir, runtime_dir, storage, limits, profiles })
+        let control = match &raw.control {
+            Some(control) => document.control(base, control, &profiles)?,
+            None => Vec::new(),
+        };
+        Ok(Self { path: absolute, data_dir, runtime_dir, storage, limits, profiles, control })
     }
 
     /// The configuration file this was loaded from.
@@ -146,8 +153,9 @@ impl Config {
         self.profiles.iter().find(|profile| profile.id == *id)
     }
 
-    /// Confirm that every password, certificate, and key file can be read and
-    /// that each password is usable. Their contents are discarded.
+    /// Confirm that every password, certificate, key, and control token file can
+    /// be read and that each password and token is usable. Their contents are
+    /// discarded.
     pub fn check_files(&self) -> Result<(), ConfigError> {
         for (index, profile) in self.profiles.iter().enumerate() {
             let refuse = |field: &str, violation| {
@@ -172,7 +180,35 @@ impl Config {
                 }
             }
         }
-        Ok(())
+        self.control_tokens().map(drop)
+    }
+
+    /// Read the token of every principal that has a grant.
+    ///
+    /// ## Errors
+    ///
+    /// Also when two principals share a token, or one has two: the token is all
+    /// that tells principals apart.
+    pub fn control_tokens(&self) -> Result<HashMap<Principal, ControlToken>, ConfigError> {
+        let mut tokens: HashMap<Principal, ControlToken> = HashMap::new();
+        for (index, grant) in self.control.iter().enumerate() {
+            let refuse = |violation| {
+                let field = format!("control.grants[{index}].token_file");
+                ConfigError::new(&self.path, Some(field), None, violation)
+            };
+            let token = read_token(&grant.token_file.0).map_err(refuse)?;
+            if tokens.iter().any(|(owner, known)| *owner != grant.principal && *known == token) {
+                return Err(refuse(Violation::TokenShared));
+            }
+            match tokens.get(&grant.principal) {
+                Some(known) if *known != token => return Err(refuse(Violation::TokenConflict)),
+                Some(_) => {}
+                None => {
+                    tokens.insert(grant.principal.clone(), token);
+                }
+            }
+        }
+        Ok(tokens)
     }
 
     /// Create the data and runtime directories for this user alone, or confirm
@@ -274,12 +310,23 @@ struct RawLimits {
     queue_bytes: Option<Spanned<i64>>,
 }
 
-/// `grants` is recognized only to refuse it with a useful message.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawControl {
     enabled: Spanned<bool>,
-    grants: Option<Spanned<toml::Value>>,
+    grants: Option<Spanned<Vec<Spanned<RawGrant>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGrant {
+    principal: Principal,
+    token_file: Spanned<String>,
+    profile: Spanned<ProfileId>,
+    actions: Spanned<Vec<Spanned<Action>>>,
+    topic_prefix: Option<Spanned<TopicPrefix>>,
+    max_qos: Option<Spanned<Qos>>,
+    allow_retain: Option<Spanned<bool>>,
 }
 
 #[derive(Deserialize)]
@@ -451,14 +498,94 @@ impl Document<'_> {
         }
     }
 
-    fn control(&self, raw: &RawControl) -> Result<(), ConfigError> {
-        let span = match &raw.grants {
-            _ if *raw.enabled.as_ref() => raw.enabled.span(),
-            Some(grants) => grants.span(),
-            None => return Ok(()),
+    /// The grants in force. Those of a disabled section are checked as well, so
+    /// that turning it on brings no surprise.
+    fn control(
+        &self,
+        base: &Path,
+        raw: &RawControl,
+        profiles: &[Profile],
+    ) -> Result<Vec<ControlGrant>, ConfigError> {
+        let enabled = *raw.enabled.as_ref();
+        let Some(grants) = &raw.grants else {
+            let missing = || self.refuse("control.grants", raw.enabled.span(), Violation::MissingField);
+            return if enabled { Err(missing()) } else { Ok(Vec::new()) };
         };
-        let field = if *raw.enabled.as_ref() { "control.enabled" } else { "control.grants" };
-        Err(self.refuse(field, span, Violation::ControlUnavailable))
+        self.count("control.grants", grants, MAX_GRANTS)?;
+        let mut found: Vec<ControlGrant> = Vec::new();
+        for (index, raw) in grants.as_ref().iter().enumerate() {
+            let at = format!("control.grants[{index}]");
+            let grant = self.grant(base, &at, raw.as_ref(), profiles)?;
+            if found.contains(&grant) {
+                return Err(self.refuse(at, raw.span(), Violation::DuplicateValue));
+            }
+            found.push(grant);
+        }
+        Ok(if enabled { found } else { Vec::new() })
+    }
+
+    fn grant(
+        &self,
+        base: &Path,
+        at: &str,
+        raw: &RawGrant,
+        profiles: &[Profile],
+    ) -> Result<ControlGrant, ConfigError> {
+        let field = |name: &str| format!("{at}.{name}");
+        let token_file = TokenFile(self.path(base, &field("token_file"), &raw.token_file)?);
+        if !profiles.iter().any(|profile| profile.id == *raw.profile.as_ref()) {
+            return Err(self.refuse(field("profile"), raw.profile.span(), Violation::NeedsProfile));
+        }
+        self.count(&field("actions"), &raw.actions, 4)?;
+        let actions = raw.actions.as_ref();
+        let is_session = actions[0].as_ref().is_session();
+        let mut seen = HashSet::new();
+        for (index, action) in actions.iter().enumerate() {
+            let name = field(&format!("actions[{index}]"));
+            self.unique(&mut seen, name.clone(), action)?;
+            if action.as_ref().is_session() != is_session {
+                let with = if is_session { "connect or disconnect" } else { "publish or clear_retained" };
+                let violation = Violation::Conflict { with: with.to_string() };
+                return Err(self.refuse(name, action.span(), violation));
+            }
+        }
+        let actions: Vec<Operation> = actions.iter().map(|action| (*action.as_ref()).into()).collect();
+        let permission = if is_session {
+            let topic_rules = [
+                ("topic_prefix", raw.topic_prefix.as_ref().map(Spanned::span)),
+                ("max_qos", raw.max_qos.as_ref().map(Spanned::span)),
+                ("allow_retain", raw.allow_retain.as_ref().map(Spanned::span)),
+            ];
+            for (name, span) in topic_rules {
+                let Some(span) = span else { continue };
+                let violation = Violation::Conflict { with: "connect or disconnect".to_string() };
+                return Err(self.refuse(field(name), span, violation));
+            }
+            Permission::Session(actions)
+        } else {
+            let Some(prefix) = &raw.topic_prefix else {
+                let span = raw.actions.span();
+                return Err(self.refuse(field("topic_prefix"), span, Violation::MissingField));
+            };
+            if !prefix.as_ref().as_str().ends_with('/') {
+                return Err(self.refuse(field("topic_prefix"), prefix.span(), Violation::PrefixSlash));
+            }
+            let max_qos = raw.max_qos.as_ref().map_or(Qos::AtMostOnce, |qos| *qos.as_ref());
+            let allow_retain = raw.allow_retain.as_ref().is_some_and(|allow| *allow.as_ref());
+            // A grant that can never be used would look like a permission.
+            let can_clear = max_qos == Qos::AtLeastOnce && allow_retain;
+            if actions.contains(&Operation::ClearRetained) && !can_clear {
+                let span = raw.actions.span();
+                return Err(self.refuse(field("actions"), span, Violation::ClearRetainedGrant));
+            }
+            Permission::Topics { actions, prefix: prefix.as_ref().clone(), max_qos, allow_retain }
+        };
+        Ok(ControlGrant {
+            principal: raw.principal.clone(),
+            token_file,
+            profile: raw.profile.as_ref().clone(),
+            permission,
+        })
     }
 
     fn count<T>(

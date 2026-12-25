@@ -62,7 +62,18 @@ pub struct Session {
 
 impl Session {
     pub async fn start(runtime_dir: &Path) -> Self {
-        let mut child = command(runtime_dir).spawn().unwrap();
+        Self::launch(command(runtime_dir)).await
+    }
+
+    /// A session that may use the token in `token_file`.
+    pub async fn with_control(runtime_dir: &Path, token_file: &Path) -> Self {
+        let mut command = command(runtime_dir);
+        command.arg("--allow-control").arg("--control-token-file").arg(token_file);
+        Self::launch(command).await
+    }
+
+    async fn launch(mut command: Command) -> Self {
+        let mut child = command.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (near, far) = tokio::io::duplex(1 << 20);
         let relay = tokio::spawn(relay(stdout, far));

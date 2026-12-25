@@ -68,7 +68,7 @@ pub use crate::wire::Answer;
 /// A cloneable, read-only view of an archive.
 #[derive(Clone)]
 pub struct Reader {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     data_dir: PathBuf,
     options: Options,
     /// When the archive stopped recording interruptions, in microseconds.

@@ -506,6 +506,8 @@ pub enum ControlOutcome {
     Acknowledged,
     /// Acknowledged, and an MQTT 5 broker reported no matching subscriber.
     AcknowledgedNoSubscribers,
+    /// Refused by the broker, or the connection ended before the message was
+    /// sent. Nothing changed.
     Rejected,
     Denied,
     Unknown,

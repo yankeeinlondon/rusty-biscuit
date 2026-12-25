@@ -2,6 +2,7 @@
 //! images and runs these; `mqtt/docs/testing.md` describes them.
 #![cfg(unix)]
 
+mod control;
 mod load;
 mod operation;
 mod rig;

@@ -50,9 +50,15 @@ struct Rig {
 impl Rig {
     /// A daemon whose profile `venice` is subscribed to everything.
     async fn new(limits: Limits) -> Self {
+        Self::with_control(limits, "").await
+    }
+
+    /// `control` is the configuration's `[control]` section.
+    async fn with_control(limits: Limits, control: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lab-token"), TOKEN).unwrap();
         let broker = Broker::new().await;
-        let config = config(dir.path(), &broker);
+        let config = config(dir.path(), &broker, control);
         let endpoint = Endpoint::new(&config.runtime_dir).unwrap();
         let listener = endpoint.claim().unwrap().listen().unwrap();
         // A clock that a test moves by hand makes two answers comparable.
@@ -109,12 +115,18 @@ impl Rig {
     }
 }
 
-fn config(dir: &Path, broker: &Broker) -> Config {
+const TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+const CONTROL: &str = "[control]\nenabled = true\n[[control.grants]]\nprincipal = 'lab'\n\
+                       token_file = 'lab-token'\nprofile = 'venice'\nactions = ['publish']\n\
+                       topic_prefix = 'testing/'\nmax_qos = 1\n";
+
+fn config(dir: &Path, broker: &Broker, control: &str) -> Config {
     let path = dir.join("mqtt.toml");
     let text = format!(
         "version = 1\ndata_dir = 'data'\nruntime_dir = 'run'\n[[profiles]]\nid = 'venice'\n\
          url = '{}'\nprotocol = '3.1.1'\nclient_id = 'rb-venice'\n\
-         subscriptions = [{{ filter = '#', qos = 1 }}]\n",
+         subscriptions = [{{ filter = '#', qos = 1 }}]\n{control}",
         broker.url()
     );
     std::fs::write(&path, text).unwrap();
@@ -216,6 +228,96 @@ async fn every_mutation_is_denied_before_it_reaches_a_broker() {
     // The next thing the broker hears is the acknowledgement of a new message.
     rig.peer.publish(qos1(7, "a", b"1")).await;
     assert_eq!(rig.peer.next().await, Sent::Puback(7));
+}
+
+/// The frame of a publish that `CONTROL` allows, with the token.
+fn publish() -> RequestFrame {
+    let arguments = json!({ "profile": "venice", "topic": "testing/lamp", "payload": "on", "qos": 1 });
+    let request = Request::from_arguments(Operation::Publish, arguments).unwrap();
+    RequestFrame::new(request).with_token(ControlToken::new(TOKEN).unwrap())
+}
+
+async fn receipt(rig: &Rig, id: Uuid) -> Value {
+    let query = StatusQuery { request_id: Some(id) };
+    let frame = RequestFrame::new(query.into()).with_token(ControlToken::new(TOKEN).unwrap());
+    let reply = rig.client.request::<Value>(&frame).await;
+    reply.outcome.unwrap()["receipt"].clone()
+}
+
+#[tokio::test]
+async fn a_granted_change_is_made_once_and_can_be_looked_up() {
+    let mut rig = Rig::with_control(patient(), CONTROL).await;
+    let frame = publish();
+    let reply = async {
+        let reply = rig.client.request::<Value>(&frame).await;
+        reply.outcome.unwrap()
+    };
+    let answer = async {
+        let message = rig.peer.published_next().await;
+        assert_eq!((message.topic.as_str(), &message.payload[..]), ("testing/lamp", &b"on"[..]));
+        rig.peer.puback(message.id, 0).await;
+    };
+    let (made, ()) = tokio::join!(reply, answer);
+    assert_eq!(made["outcome"], "acknowledged");
+    assert_eq!(made["request_id"], json!(frame.request_id));
+    assert_eq!(receipt(&rig, frame.request_id).await, made);
+
+    let again = rig.client.request::<Value>(&frame).await.outcome.unwrap_err();
+    assert_eq!(again.code(), ErrorCode::RequestInvalid);
+    let query = StatusQuery { request_id: Some(frame.request_id) };
+    assert_eq!(rig.client.status(&query).await.unwrap_err().code(), ErrorCode::ControlDenied);
+    rig.peer.publish(qos1(7, "a", b"1")).await;
+    assert_eq!(rig.peer.next().await, Sent::Puback(7), "nothing else was sent");
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_does_not_stop_its_change() {
+    let mut rig = Rig::with_control(patient(), CONTROL).await;
+    let frame = publish();
+    let stream = rig.raw(&frame.encode().unwrap()).await;
+    let message = rig.peer.published_next().await;
+    drop(stream);
+    rig.peer.puback(message.id, 0).await;
+    let started = Instant::now();
+    while receipt(&rig, frame.request_id).await["outcome"] != "acknowledged" {
+        assert!(started.elapsed() < LIMIT, "the outcome was never recorded");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Once the daemon may have the request, only a publish can have gone out.
+#[tokio::test]
+async fn a_lost_answer_leaves_only_a_publish_in_doubt() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::new(&dir.path().join("run")).unwrap();
+    let client = Client::new(endpoint.clone());
+    let topic = json!({ "profile": "venice", "topic": "a", "confirm_topic": "a" });
+    let session = json!({ "profile": "venice" });
+    let requests = [
+        (publish().request, ErrorCode::PublishUnknown),
+        (Request::from_arguments(Operation::ClearRetained, topic).unwrap(), ErrorCode::PublishUnknown),
+        (Request::from_arguments(Operation::Connect, session).unwrap(), ErrorCode::DaemonUnavailable),
+    ];
+    for (request, _) in &requests {
+        let absent = client.request::<Value>(&RequestFrame::new(request.clone())).await;
+        assert_eq!(absent.outcome.unwrap_err().code(), ErrorCode::DaemonUnavailable, "nobody has it");
+    }
+    let claim = endpoint.claim().unwrap();
+    let mut listener = claim.listen().unwrap();
+    for (request, code) in requests {
+        let frame = RequestFrame::new(request);
+        let hang_up = async {
+            let mut stream = listener.accept().await.unwrap();
+            read_frame(&mut stream).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(client.request::<Value>(&frame), hang_up);
+        let error = reply.outcome.unwrap_err();
+        assert_eq!((reply.request_id, error.code()), (frame.request_id, code));
+        if code == ErrorCode::PublishUnknown {
+            let detail = serde_json::to_value(error.detail()).unwrap();
+            assert_eq!(detail["request_id"], json!(frame.request_id));
+        }
+    }
 }
 
 #[tokio::test]

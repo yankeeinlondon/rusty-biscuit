@@ -3,15 +3,17 @@
 use std::sync::Arc;
 
 use mqtt5::mqttbytes::{Error as CodecError, QoS};
+use mqtt5::mqttbytes::v5::{ConnAck, PubAckReason};
 use mqtt5::{
     AckMode, AsyncClient, Broker, ConnectReturnCode, ConnectionError, Event as Raw, EventLoop,
-    IncomingPacketSizeLimit, MqttOptions, NetworkOptions, Outgoing, Packet, PublishProperties,
+    IncomingPacketSizeLimit, MqttOptions, NetworkOptions, Outgoing as Sent, Packet, PublishNotice,
+    PublishOptions, PublishProperties, PublishResult,
     SessionMode, StateError, SubscribeFilter, SubscribeReasonCode, TlsError, Transport,
 };
 
-use super::session::{Client, End, Events, Link, Requests, Token, connect, ipv6_address, websocket_failure};
+use super::session::{Client, End, Events, Fate, Link, Requests, Token, connect, ipv6_address, websocket_failure};
 use super::{
-    Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Publish, Target, encode, io_problem, tls_problem,
+    Accepts, Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Outgoing, Publish, Target, encode, io_problem, tls_problem,
     topic,
 };
 use crate::error::ConnectionProblem;
@@ -97,18 +99,49 @@ pub(super) fn filters(subscriptions: &[&Subscription]) -> Vec<SubscribeFilter> {
         .collect()
 }
 
+/// `None` when the connection cannot take the message.
+pub(super) fn publish(client: &AsyncClient, message: Outgoing) -> Option<PublishNotice> {
+    let options = PublishOptions::new(match message.target.qos {
+        Qos::AtMostOnce => QoS::AtMostOnce,
+        Qos::AtLeastOnce => QoS::AtLeastOnce,
+    });
+    let options = if message.target.retained { options.retained() } else { options };
+    client.try_publish_tracked(message.target.topic.as_str(), message.payload, options).ok()
+}
+
+pub(super) async fn fate(notice: PublishNotice) -> Fate {
+    match notice.wait_async().await {
+        Ok(PublishResult::Qos0Flushed) => Fate::Sent,
+        Ok(PublishResult::Qos1(answer)) => match answer.reason {
+            PubAckReason::Success => Fate::Acknowledged,
+            PubAckReason::NoMatchingSubscribers => Fate::NoSubscribers,
+            refused => Fate::Refused { reason_code: refused as u8 },
+        },
+        _ => Fate::Unknown,
+    }
+}
+
+fn accepts(answer: &ConnAck) -> Accepts {
+    let Some(said) = &answer.properties else { return Accepts::default() };
+    Accepts {
+        max_qos: if said.max_qos == Some(0) { Qos::AtMostOnce } else { Qos::AtLeastOnce },
+        retained: said.retain_available != Some(0),
+        max_packet: said.max_packet_size,
+    }
+}
+
 impl Source {
     pub async fn next(&mut self) -> Result<Event, End> {
         loop {
             match self.events.poll().await.map_err(|error| end(&error))? {
-                Raw::Incoming(Packet::ConnAck(_)) => return Ok(Event::Connected),
+                Raw::Incoming(Packet::ConnAck(answer)) => return Ok(Event::Connected(accepts(&answer))),
                 Raw::Incoming(Packet::SubAck(answer)) => {
                     return Ok(Event::Subscribed(answer.return_codes.iter().map(grant).collect()));
                 }
                 Raw::Incoming(Packet::Publish(publish)) => return Ok(self.publish(publish)),
                 // The client hangs up by itself on a topic alias that was never
                 // defined, and skips the message.
-                Raw::Outgoing(Outgoing::Disconnect) if !self.link.is_closing() => {
+                Raw::Outgoing(Sent::Disconnect) if !self.link.is_closing() => {
                     return Err(End::lost(ConnectionProblem::Protocol, GapReason::Malformed));
                 }
                 _ => {}

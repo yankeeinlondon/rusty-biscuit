@@ -15,10 +15,11 @@ use std::process::ExitCode;
 use biscuit_terminal::output::{OutputTarget, WidthError, render_output, resolve_width};
 use biscuit_terminal::terminal::Terminal;
 use mqtt::wire::Envelope;
-use mqtt::{Error, ErrorCode, WarningCode};
+use mqtt::{Error, ErrorCode, ErrorDetail, WarningCode};
 use renderable::tree::{Document, RenderNode};
 use renderable::{CommandOutput, OutputOptions, TerminalProfile, Width};
 use serde::Serialize;
+use uuid::Uuid;
 
 use crate::args::OutputArgs;
 use text::visible;
@@ -112,6 +113,18 @@ impl Printer {
         }
         if envelope.outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
     }
+
+    /// Say something more to a person, after the result.
+    pub fn remark(&self, text: &str) {
+        if !self.target.is_data() {
+            eprintln!("  {text}");
+        }
+    }
+}
+
+/// How to find out what became of a request.
+pub fn look_up(request_id: Uuid) -> String {
+    format!("Check the device, or `mqtt status --request-id {request_id} --control-token-file FILE`.")
 }
 
 /// Write everything, unless the reader has gone away.
@@ -134,6 +147,16 @@ fn explain(error: &Error) -> String {
         ErrorCode::CursorExpired => "Stored messages have expired since. Start again without --cursor.",
         ErrorCode::CursorInvalid => "Repeat the options of the command that printed the cursor.",
         ErrorCode::WatchUncovered => "`mqtt connections` lists the accepted subscriptions.",
+        ErrorCode::ControlDenied => {
+            "mqttd's configuration decides what each control token allows. Nothing was changed."
+        }
+        ErrorCode::PublishUnknown => {
+            let advice = match error.detail() {
+                Some(ErrorDetail::Receipt { request_id }) => look_up(*request_id),
+                _ => String::new(),
+            };
+            return format!("{}\n  Do not simply repeat it. {advice}", visible(&error.to_string()));
+        }
         ErrorCode::OutputExists => "Choose another name, or remove the file first.",
         _ => return visible(&error.to_string()),
     };

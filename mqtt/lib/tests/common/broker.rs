@@ -245,12 +245,24 @@ pub fn qos1<'a>(id: u16, topic: &'a str, payload: &'a [u8]) -> Publish<'a> {
     Publish { topic, payload, id, ..Publish::default() }
 }
 
+/// A PUBLISH that the client sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Published {
+    pub topic: String,
+    pub payload: Vec<u8>,
+    /// The packet identifier of a QoS 1 message, or 0 for QoS 0.
+    pub id: u16,
+    pub retained: bool,
+    pub dup: bool,
+}
+
 /// What a subscriber sent.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Sent {
     Puback(u16),
     Subscribe,
     Disconnect,
+    Publish(Published),
     /// The connection is closed.
     Nothing,
 }
@@ -304,6 +316,23 @@ impl Peer {
     pub async fn connack(&mut self, code: u8) {
         let body: &[u8] = if self.version == 5 { &[0, code, 0] } else { &[0, code] };
         self.send(0x20, body).await;
+    }
+
+    /// Accept an MQTT 5 connection with properties, such as the broker's limits.
+    pub async fn connack_with(&mut self, properties: &[u8]) {
+        let mut body = vec![0, 0];
+        body.extend(length(properties.len()));
+        body.extend(properties);
+        self.send(0x20, &body).await;
+    }
+
+    /// Acknowledge a QoS 1 message. MQTT 3.1.1 has no room for the reason.
+    pub async fn puback(&mut self, id: u16, reason: u8) {
+        let mut body = id.to_be_bytes().to_vec();
+        if self.version == 5 {
+            body.extend([reason, 0]);
+        }
+        self.send(0x40, &body).await;
     }
 
     pub async fn subscribe(&mut self) -> Subscribe {
@@ -369,8 +398,34 @@ impl Peer {
                 0x82 => return Sent::Subscribe,
                 0xC0 => self.send(0xD0, &[]).await,
                 0xE0 => return Sent::Disconnect,
+                0x30..=0x3F => return Sent::Publish(self.published(first, &body)),
                 other => panic!("unexpected packet {other:#x}"),
             }
+        }
+    }
+
+    fn published(&self, first: u8, mut rest: &[u8]) -> Published {
+        let topic = text(&mut rest);
+        let id = match first & 6 {
+            0 => 0,
+            _ => {
+                let id = u16::from_be_bytes([rest[0], rest[1]]);
+                rest = &rest[2..];
+                id
+            }
+        };
+        if self.version == 5 {
+            skip_properties(&mut rest);
+        }
+        let (retained, dup) = (first & 1 != 0, first & 8 != 0);
+        Published { topic, payload: rest.to_vec(), id, retained, dup }
+    }
+
+    /// The next packet, which must be a PUBLISH.
+    pub async fn published_next(&mut self) -> Published {
+        match self.next().await {
+            Sent::Publish(message) => message,
+            other => panic!("expected a PUBLISH, not {other:?}"),
         }
     }
 

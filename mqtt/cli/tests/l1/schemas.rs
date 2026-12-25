@@ -50,19 +50,18 @@ macro_rules! schemas {
     ($($command:ident)+) => {
         $(#[test]
         fn $command() {
-            assert_schema_knows_every_error(stringify!($command));
+            assert_schema_knows_every_error(&stringify!($command).replace('_', "-"));
         })+
 
         #[test]
-        fn every_read_command_has_a_schema() {
+        fn every_command_has_a_schema() {
             let directory = biscuit_test_harness::manifest_dir!().join("schemas/output");
             let names = directory.read_dir().unwrap().map(|entry| entry.unwrap().file_name());
             let mut files: Vec<String> = names.map(|name| name.into_string().unwrap()).collect();
             files.sort();
-            let reads = Operation::ALL.iter().filter(|operation| !operation.is_control());
-            let mut commands: Vec<&str> = reads.map(|operation| operation.cli_name()).collect();
+            let mut commands: Vec<&str> = Operation::ALL.iter().map(|operation| operation.cli_name()).collect();
             commands.sort_unstable();
-            let mut tested = vec![$(stringify!($command)),+];
+            let mut tested = vec![$(stringify!($command).replace('_', "-")),+];
             tested.sort_unstable();
             assert_eq!(tested, commands);
             assert_eq!(files, commands.iter().map(|command| format!("{command}.yaml")).collect::<Vec<_>>());
@@ -70,4 +69,7 @@ macro_rules! schemas {
     };
 }
 
-schemas! { status connections topics latest search history message watch stats silent gaps export }
+schemas! {
+    status connections topics latest search history message watch stats silent gaps export
+    connect disconnect publish clear_retained
+}

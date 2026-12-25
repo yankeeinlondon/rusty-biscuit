@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
+use uuid::Uuid;
 
 use crate::model::Seq;
 use crate::profile::ProfileId;
@@ -182,7 +183,12 @@ violations! {
     ClientCertificatePair => "requires cert_file and key_file together";
     SameDirectory => "must differ from data_dir";
     BudgetTooSmall => "is too small to hold one maximum-size message";
-    ControlUnavailable => "broker control is not available in this version; remove the section or set enabled = false";
+    Principal => "must be a name of 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `_`, or `-`; and not `anonymous`";
+    NeedsProfile => "must be the id of a configured profile";
+    PrefixSlash => "must end in /";
+    ClearRetainedGrant => "clear_retained needs max_qos = 1 and allow_retain = true";
+    TokenShared => "holds the token of another principal; every principal needs its own";
+    TokenConflict => "differs from this principal's token in an earlier grant";
     TopicEmpty => "a topic must not be empty";
     TopicTooLong => "a topic is limited to 65535 bytes";
     TopicNul => "a topic must not contain a NUL character";
@@ -202,6 +208,7 @@ violations! {
     TimeOrder => "must be later than since";
     NeedsHistoryScope => "requires scope history";
     Uuid => "must be a UUID";
+    RequestIdUsed => "was used before; look up its receipt, or send a new request with a new ID";
     ControlToken => "must be 64 lowercase hexadecimal digits";
     Base64 => "must be standard base64";
     PayloadChoice => "requires exactly one of payload or payload_b64";
@@ -551,6 +558,13 @@ impl Error {
             .with_detail(ErrorDetail::Request { field: field.map(str::to_string), violation })
     }
 
+    /// Nobody can tell whether the broker has the message of this request.
+    pub(crate) fn publish_unknown(request_id: Uuid) -> Self {
+        let message = "the broker may or may not have the message";
+        Self::new(ErrorCode::PublishUnknown, message)
+            .with_detail(ErrorDetail::Receipt { request_id })
+    }
+
     pub(crate) fn path(path: &Path, problem: PathProblem) -> Self {
         Self::new(ErrorCode::PathUnsafe, format!("{}: {problem}", path.display()))
             .with_detail(ErrorDetail::Path { path: path.to_path_buf(), problem })
@@ -699,7 +713,7 @@ impl fmt::Display for ConfigError {
         if let Some(field) = &self.field {
             write!(f, ": {field}")?;
         }
-        write!(f, ": {} ({})", self.violation, self.code())
+        write!(f, ": {}", self.violation)
     }
 }
 

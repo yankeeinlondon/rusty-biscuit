@@ -39,7 +39,7 @@ async fn the_tools_are_the_read_operations_and_need_no_daemon() {
 
 /// The order of keys depends on a feature of `serde_json` that any other package
 /// in the same build may enable.
-fn sorted(value: Value) -> Value {
+pub fn sorted(value: Value) -> Value {
     match value {
         Value::Array(items) => items.into_iter().map(sorted).collect(),
         Value::Object(fields) => {

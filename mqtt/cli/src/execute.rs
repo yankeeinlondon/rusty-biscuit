@@ -1,20 +1,29 @@
 //! Turning a command into requests, and its replies into one result.
 
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use mqtt::control::policy::read_token;
 use mqtt::ipc::Endpoint;
+use mqtt::model::ControlReceipt;
+use mqtt::secret::{ControlToken, Redacted};
 use mqtt::time::{TimeBound, TimeWindow, Timestamp};
 use mqtt::wire::{
-    Answer, Call, ConnectionsQuery, Envelope, ExportQuery, GapsQuery, HistoryQuery, LatestQuery,
-    MessageQuery, Request, RequestFrame, SearchQuery, SearchScope, SilentQuery, StatsQuery,
-    StatusQuery, TopicsQuery, WatchQuery,
+    Answer, Call, ClearRetainedRequest, ConnectionsQuery, Envelope, ExportQuery, GapsQuery,
+    HistoryQuery, LatestQuery, MAX_PUBLISH_BYTES, MessageQuery, PublishRequest, Request, RequestFrame,
+    SearchQuery, SearchScope, SessionRequest, SilentQuery, StatsQuery, StatusQuery, TopicsQuery,
+    WatchQuery,
 };
 use mqtt::{Client, Error, ErrorCode, ErrorDetail};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::args::{Command, ExportPath, WindowArgs};
+use crate::args::{Command, ExportPath, PayloadArgs, WindowArgs};
 use crate::export;
 use crate::output::{Present, Printer};
 
@@ -22,6 +31,8 @@ use crate::output::{Present, Printer};
 /// daemon.
 pub enum Plan {
     Ask(Request),
+    /// Ask as the owner of a control token.
+    AskAs(ControlToken, Request),
     Export(ExportQuery, ExportPath),
     Save(MessageQuery, PathBuf),
 }
@@ -31,8 +42,12 @@ pub type UsageError = String;
 
 impl Plan {
     pub fn new(command: &Command) -> Result<Self, UsageError> {
+        let mut token_file = None;
         let request = match command {
-            Command::Status => StatusQuery { request_id: None }.into(),
+            Command::Status { request_id, control_token_file } => {
+                token_file = control_token_file.as_deref();
+                StatusQuery { request_id: *request_id }.into()
+            }
             Command::Connections { page } => {
                 ConnectionsQuery { limit: page.limit, cursor: page.cursor.clone() }.into()
             }
@@ -153,20 +168,77 @@ impl Plan {
                 };
                 return Ok(Self::Export(query, to.clone()));
             }
+            Command::Connect { profile, token } => {
+                token_file = Some(&token.control_token_file);
+                Request::Connect(SessionRequest { profile: profile.profile.clone() })
+            }
+            Command::Disconnect { profile, token } => {
+                token_file = Some(&token.control_token_file);
+                Request::Disconnect(SessionRequest { profile: profile.profile.clone() })
+            }
+            Command::Publish { profile, topic, payload, qos, retain, confirm_topic, token } => {
+                token_file = Some(&token.control_token_file);
+                Request::Publish(PublishRequest {
+                    profile: profile.profile.clone(),
+                    topic: topic.clone(),
+                    payload: payload.payload.clone().map(Redacted::new),
+                    payload_b64: read_payload(payload)?,
+                    qos: *qos,
+                    retain: retain.then_some(true),
+                    confirm_topic: confirm_topic.clone(),
+                })
+            }
+            Command::ClearRetained { profile, topic, confirm_topic, token } => {
+                token_file = Some(&token.control_token_file);
+                Request::ClearRetained(ClearRetainedRequest {
+                    profile: profile.profile.clone(),
+                    topic: topic.clone(),
+                    confirm_topic: confirm_topic.clone(),
+                })
+            }
             Command::Completions { .. } => unreachable!("main prints completions"),
         };
         Request::validate(&request).map_err(|error| as_written(&error))?;
-        Ok(Self::Ask(request))
+        let Some(path) = token_file else { return Ok(Self::Ask(request)) };
+        let token = read_token(path).map_err(|violation| format!("--control-token-file {violation}"))?;
+        Ok(Self::AskAs(token, request))
     }
 
-    pub async fn run(self, runtime_dir: Option<&Path>, printer: &Printer) -> ExitCode {
-        let caller = Caller { id: Uuid::new_v4(), client: client(runtime_dir) };
+    /// Whether interrupting this can leave a change behind.
+    pub fn is_change(&self) -> bool {
+        matches!(self, Self::AskAs(_, request) if request.operation().is_control())
+    }
+
+    /// `id` names every request that this sends.
+    pub async fn run(self, id: Uuid, runtime_dir: Option<&Path>, printer: &Printer) -> ExitCode {
+        let caller = Caller { id, client: client(runtime_dir) };
         match self {
             Self::Export(query, to) => {
                 printer.print(&caller.conclude(export::export(&caller, query, &to).await))
             }
             Self::Save(query, path) => {
                 printer.print(&caller.conclude(export::save(&caller, query, &path).await))
+            }
+            Self::AskAs(token, Request::Status(query)) => {
+                let looked_up = query.request_id.is_some();
+                let reply = caller.send::<mqtt::model::Status>(query.into(), Some(token)).await;
+                let code = printer.print(&reply);
+                if looked_up && reply.outcome.is_ok_and(|status| status.receipt.is_none()) {
+                    printer.remark(
+                        "There is no such request of this token's owner on record. It never reached mqttd, \
+                         its record has expired, or another token made it.",
+                    );
+                }
+                code
+            }
+            Self::AskAs(token, change) => {
+                let reply = caller.send::<ControlReceipt>(change, Some(token)).await;
+                let code = printer.print(&reply);
+                // An unclear outcome names the ID already.
+                if reply.outcome.is_err_and(|error| error.code() != ErrorCode::PublishUnknown) {
+                    printer.remark(&format!("Request ID: {id}"));
+                }
+                code
             }
             Self::Ask(request) => match request {
                 Request::Status(query) => caller.show(query, printer).await,
@@ -188,6 +260,27 @@ impl Plan {
             },
         }
     }
+}
+
+/// The payload that a file or standard input holds, if it is to come from there.
+fn read_payload(source: &PayloadArgs) -> Result<Option<Redacted>, UsageError> {
+    let (name, read) = match &source.payload_file {
+        Some(path) => ("--payload-file", File::open(path).and_then(read_limited)),
+        None if source.stdin => ("--stdin", read_limited(io::stdin())),
+        None => return Ok(None),
+    };
+    let bytes = read.map_err(|error| format!("{name} cannot be read: {}", error.kind()))?;
+    if bytes.len() > MAX_PUBLISH_BYTES {
+        return Err(format!("{name} holds more than {MAX_PUBLISH_BYTES} bytes"));
+    }
+    Ok(Some(Redacted::new(STANDARD.encode(bytes))))
+}
+
+/// Everything, or enough to see that it is too much.
+fn read_limited(source: impl io::Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.take(MAX_PUBLISH_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Refuse a window that is empty now. With a cursor this does not apply: the
@@ -231,14 +324,21 @@ pub struct Caller {
 }
 
 impl Caller {
-    async fn ask<Q: Call + Into<Request>>(&self, query: Q) -> Envelope<Q::Output> {
+    async fn send<T: DeserializeOwned>(
+        &self,
+        request: Request,
+        control_token: Option<ControlToken>,
+    ) -> Envelope<T> {
         match &self.client {
             Ok(client) => {
-                let request = query.into();
-                client.request(&RequestFrame { request_id: self.id, request, control_token: None }).await
+                client.request(&RequestFrame { request_id: self.id, request, control_token }).await
             }
             Err(error) => self.conclude(Err(error.clone())),
         }
+    }
+
+    async fn ask<Q: Call + Into<Request>>(&self, query: Q) -> Envelope<Q::Output> {
+        self.send(query.into(), None).await
     }
 
     pub async fn answer<Q: Call + Into<Request>>(&self, query: Q) -> Result<Answer<Q::Output>, Error> {

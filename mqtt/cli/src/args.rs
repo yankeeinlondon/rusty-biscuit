@@ -14,10 +14,11 @@ use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
 use clap_complete::env::Shells;
 use mqtt::model::{Cursor, Seq};
-use mqtt::profile::ProfileId;
+use mqtt::profile::{ProfileId, Qos};
 use mqtt::time::TimeBound;
 use mqtt::topic::{TopicFilter, TopicName, TopicPrefix};
 use mqtt::wire::{PageLimit, RangeLength, SearchScope, TopicDepth, WatchCount, WatchTimeout};
+use uuid::Uuid;
 
 const EXAMPLES: &str = "\
 Examples:
@@ -25,6 +26,7 @@ Examples:
   mqtt history --profile venice zigbee2mqtt/kitchen --since 15m
   mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h
   mqtt export --profile venice zigbee2mqtt/kitchen --since 1h --to ./kitchen.jsonl
+  mqtt publish --profile venice testing/lamp --payload on --control-token-file ./lab-token
 
 Quote a filter that contains # or +, so that the shell leaves it alone.
 
@@ -35,6 +37,9 @@ Exit codes:
   130  interrupted";
 
 /// Query the MQTT history that a running mqttd has collected
+///
+/// connect, disconnect, publish, and clear-retained change something. They need
+/// a control token that mqttd's configuration grants the change.
 #[derive(Parser)]
 #[command(name = "mqtt", bin_name = "mqtt", version, after_help = EXAMPLES)]
 #[command(arg_required_else_help = true, disable_help_subcommand = true)]
@@ -104,7 +109,14 @@ fn width(text: &str) -> Result<WidthRequest, WidthError> {
 #[derive(Subcommand)]
 pub enum Command {
     /// Show whether mqttd is ready, its storage, and what it may do
-    Status,
+    Status {
+        /// Also show what became of an earlier request to change something
+        #[arg(long, value_name = "ID", requires = "control_token_file")]
+        request_id: Option<Uuid>,
+        /// A file with a control token: the one the request was made with
+        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        control_token_file: Option<PathBuf>,
+    },
     /// List the configured brokers and their subscriptions
     Connections {
         #[command(flatten)]
@@ -242,6 +254,56 @@ pub enum Command {
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, value_parser = OsStringValueParser::new().try_map(ExportPath::parse))]
         to: ExportPath,
     },
+    /// Connect a profile that was disconnected, or that waits to try again
+    Connect {
+        #[command(flatten)]
+        profile: ProfileArg,
+        #[command(flatten)]
+        token: TokenArg,
+    },
+    /// Disconnect a profile until `connect` or a restart of mqttd
+    ///
+    /// Until then mqttd collects nothing from this broker.
+    Disconnect {
+        #[command(flatten)]
+        profile: ProfileArg,
+        #[command(flatten)]
+        token: TokenArg,
+    },
+    /// Send one message to a broker
+    Publish {
+        #[command(flatten)]
+        profile: ProfileArg,
+        /// One exact topic, without wildcards
+        topic: TopicName,
+        #[command(flatten)]
+        payload: PayloadArgs,
+        /// 0 sends without an answer. 1 waits for the broker to acknowledge it [default: 0]
+        #[arg(long, value_name = "0|1", value_parser = clap::value_parser!(i64).range(0..=1).try_map(Qos::try_from))]
+        qos: Option<Qos>,
+        /// Let the broker keep the message for later subscribers. Needs --confirm-topic
+        #[arg(long)]
+        retain: bool,
+        /// The same topic again, to confirm a retained message
+        #[arg(long, value_name = "TOPIC")]
+        confirm_topic: Option<TopicName>,
+        #[command(flatten)]
+        token: TokenArg,
+    },
+    /// Delete the message that a broker keeps for a topic
+    ///
+    /// Only this one topic. The history in mqttd stays as it is.
+    ClearRetained {
+        #[command(flatten)]
+        profile: ProfileArg,
+        /// One exact topic, without wildcards
+        topic: TopicName,
+        /// The same topic again, to confirm
+        #[arg(long, value_name = "TOPIC")]
+        confirm_topic: TopicName,
+        #[command(flatten)]
+        token: TokenArg,
+    },
     /// Print a script that sets up Tab completion
     Completions { shell: Shell },
 }
@@ -251,6 +313,28 @@ pub struct ProfileArg {
     /// The broker's profile ID, as `mqtt connections` lists it
     #[arg(long, value_name = "ID")]
     pub profile: ProfileId,
+}
+
+#[derive(Args)]
+pub struct TokenArg {
+    /// A file with the control token that allows this
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub control_token_file: PathBuf,
+}
+
+/// Where the payload comes from: exactly one of these.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct PayloadArgs {
+    /// The payload as text. Other programs on this host can see it while this runs
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    pub payload: Option<String>,
+    /// A file whose bytes are the payload, at most 64 KiB
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub payload_file: Option<PathBuf>,
+    /// Read the payload from standard input, at most 64 KiB
+    #[arg(long)]
+    pub stdin: bool,
 }
 
 #[derive(Args, Clone, Copy)]

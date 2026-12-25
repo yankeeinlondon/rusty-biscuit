@@ -7,6 +7,7 @@ mod answers;
 mod broker;
 #[path = "../common/command.rs"]
 mod command;
+mod control;
 #[path = "../../../lib/tests/common/corpus.rs"]
 mod corpus;
 mod exports;

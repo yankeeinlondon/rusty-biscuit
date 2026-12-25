@@ -1,7 +1,8 @@
-//! `mqtt`: query the history a running `mqttd` has collected.
+//! `mqtt`: query the history a running `mqttd` has collected, and have it change
+//! a broker where its policy allows that.
 //!
 //! Every command asks the daemon over its private local connection. None starts
-//! a daemon, contacts a broker, or opens the archive.
+//! a daemon, contacts a broker itself, or opens the archive.
 //!
 //! Exit codes: 0 for success, 1 for a failure, 2 for unusable arguments, and
 //! 130 when interrupted.
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory as _, Parser as _};
 use clap_complete::CompleteEnv;
+use uuid::Uuid;
 
 use args::{Cli, Command};
 
@@ -44,13 +46,20 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let (id, is_change) = (Uuid::new_v4(), request.is_change());
     runtime.block_on(async {
         tokio::select! {
             // A signal wins over a result that arrives with it, and dropping the
-            // other branch cancels the request and removes a partial export.
+            // other branch cancels the request and removes a partial export. It
+            // does not stop a change that mqttd has begun.
             biased;
-            () = interrupted() => ExitCode::from(INTERRUPTED),
-            code = request.run(cli.runtime_dir.as_deref(), &output) => code,
+            () = interrupted() => {
+                if is_change {
+                    eprintln!("mqtt: interrupted. The change may have been made all the same.\n  {}", output::look_up(id));
+                }
+                ExitCode::from(INTERRUPTED)
+            }
+            code = request.run(id, cli.runtime_dir.as_deref(), &output) => code,
         }
     })
 }

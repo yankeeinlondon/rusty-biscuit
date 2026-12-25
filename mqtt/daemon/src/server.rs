@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use mqtt::engine::Handle;
 use mqtt::ipc::{Listener, ReadError, ServerStream, discard, read_frame, write_frame};
+use mqtt::secret::ControlToken;
 use mqtt::wire::{Answer, Envelope, MAX_FRAME_BYTES, Request, RequestFrame};
 use mqtt::{Error, ErrorCode, Violation};
 use serde::Serialize;
@@ -145,10 +146,6 @@ impl Session {
             Err(refused) => return Some(refusal(refused.request_id.unwrap_or_default(), refused.error)),
         };
         let id = frame.request_id;
-        if frame.request.operation().is_control() {
-            let denied = Error::new(ErrorCode::ControlDenied, "broker control is disabled");
-            return Some(refusal(id, denied));
-        }
         let _place = match (&frame.request, self.queries.try_acquire()) {
             (Request::Status(_), place) => place.ok(),
             (_, Ok(place)) => Some(place),
@@ -157,21 +154,32 @@ impl Session {
                 return Some(refusal(id, busy));
             }
         };
-        let limit = frame.request.time_limit();
         tokio::select! {
-            reply = timeout(limit, self.dispatch(id, &frame.request)) => Some(reply.unwrap_or_else(|_| {
-                refusal(id, Error::new(ErrorCode::QueryTimeout, "the query ran out of time"))
-            })),
+            reply = self.dispatch(frame) => Some(reply),
             // One request per connection, so anything that arrives now is the
-            // end of it or a client that does not follow the contract.
+            // end of it or a client that does not follow the contract. It stops
+            // a query, but not a change to a broker that has begun.
             _ = stream.read_u8() => None,
         }
     }
 
-    async fn dispatch(&self, id: Uuid, request: &Request) -> Vec<u8> {
+    async fn dispatch(&self, frame: RequestFrame) -> Vec<u8> {
+        let RequestFrame { request_id: id, request, control_token } = frame;
+        let token = control_token.as_ref();
+        if request.operation().is_control() {
+            // It keeps its own time, to be able to say what became of it.
+            return reply(id, self.handle.control(id, token, request).await);
+        }
+        let limit = request.time_limit();
+        timeout(limit, self.query(id, token, &request)).await.unwrap_or_else(|_| {
+            refusal(id, Error::new(ErrorCode::QueryTimeout, "the query ran out of time"))
+        })
+    }
+
+    async fn query(&self, id: Uuid, token: Option<&ControlToken>, request: &Request) -> Vec<u8> {
         let handle = &self.handle;
         match request {
-            Request::Status(query) => reply(id, handle.status(query).await),
+            Request::Status(query) => reply(id, handle.status_as(query, token).await),
             Request::Connections(query) => reply(id, handle.connections(query).await),
             Request::Topics(query) => reply(id, handle.topics(query).await),
             Request::Latest(query) => reply(id, handle.latest(query).await),
@@ -186,7 +194,7 @@ impl Session {
             Request::Connect(_)
             | Request::Disconnect(_)
             | Request::Publish(_)
-            | Request::ClearRetained(_) => unreachable!("control was refused above"),
+            | Request::ClearRetained(_) => unreachable!("control is not a query"),
         }
     }
 }

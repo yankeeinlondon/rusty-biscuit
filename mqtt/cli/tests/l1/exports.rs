@@ -329,13 +329,13 @@ async fn an_interrupted_export_leaves_no_file() {
 }
 
 #[cfg(unix)]
-fn interrupt(process: u32) {
+pub fn interrupt(process: u32) {
     let sent = std::process::Command::new("kill").args(["-INT", &process.to_string()]).status();
     assert!(sent.unwrap().success());
 }
 
 #[cfg(windows)]
-fn interrupt(process: u32) {
+pub fn interrupt(process: u32) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;

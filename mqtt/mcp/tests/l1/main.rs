@@ -5,6 +5,7 @@ mod answers;
 #[allow(dead_code)]
 #[path = "../../../lib/tests/common/broker.rs"]
 mod broker;
+mod control;
 #[path = "../../../lib/tests/common/corpus.rs"]
 mod corpus;
 mod documentation;

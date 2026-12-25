@@ -28,14 +28,15 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::config::{MAX_CERTIFICATE_BYTES, MAX_MESSAGE_BYTES, MAX_PROPERTIES_BYTES, read_bounded};
+use crate::control::authorize::Target as MessageTarget;
 use crate::error::{ConnectionProblem, Error, ErrorCode, ErrorDetail, Violation};
 use crate::model::Grant;
-use crate::profile::{Profile, Protocol};
+use crate::profile::{Profile, Protocol, Qos};
 use crate::secret::Redacted;
 use crate::store::StoredProperties;
 use crate::topic::{MAX_TOPIC_BYTES, TopicName};
 
-pub(crate) use session::{Ack, Client, End, Events};
+pub(crate) use session::{Ack, Client, End, Events, Fate, Notice, Unsent};
 
 /// The largest packet read from a broker, whatever `limits.message_bytes` is.
 /// Anything up to here is received whole, so a message over the configured
@@ -144,12 +145,51 @@ impl From<ConnectionProblem> for Failure {
 /// What a broker did.
 #[derive(Debug)]
 pub(crate) enum Event {
-    Connected,
+    Connected(Accepts),
     /// Answers to the last subscription request, in the order of its filters.
     Subscribed(Vec<Grant>),
     Published(Publish),
     /// A message that breaks the protocol, such as one with a wildcard topic.
     Unusable,
+}
+
+/// What a broker said it accepts. An MQTT 3.1.1 broker cannot say.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Accepts {
+    pub max_qos: Qos,
+    pub retained: bool,
+    pub max_packet: Option<u32>,
+}
+
+impl Default for Accepts {
+    fn default() -> Self {
+        Self { max_qos: Qos::AtLeastOnce, retained: true, max_packet: None }
+    }
+}
+
+impl Accepts {
+    /// The reason code of the refusal that sending `message` would provoke.
+    /// A broker ends the whole connection with it.
+    pub fn refusal(&self, message: &Outgoing) -> Option<u8> {
+        // Fixed header, topic length, packet identifier, and no properties.
+        let size = message.payload.len() + message.target.topic.as_str().len() + 10;
+        if message.target.qos > self.max_qos {
+            Some(0x9B)
+        } else if message.target.retained && !self.retained {
+            Some(0x9A)
+        } else if self.max_packet.is_some_and(|max| size > max as usize) {
+            Some(0x95)
+        } else {
+            None
+        }
+    }
+}
+
+/// A message to publish.
+#[derive(Debug, Clone)]
+pub(crate) struct Outgoing {
+    pub target: MessageTarget,
+    pub payload: Vec<u8>,
 }
 
 /// One delivery, before anyone has decided whether to keep it.

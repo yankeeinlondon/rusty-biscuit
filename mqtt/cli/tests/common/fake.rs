@@ -20,6 +20,8 @@ pub enum Reply {
     Envelope(Value),
     /// Never answer, and leave the connection open.
     Silence,
+    /// Close the connection instead of answering.
+    HangUp,
 }
 
 pub struct Fake {
@@ -62,6 +64,10 @@ impl Fake {
                         "error": { "code": code, "message": "scripted", "retryable": retryable },
                     }),
                     Reply::Envelope(envelope) => envelope,
+                    Reply::HangUp => {
+                        log.lock().unwrap().push(request);
+                        continue;
+                    }
                     Reply::Silence => {
                         silent.push(stream);
                         log.lock().unwrap().push(request);

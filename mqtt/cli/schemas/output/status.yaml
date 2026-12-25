@@ -19,7 +19,8 @@ types:
         queue: queue(required)
         active_gaps: number(integer; min(0); required)
         last_commit: string
-        capabilities: string[](required) -> the operations this mqttd allows
+        capabilities: string[](required) -> the operations this mqttd allows, with the given control token
+        receipt: receipt@../types.yaml -> what --request-id asked for, left out when there is no record of it
     storage:
         writable: boolean(required)
         payload_bytes: number(integer; min(0); required)

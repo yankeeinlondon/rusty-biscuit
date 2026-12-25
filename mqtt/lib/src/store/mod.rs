@@ -159,7 +159,7 @@ impl Store {
         self.writer.close().await.map_err(failure)
     }
 
-    async fn begin(&mut self) -> Result<Transaction<'_, Sqlite>, Error> {
+    pub(crate) async fn begin(&mut self) -> Result<Transaction<'_, Sqlite>, Error> {
         begin(&mut self.writer).await
     }
 }
@@ -223,7 +223,7 @@ fn private_file() -> OpenOptions {
 
 /// Commit, distinguishing a commit that certainly did not happen from one
 /// that may have.
-async fn commit(transaction: Transaction<'_, Sqlite>) -> Result<(), Error> {
+pub(crate) async fn commit(transaction: Transaction<'_, Sqlite>) -> Result<(), Error> {
     transaction.commit().await.map_err(|error| match sqlite_code(&error) {
         Some(code) => commit_failure(code),
         None => storage_error(StorageProblem::OutcomeUnknown, None),

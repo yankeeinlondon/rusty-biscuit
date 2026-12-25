@@ -14,6 +14,7 @@
 mod broker;
 pub mod client;
 pub mod config;
+pub mod control;
 #[cfg(feature = "engine")]
 pub mod engine;
 pub mod error;

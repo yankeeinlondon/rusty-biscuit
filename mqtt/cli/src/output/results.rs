@@ -3,7 +3,7 @@
 use biscuit_terminal::utils::block_constraint::{split_at_visible_width, visible_width};
 use mqtt::WarningCode;
 use mqtt::model::{
-    Connection, ConnectionPage, ConnectionState, Coverage, Cursor, Encoding, Gap, Grant, Message,
+    Connection, ConnectionPage, ConnectionState, ControlOutcome, ControlReceipt, Coverage, Cursor, Encoding, Gap, Grant, Message,
     MessageDetail, Page, PayloadView, Silence, SilentTopic, Stats, Status, StopReason, TopicPage,
     WatchBatch,
 };
@@ -518,7 +518,42 @@ impl Present for Status {
                 text("."),
             ]));
         }
+        if let Some(receipt) = &self.receipt {
+            nodes.extend(receipt.present(view));
+        }
         nodes
+    }
+}
+
+/// What an outcome shows, and what it does not.
+fn meaning(outcome: ControlOutcome) -> &'static str {
+    match outcome {
+        ControlOutcome::Pending => "pending. mqttd is still working on it.",
+        ControlOutcome::SessionRequested => "requested. The connection may take a moment.",
+        ControlOutcome::Disconnected => "disconnected. mqttd collects nothing from this broker until it is connected again.",
+        ControlOutcome::Sent => "sent. Nothing confirms that the broker has it, or that a device acted on it.",
+        ControlOutcome::Acknowledged => "acknowledged. The broker has it. This does not show that a device acted on it.",
+        ControlOutcome::AcknowledgedNoSubscribers => "acknowledged. The broker has it, but nobody is subscribed to this topic.",
+        ControlOutcome::Rejected => "rejected. Nothing was changed.",
+        ControlOutcome::Denied => "denied. Nothing was changed.",
+        ControlOutcome::Unknown => "unknown. It may or may not have happened. Check the device before you repeat it.",
+    }
+}
+
+impl Present for ControlReceipt {
+    fn present(&self, _: &View<'_>) -> Vec<RenderNode> {
+        let mut entries = vec![
+            ("Outcome", meaning(self.outcome).to_string()),
+            ("Action", self.action.cli_name().to_string()),
+            ("Profile", self.profile.to_string()),
+        ];
+        if let Some(topic) = &self.topic {
+            entries.push(("Topic", visible(topic.as_str())));
+        }
+        entries.push(("Started", self.started_at.to_string()));
+        entries.push(("Finished", time(self.finished_at, "not yet")));
+        entries.push(("Request ID", self.request_id.to_string()));
+        vec![facts(entries)]
     }
 }
 

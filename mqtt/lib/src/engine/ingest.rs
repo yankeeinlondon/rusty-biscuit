@@ -18,9 +18,10 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::{Clock, Shared};
+use super::{Clock, Shared, control};
 use crate::broker::{Ack, Publish};
 use crate::config::{Limits, Storage};
+use crate::control::receipt::{Conclusion, Denial, Intent};
 use crate::error::{Error, ErrorCode, ErrorDetail, StorageProblem};
 use crate::model::{ConnectionGeneration, Gap, GapReason, QueueStatus};
 use crate::profile::{ProfileId, Qos};
@@ -326,8 +327,9 @@ impl Queue {
     }
 }
 
-/// A change to the record of what was being collected. Sessions send these in
-/// the order things happened.
+/// A change to the archive other than a message: what was being collected, which
+/// sessions report in the order things happened, and what was changed on
+/// request.
 pub(super) enum Op {
     Connected {
         lane: usize,
@@ -344,23 +346,38 @@ pub(super) enum Op {
     },
     Disconnected { lane: usize, reason: GapReason, at: Timestamp },
     Lost { lane: usize, gap: Gap },
+    Audit(Audit),
+}
+
+/// The record of one requested change.
+pub(super) enum Audit {
+    /// Answered with whether the change may go ahead. Never tried again,
+    /// because by then the caller has been told that it failed.
+    Intent { intent: Intent, reply: oneshot::Sender<Result<(), Error>> },
+    /// Kept until it is recorded, whether or not anyone still waits.
+    Conclusion { conclusion: Conclusion, reply: oneshot::Sender<()> },
+    Denial { denial: Denial, reply: oneshot::Sender<()> },
 }
 
 impl Op {
-    fn lane(&self) -> usize {
+    /// `None` when it does not concern the collection of one profile.
+    fn lane(&self) -> Option<usize> {
         match self {
             Op::Connected { lane, .. }
             | Op::Subscribed { lane, .. }
             | Op::Disconnected { lane, .. }
-            | Op::Lost { lane, .. } => *lane,
+            | Op::Lost { lane, .. } => Some(*lane),
+            Op::Audit(_) => None,
         }
     }
 
-    /// The session that asked is gone, and only it cared.
+    /// Whoever asked is gone, and only they cared.
     fn is_abandoned(&self) -> bool {
         match self {
             Op::Connected { reply, .. } => reply.is_closed(),
             Op::Subscribed { reply, .. } => reply.is_closed(),
+            Op::Audit(Audit::Intent { reply, .. }) => reply.is_closed(),
+            Op::Audit(Audit::Denial { reply, .. }) => reply.is_closed(),
             _ => false,
         }
     }
@@ -461,10 +478,26 @@ impl Writer {
         if self.halted.is_none() {
             warn!(code = %error.code(), "the archive cannot be written; collection is halted");
         }
+        self.refuse_intents(&error);
         self.halted = Some(Halted { low_space: error.code() == ErrorCode::StorageLowSpace, delay });
         self.shared.set_fault(Some(error));
         self.shared.queue.halt();
         self.store.reader().set_blind(Some(self.shared.queue.halted_at()));
+    }
+
+    /// A change must not go ahead later, when nobody expects it any more.
+    fn refuse_intents(&mut self, error: &Error) {
+        while let Ok(op) = self.ops.try_recv() {
+            self.pending.push_back(op);
+        }
+        for op in std::mem::take(&mut self.pending) {
+            match op {
+                Op::Audit(Audit::Intent { reply, .. }) => {
+                    let _ = reply.send(Err(error.clone()));
+                }
+                op => self.pending.push_back(op),
+            }
+        }
     }
 
     /// Do everything that is due. An error leaves the unfinished work in place
@@ -523,10 +556,17 @@ impl Writer {
             self.pending.push_back(op);
         }
         while let Some(op) = self.pending.front() {
-            if !op.is_abandoned() {
+            if op.is_abandoned() {
+                self.pending.pop_front();
+                continue;
+            }
+            let Some(lane) = op.lane() else {
+                self.audit().await?;
+                continue;
+            };
+            {
                 // The archive ends a profile's open gaps when its connection
                 // changes, so the count has to be there first.
-                let lane = op.lane();
                 if matches!(op, Op::Connected { .. } | Op::Disconnected { .. }) {
                     close_drops(&mut self.store, &self.shared, lane).await?;
                 }
@@ -553,11 +593,52 @@ impl Writer {
                         self.store.disconnected(profile, *reason, *at).await?;
                     }
                     Op::Lost { gap, .. } => self.store.record_gap(profile, gap).await?,
+                    Op::Audit(_) => unreachable!("it has no lane"),
                 }
             }
             self.pending.pop_front();
         }
         Ok(())
+    }
+
+    /// Record the audit entry that is next.
+    async fn audit(&mut self) -> Result<(), Error> {
+        match self.pending.pop_front() {
+            Some(Op::Audit(Audit::Intent { intent, reply })) => {
+                let recorded = match self.store.check_space() {
+                    Ok(()) => self.store.record_intent(&intent).await,
+                    // Not a failure yet: the messages decide when to halt.
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        return Ok(());
+                    }
+                };
+                let answer = match &recorded {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(control::used()),
+                    Err(error) => Err(error.clone()),
+                };
+                let _ = reply.send(answer);
+                recorded.map(drop)
+            }
+            Some(Op::Audit(Audit::Conclusion { conclusion, reply })) => {
+                if let Err(error) = self.store.record_conclusion(&conclusion).await {
+                    self.pending.push_front(Op::Audit(Audit::Conclusion { conclusion, reply }));
+                    return Err(error);
+                }
+                let _ = reply.send(());
+                Ok(())
+            }
+            Some(Op::Audit(Audit::Denial { denial, reply })) => {
+                self.store.record_denial(&denial).await?;
+                let _ = reply.send(());
+                Ok(())
+            }
+            other => {
+                self.pending.extend(other);
+                Ok(())
+            }
+        }
     }
 
     /// Record new drops at once, and their number when the queue has room.

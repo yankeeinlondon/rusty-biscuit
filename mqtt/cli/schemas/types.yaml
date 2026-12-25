@@ -40,6 +40,17 @@ types:
     user-property:
         name: string(required)
         value: string(required)
+    receipt:
+        request_id: string(required) -> the request that asked for the change; look it up with `mqtt status`
+        action: enum(connect, disconnect, publish, clear_retained; required)
+        profile: string(required)
+        topic: string -> left out for connect and disconnect
+        outcome: >-
+            enum(pending, session_requested, disconnected, sent, acknowledged,
+            acknowledged_no_subscribers, rejected, denied, unknown; required)
+            -> none of these shows that a device acted on a message
+        started_at: string(required)
+        finished_at: string -> left out while the outcome is pending
     message-page:
         profile: string(required)
         coverage: coverage(required)

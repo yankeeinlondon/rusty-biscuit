@@ -26,9 +26,32 @@ fn a_host_that_closes_the_input_at_once_ends_it_quietly() {
 /// write there.
 #[test]
 fn an_unknown_option_is_refused_on_standard_error() {
-    for arguments in [&["--allow-control"][..], &["--log-level", "trace"], &["serve"]] {
+    for arguments in [
+        &["--allow-control"][..],
+        &["--control-token-file", "token"],
+        &["--log-level", "trace"],
+        &["serve"],
+    ] {
         let output = run(arguments);
         assert_eq!((output.status.code(), output.stdout.len()), (Some(2), 0), "{output:?}");
         assert!(!output.stderr.is_empty());
+    }
+}
+
+/// It does not fall back to reading alone: the host asked for more.
+#[test]
+fn an_unusable_control_token_ends_it_without_naming_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("lab-token");
+    let arguments = ["--allow-control", "--control-token-file", file.to_str().unwrap()];
+    for (token, reason) in [(None, "does not exist"), (Some("hunter2"), "64 lowercase hexadecimal digits")] {
+        if let Some(token) = token {
+            std::fs::write(&file, token).unwrap();
+        }
+        let output = run(&arguments);
+        assert_eq!((output.status.code(), output.stdout.len()), (Some(1), 0), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("--control-token-file") && stderr.contains(reason), "{stderr}");
+        assert!(!stderr.contains("lab-token") && !stderr.contains("hunter2"), "{stderr}");
     }
 }

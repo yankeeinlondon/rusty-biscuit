@@ -59,7 +59,7 @@ fn an_invalid_value_is_reported_at_its_location() {
     let (code, stderr) = check(&workspace(&CONFIG.replace("qos = 1", "qos = 2")));
     assert_eq!(code, Some(1));
     for expected in ["config.toml:12:", "profiles[0].subscriptions[0].qos", "mqtt.config.invalid"] {
-        assert!(stderr.contains(expected), "{expected:?} missing from {stderr}");
+        assert_eq!(stderr.matches(expected).count(), 1, "{expected:?} is not once in {stderr}");
     }
 }
 
@@ -78,6 +78,35 @@ fn a_missing_password_file_is_reported_by_key_and_not_by_path() {
     assert_eq!(code, Some(1));
     assert!(stderr.contains("profiles[0].password_file"), "{stderr}");
     assert!(!stderr.contains("venice-password"), "{stderr}");
+}
+
+const GRANT: &str = r#"
+[control]
+enabled = true
+
+[[control.grants]]
+principal = "lab"
+token_file = "lab-token"
+profile = "venice"
+actions = ["publish"]
+topic_prefix = "testing/"
+"#;
+
+#[test]
+fn a_control_token_is_checked_and_never_shown() {
+    let directory = workspace(&format!("{CONFIG}{GRANT}"));
+    for (token, reason) in [(None, "does not exist"), (Some("hunter3"), "64 lowercase hexadecimal digits")] {
+        if let Some(token) = token {
+            fs::write(directory.path().join("lab-token"), token).unwrap();
+        }
+        let (code, stderr) = check(&directory);
+        assert_eq!(code, Some(1));
+        assert!(stderr.contains("control.grants[0].token_file") && stderr.contains(reason), "{stderr}");
+        assert!(!stderr.contains("lab-token") && !stderr.contains("hunter3"), "{stderr}");
+    }
+    fs::write(directory.path().join("lab-token"), format!("{}\n", "ab".repeat(32))).unwrap();
+    let (code, stderr) = check(&directory);
+    assert_eq!(code, Some(0), "{stderr}");
 }
 
 #[test]

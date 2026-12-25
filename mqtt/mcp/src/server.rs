@@ -3,10 +3,12 @@
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mqtt::ipc::Endpoint;
-use mqtt::wire::{Call, Envelope, Operation, Request, RequestFrame};
+use mqtt::model::{ControlReceipt, Status};
+use mqtt::secret::ControlToken;
+use mqtt::wire::{Call, Envelope, Operation, Request, RequestFrame, StatusQuery};
 use mqtt::{Client, Error, ErrorCode};
 use rmcp::handler::server::common::reject_cursor;
 use rmcp::model::{
@@ -16,8 +18,10 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, ServerInitializeError};
 use rmcp::{RoleServer, ServerHandler, ServiceExt as _};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncRead, ReadBuf};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -25,16 +29,27 @@ use uuid::Uuid;
 use crate::results::{Summary, result};
 use crate::tools;
 
-/// Serve one session, until the host closes standard input.
+/// How long to wait at the start for what the control token allows. A host may
+/// not wait much longer for the session to begin.
+const CAPABILITY_LIMIT: Duration = Duration::from_secs(5);
+
+/// Serve one session, until the host closes standard input. With a token, also
+/// offer the changes that the daemon allows its owner now.
 ///
 /// ## Errors
 ///
 /// A description for people when the session never began or ended abnormally.
-pub async fn serve(runtime_dir: Option<PathBuf>) -> Result<(), &'static str> {
+pub async fn serve(
+    runtime_dir: Option<PathBuf>,
+    token: Option<ControlToken>,
+) -> Result<(), &'static str> {
     let hung_up = CancellationToken::new();
+    let mut server =
+        Server { runtime_dir, hung_up: hung_up.clone(), token, offered: tools::reads().collect() };
+    server.offered.extend(server.granted().await);
     let (stdin, stdout) = rmcp::transport::stdio();
-    let input = Input { stdin, hung_up: hung_up.clone() };
-    let session = match (Server { runtime_dir, hung_up }).serve((input, stdout)).await {
+    let input = Input { stdin, hung_up };
+    let session = match server.serve((input, stdout)).await {
         Ok(session) => session,
         Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
         // The error itself can hold what the host sent.
@@ -77,13 +92,17 @@ impl<R: AsyncRead + Unpin> AsyncRead for Input<R> {
 struct Server {
     runtime_dir: Option<PathBuf>,
     hung_up: CancellationToken,
+    token: Option<ControlToken>,
+    /// Decided once, so that a host never sees a tool come or go. The daemon
+    /// decides again about every call.
+    offered: Vec<Operation>,
 }
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("mqtt-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(tools::INSTRUCTIONS)
+            .with_instructions(tools::instructions(&self.offered))
     }
 
     async fn list_tools(
@@ -92,11 +111,12 @@ impl ServerHandler for Server {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         reject_cursor(request.as_ref())?;
-        Ok(ListToolsResult::with_all_items(tools::list().to_vec()))
+        let tools = self.offered.iter().map(|operation| tools::tool(*operation)).collect();
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        tools::list().iter().find(|tool| tool.name == name).cloned()
+        self.named(name).map(tools::tool)
     }
 
     async fn call_tool(
@@ -104,16 +124,17 @@ impl ServerHandler for Server {
         call: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let Some(operation) = tools::named(&call.name) else {
+        let Some(operation) = self.named(&call.name) else {
             return Err(ErrorData::invalid_params("this server has no such tool", None));
         };
         let arguments = Value::Object(call.arguments.unwrap_or_default());
         let started = Instant::now();
         // Dropping the call closes its connection, which ends the work in the
-        // daemon and frees what it held there.
+        // daemon and frees what it held there. A change goes on regardless, so
+        // its result is still worth having.
         tokio::select! {
             answer = self.answer(operation, arguments) => Ok(answer.into()),
-            () = context.ct.cancelled() => {
+            () = context.ct.cancelled(), if !operation.is_control() => {
                 debug!(tool = operation.mcp_name(), ms = millis(started), "cancelled");
                 Err(ErrorData::internal_error("the call was cancelled", None))
             }
@@ -125,6 +146,32 @@ impl ServerHandler for Server {
 }
 
 impl Server {
+    fn named(&self, name: &str) -> Option<Operation> {
+        self.offered.iter().copied().find(|operation| operation.mcp_name() == name)
+    }
+
+    /// The changes that the daemon allows the owner of the token. None when it
+    /// cannot say: the reading tools work without a daemon, but a change is
+    /// offered only when it is known to be allowed.
+    async fn granted(&self) -> Vec<Operation> {
+        let Some(token) = self.token.clone() else { return Vec::new() };
+        let status = async {
+            let frame = RequestFrame::new(StatusQuery { request_id: None }.into()).with_token(token);
+            self.client()?.request::<Status>(&frame).await.outcome
+        };
+        let late = || Error::new(ErrorCode::DaemonUnavailable, "the daemon did not answer in time");
+        match timeout(CAPABILITY_LIMIT, status).await.unwrap_or_else(|_| Err(late())) {
+            Ok(status) => {
+                let operations = status.capabilities.operations().iter().copied();
+                operations.filter(|operation| operation.is_control()).collect()
+            }
+            Err(error) => {
+                warn!(code = %error.code(), "no control tools are offered; restart to try again");
+                Vec::new()
+            }
+        }
+    }
+
     async fn answer(&self, operation: Operation, arguments: Value) -> CallToolResult {
         let request = match Request::from_arguments(operation, arguments) {
             Ok(request) => request,
@@ -135,7 +182,12 @@ impl Server {
             Err(error) => return refuse(operation, error),
         };
         match request {
-            Request::Status(query) => ask(&client, query).await,
+            // Only a receipt belongs to someone. Without one, the answer must
+            // not depend on the token still being valid.
+            Request::Status(query) => {
+                let token = query.request_id.and(self.token.clone());
+                send::<Status>(&client, query.into(), token).await
+            }
             Request::Connections(query) => ask(&client, query).await,
             Request::Topics(query) => ask(&client, query).await,
             Request::Latest(query) => ask(&client, query).await,
@@ -147,10 +199,12 @@ impl Server {
             Request::Silent(query) => ask(&client, query).await,
             Request::Gaps(query) => ask(&client, query).await,
             Request::Export(query) => ask(&client, query).await,
-            Request::Connect(_)
+            change @ (Request::Connect(_)
             | Request::Disconnect(_)
             | Request::Publish(_)
-            | Request::ClearRetained(_) => unreachable!("control operations are not offered"),
+            | Request::ClearRetained(_)) => {
+                send::<ControlReceipt>(&client, change, self.token.clone()).await
+            }
         }
     }
 
@@ -171,9 +225,16 @@ where
     Q: Call + Into<Request>,
     Q::Output: Serialize + Summary,
 {
-    let frame = RequestFrame::new(query.into());
+    send::<Q::Output>(client, query.into(), None).await
+}
+
+async fn send<T>(client: &Client, request: Request, token: Option<ControlToken>) -> CallToolResult
+where
+    T: Serialize + DeserializeOwned + Summary,
+{
+    let frame = RequestFrame { control_token: token, ..RequestFrame::new(request) };
     let started = Instant::now();
-    let reply = client.request::<Q::Output>(&frame).await;
+    let reply = client.request::<T>(&frame).await;
     conclude(frame.request.operation(), started, &reply)
 }
 

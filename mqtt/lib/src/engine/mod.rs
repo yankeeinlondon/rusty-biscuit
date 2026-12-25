@@ -19,6 +19,7 @@
 //! # }
 //! ```
 
+mod control;
 mod ingest;
 mod supervisor;
 mod watch;
@@ -35,6 +36,7 @@ use tracing::warn;
 
 use crate::broker::{LinkOptions, Target};
 use crate::config::{Config, Storage};
+use crate::control::authorize::Authority;
 use crate::error::{Error, ErrorCode};
 use crate::model::{
     CapabilitySet, Connection, ConnectionPage, ConnectionState, FilterStatus, Gap, Grant, Message,
@@ -42,6 +44,7 @@ use crate::model::{
 };
 use crate::profile::ProfileId;
 use crate::query::{Answer, Reader, page_connections};
+use crate::secret::ControlToken;
 use crate::store::{self, HEARTBEAT_INTERVAL, Store, unknown_profile};
 use crate::time::Timestamp;
 use crate::wire::{
@@ -49,7 +52,8 @@ use crate::wire::{
     SilentQuery, StatsQuery, StatusQuery, TopicsQuery, WatchQuery,
 };
 
-use ingest::{Queue, Writer};
+use control::{COMMANDS, CONTROLS, Command};
+use ingest::{Op, Queue, Writer};
 use supervisor::Supervisor;
 
 /// Tells the time. Replace it to replay or test.
@@ -101,6 +105,11 @@ pub struct Tuning {
     pub storage_retry_max: Duration,
     /// How often to check whether an overloaded queue has room again.
     pub relief: Duration,
+    /// How long a change to a broker waits for its record in the archive.
+    pub audit_timeout: Duration,
+    /// How long a change has to be carried out, such as a publish to be
+    /// acknowledged. After that its outcome is unknown.
+    pub publish_timeout: Duration,
 }
 
 impl Default for Tuning {
@@ -119,6 +128,8 @@ impl Default for Tuning {
             storage_retry: Duration::from_secs(1),
             storage_retry_max: Duration::from_secs(10),
             relief: Duration::from_millis(250),
+            audit_timeout: control::AUDIT_TIMEOUT,
+            publish_timeout: control::PUBLISH_TIMEOUT,
         }
     }
 }
@@ -175,6 +186,12 @@ struct Shared {
     /// In microseconds; negative before the first commit of this run.
     last_commit: AtomicI64,
     activity: ActivityCounters,
+    authority: Authority,
+    /// A place for each change under way.
+    controls: Arc<Semaphore>,
+    /// Lets a handle reach the writer. Taken away when the engine stops: the
+    /// writer finishes when nobody can send to it any more.
+    ops: Mutex<Option<mpsc::UnboundedSender<Op>>>,
     started: Instant,
     ended: tokio::sync::watch::Sender<bool>,
 }
@@ -185,10 +202,11 @@ struct ProfileState {
     /// The newest committed message ID.
     feed: tokio::sync::watch::Sender<i64>,
     watches: Arc<Semaphore>,
+    commands: mpsc::Sender<Command>,
 }
 
 impl ProfileState {
-    fn new(target: Target, newest: i64) -> Self {
+    fn new(target: Target, newest: i64, commands: mpsc::Sender<Command>) -> Self {
         let profile = &target.profile;
         let filters = profile.subscriptions.iter().map(|wanted| FilterStatus {
             filter: wanted.filter.clone(),
@@ -210,6 +228,7 @@ impl ProfileState {
             status: Mutex::new(status),
             feed: tokio::sync::watch::Sender::new(newest),
             watches: Arc::new(Semaphore::new(watch::PROFILE_WATCHES)),
+            commands,
         }
     }
 
@@ -246,8 +265,21 @@ impl Shared {
         *self.fault.lock().unwrap_or_else(PoisonError::into_inner) = fault;
     }
 
+    fn fault(&self) -> Option<Error> {
+        self.fault.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn has_fault(&self) -> bool {
-        self.fault.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+        self.fault().is_some()
+    }
+
+    fn ops(&self) -> Option<mpsc::UnboundedSender<Op>> {
+        self.ops.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn end(&self) {
+        self.ended.send_replace(true);
+        self.ops.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     fn has_ended(&self) -> bool {
@@ -298,15 +330,23 @@ impl Engine {
         config.check_files()?;
         let targets: Vec<Target> =
             config.profiles.iter().cloned().map(Target::prepare).collect::<Result<_, _>>()?;
+        let authority = Authority::load(&config)?;
         let Options { clock, store: store_options, tuning } = options;
         let batch = store_options.storage;
         let store = Store::open(&config.data_dir, store_options, &config.profiles, clock()).await?;
         let reader = store.reader();
         let newest = reader.newest_seq().await?;
 
+        let (ops, reports) = mpsc::unbounded_channel();
+        let (commands, inboxes): (Vec<_>, Vec<_>) =
+            targets.iter().map(|_| mpsc::channel(COMMANDS)).unzip();
         let shared = Arc::new(Shared {
             queue: Queue::new(targets.len(), config.limits, batch, Arc::clone(&clock)),
-            profiles: targets.into_iter().map(|target| ProfileState::new(target, newest)).collect(),
+            profiles: targets
+                .into_iter()
+                .zip(commands)
+                .map(|(target, commands)| ProfileState::new(target, newest, commands))
+                .collect(),
             clock,
             tuning,
             watches: Arc::new(Semaphore::new(watch::WATCHES)),
@@ -314,17 +354,19 @@ impl Engine {
             fault: Mutex::new(None),
             last_commit: AtomicI64::new(-1),
             activity: ActivityCounters::default(),
+            authority,
+            controls: Arc::new(Semaphore::new(CONTROLS)),
+            ops: Mutex::new(Some(ops.clone())),
             started: Instant::now(),
             ended: tokio::sync::watch::Sender::new(false),
         });
-        let (ops, reports) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
         let mut writer = JoinSet::new();
         writer.spawn(Writer::new(store, Arc::clone(&shared), reports).run(stopped));
         let mut supervisors = JoinSet::new();
-        for lane in 0..shared.profiles.len() {
+        for (lane, inbox) in inboxes.into_iter().enumerate() {
             let supervisor = Supervisor { shared: Arc::clone(&shared), lane, ops: ops.clone() };
-            supervisors.spawn(supervisor.run());
+            supervisors.spawn(supervisor.run(inbox));
         }
         Ok(Self { shared: Running(shared), reader, supervisors, writer, stop })
     }
@@ -359,7 +401,7 @@ impl Engine {
     pub async fn shutdown(mut self, deadline: std::time::Instant) -> Result<ShutdownReport, Error> {
         let shared = Arc::clone(&self.shared.0);
         let at = shared.queue.drain();
-        shared.ended.send_replace(true);
+        shared.end();
         // The writer cannot have finished: it waits for this.
         let _ = self.stop.send(at);
         let finish = async {
@@ -388,11 +430,11 @@ struct Running(Arc<Shared>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.ended.send_replace(true);
+        self.0.end();
     }
 }
 
-/// Reads from a running [`Engine`].
+/// Reads from a running [`Engine`], and changes what its policy allows.
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Shared>,
@@ -438,8 +480,41 @@ impl Handle {
 
     /// The collector's own condition. `ready` needs every profile connected
     /// with all of its subscriptions, and an archive that can be written.
-    pub async fn status(&self, _query: &StatusQuery) -> Result<Answer<Status>, Error> {
+    pub async fn status(&self, query: &StatusQuery) -> Result<Answer<Status>, Error> {
+        self.status_as(query, None).await
+    }
+
+    /// Like [`status`](Self::status), for whoever holds `token`: with what they
+    /// may do, and the receipt of a request of theirs.
+    ///
+    /// ## Errors
+    ///
+    /// `mqtt.control.denied` for a token that is not valid, and for a receipt
+    /// without one. A receipt that belongs to someone else, or that no grant
+    /// covers any more, is absent, exactly like one that never was.
+    pub async fn status_as(
+        &self,
+        query: &StatusQuery,
+        token: Option<&ControlToken>,
+    ) -> Result<Answer<Status>, Error> {
         self.running()?;
+        let authority = &self.shared.authority;
+        let principal = authority.authenticate(token);
+        if principal.is_none() && (token.is_some() || query.request_id.is_some()) {
+            return Err(Error::new(ErrorCode::ControlDenied, "this needs a valid control token"));
+        }
+        let receipt = match (principal, query.request_id) {
+            (Some(principal), Some(id)) => {
+                let record = self.reader.control_record(id).await.map_err(|error| self.explain(error))?;
+                record
+                    .filter(|record| {
+                        record.principal == principal.as_str()
+                            && authority.permits(principal, &record.mutation)
+                    })
+                    .map(|record| record.receipt)
+            }
+            _ => None,
+        };
         let mut storage = self.reader.storage().await.map_err(|error| self.explain(error))?;
         storage.writable &= !self.shared.has_fault();
         let profiles = &self.shared.profiles;
@@ -455,8 +530,9 @@ impl Handle {
             last_commit: Some(self.shared.last_commit.load(Ordering::Relaxed))
                 .filter(|micros| *micros >= 0)
                 .and_then(Timestamp::from_micros),
-            capabilities: CapabilitySet::read_only(),
-            receipt: None,
+            capabilities: principal
+                .map_or_else(CapabilitySet::read_only, |principal| authority.capabilities(principal)),
+            receipt,
         };
         Ok(Answer { data, warnings: Vec::new() })
     }

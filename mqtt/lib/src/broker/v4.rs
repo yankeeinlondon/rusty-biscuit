@@ -5,13 +5,13 @@ use std::sync::Arc;
 use mqtt311::mqttbytes::{Error as CodecError, QoS};
 use mqtt311::{
     AckMode, AsyncClient, Broker, ConnectionError, Event as Raw, EventLoop, MqttOptions,
-    NetworkOptions, Outgoing, Packet, StateError, SubscribeFilter, SubscribeReasonCode, TlsError,
+    NetworkOptions, Outgoing as Sent, Packet, PublishNotice, PublishOptions, PublishResult, StateError, SubscribeFilter, SubscribeReasonCode, TlsError,
     Transport,
 };
 
-use super::session::{Client, End, Events, Link, Requests, Token, connect, ipv6_address, websocket_failure};
+use super::session::{Client, End, Events, Fate, Link, Requests, Token, connect, ipv6_address, websocket_failure};
 use super::{
-    Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Publish, Target, io_problem, tls_problem, topic,
+    Accepts, Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Outgoing, Publish, Target, io_problem, tls_problem, topic,
 };
 use crate::error::ConnectionProblem;
 use crate::model::{GapReason, Grant};
@@ -53,7 +53,7 @@ pub(super) fn open(target: &Target, tuning: LinkOptions) -> Option<(Client, Even
         .set_clean_session(true)
         .set_ack_mode(AckMode::Manual)
         .set_keep_alive(tuning.keep_alive_seconds())
-        // Subscriptions are the only large packets sent.
+        // The default for what is sent is only 10 KiB.
         .set_max_packet_size(MAX_PACKET_BYTES as usize, MAX_PACKET_BYTES as usize)
         // One publish at a time, so what is received but not yet offered to
         // the queue stays within one packet.
@@ -91,16 +91,35 @@ pub(super) fn filters(subscriptions: &[&Subscription]) -> Vec<SubscribeFilter> {
         .collect()
 }
 
+/// `None` when the connection cannot take the message.
+pub(super) fn publish(client: &AsyncClient, message: Outgoing) -> Option<PublishNotice> {
+    let options = PublishOptions::new(match message.target.qos {
+        Qos::AtMostOnce => QoS::AtMostOnce,
+        Qos::AtLeastOnce => QoS::AtLeastOnce,
+    });
+    let options = if message.target.retained { options.retained() } else { options };
+    client.try_publish_tracked(message.target.topic.as_str(), message.payload, options).ok()
+}
+
+pub(super) async fn fate(notice: PublishNotice) -> Fate {
+    match notice.wait_async().await {
+        Ok(PublishResult::Qos0Flushed) => Fate::Sent,
+        // This version's answer says nothing but that it arrived.
+        Ok(_) => Fate::Acknowledged,
+        Err(_) => Fate::Unknown,
+    }
+}
+
 impl Source {
     pub async fn next(&mut self) -> Result<Event, End> {
         loop {
             match self.events.poll().await.map_err(|error| end(&error))? {
-                Raw::Incoming(Packet::ConnAck(_)) => return Ok(Event::Connected),
+                Raw::Incoming(Packet::ConnAck(_)) => return Ok(Event::Connected(Accepts::default())),
                 Raw::Incoming(Packet::SubAck(answer)) => {
                     return Ok(Event::Subscribed(answer.return_codes.iter().map(grant).collect()));
                 }
                 Raw::Incoming(Packet::Publish(publish)) => return Ok(self.publish(publish)),
-                Raw::Outgoing(Outgoing::Disconnect) if !self.link.is_closing() => {
+                Raw::Outgoing(Sent::Disconnect) if !self.link.is_closing() => {
                     return Err(ConnectionProblem::Protocol.into());
                 }
                 _ => {}
