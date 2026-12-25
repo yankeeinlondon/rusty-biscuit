@@ -749,6 +749,18 @@ struct CompanionResult {
 }
 
 impl CompanionResult {
+    /// The record of a maintenance suite whose result is part of the reused
+    /// result its cell was satisfied by.
+    fn reused(suite: &str) -> Self {
+        Self {
+            suite: suite.to_owned(),
+            outcome: "reused".to_owned(),
+            counts: None,
+            duration_s: None,
+            measurements: format!("{UNRECORDED} (part of the cell's reused result)"),
+        }
+    }
+
     /// The report's record of one expected suite, from the producer's account
     /// of it — or from its absence, which is itself the finding.
     fn new(suite: &str, observed: Option<&CompanionOutcome>) -> Self {
@@ -1360,6 +1372,10 @@ struct ExpectedCell {
     /// status must report the companion step's success; a skipped companion
     /// downgrades an otherwise-green cell (R12).
     companion_suites: Vec<String>,
+    /// The [`Self::companion_suites`] that are maintenance attachments. Their
+    /// inputs are part of the cell's evidence identity and their outcome is
+    /// folded into the recorded result, so a reused result answers for them.
+    maintenance_suites: Vec<String>,
     /// True when the plan made this cell's companions its whole required work.
     /// See [`PlanCell::companions_only`].
     companions_only: bool,
@@ -1402,6 +1418,7 @@ impl ExpectedCell {
             gap: None,
             exclusion: None,
             companion_suites: Vec::new(),
+            maintenance_suites: Vec::new(),
             companions_only: false,
             companion_report: None,
             reused: None,
@@ -2108,8 +2125,14 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             .iter()
             .map(|companion| companion.name.clone())
             .collect();
+        expectation.maintenance_suites = cell
+            .companions
+            .iter()
+            .filter(|companion| companion.maintenance.is_some())
+            .map(|companion| companion.name.clone())
+            .collect();
         expectation.companions_only = cell.companions_only;
-        if cell.companions.iter().any(|companion| companion.maintenance.is_some()) {
+        if !expectation.maintenance_suites.is_empty() {
             expectation.companion_report = Some(format!(
                 "companions/{}/{}/{COMPANION_REPORT_FILE}",
                 cell.gate, cell.package
@@ -3281,11 +3304,24 @@ fn classify_one(
     // report green while the suite never ran, so it downgrades the cell
     // exactly as a failed companion does. Only green-reading states are
     // downgraded; MISSING and FAIL already block.
+    //
+    // A reused cell ran no job, so it has no status to report one. Its
+    // accepted result already answers for its maintenance attachments; an
+    // ordinary companion is bound to no recorded input, so it is still owed.
     let expected_companions = expectation
         .map(|cell| cell.companion_suites.as_slice())
         .unwrap_or(&[]);
-    let companion_problems = companion_problems(expected_companions, own_status);
-    let companions = companion_results(expected_companions, own_status);
+    let maintenance_suites = expectation
+        .filter(|cell| cell.reused.is_some() && !reuse_contested)
+        .map(|cell| cell.maintenance_suites.as_slice())
+        .unwrap_or(&[]);
+    let (answered, owed): (Vec<String>, Vec<String>) = expected_companions
+        .iter()
+        .cloned()
+        .partition(|suite| maintenance_suites.contains(suite));
+    let companion_problems = companion_problems(&owed, own_status);
+    let mut companions = companion_results(&owed, own_status);
+    companions.extend(answered.iter().map(|suite| CompanionResult::reused(suite)));
     if !companion_problems.is_empty()
         && matches!(state, CellState::Pass | CellState::NothingToRun | CellState::Skip)
     {

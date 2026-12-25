@@ -7739,6 +7739,39 @@ fn a_plan_with_no_cells_rolls_up_cleanly() {
     assert_eq!(Some(0), verdict, "{summary}");
 }
 
+/// A reused cell runs no job, so nothing can report its companions. A
+/// maintenance attachment's outcome is part of the accepted result; an
+/// ordinary companion's is not, so it is still owed.
+#[test]
+fn a_reused_result_answers_for_its_maintenance_checks_and_no_other_companion() {
+    let companion = |name: &str, maintenance: bool| {
+        let mut companion = json!({"name": name, "recipe": "run it", "environment": "macos-latest", "counts": null});
+        if maintenance {
+            companion["maintenance"] = json!({"cases": ["one"], "inputs": ["scripts/sweep.sh"]});
+        }
+        companion
+    };
+    let rolled = |outcome: &str, companions: Vec<serde_json::Value>| {
+        let mut cell = plan_cell_json("claudine", "macos-latest", "L1", true);
+        cell["evidence"] = receipt_evidence("claudine", "L1", outcome, 3, u32::from(outcome == "fail"));
+        cell["companions"] = json!(companions);
+        let expected = plan_expected_cells(&plan_of(vec![cell])).expect("the current plan generation");
+        only_cell(classify_simple(&expected, &[]))
+    };
+
+    let covered = rolled("pass", vec![companion("sweep", true)]);
+    assert_eq!(covered.state, CellState::Pass, "{:#?}", covered.reasons);
+    let reported: Vec<_> = covered.companions.iter().map(|one| (one.suite.as_str(), one.outcome.as_str())).collect();
+    assert_eq!(reported, [("sweep", "reused")]);
+
+    assert_eq!(rolled("fail", vec![companion("sweep", true)]).state, CellState::Fail);
+
+    let owed = rolled("pass", vec![companion("sweep", true), companion("frontend", false)]);
+    assert_eq!(owed.state, CellState::Fail);
+    let reasons = owed.reasons.join("\n");
+    assert!(reasons.contains("[frontend]") && !reasons.contains("sweep"), "{reasons}");
+}
+
 /// A completion record in the artifacts for a cell the plan reused is not this
 /// run's proof of it: it neither satisfies the cell nor is counted as the cell's
 /// execution, and it is refused as unplanned evidence.

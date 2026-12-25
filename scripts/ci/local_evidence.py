@@ -1115,7 +1115,29 @@ def _qualification(
         refusal = _observation_refusal(candidate.observation, key, plan, label)
         if refusal:
             return origin, refusal
-    return origin, None
+    return origin, _maintenance_refusal(candidate.cell, key, plan, head_sha, label)
+
+
+def _maintenance_refusal(
+    cell: dict[str, Any], key: tuple[str, str, str], plan: dict[str, Any], head_sha: str, label: str
+) -> str | None:
+    """Why a result does not cover the maintenance checks its plan cell carries.
+
+    Neither an equal tree nor equal package inputs shows that the run executed
+    those checks: only a run that did records the identity naming them.
+    """
+    planned = next(
+        (entry for entry in plan["cells"] if (entry["package"], entry["environment"], entry["gate"]) == key),
+        None,
+    )
+    if planned is None or not any("maintenance" in entry for entry in planned.get("companions") or ()):
+        return None
+    import hosted_observations  # noqa: PLC0415  (it imports this module)
+
+    if cell.get("gate_input_identity") == hosted_observations.maintenance_gate_identity(plan, planned, head_sha):
+        return None
+    names = ", ".join(sorted(entry["name"] for entry in planned["companions"] if "maintenance" in entry))
+    return f"gate-inputs-changed: {label} does not record the maintenance check(s) {names} at this head's inputs"
 
 
 def _observation_refusal(

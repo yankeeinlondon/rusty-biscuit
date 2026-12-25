@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import hosted_observations  # noqa: E402
 import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
@@ -1807,6 +1808,28 @@ class ObservationFixture(EvidenceFixture):
 
 
 class ObservationCollectionTests(ObservationFixture):
+    def test_a_cell_with_a_maintenance_check_needs_a_result_that_ran_it(self) -> None:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        (cell,) = [entry for entry in plan["cells"]
+                   if (entry["package"], entry["environment"], entry["gate"]) == ("alpha", "macos-latest", "L1")]
+        cell["companions"] = [{
+            "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "macos-latest",
+            "counts": None, "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {"cases": ["one"], "inputs": ["docs/unrelated.md"]},
+        }]
+        self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
+        identity = hosted_observations.maintenance_gate_identity(plan, cell, self.head)
+
+        # The same tree, but a run that never executed the check.
+        self.add_note("macos-latest", self.collection([self.observation("alpha")]))
+        accepted, rejections = self.verify()
+        self.assertEqual([], self.keys(accepted))
+        self.assertIn("does not record the maintenance check(s) sweep", "\n".join(rejections))
+
+        ran = self.observation("alpha", gate_input_identity=identity)
+        self.add_note("macos-latest", self.collection([ran]))
+        self.assertEqual(["alpha/macos-latest/L1"], self.accepted_keys())
+
     def test_a_collection_credits_every_package_it_holds(self) -> None:
         self.add_note(
             "macos-latest",
