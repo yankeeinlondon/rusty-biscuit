@@ -231,25 +231,96 @@ decisions-for-review:
         The spec asks for narrow terminals to work but not how. The shared table component prints an error in that case.
         Alternative: drop columns until the table fits, which stays compact but hides facts.
         To change it: edit `table` in `mqtt/cli/src/output/results.rs`.
+    - |-
+        The MCP server handles tool calls itself instead of using the macros of the MCP library (rmcp) that the plan names.
+        The macros sort the tools by name, repeat a rejected argument value in the error text, and give errors without our codes. The plan allows an equivalent.
+        Alternative: use the macros and accept untyped errors for bad arguments, for about 60 fewer lines.
+        To change it: `mqtt/mcp/src/server.rs` and `tools.rs`; the tests in `mqtt/mcp/tests/l1/failures.rs` that expect `mqtt.request.invalid` would change.
+    - |-
+        The argument schemas of the tools are produced by a small module in the `mqtt` library, from the same definitions that decode a request.
+        The plan says to derive them and does not say how. The usual crate, schemars, would have added a dependency to the library and would not know our limits, such as "at most 200 items".
+        Alternative: schemars with hand-written limits. That is a standard tool, but the limits would exist twice.
+        To change it: `mqtt/lib/src/schema.rs` and the `arguments!` macro in `wire.rs`. The checked listing in `mqtt/mcp/tests/l1/snapshots` shows what changes for a host.
+    - |-
+        The tools do not advertise a schema of their results. The results are the same JSON as `mqtt --output json`, which `mqtt/docs/cli.md` documents.
+        Neither the spec nor the plan asks for one. Advertising it would add much text to every session of a model.
+        To change it: fill `output_schema` in `mqtt/mcp/src/tools.rs`, from the schemas in `mqtt/cli/schemas/output`.
+    - |-
+        The short text beside each result never contains a topic or a payload; it gives counts, coverage, and what to do next. The messages are only in the structured part.
+        This keeps text written by strangers out of the part a model reads as prose. The cost: a host that passes on only the text shows no messages at all, and `mqtt/docs/mcp.md` says so.
+        Alternative: repeat the JSON in the text, as the MCP specification suggests for old hosts. It works everywhere, but doubles the size and mixes the untrusted text in.
+        To change it: `result` in `mqtt/mcp/src/results.rs`, and the parity tests that forbid a topic in the summary.
+    - |-
+        Every tool is marked read-only and also "open world", the MCP hint that a tool deals with outside parties.
+        The tools only talk to the local daemon, but what they return was written by whoever can publish to the broker, so some hosts may ask for more confirmation.
+        To change it: one annotation in `mqtt/mcp/src/tools.rs`.
+    - |-
+        The CLI and the MCP server are not run side by side in one test. Each is compared with the same recorded answer for all twelve questions, and the MCP tests also compare with the engine.
+        A package's tests cannot find another package's program in CI. One question was also asked of both real programs by hand, with equal results.
+        Alternative: one test that builds and runs both programs, which needs its own package or CI step.
+        To change it: `mqtt/cli/tests/common/answers.rs` and the recorded file `mqtt/lib/tests/fixtures/two_profiles_answers.json`.
+    - |-
+        If an MCP host sends the same argument name twice in one call, the last one counts. The daemon's own protocol refuses such a request.
+        The MCP library parses the message before our code sees it. The value that counts is still fully checked.
+        To change it: read the messages ourselves before the MCP library does, which means owning part of the protocol.
+    - |-
+        The container was tested with Podman, not with Docker, and never started through Docker Compose.
+        The plan expects a Docker host. This machine has none and may not install one, so Podman ran without special rights and with a single user ID. Docker Compose 2.32 checked the syntax of `compose.yaml`, and the tests take the limits (memory, read-only files, no rights) from that file.
+        Two things differ from a real installation: the memory-only directories belong to the right user in another way, and files were copied into the image without changing their owner.
+        To close this: run `just test-real` and `just release-check` on a host with Docker.
+    - |-
+        The soak ran for one hour, not overnight.
+        The plan asks for a night with a broker outage. The hour had the same shape: nothing connected, and the broker down for a minute. It cannot show slow growth over many hours, or a day of retention.
+        To close this: `just soak 480` on a host with a container engine. The task "Measure reliability" stays unchecked until then.
+    - |-
+        A wrong answer in the library was fixed in this phase, although the phase is about packaging.
+        While the disk was full, or the archive could not be written, queries still said that coverage was `complete`, and no gap was listed. The spec forbids that. Now no result is `complete` from the moment storing stops, and gaps are saved as soon as there is room for them.
+        There was no real alternative; leaving it would have made the release untrue in its most important promise.
+        To look at it: `blind_since` in `mqtt/lib/src/query/mod.rs`, and `halt` in `mqtt/lib/src/engine/ingest.rs`.
+    - |-
+        The image has no shell and no package manager. It is based on Google's "distroless" image for Debian 13.
+        The spec asks for a "compatible minimal runtime". The cost: nobody can open a shell in the container to look around, and the backup command in the guide uses a separate Debian image.
+        Alternative: `debian:trixie-slim`, which is easier to inspect, but larger and with far more programs to keep patched.
+        To change it: the `base` stage in `mqtt/deploy/Dockerfile`.
+    - |-
+        Each program in the image is compiled by its own build command.
+        One command for all three is faster, but Rust then shares optional features between them, and the two query programs would contain the database and the broker clients. The rule is that they do not.
+        To change it: the loop in the `builder` stage of `mqtt/deploy/Dockerfile`.
+    - |-
+        The example configuration moved from the library's test files to `mqtt/deploy/config.example.toml`, and the tests now read it there.
+        The plan asks for the file but not for the move. With one file, the example that people copy is the one that is tested.
+    - |-
+        The delay from sending to seeing a message was measured with a reader that waits for new messages, about every 100 ms, and not by repeating a history query.
+        The spec says "first successful read" and leaves the method open. The waiting query reads the same stored messages and is what an agent would use. A repeated history query would add its own interval to the result.
+        To change it: the `live` part of `mqtt/lib/examples/load.rs`.
+    - |-
+        The container tests do not run in CI.
+        The plan calls for an opted-in test host. They need two image builds and several containers, about five minutes. The other tests cover the same behavior without a container, and a small CI test checks the pinned versions and the restrictions in `compose.yaml`.
+        Alternative: one nightly Linux job. It would catch a broken Dockerfile, which nothing in CI does today.
+        To change it: add a job that calls `just test-real` with `MQTT_CONTAINERS_REQUIRED=1`.
+    - |-
+        The 1 GiB limit on the volume was checked by looking at the size of the files, not enforced.
+        The engine that was available cannot limit the size of a volume. The files reached 28 MB, so the limit was never near.
 message-to-agent: |-
-    Phase 5 is implemented and passes on Linux, native Windows, and WSL2. Still open from earlier phases:
-    - macOS is UNTESTED for Phases 1 to 5: SSH to the macOS host fails with "Host key verification failed" on this machine. Once a person has trusted that host, run `just cross-check` with `--os macos` for the four MQTT packages.
-    - The Phase 4 task "Exercise isolation" is not checked off: no test uses a real second user account. The Phase 7 container test can create one: check that a second user can neither open the socket nor pose as the service.
+    Phase 7 is built, but three of its tasks could not be finished on this host. The image, the guides, both skills, and the container tests exist; the load target of the spec is met.
 
-    For Phase 6:
-    - `mqtt/cli/tests/common/service.rs` runs the real engine and server inside a test, fills them from `mqtt/lib/tests/fixtures/two_profiles.json`, and stops the clock. `mqtt/cli/tests/common/fake.rs` is a daemon that gives scripted answers, for expired cursors, old versions, and calls that never end. Include both with `#[path]`.
-    - The questions to repeat are the rows of `parity!` in `mqtt/cli/tests/l1/parity.rs`. Compare structured content with `serde_json::to_value` of the `Envelope`, after replacing the request ID and `uptime_seconds`.
-    - Request types do not derive JSON Schema yet. Add it behind an optional library feature. `mqtt/cli/schemas/output/` describes the results and all error codes.
-    - `mqtt::Client` has the same twelve methods as the engine's `Handle`. For `export`, expose pages; writing files belongs to `mqtt` only.
-    - Topics and payloads are chosen by whoever can publish. `visible` in `mqtt/cli/src/output/text.rs` shows which characters are hidden or control a terminal.
-    - On Windows, starting processes and loading schemas is slow under load. Do each once per test.
-    - `mqtt/docs/cli.md` describes each command and the error format. `mqtt/docs/daemon.md` and `mqtt/README.md` still mark the MCP tools as **planned**.
+    Open from Phase 7, each needs a host this one is not:
+    - "Measure reliability": only the overnight soak is missing (one hour was run). On a host with Docker or Podman: `just soak 480` in `mqtt/`.
+    - "Release collector": arm64 and Docker itself are untried. Run `just test-real` and `just release-check` on an amd64 Docker host and on an arm64 one, then correct "Not tried yet" in `mqtt/docs/deployment.md`. macOS is UNTESTED for Phases 1 to 7: SSH to the build host fails with "Host key verification failed". Once it is trusted, run `just cross-check` with `--os macos` for the four packages.
+    - "Exercise isolation" (Phase 4): the test `real_another_user_can_neither_ask_nor_pose_as_the_service` exists and skips where the engine has only one user ID. Any normal Docker host runs it.
 
-    For later phases:
-    - Phase 7: `mqttd health --live` is the liveness check and `mqttd health` the readiness check. Give the container more stop time than `--stop-timeout`. Both directories must be private to the service's user. Build the caller skill from `cli.md`, `daemon.md`, `collection.md`, and `history.md`.
-    - Phase 8: the server refuses all control operations in `Session::answer` in `mqtt/daemon/src/server.rs`, before the engine sees them. `control.enabled = true` and `[[control.grants]]` are refused with `ControlUnavailable`; replace `Document::control` in `mqtt/lib/src/config.rs`. The `control_log` table is unused, `Handle::status` returns no receipt, and `status --request-id` belongs to this phase.
-    - Keep TLS on `ring`: `aws-lc-rs` aborted the process on native Windows under CPU load.
-    - On Windows, a pipe's name stays until its last open connection closes, and a connection to a closed local port takes about two seconds to fail.
+    To run the container tests on this host: a Podman without special rights is in `/tmp/mqtt-p7`, if nobody has cleaned `/tmp`. `/tmp/mqtt-p7/bin/ns sh /tmp/mqtt-p7/buildall.sh` builds the images (about 5 minutes the first time), `cargo test -p mqtt-daemon --test real --no-run` builds the tests, and `/tmp/mqtt-p7/bin/realtest real_a_fresh` runs one.
+
+    For Phase 8:
+    - Control is refused in `Session::answer` (`mqtt/daemon/src/server.rs`). `control.enabled` and `[[control.grants]]` are refused with `ControlUnavailable`; replace `Document::control` in `mqtt/lib/src/config.rs`. The `control_log` table exists and is unused.
+    - `offered` and `named` in `mqtt/mcp/src/tools.rs` decide which tools exist. The schemas of the control operations already come from `Operation::argument_schema`.
+    - `mqtt_status` already advertises `request_id`, but `Handle::status` returns no receipt yet. `mqtt status --request-id` belongs to the same work.
+    - Keep TLS on `ring`. On Windows, a pipe name persists until its last connection closes, and a connection to a closed local port takes about 2 s to fail.
+    - `mqtt/mcp/tests/l1` compiles shared files from `mqtt/cli/tests/common` and `mqtt/lib/tests/common`. After a change there, run the tests of all four packages.
+    - Pages that say publishing is **planned** or off, to change with the code: `mqtt/README.md`, `mqtt/docs/configuration.md`, `mqtt/docs/security.md`, the comment in `mqtt/deploy/config.example.toml`, `.claude/skills/mqtt/SKILL.md` ("Control is off"), and the caller skill in `mqtt/docs/use-skills/use-mqtt`. Run `just publish-skills` after the last one.
+    - The container tests already have a broker with users and permissions (`mqtt/daemon/tests/real/rig.rs`); use it to prove that a publish reaches the broker once.
+    - After a change to the service, rebuild the image and repeat `just release-check`: the published numbers name one image digest.
+    - An example that needs the `engine` feature must say so in `mqtt/lib/Cargo.toml`, or `just lint` fails.
 source_files_during_phase_2:
     - Cargo.lock
     - mqtt/justfile
@@ -445,6 +516,92 @@ docs_updated_during_phase_5:
 docs_created_during_phase_5:
     - mqtt/docs/cli.md
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6:
+    - Cargo.lock
+    - mqtt/cli/tests/common/answers.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/schema.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/fixtures/two_profiles_answers.json
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/mcp/Cargo.toml
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/documentation.rs
+    - mqtt/mcp/tests/l1/failures.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/parity.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/protocol.rs
+    - mqtt/mcp/tests/l1/separation.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/tools.rs
+docs_updated_during_phase_6:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+docs_created_during_phase_6:
+    - mqtt/docs/mcp.md
+skills_files_updated_during_phase_6: []
+source_files_during_phase_7:
+    - .config/nextest.toml
+    - Cargo.lock
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/tests/l1/deployment.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/real/load.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/operation.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/daemon/tests/real/trouble.rs
+    - mqtt/deploy/.gitignore
+    - mqtt/deploy/Dockerfile
+    - mqtt/deploy/Dockerfile.dockerignore
+    - mqtt/deploy/compose.yaml
+    - mqtt/deploy/config.example.toml
+    - mqtt/justfile
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/benches/storage.rs
+    - mqtt/lib/examples/load.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/query/coverage.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+docs_updated_during_phase_7:
+    - CLAUDE.md
+    - README.md
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+docs_created_during_phase_7:
+    - mqtt/cli/README.md
+    - mqtt/daemon/README.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/security.md
+    - mqtt/docs/testing.md
+    - mqtt/docs/troubleshooting.md
+    - mqtt/lib/README.md
+    - mqtt/mcp/README.md
+skills_files_updated_during_phase_7:
+    - .claude/skills/mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/commands.md
+    - mqtt/docs/use-skills/use-mqtt/service.md
 ---
 
 # Implementation Log for 2026-12-24-mqtt-package-area (8 phases)
@@ -770,3 +927,157 @@ On WSL2 three older tests of `mqtt` took 5 to 8 s in the package run and were le
 ### Departures from the spec and plan
 
 See the Phase 5 entries in `decisions-for-review`.
+
+## Phase 6
+
+`mqtt-mcp` gives an AI agent the twelve read operations of `mqttd` over stdio. It holds no archive, broker, or control code: each tool call becomes one request on the local connection, and the structured content is the same envelope that `mqtt --output json` prints.
+
+### Requirements and tests
+
+Tests are in `mqtt/mcp/tests/l1` unless another path is given. Apart from two simple process checks and the unit-style schema checks, they drive the built program over pipes, and the harness fails on any output line that is not a protocol message.
+
+| Requirement | Tests |
+| --- | --- |
+| Tool names, descriptions, annotations, required arguments, defaults, and limits are fixed; control tools are absent | `tools::the_tools_are_the_read_operations_and_need_no_daemon` (with a snapshot), `tools::a_host_learns_how_to_use_the_tools` |
+| Strict schemas that agree with what the daemon accepts | `tools::every_recorded_question_fits_its_schema`, `tools::the_schema_and_the_decoder_agree` |
+| Broken messages, unknown tools, cancellation, end of input | all of `protocol` |
+| A missing, old, or restarted daemon does not hang a session | `failures::a_daemon_may_come_and_go_during_a_session`, `failures::an_old_daemon_is_told_apart_from_a_missing_one` |
+| Missing profile, path arguments, and other bad arguments are typed errors | `failures::unusable_arguments_are_typed_errors_and_reach_no_daemon`, `failures::a_refused_value_is_repeated_nowhere`, `failures::nothing_is_added_to_the_arguments` |
+| Domain errors, expired and foreign cursors | `failures::an_error_of_the_daemon_keeps_its_type`, `parity::pages_join_without_loss_and_a_cursor_belongs_to_its_query`, `parity::an_unknown_profile_and_a_missing_message_are_the_engines_errors` |
+| Empty history, hostile payloads, bounded summaries | `failures::finding_nothing_is_a_success_that_says_whether_anyone_was_listening`, `failures::hostile_text_stays_in_the_data`, `failures::a_long_error_is_cut_in_the_summary_only` |
+| Watch timeout, and resuming without a loss | `parity::a_watch_that_reaches_its_deadline_is_a_success_that_can_be_resumed` |
+| Same answers as the CLI for all twelve tools | one `parity` test per tool, `parity::every_tool_is_compared`, and `parity` in `mqtt/cli/tests/l1`, against the same recorded answers |
+| Collection is independent of sessions, watch places are released, no new subscriptions | `separation::collection_continues_when_a_session_is_killed_while_it_waits`, `separation::closing_the_input_gives_the_places_of_all_watches_back` |
+| A forged control request changes nothing at the broker | `separation::a_forged_control_request_changes_nothing`, `protocol::a_forged_control_call_is_an_unknown_tool` |
+| Published host configuration is a plain argument vector | `documentation::every_documented_host_configuration_is_a_plain_argument_vector` |
+
+### Test runs on Linux
+
+| Check | Result |
+| --- | --- |
+| `just test --no-fail-fast` in `mqtt/`: all L1 tests of the four packages | 339 passed, 0 failed, 0 skipped |
+| `claudine blast-radius select-tests --base head` | selected 69 tests, all in `mqtt/`; covered by the run above |
+| `just lint`, including `deps-check` | passed |
+| `just doctest` | passed |
+| `just check-tier-coverage mqtt` | no stranded tests |
+| Packages outside `mqtt/` | none depends on these packages, so none was run |
+| Real `mqttd`, `mqtt`, and `mqtt-mcp` together, asked for the gaps of one profile | same answer from both programs |
+
+The first full run had one failure: a shared test file was in the library's test directory, where no library test compiled it. It moved to `mqtt/cli/tests/common`, and the full run was repeated.
+
+### Operating systems
+
+Tested on Linux only. The shipped code of this phase has no platform-specific part and changes no path, file, or process handling, so the check on the other systems is left to the final phase. The new tests do start processes and close pipes, which is where Windows is most likely to differ.
+
+### Slow tests
+
+None took 5 s. The slowest new test takes 1.5 s, because one second is the shortest time a watch can be given.
+
+### Problems found and fixed
+
+- A broker that reset the connection was reported as "the broker did not follow the MQTT protocol" and recorded as a `malformed` gap. It is now a connection failure. The defect was in the library, in `mqtt/lib/src/broker/{v4,v5}.rs`; `ingestion::a_connection_that_is_reset_is_an_outage_and_not_a_broken_packet` failed before the fix.
+- The MCP library lets running calls continue for five seconds after the host goes away, which would keep watch places taken. A watch now ends at once.
+
+### Not verified
+
+- No real MCP host application was connected; the tests use the client of the MCP library.
+- The `docker exec -i` example was checked for its form only, since there is no image before Phase 7.
+
+### Departures from the spec and plan
+
+- The server implements the MCP library's `ServerHandler` directly instead of using its `ToolRouter` and tool macros.
+- The CLI and the MCP server are compared through shared recorded answers, not by running both in one test.
+
+## Phase 7
+
+A container image of the three programs, a guide for running it, container tests against real Mosquitto brokers, and the load measurement of the spec. **Three tasks are not finished**, because this host has no Docker, no arm64, one user ID, and no access to a Mac: the overnight soak, the second architecture with macOS, and the check with a second user. They stay unchecked in the plan.
+
+The host is an unprivileged container itself. The container tests ran with a static Podman 6.2.1 without special rights, kept outside the repository, and Mosquitto 2.1.4.
+
+### Requirements and tests
+
+Container tests are in `mqtt/daemon/tests/real`, tests in CI in `mqtt/daemon/tests/l1` (`deployment`) and `mqtt/lib/tests/l1-engine`.
+
+| Requirement | Evidence |
+| --- | --- |
+| Pinned images, same compiler as the workspace | `deployment::the_image_builds_with_the_toolchain_of_the_workspace_and_pinned_images` |
+| Not root, read-only, no rights, no ports, longer stop time than the service's own | `deployment::the_container_is_confined_and_stops_cleanly`; Compose 2.32.4 accepts the file |
+| The shipped example works | `deployment::the_example_configuration_passes_the_check` |
+| Passwords in the checkout reach neither git nor a build | `deployment::what_an_installation_keeps_in_the_checkout_enters_neither_git_nor_a_build`; also a planted file, absent from the build stage |
+| Starts without a display; two brokers; CLI and MCP without a terminal | `real_a_fresh_installation_serves_two_brokers_to_people_and_agents` |
+| SIGTERM, restart on the same volume, restore into a second volume | `real_history_survives_a_stop_a_crash_and_a_restore` |
+| Collection continues after a client's input ends; repeated MCP exits | `real_abandoned_agent_sessions_leave_nothing_behind` |
+| 60,000 messages, limits, p95 below 1 s | `real_a_steady_load_is_complete_and_quickly_visible` with 60,000 messages |
+| Broker restart, abrupt exit: every missing message lies in a gap | `real_an_outage_of_the_broker_is_accounted_for_message_by_message`, `real_a_crash_of_the_service_is_accounted_for_message_by_message` |
+| Refused login, refused subscription, silent ACL | `real_each_broker_problem_has_its_own_explanation` |
+| Correct WebSocket path with every filter refused | `real_each_broker_problem_has_its_own_explanation` |
+| Wrong WebSocket path | the 404 case in `transports` (L1). Mosquitto ignores the path, so a real broker cannot show it |
+| Full disk | `real_a_full_disk_stops_storing_and_not_answering`, `ingestion::a_full_disk_halts_collection_until_there_is_room`, `ingestion::an_archive_that_refuses_every_write_does_not_vouch_for_the_present` |
+| Queue saturation, slow or stalled writes | `collection::an_overload_records_how_many_messages_were_lost`, `ingestion::too_many_waiting_acknowledgements_close_the_connection`, `ingestion::a_failed_commit_is_a_recorded_loss_without_an_acknowledgement` (L1, not repeated in a container) |
+| Clock reversal, pruning, slow reader | `collection::a_late_heartbeat_means_the_host_slept_and_an_earlier_one_that_the_clock_moved`, `collection::a_clock_that_went_back_across_a_restart_is_uncertain`, `watching::catching_up_past_expired_messages_reports_the_gap_first`, `watching::watches_are_limited_and_free_their_place_when_dropped` (L1, not repeated in a container) |
+| Read contract frozen | the error-code, schema, tool-list, and recorded-answer tests of Phases 1 to 6, all unchanged and passing |
+| Another user can neither ask nor pose as the service | `real_another_user_can_neither_ask_nor_pose_as_the_service`: **skipped here** |
+
+### Measurements
+
+amd64 (AMD), 512 MiB limit, image `sha256:83e33d3edc41897ceb38c08f2a77299c47ad413d9bf86a553d0c796a44a54815`, 100 topics, 256-byte payloads, QoS 1. The other container tests, lint, and the soak overlapped with the 10-minute run. The soak began on the build before (`sha256:7797b716…`), which lacks only the second read of the coverage flag described below. That build also passed the 10-minute load: 60,000 stored, p95 134 ms.
+
+| | Load | Soak, 60 min |
+| --- | --- | --- |
+| Rate | 100/s (99.997 achieved) | 10/s |
+| Sent / stored / duplicates | 60,000 / 60,000 / 0 | 36,000 / 34,864 / 0 |
+| Missing, all inside gaps | 0 | 1,136 |
+| Send to query p50 / p95 / p99 / max | 79 / 137 / 155 / 212 ms | not measured |
+| Interval between reads, mean / max | 100 / 217 ms | no reader |
+| Peak memory | 20,252 KiB | 14 MiB |
+| History files | 0.18 to 28.1 MB | 15 MB at the end |
+
+Soak gaps: `transport_outage` 2026-12-25T07:19:10.345446Z to 2026-12-25T07:21:03.942746Z, `subscribing` 2026-12-25T07:21:03.942746Z to 2026-12-25T07:21:03.950789Z. Start to first answer 194 to 213 ms, clean stop 66 to 75 ms, with no broker reachable: eight of ten runs. The other two were discarded because the clock of the host was set during them. Short runs of 1,200 messages, four of each on the final image: a broker stopped for 3 s cost 590 to 672 messages (the random delay before reconnecting adds to it), a service killed for 3 s cost 329 to 332. None was unreported.
+
+### Test runs on Linux
+
+| Check | Result |
+| --- | --- |
+| `just test --no-fail-fast` in `mqtt/` | 344 passed, 0 failed; the 9 container tests are not part of it |
+| `just lint`, with `deps-check` | failed once, passed after the fix below and on the final code |
+| `just doctest`, `just check-tier-coverage mqtt`, `git diff --check` | passed |
+| Container tests | 8 passed, 1 skipped (second user). The crash and the outage test each failed once on the final image; both were defects of the tests, fixed below, and then passed 4 of 4 times |
+| Tests elsewhere that read a changed file, as `affected_scope.py` selects them (`darkmatter`, `repo-deps`, `sniff`, `test-toolkit`), and the archive guard | 8 and 2 passed |
+| `claudine blast-radius select-tests --base head` | selected 173 tests, all in `mqtt/`, covered by the full run |
+| `just test-real` without a container engine | skips and says so; with `MQTT_CONTAINERS_REQUIRED=1` it fails |
+| Dependents outside `mqtt/` | none: no package outside the area depends on these |
+
+### Operating systems
+
+| System | Result |
+| --- | --- |
+| Windows, `just cross-check` | mqtt 185, mqtt-cli 77, mqtt-daemon 27, mqtt-mcp 43: all passed |
+| WSL2, `just cross-check` | mqtt 192, mqtt-cli 81, mqtt-daemon 28 (9 container tests skipped), mqtt-mcp 43: all passed |
+| macOS | **not tested**: "Host key verification failed" |
+| Container on arm64 | **not tested**. All three pinned base images exist for arm64 |
+
+Both ran twice, the second time on the final shipped code. Only `load.rs`, a load program that neither system runs, and a Unix-only container test changed after that.
+
+### Slow tests
+
+No L1 test took 5 s. Container tests take 14 to 25 s each, mostly starting containers.
+
+### Problems found and fixed
+
+- While the archive could not be written, results still said `complete` and `gaps` was empty. Both L1 tests named under "Full disk" failed before the fix. A second, narrow case was found by reading the fix: a query that began just before storing resumed could combine the old records with the new state. The flag is now read before and after; no test covers that moment, because it cannot be hit reliably.
+- The guide keeps passwords beside `compose.yaml`, and neither git nor the build ignored them. The restricted owner would also have broken a later `docker compose build`.
+- The `load` example did not declare that it needs the `engine` feature, so `just lint` failed.
+- The load program read the archive as soon as the broker had accepted the last message, which `mqttd` stores up to 0.2 s later, so a crash test reported the last two messages as lost. It now waits 2 s. The outage test expected more than half of the messages to be stored, which a long random reconnection delay can prevent; it now expects a quarter.
+- Two caller-skill files transcluded a section by its anchor, which Darkmatter does not support. They now exclude the other sections.
+
+### Not verified
+
+- The three unfinished tasks above, and starting the service through Docker Compose.
+- An upgrade that changes the archive format: there is only one format so far. Restoring a copy into a second volume was tested.
+- The sustained full disk in a container: it recovered too quickly there, so only the L1 tests prove that state.
+- The 1 GiB volume limit was compared with the file size and not enforced.
+
+### Departures from the spec and plan
+
+- Podman instead of Docker; one hour instead of a night; the example configuration moved from the test fixtures.
+- The plan calls this file `implementation.md`; it is `implementation-log.md`, as in earlier phases.

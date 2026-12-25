@@ -3,7 +3,7 @@ kind: plan
 area: mqtt
 created: 2026-12-24
 status: planned
-phase: 6
+phase: 8
 total-phases: 8
 agent: codex/gpt-6
 yolo: false
@@ -263,6 +263,92 @@ docs_updated_during_phase_5:
 docs_created_during_phase_5:
     - mqtt/docs/cli.md
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6:
+    - Cargo.lock
+    - mqtt/cli/tests/common/answers.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/schema.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/fixtures/two_profiles_answers.json
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/mcp/Cargo.toml
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/documentation.rs
+    - mqtt/mcp/tests/l1/failures.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/parity.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/protocol.rs
+    - mqtt/mcp/tests/l1/separation.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/tools.rs
+docs_updated_during_phase_6:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+docs_created_during_phase_6:
+    - mqtt/docs/mcp.md
+skills_files_updated_during_phase_6: []
+source_files_during_phase_7:
+    - .config/nextest.toml
+    - Cargo.lock
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/tests/l1/deployment.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/real/load.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/operation.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/daemon/tests/real/trouble.rs
+    - mqtt/deploy/.gitignore
+    - mqtt/deploy/Dockerfile
+    - mqtt/deploy/Dockerfile.dockerignore
+    - mqtt/deploy/compose.yaml
+    - mqtt/deploy/config.example.toml
+    - mqtt/justfile
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/benches/storage.rs
+    - mqtt/lib/examples/load.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/query/coverage.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+docs_updated_during_phase_7:
+    - CLAUDE.md
+    - README.md
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+docs_created_during_phase_7:
+    - mqtt/cli/README.md
+    - mqtt/daemon/README.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/security.md
+    - mqtt/docs/testing.md
+    - mqtt/docs/troubleshooting.md
+    - mqtt/lib/README.md
+    - mqtt/mcp/README.md
+skills_files_updated_during_phase_7:
+    - .claude/skills/mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/commands.md
+    - mqtt/docs/use-skills/use-mqtt/service.md
 ---
 
 # Implementation plan for the MQTT package area
@@ -418,16 +504,16 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Define tools**
+- [x] **Define tools**
     - Implement `mcp/src/{main,server,tools,results}.rs` using rmcp `ServerHandler`, `ToolRouter`, `#[tool_router]` and `#[tool_handler]` or their pinned equivalents. Derive strict JSON schemas from the boundary types. Lock the tool names, descriptions, annotations, required profile arguments and bounded defaults against the registry.
     - Serve via `ServiceExt` and `rmcp::transport::stdio()`. Await service termination. Send traces to stderr only. Handle daemon unavailability without hanging initialization. Defer reads to the local client. Mark returned topics, properties and bytes as user data. Do not interpret them as tool or file requests.
-- [ ] **Build harness**
+- [x] **Build harness**
     - Launch the actual executable under an rmcp client with piped stdin and stdout. Exercise initialization, discovery, schema validation, malformed JSON-RPC, unknown tool, domain error, watch timeout, cancellation, daemon restart and EOF. Fail on any non-protocol stdout.
     - Feed the same requests as Phase 5. Validate structured content, text summary bounds and typed errors. Exercise missing profile, forbidden path arguments, payload injection attempts, expired cursors and empty history.
 
 ### Wave B
 
-- [ ] **Verify separation**
+- [x] **Verify separation**
     - Keep a test publisher running. Terminate MCP mid-watch, verify permits are released, then open a new MCP session and query the intervening history. Compare results with CLI JSON for all twelve tools, using the paged form of export before CLI file assembly. Assert zero new broker subscriptions.
     - Publish a sample generic MCP host configuration using an executable and argument vector. Include native and `docker exec -i` examples. No shell interpolation, bearer credentials, TTY or required GUI context.
 
@@ -437,13 +523,13 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Build image**
+- [x] **Build image**
     - Add `mqtt/deploy/{Dockerfile,compose.yaml,config.example.toml}`. Build from the workspace root using the lockfile, pinned toolchain and release binaries. Copy only executables, required runtime libraries, CA roots and licensing material. Run as a fixed unprivileged UID, with exec-form entrypoint, a writable private runtime directory, local persistent storage, read-only config and secrets and no exposed ports. Set `MQTT_RUNTIME_DIR=/run/mqtt` for exec clients.
     - Pin test broker and builder images. Implement `just test-real` with an isolated project name, generated test credentials, private network and disposable local volumes. Prove startup with no display, CLI and MCP access without a TTY, sustained capture after client EOF, SIGTERM grace, restart on the same data volume and a clean restore into a second volume.
 - [ ] **Measure reliability**
     - Add an independent counter publisher and reader harness for spec section 8. Use QoS 1, wait for granted subscriptions before the timed run, record per-counter monotonic send and first visible times in one process, and report missing and duplicated IDs separately. Use bounded batched reads so sampling does not dominate latency. Report the read interval. Verify 60,000 unique deliveries, resource caps and the p95 target.
     - Run a second campaign with forced broker restart, abrupt process exit, ACL refusal, subscription denial, slow reader, stalled disk, clock reversal, pruning, queue saturation and repeated MCP exits. Include an overnight soak with no front ends attached and a scheduled broker outage. Report exact gap boundaries and uncertainty alongside counts. Test a wrong WebSocket path and a correct `/mqtt` path with no accepted subscriptions separately.
-- [ ] **Document operation**
+- [x] **Document operation**
     - Write `mqtt/README.md`, package READMEs and canonical `mqtt/docs/` pages for configuration, CLI and MCP contracts, deployment, security, recovery, retention, troubleshooting and dependencies. Link from root package inventory, `CLAUDE.md` and `docs/dependencies.md`. Explain the two MQTT aliases, native linkage and licensing. Register the area in explicit discovery lists only where discovery tests require it.
     - Write an internal development skill under `.claude/skills/mqtt/SKILL.md` and a separate operator skill at `mqtt/docs/use-skills/use-mqtt/SKILL.md`. Use the repository's area `just publish-skills` workflow for the use skill. Include examples of investigating missing reports, differentiating retained from live traffic and reporting incomplete coverage. Keep changes scoped to the new area and necessary indexes.
 
