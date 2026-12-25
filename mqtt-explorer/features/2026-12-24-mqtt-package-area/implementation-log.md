@@ -124,11 +124,8 @@ decisions-for-review:
         Alternative: scan until every page is full, which is simpler for callers but lets a rare match hold a query until its time limit.
         To change it: edit the matching file in `mqtt/lib/src/query/` and `mqtt/docs/history.md`.
     - |-
-        A message that is over the configured size limit is recorded as lost under its own topic and then acknowledged, and the connection stays open.
-        The spec says to withhold the acknowledgement and close the connection for oversized messages.
-        Closing would not save the message. An oversized retained message is sent again on every connection, so the profile would reconnect forever and lose everything else. A packet too large to read at all (about 4 MiB) still closes the connection.
-        Alternative: follow the spec literally, which makes the problem louder but can stop collection for that broker.
-        To change it: return a refusal for oversized messages in `Queue::offer` in `mqtt/lib/src/engine/ingest.rs`, and update `mqtt/docs/collection.md`.
+        A decoded message over the configured payload limit or fixed property limit is recorded as lost. For QoS 1, the connection closes without acknowledging that delivery; for QoS 0, collection continues. A packet too large to decode also closes the connection and records uncertain loss.
+        Review correction, 2026-12-25: this entry described the original implementation's acknowledgement of oversized QoS 1 deliveries as current behavior. The first review's repair replaced that behavior to follow the spec. Verified by reading `Queue::offer` and the supervisor's rejection path and running `just test` in `mqtt/`: `ingestion::an_oversize_qos_1_message_ends_the_connection_unacknowledged` and `ingestion::an_oversize_qos_0_message_is_a_loss_of_its_topic_alone` passed for both protocol versions and MQTT 5 property overflow. Oversized retained replays can cause repeated reconnects; the remedies are documented in `mqtt/docs/collection.md`.
     - |-
         One error code was added, `mqtt.broker.unavailable`, with a `problem` value such as `refused`, `certificate_untrusted`, or `websocket_rejected`. `mqtt.broker.rejected` is kept for refusals where the broker gave a reason number.
         The spec lists only `mqtt.broker.rejected`.
@@ -208,10 +205,8 @@ decisions-for-review:
         Alternative: one code with the reason in its detail, at the cost of a script having to look deeper to notice an existing file.
         To change it: edit the catalog in `mqtt/lib/src/error.rs`, the frozen list in `mqtt/lib/tests/l1/results.rs`, `mqtt/cli/schemas/types.yaml`, and `mqtt/docs/cli.md`.
     - |-
-        A command that is interrupted, for example with Ctrl-C, exits with code 130 and prints nothing on standard output, even with `--output json`.
-        The spec names only the codes 0, 1, and 2.
-        Alternative: exit with 1 and print an error result, which keeps "always one value" true but needs another error code.
-        To change it: edit `main` in `mqtt/cli/src/main.rs` and `mqtt/docs/cli.md`.
+        An interrupted data command exits 1 and prints one failure envelope in the selected format with empty stderr. Reads report `mqtt.request.canceled`; a publish or retained clear awaiting a reply reports `mqtt.publish.unknown` and preserves its request ID. An interrupted session change preserves its ID without claiming that no change occurred.
+        Review correction, 2026-12-25: this entry still described the original exit 130 and empty stdout after the first review's repair changed them. Verified by reading `main::run` and `Plan::interruption` and running the `interruption::` tests through `just test` in `mqtt/`, including JSON, JSON5, YAML, TOML, mutations, file cleanup, and interruption while reading stdin.
     - |-
         The export receipt reports two sizes, the payloads and the file, and also the coverage. The spec asks for one byte count.
         Alternative: only the file size, which is simpler but cannot be compared with `mqtt stats`.
@@ -303,7 +298,8 @@ decisions-for-review:
         The engine that was available cannot limit the size of a volume. The files reached 28 MB, so the limit was never near.
     - |-
         A control section that is switched off is still checked, but its grants do nothing.
-        The spec only says that an enabled section needs a grant. This way a mistake shows before control is switched on, and `enabled = false` is a complete off switch. The cost: a missing token file stops the service even while control is off.
+        The spec only says that an enabled section needs a grant. This way a malformed grant shows before control is switched on, and `enabled = false` is a complete off switch. Disabled grants are discarded after structural validation, so their token files are not read.
+        Review correction, 2026-12-25: this entry previously said a missing token file stops the service while control is off. A direct run of `mqttd check --config` with `enabled = false`, a structurally valid publish grant, and a nonexistent token file exited 0 and reported a valid configuration. `Document::control` returns an empty grant list when disabled, so `Config::control_tokens` has no files to read.
         To change it: `Config::control_tokens` in `mqtt/lib/src/config.rs`.
     - |-
         One grant holds either topic actions (`publish`, `clear_retained`) or session actions (`connect`, `disconnect`), never both, and a `clear_retained` grant must set `max_qos = 1` and `allow_retain = true`.

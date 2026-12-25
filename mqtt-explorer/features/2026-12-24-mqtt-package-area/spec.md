@@ -8,10 +8,10 @@ plan: ./plan.md
 reviewed: true
 reviewed-by: codex/gpt-6.2-astra
 reviewed-on: 2026-12-24
-review-iterations: 0
+review-iterations: 2
 clarified: false
 implemented: true
-ready: false
+ready: true
 needs-rulings: false
 $schema:
     status: |-
@@ -34,7 +34,8 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+human-review: false
 ---
 
 # MQTT for Rusty Biscuit
