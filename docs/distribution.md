@@ -1443,6 +1443,16 @@ Those payloads go into the bundle's `registries/` directory, and the bundle beco
 cannot reach `upload`, `install`, `binstall`, `homebrew-tap`, `brew-install`, `npm-publish`,
 `npm-install`, `pypi-publish`, `pypi-install`, or `rollout-candidate`.
 
+Add `-f linux-only=true` to build only the two Linux archives, with no macOS runner. The run then
+ends after the builds: download each archive from the run's `distribution-target-<target>` artifact.
+There is no installer, checksum list, bundle, or smoke test, because those cover every target:
+
+```bash
+gh workflow run distribute-binaries.yml --ref main \
+  -f mode=verify -f package=sniff-detection-cli -f linux-only=true
+gh run download RUN_ID -n distribution-target-x86_64-unknown-linux-gnu
+```
+
 With an `npm` input, the `npm-fixture-install` job installs the bundle's npm package with real npm
 on every target, running the same checks as [`npm-install`](#publishing-to-npm). The npm package
 does not exist on the registry yet, so a test-only Node.js preload,

@@ -4322,7 +4322,12 @@ def _command_rollout_candidate(args: argparse.Namespace, env: Mapping[str, str])
 
 def _command_build_matrix(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
     selection = Selection.from_json(_read_json_file(args.selection), source=args.selection.as_posix())
-    return 0, {"build_matrix": build_matrix(selection, _read_json_file(args.images), source=args.images.as_posix())}
+    matrix = build_matrix(selection, _read_json_file(args.images), source=args.images.as_posix())
+    if args.linux_only:
+        if selection.record["mode"] != "verify":
+            raise DistributionError("--linux-only", f"applies to a verification build only, not mode {selection.record['mode']!r}")
+        matrix = [entry for entry in matrix if entry["os"] == "linux"]
+    return 0, {"build_matrix": matrix}
 
 
 def _command_bundle(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
@@ -4466,6 +4471,7 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     runners = commands.add_parser("build-matrix", help="the runner for each selected target")
     runners.add_argument("--selection", type=Path, required=True)
     runners.add_argument("--images", type=Path, required=True, help=".github/distribution/build-images.json")
+    runners.add_argument("--linux-only", action="store_true", help="keep only the Linux targets (verification builds)")
 
     bundle = commands.add_parser("bundle", help="keep one verified build as a reusable bundle")
     bundle.add_argument("--selection", type=Path, required=True)

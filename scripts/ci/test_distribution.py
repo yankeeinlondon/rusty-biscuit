@@ -3306,6 +3306,12 @@ class NewCommandTests(unittest.TestCase):
         code, out, _ = self.run_main("build-matrix", "--selection", str(self.dir / "verify.json"), "--images", str(BUILD_IMAGES))
         self.assertEqual((code, [e["runner"] for e in out["build_matrix"]]), (0, ["macos-15", "macos-15-intel", "ubuntu-22.04-arm", "ubuntu-22.04"]))
         self.assertEqual(list(out), ["build_matrix"])
+        linux = ("build-matrix", "--images", str(BUILD_IMAGES), "--linux-only", "--selection")
+        code, out, _ = self.run_main(*linux, str(self.dir / "verify.json"))
+        self.assertEqual((code, [e["runner"] for e in out["build_matrix"]]), (0, ["ubuntu-22.04-arm", "ubuntu-22.04"]))
+        code, _, err = self.run_main(*linux, str(self.write("release.json", {**record, "mode": "release", "publishable": True})))
+        self.assertEqual(code, 2)
+        self.assertIn("--linux-only: applies to a verification build only", err)
 
         code, out, err = self.verify_select("--package", "biscuit-hash")
         self.assertEqual((code, out["status"]), (2, "invalid"))

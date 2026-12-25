@@ -113,6 +113,10 @@ on:
         description: "verify: a PyPI project name to build and audit the four wheels for, e.g. biscuit-hash-cli (empty: off)"
         type: string
         default: ""
+      linux-only:
+        description: "verify: build only the Linux archives and stop there (no macOS runner, installer, or bundle)"
+        type: boolean
+        default: false
 
 env:
   # dist and Cargo compile here. The repository tracks no rustc wrapper; it is
@@ -338,6 +342,7 @@ jobs:
           BINSTALL: ${{ inputs.binstall }}
           NPM: ${{ inputs.npm }}
           UV: ${{ inputs.uv }}
+          LINUX_ONLY: ${{ inputs.linux-only }}
           BUNDLE_RUN_ID: ${{ inputs.bundle-run-id }}
           BOOTSTRAP_CERTIFICATE: ${{ needs.bootstrap-certificate.result == 'success' }}
           BOOTSTRAP_BUNDLE_RUN_ID: ${{ needs.bootstrap-certificate.outputs.bundle_run_id }}
@@ -392,7 +397,9 @@ jobs:
             echo "selected=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          "${PYTHON}" scripts/ci/distribution.py build-matrix --selection "${out}/selection.json" \
+          matrix_args=()
+          [ "${LINUX_ONLY}" != true ] || matrix_args=(--linux-only)
+          "${PYTHON}" scripts/ci/distribution.py build-matrix --selection "${out}/selection.json" "${matrix_args[@]}" \
             --images .github/distribution/build-images.json --output "${out}/build-matrix.json" > /dev/null
           {
             echo "selected=true"
@@ -589,7 +596,9 @@ jobs:
   package:
     name: Package
     needs: [preflight, prepare, build]
-    if: needs.preflight.outputs.selected == 'true' && needs.preflight.outputs.bundle_run_id == ''
+    # The installer, checksums, and bundle name every target, so a Linux-only
+    # build ends with its `distribution-target-*` artifacts.
+    if: needs.preflight.outputs.selected == 'true' && needs.preflight.outputs.bundle_run_id == '' && !inputs.linux-only
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
