@@ -673,7 +673,9 @@ pub fn test_input_references(
     let mut references: Vec<Reference> = Vec::new();
     for reference in scan::scan(&targets, reader, &scanned, include_slow)? {
         let named = reference.path.clone();
-        let inside = |path: &str| path == named || path.starts_with(&format!("{named}/"));
+        // Built once: this runs for every changed path of every reference.
+        let below = format!("{named}/");
+        let inside = |path: &str| path == named || path.starts_with(&below);
         if candidates.iter().any(|path| inside(path)) {
             references.push(reference.clone());
         }
