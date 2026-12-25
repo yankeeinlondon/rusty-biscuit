@@ -455,6 +455,18 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   synchronously. The rendezvous daemon's `wait_released` polls until the name
   resolves `NotFound`. To reproduce a one-OS flake, run its test binary many
   times in parallel (`--exact`), not nextest once.
+- **Dropping a Tokio `NamedPipeServer` can leave its client hanging.** If a
+  client connects after `connect()` was last polled and the server is then
+  dropped, mio 1.2 has nothing left to cancel, and on processing the late
+  completion it starts a new read that keeps the instance open. The client
+  waits forever and the name answers `ERROR_PIPE_BUSY` until the process ends.
+  Call `disconnect()` on the waiting instance before dropping it
+  (`impl Drop for Listener` in `mqtt/lib/src/ipc/windows.rs`).
+- **A pipe's name lives until its last open instance closes**, so after the
+  listener is gone a new client gets `ERROR_PIPE_BUSY`, not `NotFound`, while
+  any accepted client is still being served. A Unix socket's name goes with
+  the listener. A shutdown test must not wait for the name to vanish before it
+  ends the open calls.
 - **Killing `git` at a deadline leaves the real git running.** `git.exe` on
   `PATH` is a launcher for `mingw64\bin\git.exe`, which runs the transport;
   `Child::kill` ends only the launcher. The orphans hold the stderr pipe (a

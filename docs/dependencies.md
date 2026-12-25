@@ -281,10 +281,15 @@
   `libsqlite3-sys` 0.28 matches `rusqlite` 0.31, so the workspace still links one
   SQLite. `mqtt-mcp` adds `rmcp` `=3.17.0` beside the 0.13 that `rig-core` pins.
   The lockfile gains 18 third-party packages, all under permissive licenses, and
-  moves no existing version. The `engine` feature also takes `biscuit-hash`,
-  `fs4` 0.13, `futures-util`, `async-tungstenite` 0.35, `rustls-native-certs`
-  0.8, `tokio`, and `tracing`, and its tests take `rcgen` and `tokio-rustls`,
-  all already in the graph. `just deps-check` in
+  moves no existing version. The `engine` feature also takes `fs4` 0.13,
+  `futures-util`, `async-tungstenite` 0.35, `rustls-native-certs` 0.8, and
+  `tracing`, and its tests take `rcgen` and `tokio-rustls`. The default build
+  holds the client of a running `mqttd`, so it takes `biscuit-hash`, `dirs`,
+  `sniff`, `tokio`, and on Windows `windows` 0.62. `mqtt-daemon` adds `tokio`,
+  `tracing`, and `tracing-subscriber` without `tracing-log`, because the MQTT
+  clients write payloads to the `log` crate. `mqtt-cli` adds `biscuit-terminal`,
+  `renderable`, `clap_complete`, `tempfile`, `base64`, and `tokio`, and its tests
+  `csv`, `insta`, and `simplified-schema`. All were already in the graph. `just deps-check` in
   `mqtt/` fails the lint when a
   front end links the engine or the daemon links a user interface. See
   `mqtt/docs/dependencies.md`.
@@ -723,9 +728,9 @@ This is a Rust workspace with the following modules:
 - `model-citizen/lib/Cargo.toml` - Local LLM model management library
 - `model-citizen/cli/Cargo.toml` - Model management CLI (`model`)
 - `unchained-ai/model_id/Cargo.toml` - Proc-macro for model ID derivation
-- `mqtt/lib/Cargo.toml` - MQTT history contract, plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, toml, uuid)
-- `mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap)
-- `mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap)
+- `mqtt/lib/Cargo.toml` - MQTT history contract and `mqttd` client (tokio, sniff), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, toml, uuid)
+- `mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap, clap_complete, biscuit-terminal, renderable, tempfile, tokio)
+- `mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap, tokio, tracing-subscriber)
 - `mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp)
 - `playa/lib/Cargo.toml` - Native-first audio playback, host-player fallback, metadata probing, and completion reports
 - `playa/cli/Cargo.toml` - Audio player CLI (`playa`)
