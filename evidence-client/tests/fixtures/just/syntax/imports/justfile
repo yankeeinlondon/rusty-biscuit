@@ -1,0 +1,11 @@
+set allow-duplicate-recipes
+set allow-duplicate-variables
+
+import 'first.just'
+import "second.just"
+import? 'missing.just'
+
+shallow := "root"
+
+wins-shallow:
+    echo root

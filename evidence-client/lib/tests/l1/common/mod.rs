@@ -2,6 +2,7 @@
 //! with an in-memory repository built from its loose objects, and a
 //! commit-only repository for tests that need just trees and ancestry.
 
+pub mod files;
 pub mod memory;
 pub mod s3_fake;
 pub mod stub_forge;

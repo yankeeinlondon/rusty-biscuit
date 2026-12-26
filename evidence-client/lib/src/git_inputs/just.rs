@@ -1,4 +1,8 @@
-//! A port of the retired Python planner's
+//! Which Just recipes a gate executes.
+//!
+//! [`JustGraph`] and [`resolve`] interpret Just files the way `just` does and
+//! are not used by the gate-input identity yet. The identity still uses the
+//! matcher below: a port of the retired Python planner's
 //! `affected_scope.py::{parse_just_recipes, just_recipe_closure}`.
 //!
 //! The Python is regular-expression based; this is a hand-written matcher for
@@ -7,7 +11,22 @@
 //! `\s`. Python's `\w` is approximated by [`char::is_alphanumeric`] plus `_`,
 //! which agrees on ASCII; Just itself only accepts ASCII recipe names.
 
+mod closure;
+mod graph;
+mod lexer;
+mod model;
+mod parse;
+mod shell;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+pub use closure::{Closure, resolve};
+pub use graph::{JustGraph, Module};
+pub use model::{
+    Alias, Assignment, Attribute, Dependency, Fragment, Function, Inclusion, Item, Line, Parameter, ParameterKind,
+    Problem, Recipe, References, Setting, Unexport,
+};
+pub use parse::parse;
 
 /// One recipe: its attribute, header, and body lines (stripped, comments and
 /// blank lines dropped), the recipe names in its header dependencies, and

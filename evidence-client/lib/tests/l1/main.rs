@@ -32,6 +32,10 @@ mod inbox;
 mod inbox_git;
 
 mod input_identity;
+mod input_manifests;
+mod input_routes;
+mod just_closure;
+mod just_recipes;
 mod keys;
 mod lifecycle;
 mod maintenance_evidence;

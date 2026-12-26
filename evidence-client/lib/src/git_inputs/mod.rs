@@ -9,10 +9,11 @@
 
 mod gix_backend;
 mod identity;
-mod just;
+pub mod just;
 mod ls_tree;
 mod objects;
 mod policy;
+pub mod routes;
 
 use async_trait::async_trait;
 
