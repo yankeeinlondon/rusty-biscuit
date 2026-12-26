@@ -1247,6 +1247,15 @@ equals the page's `total_count` (so a full last page needs no extra request),
 and refuse an absent or non-integer `total_count`, a count above the cap, a
 page over 100, or a short page before the count. Keep the three bounds equal.
 
+**A skipped ancestor skips everything below it, silently.** GitHub adds
+`success()` to an `if:` that names no status function, and `success()` is false
+when any ancestor was skipped, not only a direct need. So a job that tolerates a
+skipped need (`!cancelled()`) does not protect its own dependents: they are
+skipped and the run still reports success. Each dependent needs `!cancelled()`
+plus the `needs.<job>.result == 'success'` checks it relies on.
+`no_job_is_silently_skipped_by_an_optional_ancestor` (`repo-deps`) checks every
+workflow.
+
 ## Where CI's own suites run, and where area drift is enforced
 
 **CI runs no separate job for its own tooling.** Those suites are scheduled by

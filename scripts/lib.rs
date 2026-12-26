@@ -12,3 +12,7 @@ pub mod ci_push;
 #[cfg(feature = "build-tools")]
 #[path = "ci-plan-render.rs"]
 pub mod ci_plan_render;
+
+#[cfg(all(test, feature = "local-tools"))]
+#[path = "workflow-skip-tests.rs"]
+mod workflow_skip_tests;

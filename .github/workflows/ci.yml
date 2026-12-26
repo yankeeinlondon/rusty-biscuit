@@ -1453,7 +1453,10 @@ jobs:
   preflight:
     name: Verify build prerequisites
     needs: scope
+    # `!cancelled()`: without a status function GitHub adds `success()`, which is
+    # false when any ancestor was skipped, and `promote` usually is.
     if: >-
+      !cancelled() &&
       needs.scope.result == 'success' &&
       needs.scope.outputs.preflight_os != '[]'
     strategy:
