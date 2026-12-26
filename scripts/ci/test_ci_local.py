@@ -1379,7 +1379,7 @@ class PlanSurfaceTests(unittest.TestCase):
     def run_plan_with_output(self) -> tuple[str, dict]:
         """The rendered plan and the canonical JSON `--plan-out` wrote."""
         captured: dict = {}
-        result = self.run_plan(capture=captured)
+        result = self.run_plan(capture=captured, verbose=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         return result.stdout, captured["plan"]
 
@@ -1417,6 +1417,7 @@ class PlanSurfaceTests(unittest.TestCase):
         origin: str = "",
         records: Mapping[str, dict] | None = None,
         document: dict | None = None,
+        verbose: bool = False,
     ) -> subprocess.CompletedProcess:
         """Run `just ci-local --all --plan` in a temp root with a relocated home.
 
@@ -1469,6 +1470,8 @@ class PlanSurfaceTests(unittest.TestCase):
             environment.pop("BISCUIT_CI_PLAN_OUT", None)
             environment.pop("BISCUIT_CI_PLAN_IN", None)
             command = [JUST, "--justfile", str(root / "justfile"), "ci-local", "--all", "--plan"]
+            if verbose:
+                command.append("--verbose")
             if capture is not None:
                 # Forward slashes: the recipe re-reads its arguments through
                 # bash, which would eat a Windows path's backslashes.
@@ -1491,8 +1494,41 @@ class PlanSurfaceTests(unittest.TestCase):
         result = self.run_plan()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
-    def test_plan_shows_every_cell_disposition(self) -> None:
-        result = self.run_plan()
+    def test_plan_is_a_table_of_packages_by_gate(self) -> None:
+        # A gate no package needs has no column, and one a package does not
+        # need is a dash; the deferred environments are named, not implied.
+        document = self.guard_plan("absent")
+        beta = {**document["cells"][-1], "package": "beta"}
+        document["cells"].append(beta)
+        document["packages"].append({**document["packages"][0], "package": "beta", "gates": ["lint"]})
+        document["areas"][0]["packages"].append("beta")
+        document["source_packages"].append("beta")
+        document["job_estimate"] = len(document["cells"])
+        result = self.run_plan(document=plan_fixtures.finalize_plan(document))
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        header = next(line for line in lines if line.startswith("Package"))
+        columns = [header.index(name) for name in ("Package", "Lint", "Unit (L1)", "Terminal (L2)")]
+        self.assertNotIn("Browser", header)
+        self.assertNotIn("Compile", header)
+
+        def row(package: str) -> list[str]:
+            line = next(line for line in lines if line.startswith(f"{package} "))
+            return [line[start:end].strip() for start, end in zip(columns, columns[1:] + [None])]
+
+        self.assertEqual(["alpha", "● Linux", "● Linux  ✓ macOS  ✓ WSL2", "○ Windows"], row("alpha"))
+        self.assertEqual(["beta", "● Linux", "–", "–"], row("beta"))
+        for count in ("● will run: 3", "✓ saved result reused: 2", "○ accepted gap, not run: 1"):
+            self.assertIn(count, lines)
+        self.assertNotIn("alpha/src/lib.rs", result.stdout, "the changed files belong to --verbose")
+
+    def test_plan_marks_a_blocked_cell_in_the_table(self) -> None:
+        result = self.run_plan(prohibited_is_covered=False)
+        self.assertIn("✗ WSL2", result.stdout)
+        self.assertIn("✗ blocked by a constraint: 1", result.stdout)
+
+    def test_verbose_plan_shows_every_cell_disposition(self) -> None:
+        result = self.run_plan(verbose=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         for marker in ("macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu"):
             self.assertIn(marker, result.stdout, f"the plan omits {marker}")
@@ -1621,7 +1657,7 @@ class PlanSurfaceTests(unittest.TestCase):
         )
         for attachment, sentence in cases:
             with self.subTest(attachment):
-                result = self.run_plan(document=self.guard_plan(attachment))
+                result = self.run_plan(document=self.guard_plan(attachment), verbose=True)
                 lines = [line for line in result.stdout.splitlines() if "Archive-path guard" in line]
                 self.assertEqual([sentence], lines, result.stdout + result.stderr)
                 self.assertEqual(attachment == "prohibited", result.returncode != 0, result.stderr)
@@ -1629,7 +1665,7 @@ class PlanSurfaceTests(unittest.TestCase):
     def test_a_documentation_only_plan_names_its_documents_and_requires_no_test(
         self,
     ) -> None:
-        result = self.run_plan(document=self.documentation_plan())
+        result = self.run_plan(document=self.documentation_plan(), verbose=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("Change inventory: 2 changed path(s)", result.stdout)
         for named in ("alpha/README.md", "docs/topics/ci-cd.md"):
@@ -1652,7 +1688,7 @@ class PlanSurfaceTests(unittest.TestCase):
             "diff_available": False,
             "reason": "explicit full-scope request selects every package; no diff was consulted",
         }
-        result = self.run_plan(document=document)
+        result = self.run_plan(document=document, verbose=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("Change inventory: no diff was consulted", result.stdout)
 
@@ -1914,7 +1950,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         result, calls = self.preview("r2")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(("reuse", "reused"), self.cell_state(result.plan, "ubuntu-latest"), "the bound cell is reused")
-        self.assertRegex(result.stdout, r"alpha/ubuntu-latest/L1\s+reuse\s+local\s+reused")
+        self.assertRegex(result.stdout, r"(?m)^alpha\s+✓ Linux", "the table shows the bound cell as reused")
         (context,) = [c for c in calls if c[:2] == ["planner", "context"]]
         self.assertEqual(result.head, context[context.index("--head") + 1], "the context is the receiver's own head")
         self.assertEqual("1131837348", context[context.index("--repository-id") + 1])

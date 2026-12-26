@@ -183,10 +183,10 @@ git push                      # no open pull request: scope only, no gates
 RUSTY_BISCUIT_PRE_PUSH=strict git push   # gates on regardless
 ```
 
-`just ci-local --plan` prints the plan's change inventory before the cell list, from the same field
+`just ci-local --plan --verbose` prints the plan's change inventory before the cell list, from the same field
 `ci-reporting` renders, so the terminal and the GitHub report cannot disagree about what changed.
-When the plan schedules no cell it names the changed documents and states that no package test is
-required. That is an **affirmative scheduling decision**, not a warning, a failure, an accepted
+When the plan schedules no cell, `--plan` states that no package test is required, and `--verbose`
+also names the changed documents. That is an **affirmative scheduling decision**, not a warning, a failure, an accepted
 gap, or a fabricated passing result.
 
 `scripts/cross-check.sh` records a `rig` observation for a leg's cell, the moment that leg finishes,
@@ -264,9 +264,24 @@ the pre-push hook enforce them; **CI never reads them**, so a constraint can onl
 can never make CI silently skip required coverage. An expired record is announced and ignored; a
 malformed one blocks, because an instruction that cannot be read is not one that can be ignored.
 
-`just ci-local --plan` is the pre-trigger review surface: it resolves the plan, prints every cell
-with its execution, origin, state, evidence, and governance, and exits non-zero when a prohibited
-cell has no qualifying evidence. It runs no gate and starts no build. `--plan-out <path>` writes
+`just ci-local --plan` shows which checks your change needs before you push. Each row is a package
+and each column is a type of check:
+
+```text
+Package       Lint     Compile  Unit (L1)         Terminal (L2)     Browser
+────────────  ───────  ───────  ────────────────  ────────────────  ────────────────
+claudine-cli  ● Linux  –        ✓ Linux  ✓ macOS  ✓ Linux  ✓ macOS  –
+darkmatter    ● Linux  ● Linux  ✓ Linux  ✓ macOS  ○ Linux  ○ macOS  ● Linux  ○ macOS
+```
+
+`●` will run, `✓` reuses a saved result, `○` is an accepted gap that does not run, `✗` is blocked by
+a recorded constraint, and `–` means the package does not need that check. The lines under the
+table count each symbol and name the operating systems that are tested only after the merge.
+
+Add `--verbose` for every cell with its execution, origin, state, and reason, the changed files, and
+the evidence that was rejected. Both forms exit non-zero when a prohibited cell has no qualifying
+evidence. Neither runs a gate; the only thing either may build is the planner itself, the first time
+and after its sources change. `--plan-out <path>` writes
 the same cells as canonical JSON. Over a diff it plans the `pull_request` event, as the hook plans
 a branch push, so the preview shows the environments a pull request runs. Its reuse preview
 follows the [evidence authority](#the-evidence-authority): `local_evidence.py verify --cells`

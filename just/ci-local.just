@@ -66,8 +66,9 @@
 # `--plan` is the developer's WORKING-TREE preview of the pre-trigger review
 # (spec section 4). It resolves the canonical plan — every `{package,
 # environment, gate}` cell with its execution, origin, and state — for the
-# files that differ from the base ref in the checkout, prints it, and exits
-# non-zero when a recorded execution constraint would still be violated. It
+# files that differ from the base ref in the checkout, prints it as one row per
+# package and one column per gate (`--verbose` adds every cell and its reason),
+# and exits non-zero when a recorded execution constraint would still be violated. It
 # runs no gate and builds nothing, so it is safe to run before every push.
 # The constraint store is `<home>/.rusty-biscuit/ci-constraints/<repository>/`
 # (resolved by `scripts/ci/constraints.py directory`) unless
@@ -168,7 +169,8 @@
 #   just ci-local --base <ref>          diff against another ref (or CI_LOCAL_BASE)
 #   just ci-local --all                 every workspace package
 #   just ci-local --dry-run             print the scope and gates, run nothing
-#   just ci-local --plan                review every resolved cell, run nothing
+#   just ci-local --plan                table of the checks each package needs, run nothing
+#   just ci-local --plan --verbose      also every changed path, cell, reason, and rejection
 #   just ci-local --plan-out <path>     also write the canonical plan JSON
 #   just ci-local --plan-in <path>      run the gates a resolved plan leaves executing
 #   just ci-local --constraints <dir>   read execution constraints from another store
@@ -190,6 +192,7 @@ ci-local *args="":
     select_all=0
     dry_run=0
     show_plan=0
+    verbose_plan=0
     scope_out="${BISCUIT_CI_SCOPE_OUT:-}"
     plan_out="${BISCUIT_CI_PLAN_OUT:-}"
     plan_in="${BISCUIT_CI_PLAN_IN:-}"
@@ -219,6 +222,7 @@ ci-local *args="":
             --all) select_all=1 ;;
             --dry-run) dry_run=1 ;;
             --plan) show_plan=1 ;;
+            --verbose) verbose_plan=1 ;;
             --base) shift; base="${1:?--base needs a ref}"; base_given=1 ;;
             --base=*) base="${1#--base=}"; base_given=1 ;;
             -h|--help) just --list | grep -A1 '^\s*ci-local'; exit 0 ;;
@@ -227,6 +231,13 @@ ci-local *args="":
         esac
         shift
     done
+    if (( verbose_plan == 1 && show_plan == 0 )); then
+        echo "ci-local: --verbose applies to --plan only." >&2
+        exit 2
+    fi
+    if (( show_plan == 1 )); then
+        echo "Working out which checks this change needs; nothing will be run." >&2
+    fi
     # Every helper below runs as "${python[@]}" (see the header). An args file
     # without an interpreter is refused rather than applied to `python3`: its
     # prefix (`-3` for `py -3`) belongs to the launcher it was selected with.
@@ -636,13 +647,59 @@ ci-local *args="":
     fi
 
     if (( show_plan == 1 )); then
-        # The rich surface is `ci-plan`, a TerminalRenderable Table/Prose
+        # The default view: a row per package, a column per gate. A symbol
+        # states a cell's planned disposition, never a test result. `jq`
+        # rather than `ci-plan`, because this view may not depend on a binary
+        # that `--plan` is not allowed to build.
+        echo
+        jq -r '
+            def os: {"ubuntu-latest": "Linux", "macos-latest": "macOS",
+                     "windows-latest": "Windows", "wsl2-ubuntu": "WSL2"}[.] // .;
+            def rank: . as $name | ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"] | index($name) // 4;
+            def heading: {"lint": "Lint", "check": "Compile", "L1": "Unit (L1)",
+                          "L2": "Terminal (L2)", "browser": "Browser"}[.] // .;
+            def symbol: if .state == "prohibited" then "✗"
+                elif .execution == "execute" then "●"
+                elif .execution == "reuse" then "✓"
+                else "○" end;
+            def pad($width): . + (" " * ($width - length) // "");
+            ["lint", "check", "L1", "L2", "browser"] as $order
+            | .cells as $cells
+            | if ($cells | length) == 0 then
+                "No package test is required: the resolved plan schedules no package cell."
+              else
+                ([$cells[].gate] | unique) as $present
+                | (($order | map(select(. as $gate | $present | index($gate)))) + ($present - $order)) as $gates
+                | ([["Package"] + ($gates | map(heading))]
+                   + ($cells | group_by(.package) | map(. as $row
+                       | [$row[0].package] + ($gates | map(. as $gate
+                           | [$row | sort_by(.environment | rank)[] | select(.gate == $gate) | symbol + " " + (.environment | os)]
+                           | if length == 0 then "–" else join("  ") end))))) as $table
+                | ($table | transpose | map(map(length) | max)) as $widths
+                | (($table | length) as $rows | range($rows)
+                   | (if . == 1 then ($widths | map("─" * .) | join("  ")) else empty end),
+                     ([$table[.], $widths] | transpose | map(.[0] as $text | .[1] as $width | $text | pad($width))
+                      | join("  ") | sub(" +$"; ""))),
+                  "",
+                  ([$cells[] | symbol] as $used
+                   | ([["●", "will run"], ["✓", "saved result reused"], ["○", "accepted gap, not run"],
+                       ["✗", "blocked by a constraint"]][]
+                      | .[0] as $mark | ($used | map(select(. == $mark)) | length) as $count
+                      | select($count > 0) | "\($mark) \(.[1]): \($count)"))
+              end,
+              ((.deferred_environments // []) | select(length > 0)
+               | "Not in this plan (tested after the merge): \(map(.name | os) | join(", "))")
+        ' "${plan_view}"
+
+        # The detailed surface is `ci-plan`, a TerminalRenderable Table/Prose
         # renderer. It is a `local-tools` bin rather than something `--plan`
         # compiles on demand: a pre-trigger review must not start a build.
         # Without the prebuilt binary the same cells render as plain lines.
-        echo "Constraint store: ${constraints_dir}"
+        echo
         plan_bin="${BISCUIT_CI_PLAN_BIN:-target/release/ci-plan}"
-        if [[ -x "${plan_bin}" ]] && "${plan_bin}" "${plan_view}"; then
+        if (( verbose_plan == 0 )); then
+            echo "Every cell, its reason, and the changed files: just ci-local --plan --verbose"
+        elif [[ -x "${plan_bin}" ]] && "${plan_bin}" "${plan_view}"; then
             :
         else
             # The same change inventory the renderer and `ci-reporting` show,
@@ -678,9 +735,6 @@ ci-local *args="":
             jq -r '.cells[] | [(.companions // [])[] | select(.maintenance != null) | .name] as $checks
                 | "  \(.package)/\(.environment)/\(.gate)  \(.execution)  \(.origin)  \(.state)  — \(.selection_reason)"
                   + (if ($checks | length) > 0 then "  [checks: \($checks | join(", "))\(if .companions_only == true then "; no Cargo work" else "" end)]" else "" end)' "${plan_view}"
-            if [[ "$(jq -r '.cells | length' "${plan_view}")" == "0" ]]; then
-                echo "  No package test is required: the resolved plan schedules no package cell."
-            fi
             if [[ "$(jq -r '(.evidence_rejections // []) | length' "${plan_view}")" != "0" ]]; then
                 echo
                 echo "Rejected evidence"
@@ -690,6 +744,7 @@ ci-local *args="":
         prohibited="$(jq -r '.prohibited_cells | length' "${plan_view}")"
         if [[ "${prohibited}" != "0" ]]; then
             echo
+            echo "Constraint store: ${constraints_dir}"
             echo -e "{{ red }}${prohibited} cell(s) are prohibited by a recorded execution constraint and have no qualifying evidence:{{ reset }}"
             jq -r '.prohibited_cells[] | "  ⛔ \(.)"' "${plan_view}"
             jq -r '[.cells[] | select(.state == "prohibited") | .prohibition] | unique[] | "     \(.reason) (set by \(.owner), expires \(.expiry))"' "${plan_view}"

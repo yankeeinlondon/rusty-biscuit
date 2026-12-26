@@ -106,9 +106,9 @@ _ci_build_for_tests:
     fi
 
 # The `build-ci-planner` Nextest setup script (`.config/nextest.toml`): build
-# this checkout's `ci-planner` exactly as `scripts/ci/ci-planner.sh calc` does
-# (same command, profile, and target directory, so the launcher's own build
-# stays a no-op) and hand repo-deps' plan-consumer tests its path as
+# this checkout's `ci-planner` in the same target directory as
+# `scripts/ci/ci-planner.sh calc`, but in the dev profile, which reuses the
+# tests' own dependency builds where the launcher optimizes, and hand repo-deps' plan-consumer tests its path as
 # `BISCUIT_CI_PLANNER`. Those tests refuse to run without it rather than let
 # the launcher compile the planner inside their 5 s budget (26 s cold).
 # A `BISCUIT_CI_PLANNER` already in the environment is a prebuilt planner

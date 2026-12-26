@@ -19,7 +19,7 @@ Every caller that plans CI scope uses this planner:
 | Hosted CI (`ci.yml` scope, release publication) | installs the pinned release with the `setup-ci-planner` action ([installation](installation.md)) |
 
 `scripts/ci/ci-planner.sh calc ARGS…` runs a fresh calculation and keeps the
-binary in step with the checkout (`cargo build --locked`, a no-op when
+binary in step with the checkout (`cargo build --release --locked`, a no-op when
 nothing changed). `scripts/ci/ci-planner.sh carried ARGS…` operates on an
 already-resolved plan and needs no Cargo: it runs a built binary whose
 `compatibility --json` reads the plan's generation. `BISCUIT_CI_PLANNER`

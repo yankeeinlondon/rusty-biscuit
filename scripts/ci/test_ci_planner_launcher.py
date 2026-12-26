@@ -65,10 +65,10 @@ class LauncherTests(unittest.TestCase):
 
     def cargo_shim(self, *, builds: bool) -> None:
         """A `cargo` that logs each call; with `builds`, `cargo build` leaves
-        a fake debug binary and `cargo metadata` names the target directory,
+        a fake release binary and `cargo metadata` names the target directory,
         and otherwise every call fails."""
         if builds:
-            built = self.target / "debug/ci-planner"
+            built = self.target / "release/ci-planner"
             metadata = json.dumps({"target_directory": str(self.target)})
             body = f"""
 case "$1" in
@@ -129,7 +129,7 @@ esac
         result = self.run_launcher("carried", "project", "--plan", str(self.plan))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue(result.stdout.startswith("built project"), result.stdout)
-        self.assertIn("build --quiet --locked -p ci-planner-cli --bin ci-planner", self.cargo_calls())
+        self.assertIn("build --quiet --release --locked -p ci-planner-cli --bin ci-planner", self.cargo_calls())
 
     def test_the_override_is_honored_in_both_modes_and_never_built(self) -> None:
         override = fake_planner(self.root / "elsewhere/ci-planner", "override", [10])
@@ -149,13 +149,13 @@ esac
         self.assertIn("cannot read plan schema_version 10", result.stderr)
 
     def test_calc_builds_with_cargo_then_runs_the_built_binary(self) -> None:
-        fake_planner(self.target / "release/ci-planner", "release", [10])
+        fake_planner(self.target / "debug/ci-planner", "debug", [10])
         self.cargo_shim(builds=True)
         result = self.run_launcher("calc", "select", "--all", "--resolved-plan")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("built select --all --resolved-plan", result.stdout.strip())
         calls = self.cargo_calls()
-        self.assertEqual("build --quiet --locked -p ci-planner-cli --bin ci-planner", calls[0])
+        self.assertEqual("build --quiet --release --locked -p ci-planner-cli --bin ci-planner", calls[0])
         self.assertTrue(any(call.startswith("metadata") for call in calls), calls)
 
     def test_a_planner_on_path_is_never_used(self) -> None:
