@@ -44,7 +44,7 @@ a table from their own records call it too.
 
 Claudine is the one pooling owner (revision 13; records and views in
 `claudine/lib/src/composition/schema/shipped.rs`, pool writing and reading
-in its child `shipped/pool.rs`): payload members
+in its child `shipped/pool.rs`, the kind records in `shipped/kinds.rs`): payload members
 `registered`, `globals`, `kind_definitions`, then the pools
 `typed_definitions` (`[DefKey, Definition]`) and `json_schema_definitions`
 (`[$defs key, body]`), each keyed by `Digest::of` the pair's compact bytes in
