@@ -1,7 +1,7 @@
 ---
 kind: feature
 created: 2026-12-25
-status: finalized-spec
+status: planned
 area: ci-planner
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
