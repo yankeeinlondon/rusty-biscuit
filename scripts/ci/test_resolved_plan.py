@@ -511,8 +511,8 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
         ".github/ci/ci-baseline.toml": (["repo-deps"], ["ci-planner", "test-toolkit"]),
         ".github/ci/environments.json": (["repo-deps"], ["ci-planner", "evidence-client", "test-toolkit"]),
         "scripts/Cargo.toml": (["repo-deps"], ["ci-planner", "test-toolkit"]),
-        ".github/workflows/ci.yml": (["test-toolkit"], ["ci-planner"]),
-        ".github/workflows/_area-ci.yml": (["test-toolkit"], ["ci-planner"]),
+        ".github/workflows/ci.yml": (["test-toolkit"], ["ci-planner", "repo-deps"]),
+        ".github/workflows/_area-ci.yml": (["test-toolkit"], ["ci-planner", "repo-deps"]),
         "tools/test-audit/package.json": (["test-toolkit"], ["ci-planner"]),
         "pnpm-lock.yaml": (["test-toolkit"], ["sniff"]),
         "pnpm-workspace.yaml": (["test-toolkit"], ["repo-deps"]),
@@ -552,10 +552,10 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
         # A workflow edit says nothing about test-toolkit's public API, so the
         # dependent seam its own source change carries must not appear here —
         # that seam compiles eleven consumers on Linux.
-        # `ci-planner` rides along as one narrowed L1 cell: its tests read
-        # the workflow.
+        # `ci-planner` and `repo-deps` each ride along as one narrowed L1
+        # cell: their tests read the workflow.
         triggered = self.plan(".github/workflows/_area-ci.yml")
-        self.assertEqual(["ci-planner", "test-toolkit"], self.job_packages(triggered))
+        self.assertEqual(["ci-planner", "repo-deps", "test-toolkit"], self.job_packages(triggered))
         self.assertEqual([], triggered["reverse_dependencies"])
         self.assertNotIn(
             "dependent_seam", self.package_record(triggered, "test-toolkit")
