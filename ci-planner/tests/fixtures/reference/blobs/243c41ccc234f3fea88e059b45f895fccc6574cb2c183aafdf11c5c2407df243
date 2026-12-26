@@ -1,0 +1,2 @@
+/// Generates one `#[test]` per name that calls `$run(name)`, plus a const
+        $( #[test] fn $name() { $run(stringify!($name)); } )+

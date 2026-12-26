@@ -122,6 +122,25 @@ on disk beside the test binary, keyed by the binary (a rebuild gets a new
 key), rename it into place from a temporary directory so racing processes are
 safe, and copy it per test. Example: `template()` in
 `worktree/cli/tests/remove.rs` (fixtures about 0.65 s → 0.2 s each on Windows).
+`repository_template` in `scripts/ci-push/integration/evidence_fixture.rs`
+also keys on the files it writes and stores Python bytecode compiled with
+`CHECKED_HASH` invalidation, which stays valid in the copy whatever
+its modification time.
+
+The Python companion suites (`scripts/ci/test_*.py`) are the opposite case:
+unittest runs every test in one process, so a memo keyed on content is shared
+by the whole suite. The retired Python test-input scanner kept each file's
+candidate-independent facts on its text, so every plan after the first
+skipped them, and real-workspace matrices give each row its own test with
+`stamp_row_tests` and `assert_rows_have_tests` from `scripts/ci/row_tests.py`
+(the retired planner suite's source-inputs matrix went from one 574 s test to
+105 tests of at most 2.3 s, the suite from 750 s to 200 s). A row run alone still pays one cold
+workspace scan, about 4 s for the heaviest. `scripts/ci/suite_runner.py`
+times every Python test and lists each one at or over Nextest's 5 s slow
+period after the run, so run a suite through it, not bare `unittest`, to see
+which tests need this. A test that exercises a retrying failure path passes
+the function's `sleep` seam a no-op rather than waiting through production
+backoff.
 
 ### 5. A process per question on Windows
 
@@ -238,7 +257,29 @@ built the binary, so it now exports the path through `$NEXTEST_ENV`
 (`_ci_build_for_tests`) and no test calls Cargo. A test that only inspects a
 produced artifact reads the run's shared one rather than compiling its own
 (`shared_fixture` in `scripts/ci-build-archive-tests.rs`): the four that built
-privately took 6-7 s together and 0.3 s each now.
+privately took 6-7 s together and 0.3 s each now. The shared build is itself
+produced by a second setup script (`ci-build-archive-fixture`, recipe
+`_ci_build_archive_fixture`) before any test starts: built inside the first
+test that asked, it charged that test and every test waiting on its lock the
+whole build, about 5.4 s on native Windows. The setup script writes its own
+copy of the fixture plan, and the tests refuse one that differs from theirs.
+The same script produces the shared-deps owner records in parallel with those
+builds (`produce_shared_deps`): measured inside its one test, that production
+was 5.5 s alone and 10.4 s in a loaded package run on native Windows; the test
+now reads it in 0.55 s alone and 0.95 s in the package run.
+
+The same applies to a tool a test only consumes. repo-deps' plan-consumer
+tests (`ci-build`'s and `ci-rollup`'s round trips over a real plan) ran the
+planner through `scripts/ci/ci-planner.sh calc`, which builds `ci-planner`
+first: 26 s from a cold target directory, so all three timed out at 30 s. A
+third setup script, `build-ci-planner` (recipe `_ci_planner_for_tests`),
+now builds it with the launcher's exact command and target directory and
+exports `BISCUIT_CI_PLANNER`, and the tests fail at once when that variable
+is unset instead of building. Unlike the two above it is not best effort:
+a test that may compile production tooling when its setup is missing passes
+warm and times out cold, which is the failure being fixed. The launcher's
+own build path is tested separately, with a stub `cargo`
+(`scripts/ci/test_ci_planner_launcher.py`).
 
 ### 11. Tests that each run a real compile, fast alone and slow together
 
@@ -246,14 +287,47 @@ A test that compiles a fixture workspace starts a Cargo that uses every core.
 Eleven such repo-deps tests (0.5-4.2 s alone) started together at the end of
 the package run and the last took 5.6-9.3 s on a quiet 16-core host. Remove
 redundant builds first (feature attribution's `wrapper_in` now reads the
-setup script's `ci-build` too). Then put only the compiling tests in a bounded
+setup script's `ci-build` too). Cargo caches its `rustc` probes in `<target dir>/.rustc_info.json` and
+writes no cache when that directory does not exist, so every `cargo tree` or
+`cargo metadata` over a checked-in fixture paid three probes (about 0.35 s on
+macOS): feature attribution's tests now resolve a copy whose target directory
+exists, 2.4-5.1 s each became 0.6-2.9 s. Then put only the compiling tests in a bounded
 Nextest test group (`repo-deps-fixture-compiles`, `max-threads = 4`, in
 `.config/nextest.toml`). A test waiting for a group slot has not started, so
 its time is not counted, and the run's wall-clock stayed about 10.8 s. Keep
 cheap inspections out of the group, and add a new fixture-compiling test to
 the group's override filter.
 
-### 12. A module's tests slow together on Windows, an empty test included
+On a Windows host the bottleneck is process starts, not only compiles, so
+repo-deps' Windows overrides put every process-heavy test (`ci-push` launcher
+and parity pushes, `ci-build` archive tests, feature attribution) in one
+group, `repo-deps-processes-windows` (`max-threads = 4`), with
+`priority = -1` so they start after the cheap tests. A compile also takes
+three of the four slots through `threads-required`, and the three longest
+compiles all four. Before this, twelve of them were 5.0-7.1 s in the
+package run against 2.7-4.2 s alone; after, the slowest was 4.4 s and the
+run went from 75 s to about 110 s. A cap only helps once the test does
+not wait on something outside the host: see section 12.
+
+### 12. A test that waits on the network
+
+A test whose time is mostly idle CPU is waiting, not contending. The `ci-push`
+launcher tests started the real `ci-push`, which read the evidence authority
+from GitHub: five of them sat at about 5% host CPU for 6 s and finished
+together (8.8-10.7 s against about 2.1 s). Give such a process the fixtures'
+offline answer (`seed_notes_authority` and `offline_authority` in
+`scripts/ci-push/integration/evidence_fixture.rs`): it is faster, and the
+result no longer depends on GitHub's anonymous rate limit.
+
+A test that compares a model against two independent builds is two tests.
+`a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared`
+built the fixture as-is and again with the alignment declared, though the
+what-if's configurations do not depend on the as-built build's timings. Split
+into that test and
+`a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile`,
+it went from 5.2 s alone on native Windows to 3.1 s and 2.7 s.
+
+### 13. A module's tests slow together on Windows, an empty test included
 
 When every test of one module takes 5-8 s in a package run on native
 Windows, even one that takes 0.03 s alone, the time may be in launching the

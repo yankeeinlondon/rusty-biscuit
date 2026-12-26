@@ -12,6 +12,12 @@
 #       The same, inside the pinned Ubuntu 22.04 runtime image (Linux
 #       targets): only a downloader, CA certificates, xz, and the package's
 #       runtime libraries are installed, never a compiler.
+#   install_check.sh archive <archive-url> <built-archive> <package> <target> <command> <out-dir>
+#       A target the shell installer does not cover (the evidence client's
+#       Windows .zip): downloads the archive from the Release, requires it to
+#       be byte-identical to the built one, unpacks it into a scratch
+#       directory, and runs `<command> --version` and `--help` (build.sh
+#       smoke). A missing asset fails the download; it is never skipped.
 #
 # The installation is isolated: a scratch HOME, `<PACKAGE>_UNMANAGED_INSTALL`
 # (dist's flat layout, which also disables PATH edits and receipts), and a
@@ -69,16 +75,16 @@ absolute_dir() { (cd "$1" && pwd -P); }
 # dist's per-app environment prefix: the package name, upper-cased, `-` as `_`.
 env_prefix() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
 
-fetch_installer() {
-    local url=$1 built=$2 dest=$3
+fetch_release_asset() {
+    local url=$1 built=$2 dest=$3 what=${4:-installer}
     case "$url" in
         https://github.com/*/releases/download/*) ;;
-        *) die "installer URL $url is not a version-specific GitHub Release download" ;;
+        *) die "$what URL $url is not a version-specific GitHub Release download" ;;
     esac
-    [ -f "$built" ] || die "built installer $built does not exist"
+    [ -f "$built" ] || die "built $what $built does not exist"
     bounded 300 curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$dest" "$url" </dev/null ||
         die "cannot download $url"
-    cmp -s "$dest" "$built" || die "the Release's installer differs from the one this build produced"
+    cmp -s "$dest" "$built" || die "the Release's $what differs from the one this build produced"
 }
 
 # Runs inside the target runtime: the installer file is already verified.
@@ -127,8 +133,20 @@ cmd_native() {
     local url=$1 built=$2 package=$3 target=$4 command=$5 out
     mkdir -p "$6"
     out=$(absolute_dir "$6")
-    fetch_installer "$url" "$built" "$out/$package-installer.sh"
+    fetch_release_asset "$url" "$built" "$out/$package-installer.sh"
     run_install "$out/$package-installer.sh" "$package" "$target" "$command" "$out"
+}
+
+cmd_archive() {
+    [ $# -eq 6 ] || usage
+    local url=$1 built=$2 package=$3 target=$4 command=$5 out name
+    mkdir -p "$6"
+    out=$(absolute_dir "$6")
+    name=${url##*/}
+    [ "$name" = "${built##*/}" ] || die "archive URL $url does not name the built $built"
+    fetch_release_asset "$url" "$built" "$out/$name" archive
+    bash "$SCRIPT_DIR/build.sh" smoke "$out/$name" "$package" "$target" "$command" "$out"
+    note "archive install check passed for $target"
 }
 
 cmd_container() {
@@ -141,7 +159,7 @@ cmd_container() {
     platform=$(cfg "targets.$target.platform")
     image="$(cfg linux.image)@$(cfg linux.index_digest)"
     runtime="curl ca-certificates xz-utils $(cfg linux.runtime_packages) $(cfg "package_extras.$package.runtime_packages")"
-    fetch_installer "$url" "$built" "$out/$package-installer.sh"
+    fetch_release_asset "$url" "$built" "$out/$package-installer.sh"
     # Docker sees copies under the output directory (see build.sh stage_tools).
     tools="$out/.install-tools"
     rm -rf "$tools"
@@ -172,6 +190,7 @@ main() {
     shift
     case "$subcommand" in
         native) cmd_native "$@" ;;
+        archive) cmd_archive "$@" ;;
         container) cmd_container "$@" ;;
         # Internal: the step `container` runs inside the runtime image.
         _run) [ $# -eq 5 ] || usage; run_install "$@" ;;

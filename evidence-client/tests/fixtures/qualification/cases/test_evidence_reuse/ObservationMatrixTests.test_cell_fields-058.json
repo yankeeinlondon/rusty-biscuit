@@ -1,0 +1,56 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "1cfa74408ae522fc8c99a28f2ecb25d8040500f8",
+      "220689889eeb7ddb475ab314d405cc2bab7cf97e",
+      "43a54a60a0c29ff70e6e94ece5b8eef1f54cbbdc",
+      "56b493bb1c4afa18359313c4812479971b2cee7b",
+      "c76a0c46723a988c0908fed66dd3cdf93bed8a3f",
+      "cc38800c665601626c9d2e57bbb91089589f3b1d",
+      "e8290ad624e2f7b778f59bb332adfa5fad5f86ec",
+      "ea31c5e044409cf34ab698e4bc8ca5e4ff697f07"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ccafe6ec528429a3ec951e810a0c79aa335a8a9631bdb48c81de733b70952143.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "2b07548896135d8d93841c2bf204fc0fc355454c"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_cell_fields-058",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt078-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: the macos-latest note on 8fa24cff2 is not valid JSON (duplicate key 'build')"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_cell_fields-058",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_cell_fields",
+  "test_outcome": "pass"
+}

@@ -666,3 +666,169 @@ fn entry_kind_reads_tree_entries_without_their_objects() {
     assert_git_error(snapshot.entry_kind(&git_path(b"pkg/Cargo.toml")));
     assert_eq!(snapshot.entry_kind(&git_path(b"pkg")).unwrap(), Some(CommittedPathKind::Directory));
 }
+
+#[test]
+fn committed_tree_entries_list_every_leaf_with_mode_object_and_gitlinks() {
+    use sniff::filesystem::git::{LeafMode, TreeLeaf};
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "a.txt", MODE_FILE, b"a\n");
+    stage_blob(&repo, "bin/run.sh", MODE_EXECUTABLE, b"#!/bin/sh\n");
+    stage_blob(&repo, "link", MODE_SYMLINK, b"a.txt");
+    stage_raw(&repo, b"caf\x80.txt", MODE_FILE, b"bytes\n");
+    let pinned_submodule = Oid::from_str("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let mut index = repo.index().unwrap();
+    index
+        .add(&entry("vendor/sub", MODE_GITLINK, pinned_submodule))
+        .unwrap();
+    index.write().unwrap();
+    commit_index(&repo, "HEAD", "entries fixture");
+
+    let snapshot = capture(root);
+    let entries = snapshot.entries().expect("entries");
+
+    // The independent oracle: `<mode> SP <type> SP <oid> TAB <path> NUL`.
+    let listing = git(root, &["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+    let mut expected = std::collections::BTreeMap::new();
+    for record in listing.split(|byte| *byte == 0).filter(|r| !r.is_empty()) {
+        let tab = record.iter().position(|byte| *byte == b'\t').unwrap();
+        let meta = std::str::from_utf8(&record[..tab]).unwrap();
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let mode = match fields[0] {
+            "100644" => LeafMode::Regular,
+            "100755" => LeafMode::Executable,
+            "120000" => LeafMode::Symlink,
+            "160000" => LeafMode::Gitlink,
+            other => panic!("unexpected mode {other}"),
+        };
+        assert_eq!(mode.as_octal(), fields[0]);
+        expected.insert(
+            record[tab + 1..].to_vec(),
+            TreeLeaf {
+                mode,
+                object_id: fields[2].to_owned(),
+            },
+        );
+    }
+    assert_eq!(entries, expected);
+    assert_eq!(entries.len(), 5, "the gitlink and the non-UTF-8 name are listed");
+    assert_eq!(
+        entries[b"vendor/sub".as_slice()].object_id,
+        pinned_submodule.to_string()
+    );
+
+    // Byte-native reads reach names the string API cannot spell.
+    assert_eq!(
+        snapshot.read_file_bytes(b"caf\x80.txt").unwrap(),
+        blob("bytes\n")
+    );
+    assert_eq!(
+        snapshot.read_file_bytes(b"bin/run.sh").unwrap(),
+        CommittedEntry::Blob {
+            bytes: b"#!/bin/sh\n".to_vec(),
+            executable: true,
+        }
+    );
+    assert_eq!(
+        snapshot.read_file_bytes(b"vendor/sub").unwrap(),
+        CommittedEntry::Submodule {
+            commit_id: pinned_submodule.to_string()
+        }
+    );
+    // `\` and a drive-like prefix are ordinary name bytes in a Git path.
+    assert_eq!(
+        snapshot.read_file_bytes(b"a\\b.txt").unwrap(),
+        CommittedEntry::Absent
+    );
+    assert_eq!(
+        snapshot.read_file_bytes(b"C:/a.txt").unwrap(),
+        CommittedEntry::Absent
+    );
+    for invalid in [&b""[..], b"/a.txt", b"a//b", b"./a.txt", b"../a.txt", b"a\0b"] {
+        assert!(
+            matches!(
+                snapshot.read_file_bytes(invalid),
+                Err(SniffError::InvalidRepositoryPath { .. })
+            ),
+            "{invalid:?} should be rejected"
+        );
+    }
+
+    // The legacy projections are unchanged: `paths()` still refuses a
+    // non-UTF-8 name, and `read_file` still validates its string.
+    assert_git_error(snapshot.paths());
+    assert_eq!(read(&snapshot, "a.txt"), blob("a\n"));
+    assert!(matches!(
+        snapshot.read_file("a\\b.txt"),
+        Err(SniffError::InvalidRepositoryPath { .. })
+    ));
+}
+
+#[test]
+fn committed_tree_entries_and_pins_type_missing_objects() {
+    use sniff::filesystem::git::ObjectError;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    stage_blob(&repo, "dir/inner.txt", MODE_FILE, b"inner\n");
+    let commit = commit_index(&repo, "HEAD", "fixture");
+    let head_tree = repo.head().unwrap().peel_to_tree().unwrap();
+    let subtree = head_tree.get_path(Path::new("dir")).unwrap().id();
+    let root_tree = head_tree.id();
+
+    let git_repo = discover(root);
+    let snapshot = git_repo.pin_commit_tree(&commit.to_string()).unwrap();
+    assert_eq!(snapshot.commit_id(), Some(commit.to_string()));
+    assert_eq!(snapshot.entries().unwrap().len(), 1);
+
+    delete_object(&repo, subtree);
+    match snapshot.entries() {
+        Err(ObjectError::Missing { object_id }) => assert_eq!(object_id, subtree.to_string()),
+        other => panic!("expected a missing tree, got {other:?}"),
+    }
+    delete_object(&repo, root_tree);
+    match git_repo.pin_commit_tree(&commit.to_string()) {
+        Err(ObjectError::Missing { object_id }) => assert_eq!(object_id, root_tree.to_string()),
+        other => panic!("expected a missing root tree, got {other:?}"),
+    }
+    assert!(matches!(
+        git_repo.pin_commit_tree(&"0".repeat(40)),
+        Err(ObjectError::Missing { .. })
+    ));
+    assert!(matches!(
+        git_repo.pin_commit_tree("HEAD"),
+        Err(ObjectError::Unreadable { .. })
+    ));
+}
+
+#[test]
+fn committed_tree_resolve_commit_peels_tags_and_types_failures() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let repo = init(root);
+    write_and_stage(&repo, root, "a.txt", "a\n");
+    let commit = commit_index(&repo, "HEAD", "base");
+    let signature = Signature::new("Tagger", "tag@sniff.test", &git2::Time::new(0, 0)).unwrap();
+    let object = repo.find_object(commit, None).unwrap();
+    repo.tag("v1", &object, &signature, "annotated", false).unwrap();
+
+    let git_repo = discover(root);
+    for revision in ["main", "HEAD", "v1", &commit.to_string()[..10]] {
+        assert_eq!(git_repo.resolve_commit(revision).unwrap(), commit.to_string(), "{revision}");
+    }
+    assert!(matches!(
+        git_repo.resolve_commit("no-such-ref"),
+        Err(SniffError::UnresolvedReference { .. })
+    ));
+    assert!(matches!(
+        git_repo.resolve_commit(""),
+        Err(SniffError::UnresolvedReference { .. })
+    ));
+    assert!(matches!(
+        git_repo.resolve_commit("HEAD^{tree}"),
+        Err(SniffError::NonCommitReference { kind: "tree", .. })
+    ));
+}

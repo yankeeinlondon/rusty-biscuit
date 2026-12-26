@@ -10,6 +10,21 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
 
 ## Environment and processes
 
+- **Large Goose prompts can exceed the process command-line limit.** Native
+  Windows CreateProcess counts UTF-16 units after quoting. The shipped
+  implementation prompt crosses that limit on `goose run -t` and fails
+  before Goose starts with OS error 206. Claudine keeps large headless
+  prompts off argv with Goose's `--instructions -` stdin mode. Test with the
+  full shipped prompt because a small provider probe stays below the limit.
+
+- **Point Git's global config at `NUL`, not at Node's `os.devNull`.** Node's
+  `os.devNull` is `\\.\nul` on Windows, and Git for Windows refuses it as
+  `GIT_CONFIG_GLOBAL` (`fatal: unable to access '\\.\nul': Invalid
+  argument`, exit 128), so every Git call fails. `NUL` works, as Rust tests
+  here already pass it. `.github/actions/draft-release-notes/notes.ts` picks
+  `NUL` on `win32` and `/dev/null` elsewhere. Python's `os.devnull` is `nul`
+  and works.
+
 - **Environment variable names are case-insensitive.** Matching an exact
   spelling while iterating `env::vars()` misses `Path`/`PATH`; compare
   ASCII-case-insensitively. `env::var_os("PATH")` is fine.
@@ -79,6 +94,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
     `just ci-local` started by hand has no such probe and fails with
     `FileNotFoundError`. Put the real Python directory (it has `python3.exe`)
     first on `PATH`, or hand an interpreter over with `BISCUIT_CI_PYTHON`.
+  - Git for Windows cannot open a `/cygdrive/c/…` path either. On
+    `build-win`, a recipe shell's `TMPDIR` can be such a path, so a Nextest
+    setup script that makes a fixture under it fails at `git -C … init`.
+    Convert every path a recipe hands to native tools with `cygpath -m`
+    (`C:/…`), as `_ci_build_archive_fixture` in `just/devops.just` does.
   - A Cygwin program run by a Git Bash (MSYS) recipe mixes two POSIX
     runtimes. On `build-win-native` the `ci-push` parity tests ran the real
     `ci-local` recipe under Git's `usr\bin\bash.exe` with `jq` found first
@@ -185,7 +205,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
 - **A rig receipt does not prove the hosted Git layout.** `build-win` runs
   Git 2.55 (`mingw64`); the hosted image runs 2.56 (`ucrt64`). A passing
   `cross-check --os windows` observation is keyed on package, environment,
-  and inputs, not on the Git layout, so the nightly reuses it for
+  and inputs, not on the Git layout, so post-merge CI reuses it for
   `windows-latest` and skips a hosted run that would fail on `ucrt64`. Test
   layout-dependent Git behavior against a disposable `ucrt64` install (next
   item) before you rely on a rig receipt for it.
@@ -246,6 +266,19 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   The hosted `windows-latest` image disables real-time monitoring, so this
   host is slower than CI per process. Never change the host's Defender
   settings; cut processes and fresh files.
+- **A command line containing `append:` costs about 0.2 s, one process at a
+  time,** on `build-win` with Defender real-time protection on. The match is
+  case-insensitive anywhere in the line (`append::x`, `zz::append:1`,
+  `Append::x`; not `appends::`, `append_protocol::`, `append1`), the result
+  is cached per exact command line for well under a minute, and the holds
+  serialize across processes: eight concurrent `l1.exe --exact append::xN`
+  took 1.37 s against 0.12 s for `anchors::xN`. Nextest puts the test's full
+  name on each test process's command line, so a test module named `append`
+  queued its 33 tests to 5.5–6 s in a package run, and delayed the unrelated
+  tests started behind them. Never name a test module (or any path segment
+  before `::`) `append`; evidence-client's is `append_protocol`. Probe a
+  suspect word with `l1.exe --exact <word>::<random>` timed from PowerShell:
+  a filter that matches no test still pays.
 - **A test process pays about 0.8 ms for its first open of each existing
   file** on `build-win` (B: checkout), and pays it again in every new
   process even when nothing changed: opening the ~9,800 scoped files of the
@@ -263,6 +296,29 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   file), so its silence is applied only to regular files, judged by the
   walk's `DirEntry::file_type` (`CleanTracked::skips`); a `symlink_metadata`
   per file would cost about what the skipped open did.
+  The archive-path guard measured the same: 3.9 s of its 4.75 s alone was
+  `read_to_string` over 6,040 `.rs` files (112 MB) in the test process, while
+  a standalone Rust program started from PowerShell read them in 0.36 s
+  (`files_git_clears` in `tools/test-toolkit/src/archive_guard.rs`).
+  Clear only what Git actually grepped: an `ls-files -v -s` entry tagged `H`
+  with mode `100644`/`100755`, whose working-tree entry is not a symlink.
+  `git grep` skips `120000` entries and does not read through a working-tree
+  symlink the index still lists as regular, so a negative result says nothing
+  about either; tracked `.rs` symlinks were once counted as checked unread.
+  `cross-check --os windows` tests a fresh `git worktree add`, so every run
+  is a first open.
+- **Reopening a file this process just wrote costs about 3 ms per file, once,**
+  on `build-win` with real-time protection on; later opens in the same
+  process cost about 0.3 ms. Writing ~190 small files took 0.12 s and the
+  first read of them back 0.57 s, alone. A new file renamed over an old one
+  costs about the same each time: 140 acknowledgment writes (a temporary
+  file, then a rename) took 0.37 s alone and 0.63 s with six such tests at
+  once. Reading back what was staged on disk is the protocol's own cost,
+  so count new files rather than reads when a disk-heavy test is slow only
+  here; evidence-client's differential tests open their staging with
+  `PendingStore::open_unrecoverable` (`test-fixtures`), which records no
+  acknowledgment files, and went from 4.2–4.5 s to 3.0–3.2 s in the package
+  run (2026-11-26).
 - **The `build-win` checkout holds Git symlinks as plain files**
   (`core.symlinks` off). `.claude/skills/system-one` and
   `.claude/skills/claudine/topics` are 39-byte text files there rather than
@@ -280,6 +336,66 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
   Claudine CLI tests install the fake provider with
   `CliProcessFixture::install_fake_provider`, which links this way.
+  The archive tests' toolchain-free PATH (`toolchain_free_path` in
+  `scripts/ci-build-archive-tests.rs`) copied the 21 MB `cargo-nextest.exe`
+  and `just.exe` per test; hard-linked, the canonical L1 recipe test went
+  4.75 → 3.7 s alone and the relocation tests 1.9 → 1.3 s on `build-win`.
+  Writing the copy is cheap (8–20 ms for a 19 MB exe); the scan is on launch.
+  For a large binary a new hard-link name is not enough: a fresh link to the
+  35 MB debug `ci-build.exe`, already run from another link, took about
+  0.45 s at its first launch every time, and later launches from the same
+  path did not. The `build-ci-build` setup script (`_ci_build_for_tests`)
+  therefore launches the shipped path once, and the feature-attribution
+  tests run that path itself rather than a private link (the wrapped-build
+  test went 5.06 → about 4.0 s alone with the changes around it).
+- **Each `just <recipe>` call costs about 0.25 s on `build-win`, against
+  0.04 s for `just --summary` or `bash -c true`.** The run evaluates the
+  load-time backticks (`_recipe_bash_bin` in `just/shell.just`), each a
+  recipe shell, before the recipe's own script starts. Read a file with
+  `read()` rather than a `cat` backtick: the root justfile's
+  `KACHE_MIN_VERSION` and `just/spec.just`'s unused `date +%F` were two more
+  backticks per start, and removing them took the canonical L1 recipe test
+  (`ci-build-archive`) from 3.75 to 1.7 s alone. A nested `just` inherits `_recipe_bash_bin`
+  through the exported `BISCUIT_RECIPE_BASH_BIN` and skips its backtick, which
+  brought a nested start to about 0.15 s. A tier recipe nests about ten such
+  calls (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive
+  mode costs about 3.5 s before nextest itself, and a test that loops over the
+  three tier recipes pays it three times: stamp one test per recipe. Each
+  nested shebang recipe is about 0.11 s even when its body only prints
+  (`cygpath`, `env`, then the recipe's bash); prefer a recipe dependency, which
+  runs in the same `just`, over a `just <recipe>` line where order allows, and
+  check a callee's no-op conditions before starting it. `_test_threads`
+  (`sniff cpu` plus `jq`) costs about 0.45 s per package unless
+  `NEXTEST_TEST_THREADS` is set. test-toolkit's JUnit staging fixture
+  (`just test` over a two-crate workspace importing `just/devops.just`, real
+  nextest) went from 6.3 s to 4.0 s alone with those changes, then to 3.2 s
+  alone and 4.3–4.6 s in the package run after the next two items and
+  keeping the inherited `BISCUIT_RECIPE_BASH_BIN` when it scrubs `BISCUIT_*`; its
+  other contracts use a scripted nextest (`BISCUIT_NEXTEST_BIN`) or call the
+  staging recipes directly.
+- **Every external command and every `$(...)` in a recipe is a process
+  start, and a shebang recipe is three.** A Windows process-start trace of
+  that fixture (`Win32_ProcessStartTrace`, one run) counted 163 starts: 42
+  `bash.exe` (each `$(...)` and each external command forks the shell first),
+  13 `cygpath.exe` and 14 `env.exe` (just translating each
+  `#!/usr/bin/env bash`), 12 `just.exe`, 11 `kache.exe`. Printing a line
+  through a nested `just _report_elapsed` cost about 0.1 s per package;
+  `$(date +%s)` and plural-suffix subshells in `_test_run_scope` about 0.1 s
+  per run. Prefer bash builtins (`${EPOCHSECONDS:-$(date +%s)}` keeps bash
+  3.2 working) and print in the calling recipe.
+- **Cygwin's bash drops an empty variable from a native child's
+  environment; MSYS (Git Bash) keeps it.** A test that sets
+  `RUSTC_WRAPPER=""` to turn off the host's `build.rustc-wrapper = "kache"`
+  reaches Cargo with the variable unset when a Cygwin bash recipe sits
+  between them, so Cargo falls back to the host config and runs `kache` for
+  every `rustc`. Bash itself still sees the empty value (`${RUSTC_WRAPPER-unset}`
+  prints nothing); `env` in the same shell does not list it. Write the
+  override into the fixture workspace's `.cargo/config.toml`
+  (`rustc-wrapper = ""`), which outranks the host config. An empty
+  `rustc-wrapper` also turns off Cargo's rustc information cache
+  (`failed to calculate rustc fingerprint`), so every Cargo command there
+  probes the compiler again; it suits a fixture that is built, not one
+  resolved by many `cargo tree` calls.
 - **Some tests' processes start slowly on `build-win`, and Nextest starts
   them one after another.** For 17 of the 20 tests of Darkmatter's
   `base_schema_end_to_end`, 0.18-0.47 s (sometimes 2.0 s) passed between
@@ -347,6 +463,15 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   cannot fit 5 s there; ask each question at its own boundary (recipe run
   directly, hook with a modeled gate, verifier over seeded evidence) and pin
   the boundaries to each other.
+- **Ten process-heavy tests at once saturate `build-win`.** In the
+  `repo-deps` package run, ten `ci-push`/`ci-build` tests that each start
+  dozens of processes held its 12 logical CPUs at 100% (run queue 10-35) and
+  pushed 2.7-4.2 s tests to 5-7 s. Capping them at four, started after the
+  cheap tests, brought the slowest to 4.4 s (`repo-deps-processes-windows`
+  in `.config/nextest.toml`; `rust-testing`'s test-speed.md section 11).
+  Sample load during the run (`Get-Counter '\System\Processor Queue
+  Length'`) before blaming contention: idle CPU with stalled tests is a
+  wait, such as an un-faked network call.
 - **Batch `git` reads in a Python helper.** One
   `git cat-file --batch-check=%(objectname)` answers every
   `rev-parse --verify` a helper makes and whether a ref exists (an absent
@@ -363,7 +488,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   backend (`odb.add_new_mempack_backend(1000)`), `dump` it once into
   `odb.packwriter()`, reopen, stage only the paths each step changed, and
   write the index and branch once (sniff's `build_large_monorepo`: 6.5 s →
-  2.1 s, identical commit IDs).
+  2.1 s, identical commit IDs). A `git fast-import` of fewer than 100 objects
+  still writes them loose unless run with `-c fastimport.unpackLimit=0`, and
+  `git init` copies the sample hooks unless given `--template=`; both matter
+  when the repository is copied per caller (the release-path driver's
+  template went from 36 loose objects to one pack).
 - **A refused loopback connection takes about 2 s.** Windows retries the SYN
   to a closed `127.0.0.1` port before reporting refusal, so a test that
   expects a refused request to fail inside a deadline passes alone and fails
@@ -829,6 +958,11 @@ on Windows sees the timeout instead of the refusal (schematic-schema's
 `query_secret_is_absent_from_every_dial_error` got `HandshakeTimeout(2s)`).
 Give such a dial a budget well past 2 s (10 s costs nothing, since the
 refusal ends it), or assert on a live listener that rejects instead.
+For an offline proxy fixture that only needs a transport error, Winsock
+reports `http://127.0.0.1:0` as an invalid destination immediately, but
+WSL2's mirrored networking drops that SYN and waits out the timeout
+([wsl.md](wsl.md#a-closed-loopback-port-never-refuses)). A live listener that
+accepts and closes each connection fails fast on every OS.
 
 ## Pushing from native Windows
 
@@ -884,6 +1018,13 @@ The `just check-windows` recipe and the GNU-not-MSVC rule are in the
   (its SIMD assembly needs the MSVC assembler). Anything enabling
   `biscuit-hash`'s `blake3` feature inherits this (`repo-deps` does); check
   such `#[cfg(windows)]` code with a throwaway probe (below).
+- `evidence-client` (anything reaching `ring`, through its R2 TLS stack)
+  fails the same check because `ring`'s build script needs a mingw C
+  compiler this host lacks. Use the probe below for its `#[cfg(windows)]`
+  code, or `just cross-check evidence-client --os windows` for real evidence.
+- A probe crate created under `/tmp` resolves a different default toolchain
+  that lacks the Windows target; name the repository's pinned toolchain
+  (`cargo +<rust-toolchain.toml channel>-aarch64-apple-darwin check ...`).
 - Crates reaching `duckdb-sys` (rendezvous-daemon and its dependents)
   overflow mingw's COFF section limit; `check-windows` sets `-Wa,-mbig-obj`
   and a separate target dir, and claudine-cli gates the daemon dev-dependency
@@ -920,6 +1061,29 @@ unexpected token '('`, because the recipe re-parses its arguments in a shell.
 An SSH session on `BUILD_WIN` is elevated (High integrity, SeDebugPrivilege),
 so handle and permission results taken over SSH overstate what a normal user
 sees; use a filtered Medium-integrity token or a desktop session.
+
+Files created by a native process in that elevated session have
+`Administrators` (`S-1-5-32-544`) as their owner instead of the process user's
+SID: the elevated token's default owner is that group. Restricting the DACL
+does not change the owner, so a writer that then requires user ownership
+rejects its own new file (evidence-client's authority cache, operations
+journal, and secret files did, 2026-11-26). The same tests **pass when started
+from Cygwin `bash`**, which is what `just` recipes and `cross-check` use there:
+Cygwin sets its token's default owner to the user and child processes inherit
+it, so only a run started from PowerShell reproduces the defect.
+
+- **Fix it at creation.** Name the owner with the DACL (`O:<user sid>D:P(…)`)
+  and set `OWNER_SECURITY_INFORMATION` after the DACL, as
+  `evidence-client/lib/src/config.rs`'s `acl::restrict` does; a process may
+  always make its own token user the owner, so no privilege is needed.
+  `CreateDirectoryW` with that descriptor in `SECURITY_ATTRIBUTES` sets the
+  owner at creation (claudine rendezvous's `private_dir.rs`). Do not weaken
+  the check on existing files to accommodate a creation error.
+- **Test it under any launcher** by making `Administrators` the default owner
+  of the test's own process with `SetTokenInformation(TokenOwner, …)`
+  (`evidence-client/lib/tests/l1/common/windows_owner.rs`); nextest runs each
+  test in its own process, so no other test sees it. The call, and `icacls
+  <file> /setowner *S-1-5-32-544`, succeed only in an elevated process.
 
 - **Identity queries on a duplicated disk handle can block indefinitely**
   when the owner has synchronous I/O pending on that file object (for example
@@ -1107,3 +1271,10 @@ into `Vec<u16>`.
 - A test that needs a command with a side effect cannot use `touch`: Darkmatter runs a command
   without a shell, and the rig has no such program. Copy the `darkmatter-argv-recorder` fixture
   into the fixture `bin` directory, which also records what ran.
+- **A `PATH` of shims cannot prove "spawned nothing" on Windows.**
+  `Command::new("cargo")` resolves only `cargo.exe`, never a script shim, so a
+  shim directory of logging scripts is silently bypassed. The planner's
+  prebuilt smoke (`ci-planner/cli/tests/l1/prebuilt_smoke.rs`) instead sets
+  `PATH` to an empty directory there: any spawn fails the run, so a passing run
+  is the proof. The cold miss, which must reach Cargo, is checked by its
+  refusal instead.

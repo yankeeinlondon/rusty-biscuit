@@ -1,0 +1,11 @@
+#[test]
+    let source = "#[test]\nfn checks() {}\nfn helper() {}\n";
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

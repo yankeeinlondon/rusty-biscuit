@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/bb169e6bf6fa3fba8e69c13f9a7f883a031e987bdc1eeaa93c96aa7e99c1294e.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigFailureAndIncompleteTests.test_a_missing_test_is_an_incomplete_run-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt147-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigFailureAndIncompleteTests.test_a_missing_test_is_an_incomplete_run-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigFailureAndIncompleteTests.test_a_missing_test_is_an_incomplete_run",
+  "test_outcome": "pass"
+}

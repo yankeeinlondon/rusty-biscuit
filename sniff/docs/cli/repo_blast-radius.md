@@ -196,3 +196,4 @@ sniff blast-radius staged --no-error --on-error "<yellow>Consider reviewing docs
 | [`sniff repo dirty-source-code`](./repo_dirty-source-code.md) | List dirty source code files |
 | [`sniff repo staged-source-code`](./repo_staged-source-code.md) | List staged source code files |
 | [`sniff repo package-area-has-source-code-changes`](./repo_package-area-has-source-code-changes.md) | Check if package area has source changes |
+| [`change`](../../../change-detection/docs/cli.md) | Compare any two sides (worktree, staged, or two commits); reports documentation matches on both sides together with declaration, configuration, and Cargo changes |

@@ -1,0 +1,7 @@
+#[path = "../../../../darkmatter/cli/tests/common/context_guard.rs"]
+mod context_guard;
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../darkmatter/cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[test]
+#[test]

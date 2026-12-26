@@ -1,0 +1,19 @@
+pub mod agents;
+mod canonical;
+pub(crate) mod capabilities;
+pub mod commands;
+mod compatibility;
+mod conflict;
+mod detector;
+mod discovery;
+mod filter;
+mod hashing;
+pub mod model;
+mod paths;
+mod report;
+pub mod skills;
+mod symlink;
+    #[test]
+    #[test]
+    #[test]
+    #[test]

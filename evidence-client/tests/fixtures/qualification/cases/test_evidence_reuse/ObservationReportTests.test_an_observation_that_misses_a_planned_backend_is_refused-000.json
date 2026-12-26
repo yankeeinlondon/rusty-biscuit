@@ -1,0 +1,108 @@
+{
+  "arguments": {
+    "key": {
+      "$tuple": [
+        "alpha",
+        "macos-latest",
+        "L1"
+      ]
+    },
+    "label": "alpha/macos-latest/L1",
+    "observation": {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 12,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "alpha",
+        "report": "alpha-L1-pass-12.xml"
+      },
+      "completion": "complete",
+      "observation_id": "f94eb3296b2827dc20a7a24a41c9c94978fae1e3eb3cedd100c652b8fb1ddd15",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 36,
+          "path": "alpha-L1-pass-12.xml",
+          "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    },
+    "plan": {
+      "builds": [],
+      "cells": [
+        {
+          "area": "pkg",
+          "backends": [
+            "tmux"
+          ],
+          "build": "616c7068611f6d73",
+          "compile_coverage_from": "L1",
+          "environment": "macos-latest",
+          "execution": "execute",
+          "gate": "L1",
+          "origin": "ci",
+          "package": "alpha",
+          "profile": "ci",
+          "reusable": true,
+          "selection_reason": "source package on a required environment",
+          "state": "pending",
+          "target_kinds": [
+            "lib",
+            "test"
+          ]
+        }
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence._observation_refusal",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationReportTests.test_an_observation_that_misses_a_planned_backend_is_refused-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt093-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "incomplete-run: alpha/macos-latest/L1 observation f94eb3296b28 did not prove backend(s) ['tmux']",
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationReportTests.test_an_observation_that_misses_a_planned_backend_is_refused-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationReportTests.test_an_observation_that_misses_a_planned_backend_is_refused",
+  "test_outcome": "pass"
+}

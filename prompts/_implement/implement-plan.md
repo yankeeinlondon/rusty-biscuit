@@ -273,7 +273,7 @@ the phase's edits (including plan, log, and spec frontmatter) are saved:
 
 ```sh
 git status --porcelain --untracked-files=all | awk '{print $NF}' \
-  | xargs python3 scripts/ci/affected_scope.py
+  | xargs scripts/ci/ci-planner.sh calc select --
 ```
 
 The uncommitted working tree is exactly this phase's changes, because each

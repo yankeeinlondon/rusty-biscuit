@@ -158,7 +158,21 @@ against that, never against `to_string_lossy()`.
     recognize those spellings only for its known fixture path, leaving other
     paths and Markdown escapes intact. `reference_report_baselines` tests
     each layer; globally unescaping the message hides rendering differences.
-16. **A projected Git path keeps `/` on Windows.** Sniff's
+16. **A case-folded comparison spelling is not a read spelling.** Porting
+    Python that compares paths with `ntpath.normcase` (lowercase) and then
+    opens the folded path works only because NTFS folds case. Behind a
+    `Workspace`-style trait over a committed Git tree or an in-memory
+    fixture, `cargo.toml` is not `Cargo.toml`, and the read silently finds
+    nothing (a guard that should refuse passes instead). Compare with the
+    folded spelling; read with the stored one (`Builder::stored_spelling` in
+    `ci-planner/lib/src/discovery/graph.rs`). Only a Windows run exposes it,
+    because the folding is selected by `cfg!(windows)`.
+17. **A ported Python `OSError` message quotes the path with `repr`,** so on
+    Windows every backslash is doubled
+    (`No such file or directory: 'C:\\repo\\x'`). The expected text in a
+    test must apply the same escaping; formatting the native path straight
+    into the expectation passes on Unix only.
+18. **A projected Git path keeps `/` on Windows.** Sniff's
     `GitPath::to_native_path` (and so `GitRepo::changed_paths`) returns Git's
     spelling, `dir/file.rs`, not `dir\file.rs`: Windows opens either, and
     `working_state` hashes the projected path so its id matches across OSes.
@@ -169,27 +183,27 @@ against that, never against `to_string_lossy()`.
 
 ### Invalid names and error kinds
 
-16. **`metadata` on a name holding `*` or `?` fails with
+19. **`metadata` on a name holding `*` or `?` fails with
     `ErrorKind::InvalidFilename` (OS error 123), not `NotFound`.** Code that
     treats only `NotFound` as absent turns a miss into an I/O failure on
     Windows alone; biscuit-file's probes (`deepest_existing_ancestor`) treat
     both as absent.
-17. **Windows rejects C0 controls (TAB, ESC) in filenames** before a writer
+20. **Windows rejects C0 controls (TAB, ESC) in filenames** before a writer
     sees them (error 123). For a cross-platform fixture exercising control
     neutralization, use a C1 control such as U+009B; test TAB/ESC at the
     writer boundary without creating files.
-18. **Windows filenames need not be valid Unicode.** `OsStringExt::from_wide`
+21. **Windows filenames need not be valid Unicode.** `OsStringExt::from_wide`
     can create an unpaired surrogate (U+D800) name or directory, including a
     child's `current_dir`. `to_string_lossy()` substitutes U+FFFD and names a
     different file: treat it as display only, and validate a native relative
     route before a UTF-8 export (invalid units confined to the scan root do
     not invalidate the relative route). Test with native Windows `cfg` tests,
     not only on Linux.
-19. **`reflink-copy` reports an unsupported NTFS block clone as an
+22. **`reflink-copy` reports an unsupported NTFS block clone as an
     HRESULT-shaped `io::Error` (`0x80070001`, "Incorrect function"), not raw
     error 1.** Match that form to fall back to a byte copy
     (`unsupported_clone` in `worktree/lib/src/include/copy.rs`).
-20. **A long Windows temp path wraps a diagnostic box where macOS does not.**
+23. **A long Windows temp path wraps a diagnostic box where macOS does not.**
     `md`'s error box wraps near 80 columns whatever `COLUMNS` says, and a
     `C:\Users\…\AppData\Local\Temp\md-fixture-…` path is long enough to push a
     needle such as `trigger-schema` onto the next row. The box keeps its SGR
@@ -198,7 +212,7 @@ against that, never against `to_string_lossy()`.
     start of every row. Match against the rows
     joined after removing escape sequences (`without_escapes` in
     `darkmatter/cli/tests/l1/schema_trigger_rename.rs`).
-21. **A path that starts with `/` is a foreign absolute path on Windows, not a
+24. **A path that starts with `/` is a foreign absolute path on Windows, not a
     miss.** Darkmatter's file references treat `/log.md` as "absolute only on
     another operating system" (`transclude/malformed-path`), where Linux and
     macOS look it up and report `NoMatch`. A path template whose value is

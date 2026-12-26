@@ -1,0 +1,3 @@
+//! `#[test]` per cell, at the public preparation boundary
+/// One `#[test]` per cell.
+            #[test]

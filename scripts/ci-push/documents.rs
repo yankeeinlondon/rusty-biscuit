@@ -102,12 +102,77 @@ pub struct ResolvedPlan {
     pub document: Value,
 }
 
-/// Reads a resolved plan written by `affected_scope.py`.
+/// The plan generations this reader accepts (`schema.py::READABLE_PLAN_SCHEMA_VERSIONS`).
+///
+/// The hook always reads a plan its own checkout's planner just wrote, so the
+/// historical versions 7, 8, and 9 are not among them.
+pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 4] = [
+    evidence_client::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION as u64,
+    evidence_client::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION as u64,
+    evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION as u64,
+    REPORTING_PLAN_SCHEMA_VERSION,
+];
+
+/// The generation that carries [`REPORTING_PLAN_FIELDS`]
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`); its predecessor 11 carries
+/// them too.
+pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = evidence_client::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
+
+/// Top-level arrays the reporting generation requires and the other never carries
+/// (`schema.py::REPORTING_PLAN_FIELDS`). This reader passes them on in
+/// `document` without reading their members.
+pub const REPORTING_PLAN_FIELDS: [&str; 3] =
+    ["fresh_output_guards", "reporting_environments", "reporting_requirements"];
+
+/// The plan's generation, read before any other field: a plan from another
+/// generation differs in shape too, and naming the field it lacks would hide
+/// that the two sides moved apart.
+fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located> {
+    let readable = || {
+        READABLE_PLAN_SCHEMA_VERSIONS
+            .map(|version| version.to_string())
+            .join(", ")
+    };
+    let Some(stated) = root.get("schema_version") else {
+        return Err(Located::new("schema_version", format!("is required; this reader reads {}", readable())));
+    };
+    // `as_u64` is `None` for `11.0`, a negative number, and every non-number.
+    let Some(version) = stated.as_u64() else {
+        return Err(Located::new(
+            "schema_version",
+            format!("must be the integer {}, found {stated}", readable()),
+        ));
+    };
+    if !READABLE_PLAN_SCHEMA_VERSIONS.contains(&version) {
+        return Err(Located::new(
+            "schema_version",
+            format!("is {version}; this reader reads {}", readable()),
+        ));
+    }
+    let reporting = u32::try_from(version).is_ok_and(evidence_client::plan_contract::is_reporting_generation);
+    for field in REPORTING_PLAN_FIELDS {
+        if reporting {
+            json::required_array(root, "", field)?;
+        } else if root.contains_key(field) {
+            let partner = u32::try_from(version).map_or(REPORTING_PLAN_SCHEMA_VERSION, |version| {
+                u64::from(evidence_client::plan_contract::reporting_partner(version))
+            });
+            return Err(Located::new(
+                field,
+                format!("is defined only in a version {partner} plan; this one is version {version}"),
+            ));
+        }
+    }
+    Ok(version)
+}
+
+/// Reads a resolved plan written by the planner.
 pub fn parse_resolved_plan(bytes: &[u8], document: &str) -> Result<ResolvedPlan, DocumentError> {
     let error = |located| DocumentError::at(document, located);
     let value = json::load(bytes).map_err(error)?;
     let parsed = (|| {
         let root = json::object(&value, "")?;
+        plan_generation(root)?;
         let base = json::required_text(root, "", "base")?.to_owned();
         let head = json::required_text(root, "", "head")?.to_owned();
         let cells = json::required_array(root, "", "cells")?

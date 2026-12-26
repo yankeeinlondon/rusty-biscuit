@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "package": "alpha-core",
+  "environment": "ubuntu-latest",
+  "gate": "L1",
+  "complete": true,
+  "head": "0000000000000000000000000000000000000000",
+  "run": "777",
+  "attempt": 2,
+  "reports": [
+    "L1/alpha-core.xml"
+  ],
+  "nextest_version": "0.9.100"
+}

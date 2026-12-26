@@ -1,7 +1,7 @@
 //! Repository reads against real repositories: the committed diff (with the
 //! Git CLI and `diff_scope.py` as parity oracles), HEAD identity, peeling,
-//! ancestry, dirtiness, remote tips against a local bare remote, scope
-//! notes, and GitHub remote recognition.
+//! ancestry, trees, dirtiness, remote tips against a local bare remote, and
+//! GitHub remote recognition.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use test_toolkit::{expect_level, Level};
 
 use crate::ci_push::git::{
-    attach_note, github_repo_of, utf8_path, ChangedPaths, CommandOutput, CommandRunner,
+    github_repo_of, utf8_path, ChangedPaths, CommandOutput, CommandRunner,
     DirectRunner, GitError, GithubRemote, RemoteTipError, Repository, TransportCommand,
 };
 
@@ -546,6 +546,39 @@ fn dirtiness_counts_untracked_files_but_not_ignored_ones() {
     assert!(fixture.repository().is_dirty().unwrap());
 }
 
+/// Status skips an assume-unchanged entry, and a skip-worktree entry whose
+/// file is present, without comparing the file; either hides a local edit,
+/// so the checkout is not its committed tree. A sparse checkout's absent
+/// skip-worktree path is no edit, and the unflagged clean checkout is the
+/// control.
+#[test]
+fn dirtiness_counts_a_file_the_index_hides_from_status() {
+    let fixture = Fixture::new();
+    fixture.write("policy.json", "committed\n");
+    fixture.write("sparse.txt", "committed\n");
+    fixture.commit("first");
+    let clean = fixture.repository().is_dirty().unwrap();
+
+    fixture.git(&["update-index", "--assume-unchanged", "policy.json"]);
+    fixture.write("policy.json", "local edit\n");
+    let assume_unchanged = fixture.repository().is_dirty().unwrap();
+    fixture.git(&["update-index", "--no-assume-unchanged", "policy.json"]);
+    fixture.git(&["update-index", "--skip-worktree", "policy.json"]);
+    let skip_worktree = fixture.repository().is_dirty().unwrap();
+    fixture.git(&["update-index", "--no-skip-worktree", "policy.json"]);
+    fixture.write("policy.json", "committed\n");
+    let restored = fixture.repository().is_dirty().unwrap();
+
+    fixture.git(&["update-index", "--skip-worktree", "sparse.txt"]);
+    std::fs::remove_file(fixture.root.join("sparse.txt")).unwrap();
+    let sparse_absent = fixture.repository().is_dirty().unwrap();
+
+    assert_eq!(
+        (clean, assume_unchanged, skip_worktree, restored, sparse_absent),
+        (false, true, true, false, false)
+    );
+}
+
 /// Every transport command run, recorded before it is passed on.
 struct Recording<R> {
     inner: R,
@@ -739,94 +772,20 @@ fn an_advertised_tip_still_missing_after_one_fetch_is_unfetchable() {
 }
 
 #[test]
-fn a_scope_note_matches_git_notes_add_and_is_pushed() {
+fn a_commits_tree_is_the_tree_git_names() {
     let fixture = Fixture::new();
     fixture.write("f", "x\n");
     let head = fixture.commit("first");
-    let remote = fixture.scratch("remote.git");
-    let remote_path = remote.to_str().unwrap().to_owned();
-    fixture.git_at(fixture.base(), &["init", "-q", "--bare", &remote_path]);
-    let document = b"\n\n{\"kind\": \"scope\",   \n\n\n  \"base\": \"x\"}\t\n\n";
-    let file = fixture.scratch("document.json");
-    std::fs::write(&file, document).unwrap();
-    fixture.git(&[
-        "notes",
-        "--ref",
-        "refs/notes/oracle",
-        "add",
-        "-F",
-        file.to_str().unwrap(),
-        &head.to_string(),
-    ]);
-    let repository = fixture.repository();
-    let mut runner = Recording::new(DirectRunner);
+    let oracle = fixture.git(&["rev-parse", &format!("{head}^{{tree}}")]);
 
-    let pushed = {
-        let mut remote =
-            crate::ci_push::git::Remote::new(&repository, &mut runner, remote_path.clone(), None);
-        attach_note(
-            &mut remote,
-            "refs/notes/ci-local/scope",
-            b"replaced\n",
-            head,
-        )
-        .unwrap();
-        attach_note(&mut remote, "refs/notes/ci-local/scope", document, head).unwrap();
-        remote.push_ref("refs/notes/ci-local/scope")
-    };
+    let tree = fixture.repository().tree(head).unwrap();
 
-    let ours = fixture.git(&[
-        "notes",
-        "--ref",
-        "refs/notes/ci-local/scope",
-        "show",
-        &head.to_string(),
-    ]);
-    let oracle = fixture.git(&[
-        "notes",
-        "--ref",
-        "refs/notes/oracle",
-        "show",
-        &head.to_string(),
-    ]);
-    assert_eq!(
-        String::from_utf8_lossy(&ours),
-        String::from_utf8_lossy(&oracle)
-    );
-    assert_eq!(
-        repository
-            .read_note("refs/notes/ci-local/scope", head)
-            .unwrap(),
-        Some(oracle.clone())
-    );
-    assert_eq!(
-        repository.read_note("refs/notes/absent", head).unwrap(),
-        None
-    );
-    pushed.unwrap();
-    let advertised = fixture.git_at(&remote, &["show-ref", "refs/notes/ci-local/scope"]);
-    assert!(!advertised.is_empty());
-    let commands = runner.commands();
-    assert_eq!(
-        commands[0],
-        [
-            "git",
-            "fetch",
-            "--no-tags",
-            &remote_path,
-            "+refs/notes/ci-local/scope:refs/notes/ci-local/scope"
-        ]
-    );
-    assert_eq!(
-        commands.last().unwrap(),
-        &[
-            "git",
-            "push",
-            "--no-verify",
-            &remote_path,
-            "refs/notes/ci-local/scope:refs/notes/ci-local/scope"
-        ]
-    );
+    assert_eq!(tree.to_string(), String::from_utf8_lossy(&oracle).trim());
+    let missing = ObjectId::from_hex(b"0123456789abcdef0123456789abcdef01234567").unwrap();
+    assert!(matches!(
+        fixture.repository().tree(missing),
+        Err(GitError::MissingObject { .. })
+    ));
 }
 
 #[rstest]

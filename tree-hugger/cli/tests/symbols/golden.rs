@@ -214,7 +214,7 @@ fn stats_symbols_over_multi_match_the_golden() {
 #[test]
 fn stats_json_symbols_over_multi_match_the_golden() {
     let scratch = Scratch::new(MULTI_FIXTURES);
-    let actual = normalized_json(&scratch.stdout(&["--json", "symbols", "--stats", "--no-cache"]));
+    let actual = normalized_json(json_of(&scratch.stdout(&["--json", "symbols", "--stats", "--no-cache"])));
     if std::env::var_os("HUG_UPDATE_GOLDEN").is_some() {
         std::fs::write(manifest_dir!().join("tests/fixtures/golden/symbols-stats.json"), &actual)
             .expect("write symbols-stats.json golden");
@@ -233,7 +233,8 @@ fn jsonl_symbols_over_multi_match_the_golden() {
     let mut ids = HashMap::new();
     let mut actual = String::new();
     for line in stdout.lines() {
-        let value: Value = serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid line ({error}): {line}"));
+        let mut value: Value = serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid line ({error}): {line}"));
+        normalize_extractor_version(&mut value["record"]);
         canonical(&value, 0, &mut ids, &mut actual);
         actual.push_str("\n\n");
     }
@@ -323,9 +324,16 @@ fn normalized_id(text: &str, ids: &mut HashMap<String, usize>) -> String {
     format!("<id-{}>", ids.entry(text.to_string()).or_insert(next))
 }
 
+fn normalize_extractor_version(record: &mut Value) {
+    let version = &mut record["provenance"]["extractor_version"];
+    let suffix = version.as_str().expect("extractor version")
+        .strip_prefix(tree_hugger::PACKAGE_VERSION).expect("library version prefix");
+    assert!(suffix.starts_with("+rev."), "extractor revision suffix");
+    *version = Value::from(format!("<version>{suffix}"));
+}
+
 /// The report as the golden stores it.
-fn normalized_json(stdout: &str) -> String {
-    let mut report = json_of(stdout);
+fn normalized_json(mut report: Value) -> String {
     report["root_dir"] = Value::from("<ROOT>");
     if let Some(root) = report.get_mut("package_root_dir") {
         *root = Value::from("<ROOT>");
@@ -339,7 +347,13 @@ fn normalized_json(stdout: &str) -> String {
 #[test]
 fn json_symbols_over_multi_match_the_golden() {
     let scratch = Scratch::new(MULTI_FIXTURES);
-    let actual = normalized_json(&scratch.stdout(&["--json", "symbols", "--no-cache"]));
+    let mut report = json_of(&scratch.stdout(&["--json", "symbols", "--no-cache"]));
+    for file in report["files"].as_array_mut().expect("report files") {
+        for record in file["symbols"].as_array_mut().expect("file symbols") {
+            normalize_extractor_version(record);
+        }
+    }
+    let actual = normalized_json(report);
 
     if std::env::var_os("HUG_UPDATE_GOLDEN").is_some() {
         std::fs::write(manifest_dir!().join("tests/fixtures/golden/symbols.json"), &actual)

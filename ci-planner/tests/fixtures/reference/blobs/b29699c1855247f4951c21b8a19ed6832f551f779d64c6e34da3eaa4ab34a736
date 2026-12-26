@@ -1,0 +1,34 @@
+pub mod atomic;
+pub(crate) mod antigravity;
+pub(crate) mod backup;
+pub(crate) mod claude;
+pub mod claudine_config;
+pub(crate) mod codex;
+pub(crate) mod gemini;
+pub(crate) mod goose;
+pub(crate) mod kilo;
+pub mod json_conversion;
+pub(crate) mod kimicode;
+pub mod load;
+pub mod merge;
+pub mod messaging_block;
+pub mod migration;
+pub mod persist;
+pub mod schema;
+pub mod setup;
+pub(crate) mod opencode;
+pub(crate) mod pi;
+pub(crate) mod qwen;
+mod trait_def;
+pub mod tts;
+pub(crate) mod wire;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

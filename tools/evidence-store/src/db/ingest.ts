@@ -9,6 +9,9 @@
 //! observation, manifest, member, event, or revision step behind. There is no
 //! preflight SELECT. Arrays are bound as one JSON parameter and expanded with
 //! `json_each(?)`, which keeps every statement under D1's 100-parameter cap.
+//! A join from such an array to a table is written `CROSS JOIN`, which fixes
+//! the array as the outer loop: without table statistics SQLite may otherwise
+//! scan the repository's rows once per element, and D1 bills every row read.
 
 import type { IngestResult } from "../contracts/api.ts";
 
@@ -78,7 +81,7 @@ ON CONFLICT DO NOTHING`;
 const SELECT_OUTCOME = `
 SELECT o.observation_id, o.accepted_request_id = ?2 AS accepted
 FROM json_each(?3) j
-JOIN observations o ON o.repository_id = ?1 AND o.observation_id = j.value
+CROSS JOIN observations o ON o.repository_id = ?1 AND o.observation_id = j.value
 ORDER BY j.key`;
 
 const SELECT_REVISION = "SELECT evidence_revision FROM repositories WHERE repository_id = ?1";

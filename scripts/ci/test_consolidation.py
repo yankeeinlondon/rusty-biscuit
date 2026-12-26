@@ -31,9 +31,9 @@ import consolidation as tool  # noqa: E402
 from tool_guard import require_tools  # noqa: E402
 
 REPO = tool.REPO_ROOT
-#: `just/ci-local.just` runs this suite and nothing else does (the toolkit is
-#: local-only by ruling, `2026-09-21-consolidated-test-binaries` R1).
-CI_LOCAL = "`just ci-local`'s ci-infra self-tests, the only place this suite runs"
+#: `just test-ci-local-only` runs this suite and nothing else does (the toolkit
+#: is local-only by ruling, `2026-09-21-consolidated-test-binaries` R1).
+CI_LOCAL = "`just test-ci-local-only`, the only place this suite runs"
 
 #: Fixture copies shaped like the canonical expressions. Production code never
 #: holds these; it asks `just _tier_filter`.

@@ -1,0 +1,12 @@
+#[test]
+#[test]
+/// One `#[test]` per provider so nextest runs the parse- and schema-resolve-heavy
+            #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

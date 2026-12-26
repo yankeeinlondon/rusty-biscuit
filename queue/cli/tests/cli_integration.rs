@@ -29,7 +29,9 @@ fn cli_shows_version() {
         .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::contains("queue 0.1.0"));
+        .stdout(predicate::function(|stdout: &str| {
+            stdout.lines().eq([concat!("queue ", env!("CARGO_PKG_VERSION"))])
+        }));
 }
 
 #[test]
@@ -68,5 +70,7 @@ fn cli_short_version_works() {
         .arg("-V")
         .assert()
         .success()
-        .stdout(predicate::str::contains("0.1.0"));
+        .stdout(predicate::function(|stdout: &str| {
+            stdout.lines().eq([concat!("queue ", env!("CARGO_PKG_VERSION"))])
+        }));
 }

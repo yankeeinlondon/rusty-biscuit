@@ -41,6 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use biscuit_terminal::prelude::{Table, TableColumn, Terminal, TerminalRenderable, WordWrap};
+use evidence_client::failure_reports::threshold;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -1100,40 +1101,10 @@ fn resolve_threshold(options: &Options, root: &Path) -> Result<f64> {
     default_slow_period(&text).with_context(|| format!("reading slow-timeout from {}", path.display()))
 }
 
-/// `[profile.default] slow-timeout`'s period, in seconds. Nextest accepts both
-/// `slow-timeout = "5s"` and `slow-timeout = { period = "5s", ... }`.
+/// `[profile.default] slow-timeout`'s period, in seconds: the threshold failure
+/// reports share (`evidence_client::failure_reports::threshold`).
 fn default_slow_period(config: &str) -> Result<f64> {
-    let config: toml::Table = toml::from_str(config)?;
-    let timeout = config
-        .get("profile")
-        .and_then(|profile| profile.get("default"))
-        .and_then(|default| default.get("slow-timeout"))
-        .ok_or_else(|| anyhow!("[profile.default] declares no slow-timeout"))?;
-    let period = match timeout {
-        toml::Value::String(period) => period.as_str(),
-        toml::Value::Table(table) => table
-            .get("period")
-            .and_then(toml::Value::as_str)
-            .ok_or_else(|| anyhow!("slow-timeout has no period"))?,
-        _ => bail!("slow-timeout is neither a duration nor a table"),
-    };
-    parse_duration(period)
-}
-
-/// A Nextest duration (`500ms`, `5s`, `2m`, `1h`) in seconds.
-fn parse_duration(text: &str) -> Result<f64> {
-    let text = text.trim();
-    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let number: f64 = number.parse().with_context(|| format!("`{text}` is not a duration"))?;
-    let scale = match unit.trim() {
-        "ms" => 0.001,
-        "s" | "" => 1.0,
-        "m" | "min" => 60.0,
-        "h" => 3600.0,
-        other => bail!("unknown duration unit `{other}` in `{text}`"),
-    };
-    Ok(number * scale)
+    threshold::default_slow_period(config).map_err(|error| anyhow!("{error}"))
 }
 
 // ---------------------------------------------------------------------------

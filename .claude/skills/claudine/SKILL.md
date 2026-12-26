@@ -2066,12 +2066,10 @@ Darkmatter's docs tree. In process they are Claudine's registered host:
 verifies the compiled format 4 inventory with Darkmatter's
 `VerifiedSnapshot::from_embedded` and loads it with
 `registration::load_embedded_deferred` (`bundle::compiled_profile`: the YAML
-kinds are prepared at their first lookup, which a whole-YAML validation such
-as a `kind: sequence` root makes and a Markdown composition does not, and the
-declared-type check is not run per process;
-`RegistrationInventory::claudine_lists()`, so publish, setup, doctor's repair
-and `claudine registrations`, runs both through
-`bundle::verified_compiled_profile`, and
+kinds are served at their first lookup from the shipped artifact by
+`shipped::registered_kind`, prepared from text only when it is refused, and the
+declared-type check is not run per process; publishing does not verify the
+compiled inventory again either;
 `claudine_schemas_embedded.rs::the_compiled_profile_defers_nothing_that_refuses`
 proves the compiled inventory against the eager load), and `discover_schema_owner` passes it through
 `with_claudine_registration` before root trigger discovery, so registered
@@ -2702,6 +2700,20 @@ refuses `run`, `run_values`, and `run_structured` alike, and its
 
 The `claudine` library's modules and what each owns are in
 [module-map.md](module-map.md).
+
+## Implementation phase driver
+
+`prompts/_implement/implement-plan.md` runs one phase per loop pass through
+its own lifecycle, not a Claudine command. A phase advances when its agent
+exits successfully: `success` writes the next `phase` to the plan, then stages
+and commits the work. `failure` retries a transient provider error, and
+`stop-before-phase` in the plan ends the loop cleanly before a held phase.
+There is no journal: the plan's `phase` is the only progress record. Its tests
+are opt-in (`just test-prompts`); ordinary regression tests use the frozen
+routing fixture.
+The Goose profile delivers large headless prompts through
+`--instructions -` and counts UTF-16 units and argument escaping before
+choosing argv delivery.
 
 ## CLI Commands
 

@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { CAPACITY, LIMITS } from "../src/contracts/api.ts";
-import { PROOF_COMPLETION_FILE, PROOF_EXPECTED_FILE } from "../src/contracts/evidence.ts";
+import { ENVIRONMENTS, PROOF_COMPLETION_FILE, PROOF_EXPECTED_FILE } from "../src/contracts/evidence.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -176,7 +176,6 @@ interface MeasuredObservation {
 
 type ParsedNote =
   | { kind: "collection" | "receipt"; observations: MeasuredObservation[] }
-  | { kind: "scope" }
   | { kind: "unparseable"; reason: string };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -195,8 +194,6 @@ export function parseNote(text: string, environment: string, annotated: string):
     return { kind: "unparseable", reason: `invalid JSON: ${(error as Error).message}` };
   }
   if (!isObject(document)) return { kind: "unparseable", reason: "not an object" };
-  // `refs/notes/ci-local/scope` holds scope receipts, not evidence.
-  if (environment === "scope") return { kind: "scope" };
   const version = document["schema_version"];
   if (version === 3 && Array.isArray(document["observations"])) {
     const observations: MeasuredObservation[] = [];
@@ -420,7 +417,6 @@ export interface InventoryReport {
     observations_by_source_version: Record<string, number>;
     unparseable_notes: number;
     unparseable_reasons: string[];
-    scope_notes: number;
     observed_cells: number;
     cells_by_environment: Record<string, number>;
     observation_canonical_bytes: Percentiles;
@@ -532,7 +528,6 @@ export async function runInventory(options: InventoryOptions, sources: Sources):
       observations_by_source_version: {},
       unparseable_notes: 0,
       unparseable_reasons: [],
-      scope_notes: 0,
       observed_cells: 0,
       cells_by_environment: {},
       observation_canonical_bytes: percentiles([]),
@@ -585,6 +580,9 @@ export async function runInventory(options: InventoryOptions, sources: Sources):
     };
     for (const ref of refs) {
       const environment = ref.ref.split("/").pop() ?? ref.ref;
+      // Only per-environment refs hold evidence; any other notes ref (the
+      // retired `refs/notes/ci-local/scope`, for one) is not inventoried.
+      if (!(ENVIRONMENTS as readonly string[]).includes(environment)) continue;
       const firstSeen = new Map<string, number>();
       for (const version of ref.versions) {
         const parsed = parse(version.blob, environment, version.annotated);
@@ -598,10 +596,6 @@ export async function runInventory(options: InventoryOptions, sources: Sources):
         const text = blobs[blob] ?? "";
         blobSizes.push(utf8Bytes(text));
         const parsed = parse(blob, environment, annotated);
-        if (parsed.kind === "scope") {
-          report.notes.scope_notes += 1;
-          continue;
-        }
         if (parsed.kind === "unparseable") {
           unparseable += 1;
           report.notes.unparseable_reasons.push(`${ref.ref} ${annotated.slice(0, 9)}: ${parsed.reason}`);

@@ -1,0 +1,212 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            {
+              "bytes": 36,
+              "path": "alpha-L1-pass-12.xml",
+              "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+              "store": "artifact"
+            },
+            {
+              "base": "6e623047e40d653c65da09740e01079a08839488",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 4,
+                  "skipped": 0,
+                  "total": 4
+                },
+                "duration_s": 12,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "aabbccddeeff",
+                "outcome": "pass",
+                "package": "alpha",
+                "report": "alpha-L1-pass-12.xml"
+              },
+              "completion": "complete",
+              "observation_id": "3380d491bd55bc4d58ef7b070a4b0a2cdc81dc8a063a5206e8a1897cd342b206",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27",
+                  "os": "Darwin",
+                  "report_dir": "<root>/retained"
+                },
+                "kind": "hosted",
+                "run_id": "424242",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "795e20e8ff45d839bd7fb9e8f4bc6bf021330ee2bb105529a726a149218f704a",
+                "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+                "nextest_version": "0.9.99",
+                "target": "aarch64-apple-darwin"
+              },
+              "reports": [
+                {
+                  "bytes": 36,
+                  "path": "alpha-L1-pass-12.xml",
+                  "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "00112233445566778899aabb"
+            }
+          ],
+          "result": true
+        }
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/7d62fa887800e8ea9e84359a157c0d82e1ce07728221cdc5c4c5d534f95ae3ff.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "4bf5289e6b518a2ee06d0d5f9d65ae285eec4119",
+      "804adbf4e8db27a35f9dc9fd938bb519ac748293",
+      "865c0c55f6452cc997ccfa76164f0ba2c302aff2",
+      "a70eec4cf462c7e8b1593022991538c7545331a3",
+      "aded07c6910c58865a686b0c7cb8bf6c06325ef3",
+      "cb221d21ca2e4cc21de20233c5d1c925f95852da"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/6893a79eacc18ccf542e4ad6b76f49531a6dfd5f4974f16884c93f86100b55b5.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "5045d85c6a530718438107f724478b8b38482899",
+      "refs/notes/ci-local/wsl2-ubuntu": "4fb24ac23eb3a81a9dd669006f2c6adfd4b6cc15"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_proof_survives_a_failure_and_a_cancellation_and_the_retry_runs_only_the_rest-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt103-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "3380d491bd55bc4d58ef7b070a4b0a2cdc81dc8a063a5206e8a1897cd342b206",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-12.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/rig-alpha-0"
+            },
+            "observation": "2b9901af50a05a82f6318ca9ab07d67783da481195aceaad04dc2e66cc19ee35",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-12.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/rig-beta-0"
+            },
+            "observation": "fc8c64015de91fcb01580f18a83213366dc050719a2ff9988b42737c0a7d8356",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        }
+      ],
+      [
+        "failed-cell: beta/macos-latest/L1 failed; failing evidence is diagnostic only"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_proof_survives_a_failure_and_a_cancellation_and_the_retry_runs_only_the_rest-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_proof_survives_a_failure_and_a_cancellation_and_the_retry_runs_only_the_rest",
+  "test_outcome": "pass"
+}

@@ -27,7 +27,7 @@
 //! | --- | --- | --- |
 //! | [`Registry::registered`] | [`registered_payload`], served to [`claudine_hosts`](super::bundle::claudine_hosts)'s profile | registration prepares the trigger's payload |
 //! | [`Registry::globals`] | [`claudine_globals`](super::globals::claudine_globals) | the namespace members prepared ([`prepare_namespace_catalog`]) |
-//! | [`Registry::kinds`] | [`formal_sequence_kind`] | the `yaml-schema` members prepared ([`prepare_kinds`]) |
+//! | [`Registry::kinds`] | [`formal_sequence_kind`], and [`registered_kind`], served to [`claudine_hosts`](super::bundle::claudine_hosts)'s profile | the `yaml-schema` members prepared ([`prepare_kinds`]) |
 //!
 //! Every record keeps its member's bundle path (`schemas/seq.yaml`) as its
 //! provenance. Regenerate with `just shipped-schemas` from the repository
@@ -55,8 +55,11 @@ use simplified_schema::SchemaShape;
 use super::globals::{CLAUDINE_GLOBALS, HOST_CATALOG_IDENTITY, globals_from_sources, prepare_namespace_catalog};
 use crate::composition::inventory::{self, MemberKind};
 
+mod kinds;
 mod pool;
 
+pub use kinds::{KindRecord, PreparedKind, formal_sequence_kind, prepare_kinds, registered_kind};
+use kinds::{accept_kinds, kinds_from_sources};
 use pool::{JsonPool, PoolAccess, TypedPool, accept_json_pool, accept_typed_pool, pool, restore_definitions, restore_json_schema};
 #[cfg(test)]
 use pool::{FingerprintedEntry, PoolBuilder, accept_pool, check_lowered_bodies, pool_definitions, pool_json_schema};
@@ -67,7 +70,7 @@ pub const OWNER: &str = "claudine";
 /// Claudine's preparation revision. Increment it whenever code changes what
 /// the shipped sources prepare to (a record's shape, or how the bundle or the
 /// host catalog is prepared), then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 12;
+pub const PREPARATION_REVISION: u32 = 13;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "claudine/lib/generated/shipped.json";
@@ -126,22 +129,6 @@ pub struct ClaudinePayload {
     pub globals: GlobalCatalogRecord,
     /// The inventory's `yaml-schema` members, prepared, in bundle-path order.
     pub kind_definitions: Vec<KindRecord>,
-}
-
-/// One prepared `kind: yaml-schema` member: what a document of its kinds is
-/// validated against.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KindRecord {
-    /// The member's bundle path (`schemas/formal-sequence-file.yaml`), its
-    /// provenance.
-    pub path: String,
-    /// The kinds its `$schema` claims, in first-declared order.
-    pub kinds: Vec<String>,
-    /// The lowered JSON Schema of its `$schema`, an object. In the artifact
-    /// its root `$defs` is the ordered list of its entries' digests in the
-    /// `json_schema_definitions` pool.
-    pub json_schema: serde_json::Value,
 }
 
 /// One trigger member's registered payload. `D` is how its definitions are
@@ -206,20 +193,9 @@ fn native_path(portable: &str) -> PathBuf {
     portable.split('/').collect()
 }
 
-/// An accepted [`KindRecord`], ready to validate with.
-#[derive(Debug)]
-pub struct PreparedKind {
-    /// [`KindRecord::path`].
-    pub path: String,
-    /// [`KindRecord::kinds`].
-    pub kinds: Vec<String>,
-    /// [`KindRecord::json_schema`], shared by every validator built from it.
-    pub json_schema: std::sync::Arc<serde_json::Value>,
-}
-
 /// An accepted artifact's entries, one [`Section`] per payload member.
-/// `registered` depends on both pools and `kinds` on the JSON pool, each
-/// only once a record names an entry; a pool and `globals` depend on
+/// `registered` and `kinds` depend on both pools, each only once a record
+/// names an entry; a pool and `globals` depend on
 /// nothing, so every section caches its own result (or the refusal of the
 /// pool it needed) once.
 struct Prepared {
@@ -242,7 +218,9 @@ impl Prepared {
     }
 
     fn kinds(&self) -> Result<&Vec<PreparedKind>, &Refusal> {
-        self.kinds.get_with_dependencies(|acceptance, records| accept_kinds(acceptance, records, &|| self.json_schema_definitions()))
+        self.kinds.get_with_dependencies(|acceptance, records| {
+            accept_kinds(acceptance, records, &|| self.typed_definitions(), &|| self.json_schema_definitions())
+        })
     }
 
     fn typed_definitions(&self) -> Result<&TypedPool, &Refusal> {
@@ -478,100 +456,6 @@ fn check_current_extension(catalog: &GlobalCatalog) -> Result<(), String> {
         return Err(format!("the extension of `current` declares {declared:?}, not {CURRENT_EXTENSION_MEMBERS:?}"));
     }
     Ok(())
-}
-
-fn accept_kinds(
-    _: &Acceptance<'_>,
-    records: Vec<KindRecord>,
-    json: &PoolAccess<'_, JsonPool>,
-) -> Result<Vec<PreparedKind>, SectionError> {
-    let expected: Vec<String> = inventory::members_of(MemberKind::YamlSchema).map(|member| member.bundle_path()).collect();
-    if records.len() != expected.len() {
-        return Err(RecordError::new("", format!("{} kinds are recorded, {} are compiled in", records.len(), expected.len())).into());
-    }
-    records
-        .into_iter()
-        .zip(expected)
-        .enumerate()
-        .map(|(index, (mut record, path))| {
-            let at = format!("/{index}");
-            if record.path != path {
-                return Err(RecordError::new(format!("{at}/path"), format!("`{}` is recorded where `{path}` belongs", record.path)).into());
-            }
-            if !record.json_schema.is_object() {
-                return Err(RecordError::new(format!("{at}/json_schema"), "a kind lowers to a JSON Schema object").into());
-            }
-            if record.kinds.is_empty() {
-                return Err(RecordError::new(format!("{at}/kinds"), "a kind definition claims at least one kind").into());
-            }
-            restore_json_schema(&mut record.json_schema, &format!("{at}/json_schema"), json)?;
-            Ok(PreparedKind { path: record.path, kinds: record.kinds, json_schema: std::sync::Arc::new(record.json_schema) })
-        })
-        .collect()
-}
-
-/// Prepares every `yaml-schema` member of the inventory from its embedded
-/// bytes inside the inventory's bundle scope, as a reader of the published
-/// bundle prepares it, and returns its record.
-///
-/// ## Errors
-///
-/// A message naming the first member that does not prepare or claims no
-/// kind.
-pub fn prepare_kinds() -> Result<Vec<KindRecord>, String> {
-    use simplified_schema::yaml_documents::{RegisteredDefinition, RegisteredSource};
-    let sources = inventory::bundle_sources();
-    let context = inventory::bundle_context();
-    inventory::members_of(MemberKind::YamlSchema)
-        .map(|member| {
-            let path = member.bundle_path();
-            let location = sources.path_of(&path).ok_or_else(|| format!("`{path}` is not a bundle member"))?;
-            let (resolved, _) = simplified_schema::resolve::bundle::with(sources, || {
-                simplified_schema::resolve::prepare_yaml_schema_text(
-                    &location,
-                    member.text,
-                    &[],
-                    &context,
-                    darkmatter::markdown::schemas::shipped_sources(),
-                )
-            });
-            let resolved = resolved.map_err(|error| format!("`{path}` does not prepare: {error}"))?;
-            let json_schema = resolved.json_schema.clone();
-            let source = RegisteredSource { host: crate::composition::registration::HOST_ID.to_string(), path: path.clone(), file: location };
-            let definition =
-                RegisteredDefinition::new(source, member.text, resolved, path.clone()).map_err(|error| format!("`{path}` claims no kind: {error}"))?;
-            Ok(KindRecord { kinds: definition.definition().kinds().to_vec(), path, json_schema })
-        })
-        .collect()
-}
-
-/// [`prepare_kinds`], once per process: the fallback when the shipped
-/// artifact's entry was refused.
-fn kinds_from_sources() -> &'static [PreparedKind] {
-    static KINDS: OnceLock<Vec<PreparedKind>> = OnceLock::new();
-    KINDS.get_or_init(|| {
-        darkmatter::note_work!(ShippedRuntimePreparation);
-        prepare_kinds()
-            .unwrap_or_else(|error| panic!("Claudine's YAML kinds must prepare: {error}"))
-            .into_iter()
-            .map(|record| PreparedKind { path: record.path, kinds: record.kinds, json_schema: std::sync::Arc::new(record.json_schema) })
-            .collect()
-    })
-}
-
-/// The prepared kind that claims `kind: sequence`
-/// (`schemas/formal-sequence-file.yaml`).
-///
-/// ## Panics
-///
-/// When no inventory member claims `sequence`: a build defect a test
-/// catches.
-pub fn formal_sequence_kind() -> &'static PreparedKind {
-    registry()
-        .kinds()
-        .iter()
-        .find(|kind| kind.kinds.iter().any(|claimed| claimed == "sequence"))
-        .expect("Claudine's inventory defines `kind: sequence`")
 }
 
 /// Prepares the payload from the compiled sources and runs every check

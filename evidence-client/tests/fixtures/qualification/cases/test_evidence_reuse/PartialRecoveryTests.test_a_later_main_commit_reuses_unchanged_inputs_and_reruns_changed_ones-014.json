@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/6959e5d9461155a01773b4032285570c44ccdeec8a320aafc54095c3bbb082e0.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/405aeec81afa4fd66d6f031d923156d99018d4084224f54491d68cf052a1adb5.json",
+    "refs": {
+      "refs/heads/main": "02cc0c2c57a48d11a72f862174b7fc2f9a6054b0",
+      "refs/notes/ci-local/macos-latest": "21b9b1b5c334b245438d773fda0a756735dbdd56",
+      "refs/notes/ci-local/wsl2-ubuntu": "4eb75a01deec9912dfd2dd7892e3d3c7eb7f2159"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones-014",
+  "nested_in": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones-009",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt100-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones-009",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones",
+  "test_outcome": "pass"
+}

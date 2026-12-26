@@ -20,6 +20,7 @@ mod benchmark_workloads;
 mod branch_head;
 mod cargo_lock_dependencies;
 mod committed_tree;
+mod comparison;
 #[cfg(feature = "remote")]
 mod focused_provider;
 mod git_parity;

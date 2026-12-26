@@ -1,0 +1,1 @@
+{"access":"read-write","access_key_id":"fixture-key-id","bucket":"rusty-biscuit-evidence","endpoint":"https://account.r2.cloudflarestorage.com","kind":"evidence_client_config","schema_version":1,"secret_access_key":"fixture-secret-value"}

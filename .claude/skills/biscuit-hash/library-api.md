@@ -7,6 +7,7 @@
 | `xx_hash` | Yes | `xxhash-rust` | XXH64 for content hashing |
 | `blake3` | No | `blake3` | Cryptographic hashing |
 | `argon2id` | No | `argon2`, `rand`, `thiserror` | Password hashing |
+| `sha256` | No | `sha2` | SHA-256 as lowercase hex |
 | `json` | No | `serde`, `serde_json` | Canonical JSON rendering and hashing |
 
 ## xxHash API (default feature)
@@ -141,6 +142,26 @@ assert_eq!(bytes.len(), 32);
 // Trimmed variant for whitespace-insensitive hashing
 use biscuit_hash::blake3_hash_trimmed;
 assert_eq!(blake3_hash_trimmed("  hello  "), blake3_hash_trimmed("hello"));
+```
+
+## SHA-256 API (requires `sha256` feature)
+
+For identities that must equal another tool's SHA-256, such as Python's
+`hashlib.sha256(...).hexdigest()` or an object-store checksum. Prefer BLAKE3
+for self-contained integrity checks.
+
+```rust
+use biscuit_hash::{Sha256Hasher, sha256_hash_bytes, sha256_hash_reader};
+
+/// 64 lowercase hex characters
+pub fn sha256_hash_bytes(data: &[u8]) -> String;
+
+/// Streams `reader`; same digest as `sha256_hash_bytes` over the same bytes
+pub fn sha256_hash_reader(reader: impl std::io::Read) -> std::io::Result<String>;
+
+/// Incremental, for chunks a `Read` cannot wrap (an async stream):
+/// `new()`, `update(&[u8])`, `finalize() -> String`
+pub struct Sha256Hasher;
 ```
 
 ## Argon2id API (requires `argon2id` feature)

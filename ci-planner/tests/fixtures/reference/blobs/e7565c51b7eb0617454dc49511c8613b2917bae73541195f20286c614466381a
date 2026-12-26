@@ -1,0 +1,7 @@
+#[path = "../../../../renderable/tests/support/adjacent_code_matrix.rs"]
+mod matrix;
+        $(#[test] fn $name() { assert_slice($group, $dialect, $part, $parts); })*
+#[test]
+#[test]
+#[test]
+#[test]

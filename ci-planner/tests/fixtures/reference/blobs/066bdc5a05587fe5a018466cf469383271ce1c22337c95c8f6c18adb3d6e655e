@@ -1,0 +1,13 @@
+{
+  "base": "27900815b17bb6e14c912a875a51a044df891863",
+  "base_tree": "2f814306c397687c5fe649902ee7058e1dc8a876",
+  "head": "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+  "head_tree": "8f36a3f90437baeed97909d4bff5e4fe7749ec28",
+  "outcome": "verified",
+  "packages": [
+    "evidence-client-cli"
+  ],
+  "pr": 162,
+  "reason": "verified",
+  "schema_version": 1
+}

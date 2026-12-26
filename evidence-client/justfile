@@ -1,0 +1,144 @@
+set dotenv-load
+set positional-arguments
+# set allow-duplicate-recipes
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+
+BOLD := '\033[1m'
+DIM := '\033[2m'
+ITALIC := '\033[3m'
+RESET := '\033[0m'
+RED := '\033[31m'
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo "evidence-client Library & CLI"
+    echo "============================="
+    echo
+    just --list | grep -v 'default'
+
+# build library and CLI
+build *args="":
+    @just _build evidence-client "Evidence Client Library" {{args}}
+    @just _build evidence-client-cli "Evidence Client CLI" {{args}}
+
+# --- Canonical lifecycle recipe set -----------------------------------------
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "evidence-client; evidence-client-cli"
+
+# test library and CLI
+test *args="":
+    @just _test_all "evidence-client; evidence-client-cli" {{args}}
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{ args }}
+
+# not applicable: evidence-client has no real-terminal (Level-2) tests
+test-l2:
+    @echo "test-l2: not applicable for evidence-client"
+
+# not applicable: evidence-client has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for evidence-client"
+
+# not applicable: evidence-client emits no HTML
+test-browser:
+    @echo "test-browser: not applicable for evidence-client"
+
+# Run the live R2 conditional-write check (needs a read-write evidence-client configuration; skips without one unless EVIDENCE_CLIENT_REAL_R2_REQUIRED=1)
+test-real *args="":
+    @eval "$(just _test_run_scope)"; just _test_real evidence-client {{args}}
+
+# Lint the library and CLI
+lint:
+    @just _lint evidence-client
+    @just _lint evidence-client-cli
+
+# not applicable: evidence-client has no benchmarks
+bench:
+    @echo "bench: not applicable for evidence-client"
+
+# Per-package LCOV coverage for the library and CLI.
+coverage *args="":
+    @just _coverage evidence-client {{args}}
+    @just _coverage evidence-client-cli {{args}}
+
+# Doctests for the library and CLI.
+doctest *args="":
+    @just _doctest evidence-client {{args}}
+    @just _doctest evidence-client-cli {{args}}
+
+# not applicable: evidence-client has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for evidence-client"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# Compare the frozen parity, qualification, and differential corpora with today's Python (POSIX hosts)
+fixtures-check:
+    @python3 -I tests/fixtures/capture_parity.py --check
+    @python3 -I tests/fixtures/qualification/capture.py --check
+    @python3 -I tests/fixtures/differential/capture.py --check
+
+# Recapture the differential fixture from this repository's notes, then rewrite its report (POSIX hosts)
+differential:
+    @python3 -I tests/fixtures/differential/capture.py
+    @just differential-report
+
+# Reclassify the differential fixture's expected changes and rewrite its report.json from the Rust comparison
+differential-report:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    filter='test(/^differential::/)'
+    EVIDENCE_CLIENT_DIFFERENTIAL_OUT="$out" cargo nextest run -p evidence-client -E "$filter" --no-fail-fast
+    python3 -I tests/fixtures/differential/classify.py "$out" || true
+    rm -f "$out"/*.json
+    EVIDENCE_CLIENT_DIFFERENTIAL_OUT="$out" cargo nextest run -p evidence-client -E "$filter" --no-fail-fast
+    python3 -I tests/fixtures/differential/capture.py --report "$out"
+
+# Check the differential fixture: today's Python replays its decisions, and the Rust comparison has zero unexplained mismatches
+differential-check:
+    @python3 -I tests/fixtures/differential/capture.py --check
+    @cargo nextest run -p evidence-client -E 'test(/^differential::/)'
+
+# install CLI binary
+install *args="":
+    @just build --release
+    @just _install "./cli" "Evidence Client" "evidence-client" {{args}}
+
+# run CLI in development mode
+cli *args="":
+    @cargo run -p evidence-client-cli -- {{args}}
+
+# Decide release readiness of a release_request over a resolved plan (read-only)
+release-ready request plan *args="":
+    @cargo run --quiet -p evidence-client-cli -- release ready --request "{{join(invocation_directory(), request)}}" --plan "{{join(invocation_directory(), plan)}}" --repo "{{justfile_directory()}}/.." {{args}}
+
+# No-op recipe: reference color vars so linters won't report them as unused.
+# Run `just _colors` if you want to exercise this (it does nothing).
+_colors:
+    @: {{BOLD}} {{ITALIC}} {{RESET}} {{RED}} {{DIM}} >/dev/null || true

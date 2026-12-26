@@ -1,0 +1,70 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/commits/cccccccccccccccccccccccccccccccccccccccc/pulls?per_page=100"
+          ],
+          "raised": {
+            "message": "Command 'gh' timed out after 15 seconds",
+            "type": "subprocess.TimeoutExpired"
+          }
+        }
+      ]
+    },
+    "event": {
+      "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "event_name": "push",
+    "ref": "refs/heads/main",
+    "repo": "owner/repo",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [
+    "wait"
+  ],
+  "entry_point": "reuse_validation.check_validation",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "ValidationTests.test_api_and_git_errors_fall_back_to_normal_ci-001",
+  "nested_in": null,
+  "patched": {
+    "reuse_validation.git_revision": {
+      "$callable": "<MagicMock name='git_revision' id='<id>'>",
+      "tape": [
+        {
+          "args": [
+            "HEAD"
+          ],
+          "result": "cccccccccccccccccccccccccccccccccccccccc"
+        },
+        {
+          "args": [
+            "HEAD^{tree}"
+          ],
+          "result": "dddddddddddddddddddddddddddddddddddddddd"
+        }
+      ]
+    }
+  },
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      "",
+      "Validation evidence could not be verified; running normal CI."
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ValidationTests.test_api_and_git_errors_fall_back_to_normal_ci-001",
+  "suite": "test_reuse_validation",
+  "test_id": "ValidationTests.test_api_and_git_errors_fall_back_to_normal_ci",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,235 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "02cc0c2c57a48d11a72f862174b7fc2f9a6054b0",
+    "plan_path": "<root>/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            {
+              "bytes": 36,
+              "path": "alpha-L1-pass-12.xml",
+              "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+              "store": "artifact"
+            },
+            {
+              "base": "6e623047e40d653c65da09740e01079a08839488",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 4,
+                  "skipped": 0,
+                  "total": 4
+                },
+                "duration_s": 12,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "aabbccddeeff",
+                "outcome": "pass",
+                "package": "alpha",
+                "report": "alpha-L1-pass-12.xml"
+              },
+              "completion": "complete",
+              "observation_id": "af62e71a6ee7c19a3fa98c5bd4f62b8cc7e55b1f8e0b8a35b7febf19e0a120dc",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27",
+                  "os": "Darwin",
+                  "report_dir": "<root>/retained"
+                },
+                "kind": "hosted",
+                "run_id": "424242",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "795e20e8ff45d839bd7fb9e8f4bc6bf021330ee2bb105529a726a149218f704a",
+                "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+                "nextest_version": "0.9.99",
+                "target": "aarch64-apple-darwin"
+              },
+              "reports": [
+                {
+                  "bytes": 36,
+                  "path": "alpha-L1-pass-12.xml",
+                  "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "00112233445566778899aabb"
+            }
+          ],
+          "result": true
+        },
+        {
+          "args": [
+            {
+              "bytes": 35,
+              "path": "beta-L1-pass-12.xml",
+              "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+              "store": "artifact"
+            },
+            {
+              "base": "6e623047e40d653c65da09740e01079a08839488",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 4,
+                  "skipped": 0,
+                  "total": 4
+                },
+                "duration_s": 12,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "aabbccddeeff",
+                "outcome": "pass",
+                "package": "beta",
+                "report": "beta-L1-pass-12.xml"
+              },
+              "completion": "complete",
+              "observation_id": "d6761ca6328c8da8aa7ea9571f6f188810596fe25025c73ec638dfb8cdb5fe8f",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27",
+                  "os": "Darwin",
+                  "report_dir": "<root>/retained"
+                },
+                "kind": "hosted",
+                "run_id": "424242",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "263136a224c9cdc07a37aa4e47ea89041fe09a16a4e75e164601970a49038a37",
+                "expected_listing_digest": "71a20211e7ae2476854e5eec197bc873d638413518928954945e0c749672c4b1",
+                "nextest_version": "0.9.99",
+                "target": "aarch64-apple-darwin"
+              },
+              "reports": [
+                {
+                  "bytes": 35,
+                  "path": "beta-L1-pass-12.xml",
+                  "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "00112233445566778899aabb"
+            }
+          ],
+          "result": true
+        }
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/6959e5d9461155a01773b4032285570c44ccdeec8a320aafc54095c3bbb082e0.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/405aeec81afa4fd66d6f031d923156d99018d4084224f54491d68cf052a1adb5.json",
+    "refs": {
+      "refs/heads/main": "02cc0c2c57a48d11a72f862174b7fc2f9a6054b0",
+      "refs/notes/ci-local/macos-latest": "21b9b1b5c334b245438d773fda0a756735dbdd56",
+      "refs/notes/ci-local/wsl2-ubuntu": "4eb75a01deec9912dfd2dd7892e3d3c7eb7f2159"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones-009",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt100-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "d6761ca6328c8da8aa7ea9571f6f188810596fe25025c73ec638dfb8cdb5fe8f",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/rig-beta-0"
+            },
+            "observation": "8445ac82ae30107e2b11a89483818577b84270cd888572468f508dd371891ea9",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        }
+      ],
+      [
+        "gate-inputs-changed: alpha/macos-latest/L1 was tested on 8fa24cff2, whose gate inputs differ from this head's",
+        "gate-inputs-changed: alpha/wsl2-ubuntu/L1 was tested on 8fa24cff2, whose gate inputs differ from this head's"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones-009",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones",
+  "test_outcome": "pass"
+}

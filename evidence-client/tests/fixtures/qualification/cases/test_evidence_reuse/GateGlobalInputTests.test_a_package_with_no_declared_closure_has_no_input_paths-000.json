@@ -1,0 +1,39 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "package": "alpha",
+    "plan": {
+      "$value": "values/8c0a9bd42def6d9c2d2990d6163a584c2ab947afc79e0b68f0f792d98ea7bf52.json"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.cell_input_paths",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateGlobalInputTests.test_a_package_with_no_declared_closure_has_no_input_paths-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt024-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": null,
+  "schema": "qualification-case/v1",
+  "state_of": "GateGlobalInputTests.test_a_package_with_no_declared_closure_has_no_input_paths-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateGlobalInputTests.test_a_package_with_no_declared_closure_has_no_input_paths",
+  "test_outcome": "pass"
+}

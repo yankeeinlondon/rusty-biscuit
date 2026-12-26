@@ -87,7 +87,7 @@ COMPLETE=fish bh | source
 
 ### Feature Flags
 
-By default only the `xx_hash` algorithm is included but `blake3`, `argon2id`, and `json` (canonical JSON hashing) can be enabled where needed:
+By default only the `xx_hash` algorithm is included but `blake3`, `argon2id`, `sha256` (lowercase-hex SHA-256 for identities shared with other tools), and `json` (canonical JSON hashing) can be enabled where needed:
 
 ```sh
 cargo add biscuit-hash -F blake3,argon2id

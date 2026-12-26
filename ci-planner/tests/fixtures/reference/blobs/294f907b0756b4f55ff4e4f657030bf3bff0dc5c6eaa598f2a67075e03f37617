@@ -1,0 +1,3 @@
+/// One attribute as written: `#[tokio::test]` is `tokio::test` with no
+    #[test]
+                "#[tokio::test]\nasync fn t() {}\n",

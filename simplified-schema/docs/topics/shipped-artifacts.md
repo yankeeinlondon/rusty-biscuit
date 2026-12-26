@@ -289,27 +289,29 @@ wire version 2 (version 1 sizes for comparison):
 | --- | --- | --- | --- | --- |
 | `simplified-schema` | `simplified-schema/lib/generated/shipped.json` | nothing | 7,003 B | 7,003 B |
 | `darkmatter` | `darkmatter/lib/generated/shipped.json` | `simplified-schema` | 1,221,372 B | 1,657,540 B |
-| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` | 1,132,181 B | 12,201,717 B |
+| `claudine` | `claudine/lib/generated/shipped.json` | `simplified-schema`, `darkmatter` | 1,366,853 B | 12,201,717 B |
 
 The version 2 sizes are measured with every structured named type
 [stored once](./language/objects-and-named-types.md#shared-named-types),
 even when one place uses it. Before that rule, a type used at one place was
 copied into it, and the artifacts measured 7,003 B, 1,212,723 B, and
-2,418,904 B. Claudine's shrank by about 53%, mostly because its lifecycle
+2,418,904 B. Claudine's shrank by about 53%, to 1,132,181 B, mostly because its lifecycle
 `loop` and action `bundle` bodies are now pooled definitions rather than
 copies inside each record. Darkmatter's grew by 8,649 B because each global
 catalog declaration now carries a definition table for the types it
 reaches. Darkmatter's `inline_baseline` section is prepared with no stored
 types at all, and its compact JSON value is unchanged at 439,721 B.
-Claudine's artifact is held under 1,300,000 B by a test in its L1 suite.
+Claudine's later grew when
+each kind record became complete, so that no process prepares a kind from
+text; it is held under 1,400,000 B by a test in its L1 suite.
 
 ### Pooled definitions
 
 Claudine's six registered trigger payloads and four YAML kind definitions
 are prepared over largely the same shared types, so at wire version 1 each
 record carried its own copy of every named-type definition it used: a
-registered payload in both its typed table and its lowered `$defs`, a kind
-in its lowered `$defs` only (a kind has no typed table). At wire version 2
+registered payload or a kind in both its typed table and its lowered
+`$defs`. At wire version 2
 Claudine keeps one copy of each distinct definition in two **pools** shared
 across records, and every record selects the entries it needs by listing
 their digests, in its own order:
@@ -317,14 +319,14 @@ their digests, in its own order:
 ```json
 "registered":[{"path":"schemas/composition.yaml","payload":{"json_schema":{…,"$defs":["9c40a444079810b4",…]},"definitions":["2cd44edf0182840c",…],…}}, …]
 "globals":{"identity":"claudine/registration",…}
-"kind_definitions":[{"path":"schemas/formal-sequence-file.yaml","kinds":["sequence"],"json_schema":{…,"$defs":[…]}}, …]
+"kind_definitions":[{"path":"schemas/formal-sequence-file.yaml","kinds":["sequence"],"json_schema":{…,"$defs":[…]},"definitions":[…],…}, …]
 "typed_definitions":{"2cd44edf0182840c":[{"namespace":{"BundleFile":"<claudine>/schemas/lifecycle-events.yaml"},"name":"loop-action"},{"body":…}], …}
 "json_schema_definitions":{"9c40a444079810b4":["loop-action",{"type":"object",…}], …}
 ```
 
 - `typed_definitions` maps a digest to a `[key, definition]` pair, the
-  parsed named type. A payload's `definitions` is the ordered list of its
-  digests.
+  parsed named type. A payload's or kind's `definitions` is the ordered list
+  of its digests.
 - `json_schema_definitions` maps a digest to a `[name, schema]` pair: the
   `$defs` member name and its complete lowered body (a JSON object or
   boolean). A root `json_schema`'s `$defs` is the ordered list of its
@@ -349,12 +351,12 @@ Which sections each Claudine view reads:
 flowchart LR
     R[registered] --> T[typed_definitions]
     R --> J[json_schema_definitions]
-    K[kind_definitions] --> J
+    K[kind_definitions] --> T
+    K --> J
     G[globals]
 ```
 
-Globals read no pool, a kind never reads the typed pool, and a pool reads
-no other section.
+Globals read no pool, and a pool reads no other section.
 
 ## How an artifact is loaded
 

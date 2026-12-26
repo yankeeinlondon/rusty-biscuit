@@ -1,0 +1,58 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/8dccf50b1aa1a3c9c8f0bd1ee1e8ec037694fa59c60a75b8f621880623d298c2.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0613c6d5a9d5d7b7dd4ea2dac7493644e2640fa3",
+      "25bb6651750f8dc8f8985a8d04512647f17e151e",
+      "286caab2e1f4bc3588ca5a9b3ec1674786e27597",
+      "680295a2adb76d57658da5d08b094cf68e784a22",
+      "69ddf8e834d5f249c874d921b2caafc4783201ad",
+      "d974d70387049f473a0f6cf94e12add0f7a924c5",
+      "ffa42574c2242c3343ec69b4d94217afdb9495f3"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/08077a486d4771a4112378acddab220c5514e0164d414115aa14a471f047ba2c.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "c964c67abe4bc36813b440b15a88799481c1b519"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt102-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: beta/wsl2-ubuntu/L1 failed; failing evidence is diagnostic only",
+        "conflicting-evidence: beta/wsl2-ubuntu/L1 has both passing and failing evidence for the same inputs and nothing orders them; it executes"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it-001",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it",
+  "test_outcome": "pass"
+}

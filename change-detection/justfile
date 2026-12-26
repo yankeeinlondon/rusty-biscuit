@@ -1,0 +1,118 @@
+set dotenv-load
+set positional-arguments
+# set allow-duplicate-recipes
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+import "../just/skills.just"
+
+BOLD := '\033[1m'
+DIM := '\033[2m'
+ITALIC := '\033[3m'
+RESET := '\033[0m'
+RED := '\033[31m'
+GREEN := '\033[32m'
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo "change-detection Library & CLI"
+    echo "=============================="
+    echo
+    just --list | grep -v 'default'
+
+# build library and CLI
+build *args="":
+    @just _build change-detection "Change Detection Library" {{args}}
+    @just _build change-detection-cli "Change Detection CLI" {{args}}
+
+# --- Canonical lifecycle recipe set -----------------------------------------
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "change-detection; change-detection-cli"
+
+# test library and CLI
+test *args="":
+    @just _test_all "change-detection; change-detection-cli" {{args}}
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{ args }}
+
+# not applicable: change-detection has no real-terminal (Level-2) tests
+test-l2:
+    @echo "test-l2: not applicable for change-detection"
+
+# not applicable: change-detection has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for change-detection"
+
+# not applicable: change-detection emits no HTML
+test-browser:
+    @echo "test-browser: not applicable for change-detection"
+
+# not applicable: change-detection has no live-service tests
+test-real:
+    @echo "test-real: not applicable for change-detection"
+
+# Lint the library and CLI
+lint:
+    @just _lint change-detection
+    @just _lint change-detection-cli
+
+# not applicable: change-detection has no benchmarks
+bench:
+    @echo "bench: not applicable for change-detection"
+
+# Per-package LCOV coverage for the library and CLI.
+coverage *args="":
+    @just _coverage change-detection {{args}}
+    @just _coverage change-detection-cli {{args}}
+
+# Doctests for the library and CLI.
+doctest *args="":
+    @just _doctest change-detection {{args}}
+    @just _doctest change-detection-cli {{args}}
+
+# not applicable: change-detection has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for change-detection"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# install the `change` binary
+install *args="":
+    @just build --release
+    @just _install "./cli" "Change Detection" "change" {{args}}
+
+# run CLI in development mode
+cli *args="":
+    @cargo run -p change-detection-cli -- {{args}}
+
+# Publish this area's caller skill (`docs/use-skills/use-change-detection`)
+# into this host's user skill directory (`dest` overrides `~/.claude/skills`).
+publish-skills dest="":
+    @just _publish_use_skills "{{ dest }}"
+
+# No-op recipe: reference color vars so linters won't report them as unused.
+# Run `just _colors` if you want to exercise this (it does nothing).
+_colors:
+    @: {{BOLD}} {{ITALIC}} {{RESET}} {{RED}} {{GREEN}} {{DIM}} >/dev/null || true

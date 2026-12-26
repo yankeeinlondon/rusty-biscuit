@@ -1,0 +1,7 @@
+# The wheel tools `pypi_wheel.py` runs with inside the pinned Ubuntu 22.04
+# build container: auditwheel and its dependencies, installed by `build.sh`
+# into a temporary venv with `--require-hashes --only-binary :all:`.
+# Digests are PyPI's recorded SHA-256 of each wheel.
+auditwheel==6.8.2 --hash=sha256:05fd2dd4b743217cd5f66066adc95b03a079424b1f0a878ad1e40fe2cdea4704
+packaging==25.0 --hash=sha256:29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484
+pyelftools==0.32 --hash=sha256:013df952a006db5e138b1edf6d8a68ecc50630adbd0d83a2d41e7f846163d738

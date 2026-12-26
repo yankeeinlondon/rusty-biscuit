@@ -1,0 +1,25 @@
+mod launchd;
+mod openrc;
+mod runit;
+mod systemd;
+mod windows_scm;
+#[cfg(any(test, feature = "bench-internals"))]
+#[doc(hidden)]
+pub mod benchmark;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

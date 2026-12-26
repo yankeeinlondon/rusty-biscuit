@@ -71,10 +71,10 @@ and usually a `note`. The remaining fields depend on the kind:
 | Kind | Question it answers | Recorded answer |
 |---|---|---|
 | `canonical` | What are the canonical bytes of this JSON text? | `canonical` (a `.canonical` file, no trailing newline) and `identity` (SHA-256 hex of those bytes) |
-| `loader` | Does the strict loader accept these bytes? | `accepts`; on rejection `stage` (`decode` or `parse`), `exception`, and `error` (Python's message); on acceptance `canonical_text` |
+| `loader` | Does the strict loader accept these bytes? | `accepts`; on rejection `stage` (`decode` or `parse`), `exception` (the Python class), `category` (the port's loader code: `invalid-utf8`, `byte-order-mark`, `empty-document`, `trailing-content`, `duplicate-key`, `nonfinite-number`, or `syntax`), and, only for the loader's own `duplicate-key` and `nonfinite-number` refusals, `error` (that message); on acceptance `canonical_text` |
 | `collection` | What is this real-shape v3 collection's identity? | `canonical`, `identity`, `observation_ids` (recomputed from content), `problems` (always `[]`), and `source` (which Python producer built it) |
-| `receipt-adapter` | What v3 collection does this v2 receipt adapt to? | `home` (directory to use as `HOME`, holding the report files), `receipt_problems`, and either the adapted collection (`canonical`, `identity`, `observation_ids`, `problems`) or `error` |
-| `validator` | What problems does the validator report? | `target` (`collection` or `receipt`), `problems` (exact strings), `codes` (the text before the first `:` of each), `valid`; or `exception` when the Python validator crashes |
+| `receipt-adapter` | What v3 collection does this v2 receipt adapt to? | `home` (directory to use as `HOME`, holding the report files), `receipt_problems`, and either the adapted collection (`canonical`, `identity`, `observation_ids`, `problems`) or `error`, plus `os_error` (the Python class) when an unreadable report caused it |
+| `validator` | What problems does the validator report? | `target` (`collection` or `receipt`), `problems` (exact strings), `codes` (the text before the first `:` of each), `valid`; or `exception` (the Python class only) when the Python validator crashes |
 
 Inputs that the loader accepts are stored as `.json`; inputs it rejects are
 stored as `.txt`, byte for byte (some are deliberately invalid UTF-8). Validator
@@ -85,6 +85,18 @@ To reproduce a `receipt-adapter` case, set `HOME` (and `USERPROFILE` on
 Windows) to the case's `<name>.home` directory and adapt `<name>.json`. Report
 paths in the receipt resolve under the expanded `report_dir`. Error messages
 that contain the temporary home have it replaced by the literal `$HOME`.
+
+The manifest never records text the interpreter or the operating system
+writes: JSON syntax messages and their offsets, UTF-8 decode messages, a
+crashing validator's message, or the OS error a missing report raises. That
+wording changes between Python releases (3.12 reports a trailing comma as
+`Expecting property name enclosed in double quotes`, 3.15 as `Illegal trailing comma
+before end of object`, at a different column) and between platforms, while
+both versions still reject the same bytes. Those cases record the stage, the
+exception class, and a category decided from the input itself, so `--check`
+passes on every supported Python. Messages that `scripts/ci/` writes itself,
+such as `duplicate key 'a'` or a validator problem, are contract and stay
+recorded exactly.
 
 ## Shared validator groups
 

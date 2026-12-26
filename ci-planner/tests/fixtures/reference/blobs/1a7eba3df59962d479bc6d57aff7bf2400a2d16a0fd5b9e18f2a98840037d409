@@ -1,0 +1,1 @@
+//! `include_str!` inside the `#[test]` function and passes the text in, as

@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "3ec63a1ca3c3e961ced2ebf643cdac52cf04a281"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/bfd4a041c3ca526a37775a55e2720198a535205404f4877888c17ac7b204e370.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ab2c76e78aec25dcd1f2976d7e59abea3a24fb3db969e7fc4f4b2373b1b72682.json",
+    "refs": {
+      "refs/heads/main": "e3d1c3acb0d19288ad346fa73b7b3360548cc643",
+      "refs/notes/ci-local/macos-latest": "7255766bdce3493f948c214181d72380341fb885"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "JustRecipeIdentityTests.test_an_older_receipt_is_rejected_when_the_test_recipe_changed-001",
+  "nested_in": "JustRecipeIdentityTests.test_an_older_receipt_is_rejected_when_the_test_recipe_changed-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt038-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "9520f283e1b7f89e9d601df507b315aadc846c545d7b5833cd37bbb2d8896c5a",
+  "schema": "qualification-case/v1",
+  "state_of": "JustRecipeIdentityTests.test_an_older_receipt_is_rejected_when_the_test_recipe_changed-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "JustRecipeIdentityTests.test_an_older_receipt_is_rejected_when_the_test_recipe_changed",
+  "test_outcome": "pass"
+}

@@ -189,8 +189,8 @@ class NativeNoticeTests(unittest.TestCase):
             self.notices([pcre2], [pcre2])
 
     def test_unreviewed_native_crate_fails(self):
-        unknown = package(self.registry, "zstd-sys", "2.0.0", links="zstd", build_deps=["cc"])
-        with self.assertRaisesRegex(native_notices.NoticeError, "`zstd-sys 2.0.0` builds or links native code"):
+        unknown = package(self.registry, "unreviewed-sys", "2.0.0", links="unreviewed", build_deps=["cc"])
+        with self.assertRaisesRegex(native_notices.NoticeError, "`unreviewed-sys 2.0.0` builds or links native code"):
             self.notices([unknown], [unknown])
 
     def test_reviewed_native_crate_needs_no_notice(self):

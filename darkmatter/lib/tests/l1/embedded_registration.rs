@@ -431,7 +431,7 @@ fn hosts_of(profile: RegisteredHostProfile) -> RegisteredHosts {
 #[test]
 fn a_deferred_load_is_the_eager_load_once_its_yaml_kinds_are_asked_for() {
     let eager = load_embedded(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None).expect("loads");
-    let deferred = load_embedded_deferred(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None).expect("loads");
+    let deferred = load_embedded_deferred(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None, |_| None).expect("loads");
     let triggers = |profile: &RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {
         profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), Arc::clone(&trigger.payload.json_schema))).collect()
     };
@@ -457,6 +457,22 @@ fn a_deferred_load_is_the_eager_load_once_its_yaml_kinds_are_asked_for() {
     let source = eager.yaml_kinds().claim("crew").map(|_| eager.loaded().profiles[0].list_kinds()[0].source.clone()).expect("crew is claimed");
     assert_eq!(deferred.list_kind(&source), eager.list_kind(&source));
     assert!(eager.list_kind(&source).is_some());
+}
+
+/// A YAML kind the host serves prepared is used as served, its text not
+/// resolved, and `deferred_refusals` still judges that text.
+#[test]
+fn a_served_yaml_kind_is_used_while_its_text_is_still_judged() {
+    fn part(path: &str) -> Option<simplified_schema::resolve::ResolvedSchema> {
+        let profile = load_embedded(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None).expect("loads");
+        profile.yaml_kinds().iter().find(|kind| kind.source().path == path && path == "schemas/part.yaml").map(|kind| kind.definition().resolved().clone())
+    }
+    let broken = with_kinds().with_member("schemas/part.yaml", &format!("{PART}    broken: Options@./options.yaml\n"));
+    let profile = load_embedded_deferred(embedded(&broken).expect("verifies"), md_owned_names(), &|_| None, part).expect("loads");
+    let claimed: Vec<&[String]> = profile.yaml_kinds().iter().map(|kind| kind.definition().kinds()).collect();
+    assert_eq!(claimed, [["crew".to_string()].as_slice(), ["part".to_string()].as_slice()]);
+    let refusals = profile.deferred_refusals();
+    assert!(!refusals.is_empty() && refusals.iter().all(|refusal| refusal.file == Path::new("<acme>/schemas/part.yaml")), "{refusals:#?}");
 }
 
 /// Whatever the eager load refuses a bundle for, the deferred load refuses
@@ -485,7 +501,7 @@ fn a_deferred_load_reports_every_refusal_of_the_eager_load() {
             bundle = bundle.with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_for("acme", &[(path, &text)]));
         }
         let eager = load_embedded(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None).expect_err("refused");
-        let deferred = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None);
+        let deferred = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None, |_| None);
         assert_eq!(deferred.is_ok(), waits, "{case}: {:#?}", deferred.as_ref().err());
         let refusals = match &deferred {
             Ok(profile) => profile.deferred_refusals().to_vec(),
@@ -502,7 +518,7 @@ fn a_deferred_load_reports_every_refusal_of_the_eager_load() {
 #[should_panic(expected = "a YAML kind does not prepare")]
 fn a_deferred_yaml_kind_that_does_not_prepare_stops_its_first_lookup() {
     let bundle = with_kinds().with_member("schemas/part.yaml", &format!("{PART}    broken: Options@./options.yaml\n"));
-    let profile = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None).expect("the load defers the kind");
+    let profile = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None, |_| None).expect("the load defers the kind");
     let _ = profile.yaml_kinds();
 }
 

@@ -1,0 +1,3396 @@
+{
+  "baseline": {
+    "justfile_only": {
+      "builds": 2,
+      "executing_cells": 2
+    },
+    "pr": {
+      "builds": 4,
+      "executing_cells": 5
+    }
+  },
+  "evidence_overlay": false,
+  "inventory": "change-inventory.json",
+  "kind": "phase3_replay",
+  "planner": "ci-planner 0.1.0",
+  "scenarios": {
+    "ci_implementation": {
+      "changed": [
+        "scripts/ci/schema.py",
+        ".github/workflows/_package-ci.yml"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "lint:test-toolkit/ubuntu-latest/lint@ubuntu-latest",
+            "test:ci-planner/ubuntu-latest/L1@ubuntu-latest",
+            "test:evidence-client/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/macos-latest/L1@macos-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 8,
+          "local": {
+            "builds": [
+              {
+                "build": "ci-planner@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "evidence-client@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "archive-path-guard",
+                    "recipe": "cd tools/test-toolkit && just archive-path-guard"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "test-audit-typecheck",
+                    "recipe": "pnpm --dir tools/test-audit typecheck"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test-audit-vitest",
+                    "recipe": "pnpm --dir tools/test-audit test"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(ci-planner::l1) & test(=inputs::a_workflow_change_selects_test_toolkit_alone))",
+                  "(binary_id(ci-planner::l1) & test(=inputs::each_configuration_input_triggers_the_guard))",
+                  "(binary_id(ci-planner::l1) & test(=maintenance::the_shipped_registrations_are_sound_and_feed_the_suite_registry))"
+                ],
+                "key": "ci-planner/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(evidence-client::l1) & test(=generations::existing_generations_match_schema_py))",
+                  "(binary_id(evidence-client::l1) & test(=generations::the_plan_generation_written_and_the_generation_read_match_schema_py))"
+                ],
+                "key": "evidence-client/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 8,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "lint:test-toolkit/ubuntu-latest/lint@ubuntu-latest",
+            "test:ci-planner/ubuntu-latest/L1@ubuntu-latest",
+            "test:evidence-client/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/windows-latest/L1@windows-latest",
+            "test:test-toolkit/macos-latest/L1@macos-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/windows-latest/L1@windows-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 11,
+          "local": {
+            "builds": [
+              {
+                "build": "ci-planner@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "evidence-client@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@windows-latest",
+                "consumers": [
+                  "windows-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@windows-latest",
+                "consumers": [
+                  "windows-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/windows-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": true,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "archive-path-guard",
+                    "recipe": "cd tools/test-toolkit && just archive-path-guard"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "test-audit-typecheck",
+                    "recipe": "pnpm --dir tools/test-audit typecheck"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test-audit-vitest",
+                    "recipe": "pnpm --dir tools/test-audit test"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/windows-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "test-toolkit/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "omit",
+                "filter_units": [],
+                "key": "test-toolkit/wsl2-ubuntu/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(ci-planner::l1) & test(=inputs::a_workflow_change_selects_test_toolkit_alone))",
+                  "(binary_id(ci-planner::l1) & test(=inputs::each_configuration_input_triggers_the_guard))",
+                  "(binary_id(ci-planner::l1) & test(=maintenance::the_shipped_registrations_are_sound_and_feed_the_suite_registry))"
+                ],
+                "key": "ci-planner/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(evidence-client::l1) & test(=generations::existing_generations_match_schema_py))",
+                  "(binary_id(evidence-client::l1) & test(=generations::the_plan_generation_written_and_the_generation_read_match_schema_py))"
+                ],
+                "key": "evidence-client/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 11,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest",
+            "windows-latest"
+          ]
+        }
+      }
+    },
+    "fixture_only": {
+      "changed": [
+        "scripts/sweep-tests.sh"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 3,
+          "local": {
+            "builds": [],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 3,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 4,
+          "local": {
+            "builds": [],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 4,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        }
+      }
+    },
+    "justfile_only": {
+      "changed": [
+        "justfile"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 2,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(repo-deps::bin/ci-build))"
+                ],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 2,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 2,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(repo-deps::bin/ci-build))"
+                ],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 2,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        }
+      }
+    },
+    "mixed": {
+      "changed": [
+        "scripts/sweep.sh",
+        "scripts/lib.rs",
+        "justfile"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 4,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 4,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/windows-latest/L1@windows-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 6,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@windows-latest",
+                "consumers": [
+                  "windows-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/windows-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": true,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 6,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest",
+            "windows-latest"
+          ]
+        }
+      }
+    },
+    "ordinary_rust": {
+      "changed": [
+        "scripts/lib.rs"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 3,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 3,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/windows-latest/L1@windows-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 5,
+          "local": {
+            "builds": [
+              {
+                "build": "repo-deps@macos-latest",
+                "consumers": [
+                  "macos-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@windows-latest",
+                "consumers": [
+                  "windows-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": null,
+                    "name": "artifact-publisher",
+                    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'"
+                  },
+                  {
+                    "cases": null,
+                    "name": "distribution",
+                    "recipe": "just distribution-test"
+                  },
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_binding.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_artifact_dirs.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_build_status.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_local.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_ci_planner_launcher.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_companion_suites.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_completion.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_constraints.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_cross_check.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_diff_scope.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_retirement.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_evidence_reuse.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_hosted_observations.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_local_evidence.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_post_merge_report.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_publish_gaps.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_release_path.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_resolved_plan.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_reuse_validation.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_runner_loss.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_schema.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_seed.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_ci_planner.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_setup_evidence_client.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py"
+                  },
+                  {
+                    "cases": null,
+                    "name": "test_storage_sample.py",
+                    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": false,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/windows-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": true,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 5,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "macos-latest",
+            "ubuntu-latest",
+            "windows-latest"
+          ]
+        }
+      }
+    },
+    "pr": {
+      "changed": [
+        ".claude/skills/kache/SKILL.md",
+        "docs/kache-strategy.md",
+        "justfile",
+        "scripts/sweep.sh"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:darkmatter/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 5,
+          "local": {
+            "builds": [
+              {
+                "build": "darkmatter@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(repo-deps::bin/ci-build))"
+                ],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively))",
+                  "(binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_named_type_references_resolve))"
+                ],
+                "key": "darkmatter/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 5,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:darkmatter/ubuntu-latest/L1@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "test:test-toolkit/ubuntu-latest/L1@ubuntu-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 6,
+          "local": {
+            "builds": [
+              {
+                "build": "darkmatter@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "repo-deps@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              },
+              {
+                "build": "test-toolkit@ubuntu-latest",
+                "consumers": [
+                  "ubuntu-latest/L1"
+                ]
+              }
+            ],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(repo-deps::bin/ci-build))"
+                ],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively))",
+                  "(binary_id(darkmatter::l1) & test(=shipped_schema_corpus::shipped_markdown_named_type_references_resolve))"
+                ],
+                "key": "darkmatter/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "test"
+                ]
+              },
+              {
+                "cargo_gap": false,
+                "companions": [],
+                "companions_only": false,
+                "execution": "execute",
+                "filter_units": [
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=a_cell_with_no_build_record_refuses_instead_of_compiling_in_place))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=areas_json_is_gone_and_has_no_readers))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=distribution_suites_run_through_the_registered_companion_recipe))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=init_owns_the_kache_host_setup_through_the_ensure_step))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=just_commit_is_deterministic_under_ci))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=kache_has_a_single_version_floor))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_reader_facing_document_or_recipe_names_a_retired_ci_entity))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=no_shipped_reader_consumes_a_retired_environment_list_projection))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=packages_declaring_native_deps_are_provisioned_from_the_closure))",
+                  "(binary_id(test-toolkit::ci_workflow_contracts) & test(=the_python_planner_and_its_helpers_are_retired))",
+                  "(binary_id(test-toolkit::kache_ensure_contracts))",
+                  "(binary_id(test-toolkit::kache_host_contracts))",
+                  "(binary_id(test-toolkit::kache_init_contracts))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_ends_with_the_one_report_block))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=ensure_kache_steps_aside_in_ci_environments))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_owns_the_binary_and_nothing_else))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_resigns_and_gates_on_macos_with_source_fallback))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=install_kache_targets_latest_in_a_binary_only_mode))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=justfile_carries_no_stale_kache_policy_text))",
+                  "(binary_id(test-toolkit::kache_recipe_contracts) & test(=kache_status_shares_the_probe_and_fails_loudly_on_drift))",
+                  "(binary_id(test-toolkit::kache_status_contracts))"
+                ],
+                "key": "test-toolkit/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": [
+                  "lib",
+                  "bin",
+                  "test"
+                ]
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 6,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        }
+      }
+    },
+    "sweep_only": {
+      "changed": [
+        "scripts/sweep.sh"
+      ],
+      "events": {
+        "pull_request": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 3,
+          "local": {
+            "builds": [],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              }
+            ],
+            "deferred_environments": [
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "windows-latest"
+              },
+              {
+                "events": [
+                  "push",
+                  "workflow_dispatch"
+                ],
+                "name": "wsl2-ubuntu"
+              }
+            ],
+            "executing_cells": 3,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "macos-latest"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        },
+        "push": {
+          "hosted_dispatch_rows": [
+            "lint:repo-deps/ubuntu-latest/lint@ubuntu-latest",
+            "test:repo-deps/macos-latest/L1@macos-latest",
+            "test:repo-deps/ubuntu-latest/L1@ubuntu-latest",
+            "wsl:repo-deps/wsl2-ubuntu/L1@windows-latest"
+          ],
+          "hosted_resolution": "calculated",
+          "job_estimate": 4,
+          "local": {
+            "builds": [],
+            "cells": [
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [],
+                    "name": "sweep",
+                    "recipe": "bash -n scripts/sweep.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/lint",
+                "reusable": false,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/ubuntu-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/macos-latest/L1",
+                "reusable": true,
+                "target_kinds": []
+              },
+              {
+                "cargo_gap": false,
+                "companions": [
+                  {
+                    "cases": [
+                      "configuration_invalid_floor",
+                      "configuration_overrides",
+                      "incremental_at_budget",
+                      "incremental_empty",
+                      "incremental_one_kind",
+                      "incremental_over_budget",
+                      "incremental_per_target",
+                      "other_passes_preserve_artifacts",
+                      "space_above_floor",
+                      "space_at_floor",
+                      "space_below_floor",
+                      "space_empty",
+                      "space_malformed",
+                      "space_query_failed"
+                    ],
+                    "name": "sweep",
+                    "recipe": "bash scripts/sweep-tests.sh"
+                  }
+                ],
+                "companions_only": true,
+                "execution": "execute",
+                "filter_units": [],
+                "key": "repo-deps/wsl2-ubuntu/L1",
+                "reusable": true,
+                "target_kinds": []
+              }
+            ],
+            "deferred_environments": [],
+            "executing_cells": 4,
+            "scheduled_environments": [
+              "ubuntu-latest",
+              "windows-latest",
+              "macos-latest",
+              "wsl2-ubuntu"
+            ],
+            "schema_version": 12
+          },
+          "local_equals_hosted": true,
+          "plans_identical": true,
+          "preflight_os": [
+            "ubuntu-latest"
+          ]
+        }
+      }
+    }
+  },
+  "shared_lookup": false
+}

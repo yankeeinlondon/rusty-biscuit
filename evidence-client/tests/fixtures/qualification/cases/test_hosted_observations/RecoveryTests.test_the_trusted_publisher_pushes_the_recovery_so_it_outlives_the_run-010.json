@@ -1,0 +1,189 @@
+{
+  "arguments": {
+    "existing": [
+      {
+        "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 7,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "L1/alpha.xml"
+        },
+        "completion": "complete",
+        "observation_id": "a9c7817bbd0803372b129743b8c45f150ceb8bae7f8f6abf94a77b6db4ce723d",
+        "producer": {
+          "attempt": 1,
+          "host": {
+            "kernel": "Darwin 27.2.0",
+            "label": "ubuntu-latest",
+            "os": "Darwin"
+          },
+          "kind": "hosted",
+          "run_id": "100",
+          "workflow": ".github/workflows/ci.yml"
+        },
+        "proof": {
+          "completion_record_digest": "8720eb3c7072007f2ba3f76047f31724a6963ac10b9cd8c3d4b1d6d13055c318",
+          "expected_listing_digest": "69c27bb5a3a24431a0195cd008298c1c46e6eddc13f79bd567eeb39898067d50",
+          "nextest_version": "0.9.99",
+          "target": "x86_64-unknown-linux-gnu"
+        },
+        "reports": [
+          {
+            "bytes": 242,
+            "path": "L1/alpha.xml",
+            "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+            "store": "artifact"
+          }
+        ],
+        "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+      }
+    ],
+    "new": [
+      {
+        "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 7,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "L1/alpha.xml"
+        },
+        "completion": "complete",
+        "observation_id": "a9c7817bbd0803372b129743b8c45f150ceb8bae7f8f6abf94a77b6db4ce723d",
+        "producer": {
+          "attempt": 1,
+          "host": {
+            "kernel": "Darwin 27.2.0",
+            "label": "ubuntu-latest",
+            "os": "Darwin"
+          },
+          "kind": "hosted",
+          "run_id": "100",
+          "workflow": ".github/workflows/ci.yml"
+        },
+        "proof": {
+          "completion_record_digest": "8720eb3c7072007f2ba3f76047f31724a6963ac10b9cd8c3d4b1d6d13055c318",
+          "expected_listing_digest": "69c27bb5a3a24431a0195cd008298c1c46e6eddc13f79bd567eeb39898067d50",
+          "nextest_version": "0.9.99",
+          "target": "x86_64-unknown-linux-gnu"
+        },
+        "reports": [
+          {
+            "bytes": 242,
+            "path": "L1/alpha.xml",
+            "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+            "store": "artifact"
+          }
+        ],
+        "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/6f1f5bb0cde1d3ca95f40db7c860e3fbb8bc16fbee13b4187ae08b41a990f46a.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/334bf28263be27f67b3c41039e373fc6049ff1f81719dcdf4163d61baee8b45e.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/notes/ci-local/ubuntu-latest": "5bcf2911e0dd1628619f6f436a5ac2ae0d737fe9",
+      "refs/notes/ci-local/wsl2-ubuntu": "9b32687464daee2667391579d106e3d1e7c73836",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run-010",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt043-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": [
+    {
+      "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0,
+          "total": 3
+        },
+        "duration_s": 7,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+        "outcome": "pass",
+        "package": "alpha",
+        "report": "L1/alpha.xml"
+      },
+      "completion": "complete",
+      "observation_id": "a9c7817bbd0803372b129743b8c45f150ceb8bae7f8f6abf94a77b6db4ce723d",
+      "producer": {
+        "attempt": 1,
+        "host": {
+          "kernel": "Darwin 27.2.0",
+          "label": "ubuntu-latest",
+          "os": "Darwin"
+        },
+        "kind": "hosted",
+        "run_id": "100",
+        "workflow": ".github/workflows/ci.yml"
+      },
+      "proof": {
+        "completion_record_digest": "8720eb3c7072007f2ba3f76047f31724a6963ac10b9cd8c3d4b1d6d13055c318",
+        "expected_listing_digest": "69c27bb5a3a24431a0195cd008298c1c46e6eddc13f79bd567eeb39898067d50",
+        "nextest_version": "0.9.99",
+        "target": "x86_64-unknown-linux-gnu"
+      },
+      "reports": [
+        {
+          "bytes": 242,
+          "path": "L1/alpha.xml",
+          "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+          "store": "artifact"
+        }
+      ],
+      "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run-010",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_the_trusted_publisher_pushes_the_recovery_so_it_outlives_the_run",
+  "test_outcome": "pass"
+}

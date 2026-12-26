@@ -1,0 +1,5 @@
+#[path = "ci-change-inventory.rs"]
+mod change_inventory;
+#[cfg(test)]
+#[path = "ci-plan-tests.rs"]
+mod tests;

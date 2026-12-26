@@ -26,6 +26,8 @@ interface ParityCase {
   readonly valid?: boolean;
   readonly exception?: string;
   readonly accepts?: boolean;
+  readonly stage?: "decode" | "parse";
+  readonly category?: string;
   readonly error?: string;
 }
 
@@ -128,6 +130,18 @@ describe("parity fixtures", () => {
       const problems = entry.problems ?? [];
       expect(entry.codes, entry.name).toEqual(problems.map((problem) => problem.split(":", 1)[0]));
       expect(entry.valid, entry.name).toBe(problems.length === 0);
+    }
+  });
+
+  it("records interpreter diagnostics as stable categories, never as Python's wording", () => {
+    const manifest = readManifest(new URL("../fixtures/parity/manifest.json", import.meta.url));
+    for (const entry of manifest.cases.filter((candidate) => candidate.kind === "loader" && candidate.accepts === false)) {
+      expect(entry.category, entry.name).toMatch(/^[a-z0-9-]+$/);
+      // Only schema.loads_strict's own ValueErrors carry a message; json and codec errors do not.
+      expect(entry.error === undefined, entry.name).toBe(entry.exception !== "ValueError");
+    }
+    for (const entry of manifest.cases.filter((candidate) => candidate.exception !== undefined)) {
+      expect(entry.exception, entry.name).toMatch(/^[A-Za-z]+$/);
     }
   });
 

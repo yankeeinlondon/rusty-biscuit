@@ -25,21 +25,46 @@
   `{package, environment, tier}`. Area is derived from the manifest directory,
   never re-keyed onto anything, and never folded into a parent for nested areas
   like `claudine/rendezvous`. Do not introduce an area-keyed store.
-- `scripts/ci/affected_scope.py` emits **one** canonical resolved plan with a
+- the Rust planner (`ci-planner`, in the `ci-planner/` package area) emits
+  **one** canonical resolved plan with a
   `{package, environment, gate}` cell per unit of work. Every consumer reads
-  that document; nothing recalculates scope.
+  that document; nothing recalculates scope. Hosted scope installs the release
+  pinned in `main`'s `.github/ci/ci-planner-pin.json` (until the first release
+  creates that pin, it builds the planner from the run's own checkout),
+  reuses a matching published selection, and a pin-only change runs `repo-deps`' suites.
 - **Environments are scheduled by event** (`events` in
-  `.github/ci/environments.json`): a pull request and a push to `main` prove
-  Linux and macOS, the nightly schedule proves native Windows and WSL2 over
-  what changed since the last successful nightly, and `lint`/`check` run on
-  Linux only. A push whose pull request already passed on the same tree runs
-  nothing, and one merged before its pull request's CI finished waits for that
-  run instead of repeating it. Windows and WSL2 failures are found after merge
-  and fixed forward; they never gate a merge. The `ci:all-os` label opts a
-  pull request back into every environment, and `workflow_dispatch` runs all
-  four. `just ci-seed` proves the nightly's Windows and WSL2 cells on the test
-  rigs ahead of it; the nightly reuses that proof per cell and runs only what
-  no verified observation covers.
+  `.github/ci/environments.json`). Pull requests plan Linux and macOS, with
+  `ci:all-os` opting into all four. Pushes to `main` and a main
+  `workflow_dispatch` in the default `recheck` mode share
+  `ci-post-merge` without cancellation and admit main's tip when they start.
+  That queue plans Linux, Windows, and WSL2 (never macOS, which hosted
+  runners cannot supply: its proof is the pull request's local evidence)
+  from the evidence available when
+  scope resolves (while the authority is `notes`, a push also omits Linux when
+  its pull request's run passed on the identical tree and base), carries
+  unproved coverage forward from each environment's anchor, and certifies
+  each environment on its own results on R2. Explicit `mode: full`
+  validates the selected revision in full, without reuse. Windows and WSL2
+  failures after merge are fixed forward. `just ci-seed` can supply
+  reusable Level 1 proof before the merge. A superseded or lost post-merge
+  request is covered by the next push; dispatch `ci.yml` on main with
+  `mode: recheck` to recover sooner. A pull request's
+  run report lists its deferred Windows and WSL2 cells in an advisory
+  "Evidence coverage" section that never affects `ci-gate`.
+- **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
+  prints `notes`, `paused`, or `r2`. Under `notes` the Git-note path is
+  authoritative; `paused` refuses reuse and publication and keeps every
+  artifact; `r2` selects the evidence bucket, where `evidence-ingest.yml`
+  ingests every completed run, certifies post-merge coverage anchors, and
+  calls the one release job (`release-publication.yml`). Only jobs in the
+  `evidence-operator` environment hold the bucket's writer credential, and none
+  of them is in `ci-gate`. See `docs/cicd/evidence-ingestion.md`.
+  The **activation** (`evidence-client activation`, launched as `python3
+  scripts/ci/evidence_client.py activation`) is the one decision combining
+  the authority with `main`'s verified client pin into `legacy`, `refused`,
+  or `active`; only `active` plans resolved-plan 9 and writes attempt proofs.
+  Every caller (scope job, hook, `cross-check`, `ci-seed`, `ci-local --plan`,
+  release) reads it, so a branch cannot activate itself.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
   `check` cell exists where `example` or `bench` targets are declared, and on
   `ubuntu-latest` for a package with unchanged direct reverse dependencies,
@@ -48,8 +73,8 @@
   an environment satisfies its check cell there, so the pushing host's OS is
   not compile-checked again; a *scheduled* check cell that compiles dependents
   always runs, because no local L1 receipt compiles the unchanged consumers;
-  an environment the event does not schedule (a push proven by its pull
-  request) plans no such cell.
+  an environment the event does not schedule (Windows or WSL2 on an
+  ordinary pull request) plans no such cell.
 - **A changed file schedules the code that reads it, and nothing more.** A
   non-source change selects no package, except where compiled code names the
   path: embedded into shipped code it is that package's source; read by a
@@ -124,13 +149,13 @@ Two runs in the middle band took 66 and 83 min, so give the band as the
 estimate and allow up to about 1.5 h before treating a run as stuck.
 
 By event across all outcomes (same period): pull request median 34 min (p90
-83), push to `main` median 40 min (p90 78, measured while a push still added
-Windows; it no longer does), nightly schedule
-about 2 h (114–140 min, measured when it ran WSL2 alone over the full
-workspace on every run; it now runs native Windows too, over what changed). Pull requests before 2026-09-18, which ran
-every environment, had a median of 2.5 h (p90 4.6 h); those figures no longer
-apply. Refresh the figures with `gh run list --workflow ci.yml --status
-completed` when the schedule or runners change.
+83) and push to `main` median 40 min (p90 78); those pushes predate the
+scoped post-merge lane, which plans every environment but macOS and has no
+measured figures yet. The retired WSL2 nightly (history, not a post-merge
+estimate) ran the full workspace in 114–140 min. Pull requests before
+2026-09-18, which ran every environment, had a median of 2.5 h (p90 4.6 h);
+those figures no longer apply. Refresh the figures with `gh run list
+--workflow ci.yml --status completed` when the event plan or runners change.
 
 ## Evidence Reuse and Execution Constraints
 
@@ -143,9 +168,15 @@ completed` when the schedule or runners change.
   `BISCUIT_CI_CONSTRAINTS_DIR`. Review `just ci-local --plan` before pushing.
   The hook enforces those bans; CI does not read the store and cannot silently
   skip required coverage because of a local constraint.
-- A receipt counts only for its own environment, with one exception: a
-  narrowed test-input cell is satisfied by an exact-tree run carrying the same
-  filter from any host (`docs/cicd/test-inputs.md`).
+- Evidence counts only for the environment it ran in. Once the activation is
+  `active`, that is the environment its attempt proof verifies (platform,
+  native or archive mode, build, coverage), whichever host produced it:
+  developer machine, rig, or hosted runner. `wsl2-ubuntu` admits only a
+  verified relocated archive, so a native WSL2 run never satisfies it; a
+  native Windows run qualifies for `windows-latest` (for example `just
+  cross-check <pkg> --os windows --mode native`). The one exception: a narrowed test-input cell is satisfied by an
+  exact-tree run carrying the same filter from any host
+  (`docs/cicd/test-inputs.md`).
 
 ## Just Runner
 
@@ -262,6 +293,11 @@ Update alongside code changes:
       interpolated even inside a fence, so describe it in words there).
       Composition normalizes layout (tables,
       line wrapping); do not fight it
+    - write links as you would in `docs/`; publication repoints each local
+      link at the bundled copy (a skill file, the page a whole-file `::file`
+      mirror transcludes, or a non-Markdown file beside that page, which is
+      copied in) and any other repository file at GitHub's `main`, and fails
+      if a local link still would not resolve in the installed skill
 - **A caller skill never contradicts its package's `docs/`.** It is a
   summary for outsiders; where they disagree, `docs/` is right and the skill is
   fixed in the same change. The same goes between a repo skill and its caller

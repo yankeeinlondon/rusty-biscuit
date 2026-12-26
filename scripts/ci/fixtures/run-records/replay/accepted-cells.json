@@ -1,0 +1,26 @@
+[
+  {
+    "package": "beta",
+    "environment": "windows-latest",
+    "gate": "L1",
+    "outcome": "pass",
+    "origin": "local",
+    "evidence": {
+      "ref": "r2:main/windows-latest",
+      "commit": "004f0dbd6a69a59f962693ea78e0bdc3095c2a70",
+      "observation": "obs-beta-windows-latest-L1"
+    }
+  },
+  {
+    "package": "alpha",
+    "environment": "wsl2-ubuntu",
+    "gate": "L1",
+    "outcome": "pass",
+    "origin": "local",
+    "evidence": {
+      "ref": "r2:main/wsl2-ubuntu",
+      "commit": "004f0dbd6a69a59f962693ea78e0bdc3095c2a70",
+      "observation": "obs-alpha-wsl2-ubuntu-L1"
+    }
+  }
+]

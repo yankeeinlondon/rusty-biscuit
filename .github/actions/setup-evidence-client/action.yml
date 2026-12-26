@@ -1,0 +1,40 @@
+name: Set up the evidence client
+description: >-
+  Install the evidence-client release asset .github/ci/evidence-client-pin.json
+  names for this runner, verified by size and SHA-256 before extraction and by
+  its --version and compatibility output after, then put it on PATH and name
+  it in BISCUIT_EVIDENCE_CLIENT.
+
+# A missing or invalid pin, an unavailable asset, and any verification
+# mismatch fail this step; there is no fallback build and no skip. The
+# installer is install.py beside this file (standard-library Python, so no
+# Rust toolchain is needed); evidence-client/docs/installation.md explains it.
+
+inputs:
+  pin:
+    description: "The pin file. Default: the pin of the checkout that holds this action."
+    default: ""
+  token:
+    description: "Sent as the download's Authorization header; never printed."
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned evidence client
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PIN: ${{ inputs.pin }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        # Windows runners have `python`; `python3` there can be a Store alias.
+        if [[ "${RUNNER_OS:-}" == Windows ]] || ! command -v python3 >/dev/null 2>&1; then
+          python=python
+        else
+          python=python3
+        fi
+        # Relative to the action, so a checkout under `current/` uses its own pin.
+        pin="${PIN:-${ACTION_PATH}/../../ci/evidence-client-pin.json}"
+        "${python}" -I "${ACTION_PATH}/install.py" --pin "${pin}"

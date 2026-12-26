@@ -1,0 +1,6 @@
+mod group;
+mod shell;
+mod sequence;
+mod templates;
+#[cfg(test)]
+mod tests;

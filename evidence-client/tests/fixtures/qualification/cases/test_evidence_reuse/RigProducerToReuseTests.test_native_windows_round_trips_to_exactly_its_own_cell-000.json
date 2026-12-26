@@ -1,0 +1,82 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/98c9bd40e332faf68424b70e4a0f4f48d3184d39c8a8518fb2d47c8c59daa102.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/70eacd71102973da6257f6fece6056f65e07abbbe0733e01822c408a1c3d73db.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/windows-latest": "2767085ff5a93e8d2336d2a31619fc709032851d",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigProducerToReuseTests.test_native_windows_round_trips_to_exactly_its_own_cell-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt155-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "windows-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "native Windows (cross-check archive mode)",
+              "os": "Windows",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/windows-latest/alpha-L1-run-1"
+            },
+            "observation": "6be4301416fe6a34b772e2327db71ed658879862557db70cd46965056a8fcb48",
+            "ref": "refs/notes/ci-local/windows-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigProducerToReuseTests.test_native_windows_round_trips_to_exactly_its_own_cell-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigProducerToReuseTests.test_native_windows_round_trips_to_exactly_its_own_cell",
+  "test_outcome": "pass"
+}

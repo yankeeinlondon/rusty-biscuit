@@ -1,0 +1,302 @@
+name: Release publication
+
+# THE ONE RELEASE JOB. Every route to a tag or a Release goes through it:
+#
+# - post-merge completion and re-check recovery, called by
+#   `evidence-ingest.yml` once a `main` run's evidence is ingested;
+# - a manual dispatch on the default branch.
+#
+# Read-only admission first resumes any tagged batch, then checks whether
+# main is an accepted Release PR. For an ordinary main tip, release-plz
+# calculates a draft; the App opens it only when every required cell passes.
+# An accepted release reuses the named plan at its verified base and tags its
+# accepted commit. The operational guide is docs/releases.md.
+#
+# Every caller shares the `r2-release-publication` group with cancellation
+# disabled, so a second request waits for an active publication instead of
+# interrupting it. The workflow's own token only reads: the bucket's writer
+# credential comes from the `evidence-operator` environment (default branch
+# only), and every GitHub write uses the release App's short-lived
+# installation token, minted immediately before release-plz runs. It runs on
+# the R2 path only; on the Git-note path there is nothing to authorize with,
+# so nothing is published.
+on:
+  workflow_call:
+    inputs:
+      expected-main:
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Exact current main SHA to admit for publication recovery.
+        required: true
+        type: string
+
+env:
+  # release-plz shells out to Cargo, which compiles. The repository tracks no
+  # rustc wrapper; cleared explicitly so a stray environment value cannot
+  # intercept a release build.
+  RUSTC_WRAPPER: ""
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  authority:
+    name: Read the evidence authority
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.repository == 'yankeeinlondon/rusty-biscuit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      authority: ${{ steps.authority.outputs.authority }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Verify protected dispatch admission
+        if: github.event_name == 'workflow_dispatch' || inputs.expected-main != ''
+        shell: bash
+        env:
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+      - name: Set up the pinned authority reader
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          if [ "$authority" != r2 ]; then
+            echo "::notice title=release publication::the evidence authority is ${authority}; nothing is authorized or published"
+          fi
+
+  publish:
+    name: Authorize and publish releases
+    needs: authority
+    if: needs.authority.outputs.authority == 'r2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: evidence-operator
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: r2-release-publication
+      cancel-in-progress: false
+    steps:
+      # The default branch with its tags and full history: the head released
+      # is `main`'s tip when this job starts, and every earlier tag is read
+      # from it.
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build the release guard and evidence client from protected main
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p release-guard -p evidence-client-cli
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+
+      # Readiness, the trusted release comparison, and the draft's release
+      # plan are planned by the planner main pins, never by the candidate
+      # being released; a missing pin fails here, before anything is planned.
+      # `release_path.py` reaches it through `BISCUIT_CI_PLANNER`.
+      - name: Set up the pinned CI planner
+        uses: ./.github/actions/setup-ci-planner
+
+      - name: Select the protected release operation
+        id: request
+        shell: bash
+        env:
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/release-path"
+          head="$(git rev-parse HEAD)"
+          if [[ -n "$EXPECTED_MAIN" ]]; then
+            [[ "$head" == "$EXPECTED_MAIN" && "$head" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+          fi
+          python3 scripts/ci/release_path.py admit --head "$head" \
+            --release-guard "$(command -v release-guard)" --workdir "$work"
+          jq -r '"mode=" + .mode, "head=" + .head' "$work/admission.json" >>"$GITHUB_OUTPUT"
+
+      - name: Set up release-plz
+        uses: ./.github/actions/setup-release-plz
+
+      # release-plz's deterministic edit at H, committed in a disposable clone
+      # and guarded; `draft-content` records its exact changelog spans.
+      - name: Calculate the draft
+        if: steps.request.outputs.mode == 'draft'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.request.outputs.head }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py draft-calculate --head "$HEAD_SHA" \
+            --release-guard "$(command -v release-guard)" --workdir "$work"
+          python3 scripts/ci/release_path.py draft-content --repo "$work/checkout" --head "$HEAD_SHA" \
+            --report "$work/calculation.json" --release-guard "$(command -v release-guard)" \
+            --output "$work/deterministic.json"
+          "$BISCUIT_CI_PLANNER" select --release-packages-file "$work/packages.json" \
+            --head "$HEAD_SHA" --plan-out "$work/release-plan.json" >/dev/null
+
+      # The only step holding the provider key. It never blocks the draft:
+      # `draft-content --notes` keeps release-plz's notes for anything missing.
+      - name: Draft release notes
+        if: steps.request.outputs.mode == 'draft'
+        continue-on-error: true
+        uses: ./.github/actions/draft-release-notes
+        with:
+          checkout: ${{ runner.temp }}/release-path/checkout
+          base: ${{ steps.request.outputs.head }}
+          report: ${{ runner.temp }}/release-path/calculation.json
+          content: ${{ runner.temp }}/release-path/deterministic.json
+          notes: ${{ runner.temp }}/release-path/notes.json
+          zai-api-key: ${{ secrets.ZAI_API_KEY }}
+
+      - name: Apply the drafted notes
+        if: steps.request.outputs.mode == 'draft'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.request.outputs.head }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py draft-content --repo "$work/checkout" --head "$HEAD_SHA" \
+            --report "$work/calculation.json" --notes "$work/notes.json" \
+            --release-guard "$(command -v release-guard)" --output "$work/content.json"
+
+      - name: Reconcile prepared releases
+        if: steps.request.outputs.mode == 'publish' || steps.request.outputs.mode == 'recover'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          status=0
+          evidence-client release reconcile \
+            --request "${RUNNER_TEMP}/release-path/request.json" \
+            --plan "${RUNNER_TEMP}/release-path/release-plan.json" \
+            --repo . --output json > "${RUNNER_TEMP}/release-path/reconciliation.json" || status=$?
+          cat "${RUNNER_TEMP}/release-path/reconciliation.json"
+          case "$status" in
+            0 | 1) ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Assert clean tracked worktree before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error title=release publication::tracked files were modified before publication began"
+            git status --porcelain --untracked-files=no
+            exit 1
+          fi
+
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Maintain the Release PR draft
+        if: steps.request.outputs.mode == 'draft'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.request.outputs.head }}
+          GIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py propose --head "$HEAD_SHA" \
+            --release-guard "$(command -v release-guard)" --workdir "$work" \
+            --plan "$work/release-plan.json"
+
+      - name: Publish tags and Releases
+        if: steps.request.outputs.mode == 'publish' || steps.request.outputs.mode == 'recover'
+        shell: bash
+        env:
+          RELEASE_MODE: ${{ steps.request.outputs.mode }}
+          GIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          reviewed=()
+          if [ "$RELEASE_MODE" = publish ]; then reviewed+=(--reviewed); fi
+          python3 scripts/ci/release_path.py publish "${reviewed[@]}" \
+            --request "${RUNNER_TEMP}/release-path/request.json" \
+            --plan "${RUNNER_TEMP}/release-path/release-plan.json" \
+            --evidence-client "$(command -v evidence-client)" \
+            --release-guard "$(command -v release-guard)" \
+            --workdir "${RUNNER_TEMP}/release-path/packages" \
+            --output "${RUNNER_TEMP}/release-path/publication.json"
+
+      - name: Keep the publication inventory
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-path/*.json
+          if-no-files-found: warn
+
+      - name: Remove disposable clones
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/release-path"

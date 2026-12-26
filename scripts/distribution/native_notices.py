@@ -102,6 +102,16 @@ NATIVE_LIBRARIES: tuple[NativeLibrary, ...] = (
     NativeLibrary("tree-sitter", "ICU (Unicode headers in the tree-sitter runtime)", (Excerpt("src/unicode/LICENSE"),)),
     NativeLibrary("aws-lc-sys", "AWS-LC", (Excerpt("LICENSE"),)),
     NativeLibrary("ring", "BoringSSL-derived code in ring", (Excerpt("LICENSE-BoringSSL"),)),
+    # Zstandard is offered under BSD or GPLv2; it is used under BSD. Its
+    # dictionary builder compiles libdivsufsort-lite, which is under MIT.
+    NativeLibrary(
+        "zstd-sys",
+        "Zstandard",
+        (
+            Excerpt("zstd/LICENSE"),
+            Excerpt("zstd/lib/dictBuilder/divsufsort.c", "divsufsort.c for libdivsufsort-lite", "OTHER DEALINGS IN THE SOFTWARE."),
+        ),
+    ),
 )
 
 # Crates that declare `links` or build with `cc`/`cmake` but ship no native code

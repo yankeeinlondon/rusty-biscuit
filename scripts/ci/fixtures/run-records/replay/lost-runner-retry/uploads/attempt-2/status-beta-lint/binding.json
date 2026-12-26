@@ -1,0 +1,1 @@
+{"admitted_head":"004f0dbd6a69a59f962693ea78e0bdc3095c2a70","area":null,"artifact":"status-beta-lint","kind":"ci_artifact_binding","members":{"status.json":"0c0f14041211972e80d5d64f9669bd710ea4ed6147c3ef15ac3b492cac9804b4"},"plan_sha256":"45d2500be0c2b11cae453325cfb2f16512fa4a47c8685018c25a9aae4eccce5d","producer_job_id":7025,"run_id":900,"schema_version":1,"source_attempt":2}

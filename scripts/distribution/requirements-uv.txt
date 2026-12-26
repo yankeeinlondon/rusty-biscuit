@@ -1,0 +1,12 @@
+# The uv the PyPI install checks run (`verify_registry_install.py uv`), which
+# requires exactly this version next to the interpreter running it. Installed
+# with `--require-hashes --only-binary :all:` by `pinned-python.sh` (the
+# distribution suites) and by setup-dist's `uv` input (the workflow's install
+# jobs). Digests are PyPI's recorded SHA-256 of each wheel, for the macOS and
+# GNU Linux hosts those run on.
+uv==0.9.5 \
+    --hash=sha256:8603bb902e578463c50c3ddd4ee376ba4172ccdf4979787f8948747d1bb0e18b \
+    --hash=sha256:922cd784cce36bbdc7754b590d28c276698c85791c18cd4c6a7e917db4480440 \
+    --hash=sha256:48a3542835d37882ff57d1ff91b757085525d98756712fa61cf9941d3dda8ebf \
+    --hash=sha256:6a046c2e833169bf26f461286aab58a2ba8d48ed2220bfcf119dcfaf87163116 \
+    --hash=sha256:6507bbbcd788553ec4ad5a96fa19364dc0f58b023e31d79868773559a83ec181

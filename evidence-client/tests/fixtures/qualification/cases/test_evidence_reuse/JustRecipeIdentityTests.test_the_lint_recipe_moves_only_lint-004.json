@@ -1,0 +1,44 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "package": "alpha",
+    "plan": {
+      "$value": "values/dc9a5822e3e79546f8d72cc2a0f37faf8cae1ca9c3b268f52cc0f69ccb1338b8.json"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.cell_input_paths",
+  "filesystem": null,
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/f15f3a0111da44ffa1336588744b1d697217211d9bfb14f1b63ff9615d081316.json",
+    "refs": {
+      "refs/heads/main": "474a52c97f9c19d85e996d38f76322d8983b766a"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "JustRecipeIdentityTests.test_the_lint_recipe_moves_only_lint-004",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt042-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    "pkg/alpha",
+    ".cargo",
+    ".config/nextest.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "JustRecipeIdentityTests.test_the_lint_recipe_moves_only_lint-004",
+  "suite": "test_evidence_reuse",
+  "test_id": "JustRecipeIdentityTests.test_the_lint_recipe_moves_only_lint",
+  "test_outcome": "pass"
+}

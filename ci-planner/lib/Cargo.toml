@@ -1,0 +1,62 @@
+[package]
+name = "ci-planner"
+description = "Selects the CI cells a change requires and projects them onto the workflow's dispatch rows."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+readme = "../README.md"
+autotests = false
+# Embeds the selection-code digest (`context::IMPLEMENTATION_SHA256`).
+build = "build.rs"
+
+[lib]
+name = "ci_planner"
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+# The shared plan contract: strict JSON, canonical bytes, SHA-256 identities,
+# and `plan_contract` (plan versions, validation, policy dates).
+evidence-client = { path = "../../evidence-client/lib" }
+# Planned build keys (`planned_build_key`, XXH64) shared with `ci-build key`,
+# and SHA-256 for the planning context's policy and approval digests.
+biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["xx_hash", "sha256"] }
+# `package_area_from_manifest_dir`: the area grouping CI fans out by; and
+# `GitRepo::changed_paths`, the checkout guard's status walk.
+sniff = { path = "../../sniff/lib" }
+# Committed diffs for anchors and release comparisons, read from the object
+# database, and the HEAD and index the checkout guard compares (its status
+# walk is `sniff`'s); pinned with `sniff`, `evidence-client`, and `repo-deps`.
+gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel", "blob-diff", "revision", "index"] }
+# The strict TOML reader for the baseline, toolchain, release config, and
+# manifests read directly.
+toml = "1"
+thiserror = "2"
+# The inherited-coverage plan `evidence-client verify` reads, written as the
+# reference writes it, to a temporary directory outside the checkout.
+tempfile = "3"
+# The reference's `re` patterns (test markers, toolchain channel, the
+# test-input scanner); already in the workspace lock.
+regex = "1"
+
+[build-dependencies]
+# SHA-256 of the framed selection sources, embedded as the implementation
+# digest; the same crate and feature the library already links.
+biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["sha256"] }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
+test-toolkit = { path = "../../tools/test-toolkit" }
+tempfile = "3"
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]
+# The workspace audits run `cargo metadata`. Without this, a hosted runner's
+# tests race to install the pinned toolchain on first use. Environments without
+# one render a governed ACCEPTED GAP instead of a red cell.
+requires-toolchain = true

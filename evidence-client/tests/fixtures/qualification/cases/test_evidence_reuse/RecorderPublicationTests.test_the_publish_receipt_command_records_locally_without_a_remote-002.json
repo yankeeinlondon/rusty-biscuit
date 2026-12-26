@@ -1,0 +1,77 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/81cc0dfae02ba7e9e5b7334e9c169c1f6f12bbd16e2138500f0af8e8b3023203.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/2bb42d7e1b75cfc7c9a1451e6520ffab1a85ca72be5dffe53bc9c68b4bc3cd93.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "50420650fff690ae8fcb329f06b80587f4ad1eb0"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecorderPublicationTests.test_the_publish_receipt_command_records_locally_without_a_remote-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt135-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27.2.0",
+              "os": "Darwin",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/macos-latest"
+            },
+            "observation": "e290e81ac9ee16c08a06939b2aea089432ad9bb13808d451e6f465eb314776b2",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "L1/alpha.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RecorderPublicationTests.test_the_publish_receipt_command_records_locally_without_a_remote-002",
+  "suite": "test_evidence_reuse",
+  "test_id": "RecorderPublicationTests.test_the_publish_receipt_command_records_locally_without_a_remote",
+  "test_outcome": "pass"
+}

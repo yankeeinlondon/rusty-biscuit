@@ -1,0 +1,461 @@
+[
+  {
+    "total_count": 16,
+    "jobs": [
+      {
+        "id": 7016,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "Admit CI request",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:00:00Z",
+        "completed_at": "2026-11-22T13:01:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7016",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "mode-full",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "number": 3,
+            "name": "Admit the tested head",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 4,
+            "name": "Upload the admission",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7017,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "Choose required work",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:03:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7017",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Resolve the plan",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7018,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (macos-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:05:00Z",
+        "completed_at": "2026-11-22T13:06:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7018",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Build archives",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7019,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:05:00Z",
+        "completed_at": "2026-11-22T13:06:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7019",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Build archives",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7020,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (windows-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:05:00Z",
+        "completed_at": "2026-11-22T13:06:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7020",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Build archives",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7021,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / lint (alpha, lint, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7021",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run lint",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7022,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, macos-latest, macos-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7022",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7023,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7023",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7024,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, windows-latest, windows-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7024",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7025,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / lint (beta, lint, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7025",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run lint",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7026,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / test (beta, L1, macos-latest, macos-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7026",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7027,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / test (beta, L1, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7027",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7028,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / wsl2 (beta, L1, wsl2-ubuntu, windows-latest) / Run guest tests",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:10:00Z",
+        "completed_at": "2026-11-22T13:11:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7028",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Run L1 tests",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 3,
+            "name": "Upload producer status",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7029,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Check required results",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:30:00Z",
+        "completed_at": "2026-11-22T13:31:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7029",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Upload this area's result slice",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7030,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Check required results",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:30:00Z",
+        "completed_at": "2026-11-22T13:31:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7030",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "Upload this area's result slice",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 7031,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "ci-gate",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-11-22T13:40:00Z",
+        "completed_at": "2026-11-22T13:41:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7031",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
+    ]
+  }
+]

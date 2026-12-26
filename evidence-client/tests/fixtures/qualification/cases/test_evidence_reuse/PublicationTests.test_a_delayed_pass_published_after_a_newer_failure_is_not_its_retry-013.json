@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/4709bf67614891a8f2e6e43903d3ed4477f0cb4b8ff2fd445a5587c6f873acc7.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9eed3d6950a00147567c0e7ed405fdbb45cc063067d221e9e382056616ac8e38.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "885da910cecdc60ed03ba3a8721f928f8351844e",
+      "refs/notes/ci-remote/macos-latest": "8a568b351486b360c6bd7888e12b014c72abe7e7",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry-013",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt104-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/macos-latest/L1 failed; failing evidence is diagnostic only",
+        "conflicting-evidence: alpha/macos-latest/L1 has both passing and failing evidence for the same inputs and nothing orders them; it executes"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry-013",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,92 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0bd65116259dbc03b4634b43ff4f4753ee0b2593",
+      "152f4bd60fd209db8576302d11500d9fe41a27f8",
+      "18e00685b83dac66ebc48c037256e8c809306d05",
+      "1c27d167da3031cc5d09d4afe70dab6c40835f1d",
+      "1fd5f5af5f71fd9dff4e0945fb5b1ef150979931",
+      "27f0c546985e34b059d8eef2f371c8d179ece22a",
+      "2a42c2fd3730488827e8a4c7690c2b7952dd9028",
+      "2a9eda3d4dc1e1c0ff2bce9049635252ceed2e9e",
+      "3ab03822e3ab1bdf5921ab1fc03a59adea4b814b",
+      "438df933760e3358c1216b1d602b1e9711ba1a80",
+      "45363720c3865269e6aa67aee8ed2de8c1929854",
+      "453c03de09d5ed9ff376077e595e5f334af39cf8",
+      "4f58dad58d6d27b1a06cf7649f2f987755daf5b2",
+      "546b11eff1871e1338c2b034a47265b3762e0fbb",
+      "56fb14bba0b9988e2ba1679b0993744f1a802282",
+      "5ee8d1f0fcef0549bcc440579e32b577e1cb6939",
+      "60c41f487796f7a4acec76dd28619ddeed01056e",
+      "6582dc68aef8fc990f1e73461222e855e81fadd9",
+      "6a94db48a668c87262d019e2d2ff37be6c384d23",
+      "6ac823ae0b2f931ead03ed6ca21c779496cf2c4d",
+      "7b268d3e7950c2db2f87ee1de1fbea29ca5c7147",
+      "7b378c668f9a0491c5173eee2d9f20a1a9a0f778",
+      "8004dca92c8b44df64e4f0baf6fe4db8e716b428",
+      "802f941300fb54e3516afe9e4ca2cbf77503c59c",
+      "85ac97dbc4795d847a7b88591f4c7bca258acb74",
+      "85b2c2e964fd597877468116d3e82761f364f661",
+      "8b08764a18acc0af403e37953a3638180182a589",
+      "8f67571195fb56ea96735a6a687e6bc2f9cb6f4f",
+      "95a8571f0ce86374673a3a0f1e0dfe7761b8132c",
+      "a1ca6ea090b370e85adbba279c5d560e3177c8c2",
+      "af97fded4aede7278eca2ac8acdb412776fd266c",
+      "c54b21e76d76bcf1d08899c7efc9d5d63cae1a5b",
+      "c7ebf4c03578b130ba3faabd3b8e2baf6ecc2eb1",
+      "ca156010aa27f6dd5000a0893dd7c47b0125d530",
+      "cc50e38c9d76c154f9db20c0244907ac397f1142",
+      "d1eef560a237f12a439ffb8e9187f4ccc155224c",
+      "d34229f9a7a6445d3def5a5c21219159bafdbe4b",
+      "d397cf2daa8a31fd3021f712d7925246aa332b41",
+      "dd838509f0e3f0ea799318a67700bc6bbef458f0",
+      "ef7b9eff1f97dc40d50573fc91218de7040a6509",
+      "ef92664a4f1759860000d43753b0bf1b8fcd077a",
+      "f1d5d4bda494404fae48bbb5b1132d1b0f7e2584",
+      "f1ddc0cb68b1213009ccd760ecd8ae4f3c311a2d",
+      "fa981ad00784371db056f2e5cb884e34ee50bbe7"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/4bcc039bac9da46a3b0513cd9b4e8646d3c90c197ae3283a693050acdcd756ff.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "1d6ff6926fa82246d1da5905ba9dd0a4c20ff652"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_observation_fields-030",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt080-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: observation 8cabfd25f73d report must be an object (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_observation_fields-030",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_observation_fields",
+  "test_outcome": "pass"
+}

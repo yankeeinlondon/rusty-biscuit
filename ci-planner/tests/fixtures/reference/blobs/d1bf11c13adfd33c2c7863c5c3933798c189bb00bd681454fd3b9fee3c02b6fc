@@ -1,0 +1,493 @@
+set dotenv-load
+set positional-arguments
+# set allow-duplicate-recipes
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+
+BOLD := '\033[1m'
+ITALIC := '\033[3m'
+DIM := '\033[2m'
+RESET := '\033[0m'
+YELLOW2 := '\033[38;5;3m'
+BLACK := '\033[30m'
+RED := '\033[31m'
+GREEN := '\033[32m'
+YELLOW := '\033[33m'
+BLUE := '\033[34m'
+MAGENTA := '\033[35m'
+CYAN := '\033[36m'
+WHITE := '\033[37m'
+DOCS := ""
+
+PACKAGE := "Homelab"
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo
+    if command -v md &> /dev/null; then
+        md just.md
+    else
+        echo "Homelab Library & CLI"
+        echo "====================="
+    fi
+
+    echo ""
+    just --list | grep -v 'default'
+    echo
+
+# build Homelab packages (lib, cli, server)
+build *args="":
+    @echo ""
+    @echo -e "Build {{ BOLD }}Homelab{{ RESET }} Packages (Library, Homey CLI, Server)"
+    @echo "---------------------------------------------------"
+    @echo ""
+    @just build-frontend
+    @cargo build -p homelab -p homelab-cli -p homelab-server -p unfolded-integration-helper -p arcam-amp-integration -p eversolo-integration -p sony-receiver-integration {{ args }}
+
+# --- Canonical lifecycle recipe set (testing-best-practices Phase 3) -------
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "homelab homelab-cli homelab-server unfolded-integration-helper arcam-amp-integration eversolo-integration sony-receiver-integration"
+
+# run tests for Homelab packages
+#
+# The frontend suite runs even when a Rust package failed, so one red crate
+# cannot hide a red frontend; the recipe returns the combined status.
+test *args="":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    eval "$(just _test_run_scope)"
+    exit_code=0
+    just _test_all "homelab homelab-cli homelab-server unfolded-integration-helper arcam-amp-integration eversolo-integration sony-receiver-integration" {{ args }} || exit_code=$?
+    if (( exit_code == 130 )); then
+        exit 130
+    fi
+    just test-frontend || exit_code=1
+    exit "${exit_code}"
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{ args }}
+
+# not applicable: homelab has no real-terminal (Level-2) tests
+test-l2:
+    @echo "test-l2: not applicable for homelab"
+
+# not applicable: homelab has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for homelab"
+
+# not applicable today; planned with the homelab-server SPA
+test-browser:
+    @echo "test-browser: not applicable for homelab yet"
+
+# Real-device integration tests (read-only). See test-integrations-real-base
+# for the legacy single-shot form retained for backwards compatibility.
+test-real *args="":
+    @eval "$(just _test_run_scope)"; \
+        just _test_real arcam-amp-integration {{ args }}; \
+        just _test_real sony-receiver-integration {{ args }}; \
+        just _test_real eversolo-integration {{ args }}
+
+# not applicable: homelab has no criterion benches (work is device-bound I/O)
+bench:
+    @echo "bench: not applicable for homelab"
+
+# Per-package LCOV coverage across the homelab crates.
+coverage *args="":
+    @just _coverage homelab {{ args }}
+    @just _coverage homelab-cli {{ args }}
+    @just _coverage homelab-server {{ args }}
+    @just _coverage unfolded-integration-helper {{ args }}
+    @just _coverage arcam-amp-integration {{ args }}
+    @just _coverage eversolo-integration {{ args }}
+    @just _coverage sony-receiver-integration {{ args }}
+
+# Doctests across the homelab crates.
+doctest *args="":
+    @just _doctest homelab {{ args }}
+    @just _doctest homelab-cli {{ args }}
+    @just _doctest homelab-server {{ args }}
+    @just _doctest unfolded-integration-helper {{ args }}
+    @just _doctest arcam-amp-integration {{ args }}
+    @just _doctest eversolo-integration {{ args }}
+    @just _doctest sony-receiver-integration {{ args }}
+
+# not applicable: homelab has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for homelab"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# run opt-in ignored tests against real devices
+test-integrations-real-base *args="":
+    @echo ""
+    @echo -e "Testing {{ BOLD }}Homelab{{ RESET }} Real Devices ({{ ITALIC }}ignored tests only{{ RESET }})"
+    @echo ""
+    @echo "Required env vars by package:"
+    @echo "  Arcam:    ARCAM_REAL_HOST [ARCAM_REAL_PORT]"
+    @echo "  Sony:     SONY_REAL_HOST [SONY_REAL_PORT]"
+    @echo "  Eversolo: EVERSOLO_REAL_HOST [EVERSOLO_REAL_PORT]"
+    @echo ""
+    @eval "$(just _test_run_scope)"; \
+        cargo test -p arcam-amp-integration real_device -- --ignored --nocapture {{ args }}; \
+        cargo test -p sony-receiver-integration real_device -- --ignored --nocapture {{ args }}; \
+        cargo test -p eversolo-integration real_device -- --ignored --nocapture {{ args }}
+
+# run opt-in ignored write tests against real devices; tests restore prior state
+test-integrations-real-destructive *args="":
+    @echo ""
+    @echo -e "Testing {{ BOLD }}Homelab{{ RESET }} Real Devices ({{ ITALIC }}destructive ignored tests{{ RESET }})"
+    @echo ""
+    @echo "Required env vars by package:"
+    @echo "  Arcam:    ARCAM_REAL_HOST [ARCAM_REAL_PORT] ARCAM_REAL_ALLOW_DESTRUCTIVE=1"
+    @echo "  Sony:     SONY_REAL_HOST [SONY_REAL_PORT] SONY_REAL_ALLOW_DESTRUCTIVE=1"
+    @echo "  Eversolo: EVERSOLO_REAL_HOST [EVERSOLO_REAL_PORT] EVERSOLO_REAL_ALLOW_DESTRUCTIVE=1"
+    @echo ""
+    @eval "$(just _test_run_scope)"; \
+        cargo test -p arcam-amp-integration destructive_real_device -- --ignored --nocapture {{ args }}; \
+        cargo test -p sony-receiver-integration destructive_real_device -- --ignored --nocapture {{ args }}; \
+        cargo test -p eversolo-integration destructive_real_device -- --ignored --nocapture {{ args }}
+
+# run clippy on Homelab packages
+lint:
+    @echo ""
+    @echo "Linting Homelab Packages"
+    @echo "--------------------------"
+    @echo ""
+    @cargo clippy -p homelab -- -D warnings
+    @cargo clippy -p homelab-cli -- -D warnings
+    @cargo clippy -p homelab-server -- -D warnings
+    @cargo clippy -p unfolded-integration-helper -- -D warnings
+    @cargo clippy -p arcam-amp-integration -- -D warnings
+    @cargo clippy -p eversolo-integration -- -D warnings
+    @cargo clippy -p sony-receiver-integration -- -D warnings
+    @just lint-frontend
+
+# Builds library and CLI and installs the CLI's binary
+install *args="":
+    @echo ""
+    @echo -e "{{ BOLD }}Building Homelab Library{{ RESET }}"
+    @cargo build -p homelab --release  || ( just _play error-2 --background && exit 1 )
+    @echo ""
+    @echo -e "{{ BOLD }}{{ YELLOW }}Installing Homelab CLI ({{ ITALIC }}homey{{ RESET }}{{ BOLD }}{{ YELLOW }}){{ RESET }}"
+    @echo
+    @cargo install --locked --path ./cli {{ args }}  || ( just _play error-2 --background && exit 1 )
+    @echo ""
+    @echo -e "{{ BOLD }}{{ BLUE }}Homelab CLI ({{ ITALIC }}homey{{ RESET }}{{ BOLD }}{{ BLUE }}) installed{{ RESET }}"
+    @echo ""
+    @just install-integrations {{ args }}
+    @just _play drop-4
+
+# install server binary
+install-server *args="":
+    @just build-frontend
+    @echo ""
+    @echo -e "{{ BOLD }}{{ YELLOW }}Installing Homelab Server{{ RESET }}"
+    @cargo install --locked --path ./server {{ args }}  || ( just _play error-2 --background  && exit 1 )
+    @echo ""
+    @echo -e "{{ BOLD }}{{ BLUE }}Homelab Server installed{{ RESET }}"
+    @echo ""
+
+# install frontend dependencies
+install-frontend:
+    @cd server/frontend && pnpm install
+
+# publish local research on Unifi as an Agent Skill
+publish-unifi-skill:
+    @echo
+    @echo "Publishing the 'unifi' agent skill"
+    @echo
+    @mkdir -p ../.claude/skills/unifi
+    @cp -r ./docs/unifi ../.claude/skills
+    @md compose ../.claude/skills/unifi/index.md --frontmatter > ../.claude/skills/unifi/SKILL.md
+    @rm ../.claude/skills/unifi/index.md # remove the index file now that it's been composed
+    @bt dir ../.claude/skills/unifi
+    @echo
+    @echo -e "{{ BOLD }}unifi{{ RESET }} agent skill published"
+
+# Discover the Unfolded Circle integration packages.
+#
+# Deliberately a recipe rather than a `VAR := \`sniff …\`` assignment: just
+# evaluates top-level backticks whenever it loads this justfile, so a variable
+# here would make EVERY recipe -- including the `just lint` that CI runs --
+# depend on the `sniff` CLI being installed. Only the two recipes that actually
+# need the list pay for it.
+_integrations:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v sniff &> /dev/null; then
+        echo "sniff is required to discover integration packages; run 'just init' from the repo root" >&2
+        exit 1
+    fi
+    sniff repo packages integration --plain | tr -d ',' | tr ' ' '\n' | grep -- '-integration$' | tr '\n' ' '
+
+build-local-integrations *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v cargo-zigbuild &> /dev/null; then
+        echo -e "{{ RED }}{{ BOLD }}Error:{{ RESET }} {{ BOLD }}cargo-zigbuild{{ RESET }} is not installed. Install it with: {{ DIM }}cargo install cargo-zigbuild{{ RESET }}"
+        exit 1
+    fi
+    echo
+    echo -e "Build all {{ BOLD }}Unfolded Circle Integrations{{ RESET }} for the UC Remote (aarch64-linux-musl)"
+    echo -e "{{ DIM }}using cargo-zigbuild for cross-compilation{{ RESET }}"
+    echo
+    for integration in $(just _integrations); do
+        echo -e "- building {{ BOLD }}${integration}{{ RESET }}"
+        echo
+        cargo zigbuild -p "${integration}" --release --target aarch64-unknown-linux-musl {{ args }}
+        echo -e "{{ DIM }}  → ../target/aarch64-unknown-linux-musl/release/${integration}{{ RESET }}"
+        echo
+    done
+
+# install all Unfolded Circle integrations
+install-integrations args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for integration in $(just _integrations); do
+        echo
+        echo -e "Installing the {{ BOLD }}{{ BLUE }}${integration}{{ RESET }} integration"
+        echo
+        cargo install --locked --path "./${integration}" {{ args }} || (
+            just _play error-2 --background &&
+            echo -e "{{ RED }}{{ BOLD }}Error: {{ RESET }}problems installing the {{ BOLD }}${integration}{{ RESET }}!" &&
+            exit 1
+        )
+        echo
+        "${integration}" --help
+        echo
+    done
+    just _speak "All Unfolded Circle integrations were installed on the host computer"
+
+docker-build-arcam:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo
+    echo -e "Building a docker image for the {{ BOLD }}Arcam{{ RESET }} integration for the Unfolded Circle Remote"
+    echo
+    docker build -f arcam-amp-integration/Dockerfile -t arcam-amp-integration .. || (
+        echo "Failed to build a Docker image for the Arcam integration!" &&
+        just _play "error-2" &&
+        just _speak "f"
+    )
+    echo
+    echo -e "The {{ BOLD }}Arcam{{ RESET }}"
+
+check:
+    @echo ""
+    @echo "Checking Homelab Library, CLI and Server"
+    @echo ""
+    @cargo check -p homelab -p homelab-cli -p homelab-server -p arcam-amp-integration -p sony-receiver-integration
+
+# run server in dev mode
+server *args="":
+    @echo ""
+    @echo "{{ BOLD }}Running Homelab Server{{ RESET }} ({{ ITALIC }}development mode{{ RESET }})"
+    @echo ""
+    cargo run -p homelab-server {{ args }}
+
+# run tests for server only
+test-server *args="":
+    @just _test homelab-server {{ args }}
+
+# build frontend SPA (installs deps if needed)
+build-frontend:
+    @echo ""
+    @echo -e "{{ BOLD }}Building Frontend SPA{{ RESET }}"
+    @cd ./server/frontend && (pnpm install --frozen-lockfile 2>/dev/null || pnpm install) && pnpm build
+    @echo ""
+
+# run frontend dev server (Vite on :5173 with proxy to :3000)
+dev-frontend:
+    @echo ""
+    @echo -e "{{ BOLD }}Running Frontend Dev Server{{ RESET }} ({{ ITALIC }}Vite on :5173{{ RESET }})"
+    @echo ""
+    @cd server/frontend && pnpm dev
+
+# lint frontend code with oxlint
+#
+# Self-gates on pnpm exactly as `test-frontend` does, and for the same reason:
+# `lint` runs on every developer host, most of which have no Node toolchain, and
+# a missing optional capability must not read as a lint failure of the Rust
+# packages that already passed above it. See `test-frontend` for why the two
+# absent-pnpm paths are asymmetric.
+lint-frontend:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v pnpm >/dev/null 2>&1; then
+        echo ""
+        echo "================================================================"
+        echo "  !! FRONTEND LINT DID NOT RUN !!"
+        echo ""
+        echo "  pnpm is not on PATH, so homelab/server/frontend was NOT linted."
+        echo "  Nothing else in this run covers it."
+        echo ""
+        echo "  Install pnpm (https://pnpm.io/installation) to run it here."
+        echo "================================================================"
+        echo ""
+        if [ -n "${BISCUIT_FRONTEND_REQUIRED:-}" ]; then
+            echo "BISCUIT_FRONTEND_REQUIRED is set, so this environment DECLARED the" >&2
+            echo "node capability (declared in the owning package's manifest). A missing" >&2
+            echo "pnpm here is a PROVISIONING FAILURE, not an absent capability." >&2
+            exit 1
+        fi
+        exit 0
+    fi
+    echo ""
+    echo "Linting Frontend"
+    echo ""
+    cd ./server/frontend
+    pnpm install --frozen-lockfile 2>/dev/null || pnpm install
+    pnpm lint
+
+# run frontend unit tests (Vue + Vitest under jsdom)
+#
+# Self-gating on the pnpm capability, the way `require_level!` self-gates on a
+# terminal backend: one recipe everywhere, which decides for itself whether the
+# host can run it. CI declares the capability as `"node": true` in
+# the owning package's `[package.metadata.ci]`; `_package-ci.yml` provisions it on
+# because this suite has no native dependency and four installs would exercise
+# identical code paths.
+#
+# The two absent-pnpm paths are deliberately asymmetric:
+#
+#   - not declared (a developer host, a Windows/macOS/WSL leg) — announce loudly
+#     and exit 0. Nobody is blocked, and nobody can read the run as having
+#     covered the frontend.
+#   - declared, via BISCUIT_FRONTEND_REQUIRED — hard fail. A provisioning gap on
+#     the one leg that promised the capability must never read as success.
+#
+# A silent skip is what hid this suite: `pnpm: command not found` killed `just
+# test` AFTER every Rust package had passed, and the rollup parses Rust JUnit
+# only, so `homelab` rendered PASS 222/0/0 on three environments while every
+# `homelab / test` job was red (run 30427703024).
+# `args` reach Vitest verbatim, which is how CI asks the suite for machine-
+# readable counts (`--reporter=json --outputFile=...`) without a second recipe
+# that could drift from this one.
+test-frontend *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$(just _test_run_scope)"
+    if ! command -v pnpm >/dev/null 2>&1; then
+        echo ""
+        echo "================================================================"
+        echo "  !! FRONTEND TEST SUITE DID NOT RUN !!"
+        echo ""
+        echo "  pnpm is not on PATH, so homelab/server/frontend's Vue + Vitest"
+        echo "  suite was SKIPPED. Nothing else in this run covers it."
+        echo ""
+        echo "  Install pnpm (https://pnpm.io/installation) to run it here."
+        echo "================================================================"
+        echo ""
+        if [ -n "${BISCUIT_FRONTEND_REQUIRED:-}" ]; then
+            echo "BISCUIT_FRONTEND_REQUIRED is set, so this environment DECLARED the" >&2
+            echo "node capability (declared in the owning package's manifest). A missing" >&2
+            echo "pnpm here is a PROVISIONING FAILURE, not an absent capability." >&2
+            exit 1
+        fi
+        exit 0
+    fi
+    echo ""
+    echo "Testing Frontend"
+    echo ""
+    cd ./server/frontend
+    pnpm install --frozen-lockfile 2>/dev/null || pnpm install
+    pnpm test {{ args }}
+
+# typecheck frontend
+typecheck-frontend:
+    @cd server/frontend && pnpm typecheck
+
+# stages all files in package area and then commits and pushes
+cp:
+    @echo ""
+    @echo -e "Staging all {{ BOLD }}modified{{ RESET }} or {{ BOLD }}untracked{{ RESET }} files for the {{ PACKAGE }} package area."
+    @echo ""
+    @git add *
+    @echo ""
+    @echo "Files have been added"
+    @echo ""
+    @just commit
+    @echo ""
+    @git push
+    @echo ""
+    @just -play select-4
+    @echo -e "All committed files from {{ BOLD }}{{ PACKAGE }}{{ RESET }} have now been pushed to remote."
+    @echo
+
+create-integration name="" prompt="":
+    #!/usr/bin/env bash
+    if [ -z "{{ name }}" ]; then
+        echo -e "{{ BOLD }}{{ RED }}Error:{{ RESET }} no {{ BOLD }}name{{ RESET }} provided for the integration!"
+        echo
+        echo -e "syntax: {{ BOLD }}just create-integration{{ RESET }} {{ DIM }}{{ ITALIC }} [name] [prompt]"
+        echo
+        exit 99
+    fi
+
+    if [ -z "{{ prompt }}" ]; then
+        echo -e "{{ BOLD }}{{ RED }}Error:{{ RESET }} no {{ BOLD }}prompt{{ RESET }} provided for the {{ name }} integration! Exiting..."
+        echo
+        echo -e "syntax: {{ BOLD }}just create-integration{{ RESET }} {{ DIM }}{{ ITALIC }} [name] [prompt]"
+        echo
+        exit 99
+    fi
+
+    mkdir -p "./docs/integrations/"
+    touch "./docs/integration/{{ name }}.md"
+
+# build the 'homelab' skill
+skill-homelab:
+    @echo
+    @echo -e "Refreshing {{ BOLD }}Homelab{{ RESET }} skill"
+    @claudine --yolo -p \'"$(cat docs/skills-homelab.md)"\'
+
+# build the 'unfolded-circle' skill and deploy in this repo as well as User scope
+skill-unfolded-circle:
+    @echo
+    @echo "Publishing skill for {{ BOLD }}unfolded-circle{{ RESET }} locally to {{ BLUE }}repo{{ RESET }}"
+    @echo
+    @mkdir -p "../.claude/skills/unfolded-circle"
+    @cp -r ./docs/unfolded-circle ../.claude/skills
+    @echo
+    @echo -e "Skill published to {{ BOLD }}rusty-biscuit{{ RESET }} monorepo"
+    @echo
+
+# fix documentation drift, refresh the skill, and review CLAUDE.md
+drift *args="":
+    @echo
+    @printf "%b\n" "Running drift workflow for {{ BOLD }}homelab{{ RESET }} via Rust drift script"
+    @echo
+    @echo "- step 1: update package docs for code drift"
+    @echo "- step 2: refresh package skill from updated docs"
+    @echo "- step 3: review CLAUDE.md for needed updates"
+    @echo "- export PREFER_AGENT=codex to force codex (default is claude)"
+    @echo
+    @cargo run -p repo-deps --bin drift -- homelab {{ DOCS }} {{ args }}
+    @_speak "the drift recipe for the homelab package has completed; documentation and agent skills have been updated and possibly some adjustments to the CLAUDE.md file where appropriate."
+
+# No-op recipe: reference color vars so linters won't report them as unused.
+# Run `just _colors` if you want to exercise this (it does nothing).
+_colors:
+    @: {{ BOLD }} {{ ITALIC }} {{ RESET }} {{ YELLOW2 }} {{ BLACK }} {{ RED }} {{ GREEN }} {{ YELLOW }} {{ BLUE }} {{ MAGENTA }} {{ CYAN }} {{ WHITE }} >/dev/null || true

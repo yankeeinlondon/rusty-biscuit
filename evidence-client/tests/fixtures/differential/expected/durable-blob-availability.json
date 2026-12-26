@@ -1,0 +1,214 @@
+{
+  "class": "durable-blob-availability",
+  "entries": [
+    {
+      "dimension": "accepted",
+      "key": "model_id/macos-latest/L1",
+      "python": null,
+      "rust": {
+        "origin": "prior-local"
+      },
+      "scenario": "main-tip-pruned",
+      "why": "Rust accepted observation 8a3c20332d5b from the blobs the import stored; this scenario pruned its files, so the Python refuses it"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/macos-latest/L1 observation-report-unavailable observation 8a3c20332d5b",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "observation 8a3c20332d5b's reports were stored as durable blobs at import; this scenario's view keeps the directory and drops the files, so only the Python refuses"
+    },
+    {
+      "dimension": "scope",
+      "key": "model_id/macos-latest/L1",
+      "python": "execute",
+      "rust": "reuse",
+      "scenario": "main-tip-pruned",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "accepted",
+      "key": "claudine-cli/macos-latest/L1",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-claudine",
+      "why": "the Python accepted observation 386e81585153 on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "accepted",
+      "key": "claudine-cli/macos-latest/L2",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-claudine",
+      "why": "the Python accepted observation a2c2c115d211 on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L1 observation-report-unavailable observation 386e81585153",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-claudine",
+      "why": "observation 386e81585153's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 observation-report-unavailable observation a2c2c115d211",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-claudine",
+      "why": "observation a2c2c115d211's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "scope",
+      "key": "claudine-cli/macos-latest/L1",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-claudine",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "scope",
+      "key": "claudine-cli/macos-latest/L2",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-claudine",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "accepted",
+      "key": "biscuit-file-cli/macos-latest/L1",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python accepted observation 9b68f87b0ef3 on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f02d15a41132bf0a3216b0cb7a104e18ef336199/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "accepted",
+      "key": "biscuit-terminal-cli/macos-latest/L1",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python accepted observation c4accde09bc5 on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "accepted",
+      "key": "biscuit-terminal-cli/macos-latest/L2",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python accepted observation 6a1b3eab9daa on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "accepted",
+      "key": "sniff-detection-cli/macos-latest/L1",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python accepted observation 1716eb6bd46f on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "accepted",
+      "key": "sniff-detection-cli/macos-latest/L2",
+      "python": {
+        "origin": "prior-local"
+      },
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python accepted observation 9f5f475b26ea on provenance because /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest is not on the capturing host; the import stored no bytes, so Rust refuses it as unretained"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-file-cli/macos-latest/L1 observation-report-unavailable observation 9b68f87b0ef3",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-terminal",
+      "why": "observation 9b68f87b0ef3's report directory /Users/ken/.rusty-biscuit/ci-evidence/f02d15a41132bf0a3216b0cb7a104e18ef336199/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L1 observation-report-unavailable observation c4accde09bc5",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-terminal",
+      "why": "observation c4accde09bc5's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L2 observation-report-unavailable observation 6a1b3eab9daa",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-terminal",
+      "why": "observation 6a1b3eab9daa's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L1 observation-report-unavailable observation 1716eb6bd46f",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-terminal",
+      "why": "observation 1716eb6bd46f's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L2 observation-report-unavailable observation 9f5f475b26ea",
+      "python": null,
+      "rust": 1,
+      "scenario": "merge-146-terminal",
+      "why": "observation 9f5f475b26ea's report directory /Users/ken/.rusty-biscuit/ci-evidence/f8f47c8321f9eeca76769a5d23610e59c4ec621c/macos-latest was not on the capturing host: the Python accepts it on provenance, and the import had no bytes to store"
+    },
+    {
+      "dimension": "scope",
+      "key": "biscuit-file-cli/macos-latest/L1",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-terminal",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "scope",
+      "key": "biscuit-terminal-cli/macos-latest/L1",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-terminal",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "scope",
+      "key": "biscuit-terminal-cli/macos-latest/L2",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-terminal",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "scope",
+      "key": "sniff-detection-cli/macos-latest/L1",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-terminal",
+      "why": "follows the accepted-cell difference for this cell"
+    },
+    {
+      "dimension": "scope",
+      "key": "sniff-detection-cli/macos-latest/L2",
+      "python": "reuse",
+      "rust": "execute",
+      "scenario": "merge-146-terminal",
+      "why": "follows the accepted-cell difference for this cell"
+    }
+  ],
+  "justification": "The Python accepts a host-dir report on provenance when its directory is not on the verifying host, and refuses one whose directory is there but whose file is gone. The import instead copies the bytes it can read into the evidence store as durable blobs and marks the rest unavailable, and the Rust side decides from the store. A report directory absent on the capturing host is therefore accepted by the Python and refused by Rust; a report whose bytes the import stored and whose files were later pruned is refused by the Python and accepted by Rust."
+}

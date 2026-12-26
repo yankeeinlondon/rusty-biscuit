@@ -1,0 +1,80 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/ccaeec49ac50d8a80f5524f2b8b557c40b94466c14194545fd83b55c9594ff5a.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/6da8c6e6a664689ed6a830985ec0530c55a67872a2cc53d563627c9d3f5eaf02.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "3264139ff15cfb70a97d4b3dfbe58f2e41595de4"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationCollectionTests.test_an_incomplete_observation_neither_credits_nor_supersedes-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt072-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "6f9821759ef7f4355890e7f3b7c2bb8f54b77218fc12133010e8ba802dd07bb6",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-12.xml"
+        }
+      ],
+      [
+        "incomplete-run: beta/macos-latest/L1 observation 1d6e87104e51 is interrupted (note on 8fa24cff2)",
+        "incomplete-run: alpha/macos-latest/L1 observation 2e669f1ea082 is partial (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationCollectionTests.test_an_incomplete_observation_neither_credits_nor_supersedes-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationCollectionTests.test_an_incomplete_observation_neither_credits_nor_supersedes",
+  "test_outcome": "pass"
+}

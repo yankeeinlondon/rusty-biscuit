@@ -16,7 +16,7 @@ import reuse_validation
 import schema
 from reuse_validation import (
     certification_document, check_validation, count_audits, find_validation, main,
-    nightly_anchors_summary, pending_waiter, record_receipt, resolve_anchors,
+    nightly_anchors_summary, pending_waiter, proof_digest, record_receipt, resolve_anchors, superseded,
 )
 
 REPO = "owner/repo"
@@ -224,11 +224,37 @@ class ReceiptTests(unittest.TestCase):
             }
             with patch.dict(os.environ, env), patch("sys.argv", ["reuse_validation.py", "check"]), \
                     patch("reuse_validation.check_validation", return_value=("295", "Matched.")), \
+                    patch("reuse_validation.superseded", side_effect=["", "Replaced.", OSError("no API")]), \
                     patch("reuse_validation.git_revision", return_value=TREE):
                 main()
-            self.assertEqual(output.read_text(encoding="utf-8"), "reuse=true\nrun_id=295\n")
-            self.assertIn("https://github.com/owner/repo/actions/runs/295",
-                          summary.read_text(encoding="utf-8"))
+                proof = proof_digest(TREE, BASE, "295")
+                self.assertRegex(proof, r"^[0-9a-f]{64}$")
+                self.assertEqual(output.read_text(encoding="utf-8"), f"reuse=true\nrun_id=295\nproof={proof}\n")
+                self.assertIn("https://github.com/owner/repo/actions/runs/295",
+                              summary.read_text(encoding="utf-8"))
+                for case in ("the previous merge was replaced", "its run could not be read"):
+                    with self.subTest(case):
+                        output.unlink()
+                        main()
+                        self.assertEqual(output.read_text(encoding="utf-8"), "reuse=false\nrun_id=\nproof=\n")
+
+    def test_only_a_finished_run_of_the_previous_merge_vouches_for_it(self) -> None:
+        def run(identifier: int, status: str = "completed", conclusion: str | None = "success") -> dict:
+            return {"id": identifier, "event": "push", "head_sha": BASE, "status": status, "conclusion": conclusion}
+
+        cases = (
+            ("success", [run(1)], True),
+            ("a failure was still tested", [run(1, conclusion="failure")], True),
+            ("replaced while pending", [run(1, conclusion="cancelled")], False),
+            ("the newest run decides", [run(1), run(2, conclusion="cancelled")], False),
+            ("still running", [run(1, "in_progress", None)], False),
+            ("no run", [], False),
+            ("another commit's run", [{**run(1), "head_sha": MERGE}], False),
+        )
+        for name, runs, vouched in cases:
+            with self.subTest(name):
+                reason = superseded(REPO, BASE, lambda _endpoint: {"workflow_runs": runs})
+                self.assertEqual(vouched, reason == "", reason)
 
 
 WINDOWS, WSL2, LINUX = "windows-latest", "wsl2-ubuntu", "ubuntu-latest"
@@ -343,7 +369,7 @@ class NightlyAnchorTests(unittest.TestCase):
                 run_id = int(endpoint.split("/runs/")[1].split("/")[0])
                 name = endpoint.split("name=")[1].split("&")[0]
                 for (rid, environment), _ in certifications.items():
-                    if rid == run_id and name.startswith(f"ci-coverage-v1-{environment}-"):
+                    if rid == run_id and name.startswith(f"ci-coverage-v{schema.CERTIFICATION_SCHEMA_VERSION}-{environment}-"):
                         index = [WINDOWS, WSL2, LINUX].index(environment) + 1
                         return {"artifacts": [{"name": name, "expired": False, "id": rid * 100 + index}]}
                 return {"artifacts": []}
@@ -605,6 +631,20 @@ class CertificationTests(unittest.TestCase):
         for entry in document["anchors_used"]:
             self.assertNotIn("required_cells", entry, "contracts live on covered_cells alone")
 
+    def test_anchors_used_keeps_the_v1_fields_of_a_current_plan(self) -> None:
+        historical = self.build()
+        current = self.plan()
+        anchor = current["coverage_anchors"][0]
+        anchor["source"] |= {"certification_sha256": "c" * 64, "plan_sha256": "d" * 64}
+        anchor["inherited_probe"] = {"packages": [{"package": "old"}], "cells": [], "builds": []}
+        document = certification_document(
+            current, WSL2, run_id=21, attempt=1, head="e" * 40, tree="9" * 40,
+            table=TABLE_NOW, audits=(2, 2), gate_passed=True,
+        )
+        self.assertEqual([], schema.validate_certification(document))
+        self.assertEqual(historical["anchors_used"], document["anchors_used"])
+        self.assertNotEqual(historical["plan_identity"], document["plan_identity"], "the plan still binds them")
+
     def test_a_cell_without_a_whole_cell_contract_is_never_certified(self) -> None:
         missing = self.plan()
         missing["coverage_anchors"][0]["required_cells"] = [
@@ -698,7 +738,8 @@ class CertificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             plan_path = Path(temp) / "plan.json"
             plan_path.write_text(json.dumps(plan), encoding="utf-8")
-            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2"}
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
+                   "GITHUB_EVENT_NAME": "schedule"}
             with patch.dict(os.environ, env), patch(
                 "sys.argv", ["reuse_validation.py", "certify", "--plan", str(plan_path),
                              "--out", temp, "--gate-result", "success"],
@@ -715,7 +756,7 @@ class CertificationTests(unittest.TestCase):
             )
         self.assertEqual([], schema.validate_certification(document))
         self.assertEqual((21, 2, True), (document["run_id"], document["attempt"], document["certified"]))
-        self.assertTrue(written[0]["name"].startswith(f"ci-coverage-v1-{WSL2}-{'e' * 40}-"))
+        self.assertTrue(written[0]["name"].startswith(f"ci-coverage-v{schema.CERTIFICATION_SCHEMA_VERSION}-{WSL2}-{'e' * 40}-"))
 
 
 class AuditJobNameTests(unittest.TestCase):

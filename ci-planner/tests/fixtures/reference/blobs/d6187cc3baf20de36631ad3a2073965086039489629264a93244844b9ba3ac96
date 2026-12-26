@@ -1,0 +1,13 @@
+pub mod alacritty;
+pub mod ghostty;
+pub mod iterm2;
+pub mod kitty;
+pub mod nerd;
+pub mod parser;
+pub mod types;
+pub mod wezterm;
+pub mod window_size;
+    #[test]
+    #[test]
+    #[test]
+    #[test]

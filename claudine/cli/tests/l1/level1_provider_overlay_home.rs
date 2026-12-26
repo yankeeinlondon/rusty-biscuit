@@ -1069,25 +1069,18 @@ fn assert_no_home_sentinel(who: &str, text: &str) {
     }
 }
 
-/// Contracts 1, 2, and 10: every activation reason (`repo_resources` for each
-/// provider that supports it, `repo_prompt`, and `mcp` through both a
-/// filesystem and an inline injector), on the direct and composition routes,
-/// hands the provider and its nested `git`, `gpg`, and `gh` the launch home
-/// unchanged. `HOMEDRIVE`/`HOMEPATH` are absent at launch and must stay absent
-/// rather than be synthesized. The overlay reaches the provider only through
-/// its own selector.
-#[test]
-fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
-    struct Case {
-        name: &'static str,
-        binary: &'static str,
-        args: Vec<String>,
-        seed: fn(&CliProcessFixture),
-        /// The selector and the slug its launch root is grouped under; `None`
-        /// for a launch that must set no filesystem selector.
-        selector: Option<(&'static str, &'static str)>,
-    }
-    let repo = |provider: &OverlayProvider| Case {
+struct ActivationCase {
+    name: &'static str,
+    binary: &'static str,
+    args: Vec<String>,
+    seed: fn(&CliProcessFixture),
+    /// The selector and the slug its launch root is grouped under; `None`
+    /// for a launch that must set no filesystem selector.
+    selector: Option<(&'static str, &'static str)>,
+}
+
+fn activation_cases() -> Vec<ActivationCase> {
+    let repo = |provider: &OverlayProvider| ActivationCase {
         name: provider.binary,
         binary: provider.binary,
         args: vec![provider.binary.into(), "--repo".into(), "--".into(), "--version".into()],
@@ -1098,9 +1091,9 @@ fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
         },
         selector: Some((provider.selector, provider.slug)),
     };
-    let mut cases: Vec<Case> = REPO_OVERLAY_PROVIDERS.iter().map(repo).collect();
+    let mut cases: Vec<ActivationCase> = REPO_OVERLAY_PROVIDERS.iter().map(repo).collect();
     cases.extend([
-        Case {
+        ActivationCase {
             name: "codex repo_prompt",
             binary: "codex",
             args: vec!["codex".into(), "--".into(), "--version".into()],
@@ -1110,7 +1103,7 @@ fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
             },
             selector: Some(("CODEX_HOME", "codex")),
         },
-        Case {
+        ActivationCase {
             name: "codex mcp",
             binary: "codex",
             args: ["codex", "--mcp", "--", "exec", "fix #calendar bugs"].map(String::from).to_vec(),
@@ -1120,7 +1113,7 @@ fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
             },
             selector: Some(("CODEX_HOME", "codex")),
         },
-        Case {
+        ActivationCase {
             name: "gemini mcp",
             binary: "gemini",
             args: ["gemini", "--mcp", "--", "--prompt", "fix #calendar bugs"].map(String::from).to_vec(),
@@ -1130,14 +1123,14 @@ fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
             },
             selector: Some(("GEMINI_CLI_HOME", "gemini")),
         },
-        Case {
+        ActivationCase {
             name: "opencode inline mcp",
             binary: "opencode",
             args: ["opencode", "--mcp", "--", "run", "fix #calendar bugs"].map(String::from).to_vec(),
             seed: |fixture| seed_mcp_catalog(fixture, &["calendar"]),
             selector: None,
         },
-        Case {
+        ActivationCase {
             name: "compose codex repo_resources",
             binary: "codex",
             args: vec![],
@@ -1149,47 +1142,92 @@ fn every_activation_reason_leaves_the_launch_home_variables_unchanged() {
         },
     ]);
 
-    for mut case in cases {
-        let fixture = CliProcessFixture::named("overlay-home-reasons");
-        fixture.seed_user_config();
-        (case.seed)(&fixture);
-        if case.args.is_empty() {
-            let document = fixture.cwd().join("task.md");
-            case.args = vec!["compose".into(), "--codex".into(), "--repo".into(), document.display().to_string()];
-        }
-        write_executable(&fixture.bin_dir().join(case.binary), RECORD_OVERLAY);
+    cases
+}
 
-        let output = recording_command(&fixture)
-            .env("OPENCODE_MODEL", "test-model")
-            .args(&case.args)
-            .output()
-            .unwrap();
-        let name = case.name;
-        assert!(
-            output.status.success(),
-            "{name}: claudine failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let recorded = recorded(&fixture).unwrap_or_else(|| panic!("{name}: provider was not spawned"));
-        assert_home_preserved(&fixture, &recorded);
-        let observers = std::iter::once(("provider", &recorded.child))
-            .chain(recorded.nested.iter().map(|(tool, text)| (*tool, text)));
-        for (who, text) in observers {
-            assert_no_home_sentinel(&format!("{name}: {who}"), text);
-            for absent in ["HOMEDRIVE=<unset>", "HOMEPATH=<unset>"] {
-                assert!(text.lines().any(|l| l == absent), "{name}: {who} synthesized {absent}:\n{text}");
+macro_rules! activation_reason_tests {
+    ($($test:ident: $case:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                let case = activation_cases().into_iter().find(|case| case.name == $case)
+                    .expect("scheduled provider overlay case");
+                verify_activation_reason(case);
             }
-        }
+        )+
 
-        let child = &recorded.child;
-        match case.selector {
-            Some((selector, slug)) => {
-                launch_root(&fixture, child, selector, slug);
-            }
-            None => {
-                for selector in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR"] {
-                    assert_eq!(value_of(child, selector), Some("<unset>"), "{name}: {child}");
-                }
+        #[test]
+        fn activation_home_schedule_covers_the_case_table() {
+            let mut scheduled = [$($case),+];
+            scheduled.sort_unstable();
+            let mut table: Vec<_> = activation_cases().into_iter().map(|case| case.name).collect();
+            table.sort_unstable();
+            assert_eq!(scheduled.as_slice(), table.as_slice());
+        }
+    }
+}
+
+activation_reason_tests! {
+    activation_home_claude_repo: "claude",
+    activation_home_codex_repo: "codex",
+    activation_home_gemini_repo: "gemini",
+    activation_home_kimi_repo: "kimi",
+    activation_home_pi_repo: "pi",
+    activation_home_qwen_repo: "qwen",
+    activation_home_codex_repo_prompt: "codex repo_prompt",
+    activation_home_codex_mcp: "codex mcp",
+    activation_home_gemini_mcp: "gemini mcp",
+    activation_home_opencode_inline_mcp: "opencode inline mcp",
+    activation_home_compose_codex_repo: "compose codex repo_resources",
+}
+
+/// Contracts 1, 2, and 10: every activation reason (`repo_resources` for each
+/// provider that supports it, `repo_prompt`, and `mcp` through both a
+/// filesystem and an inline injector), on the direct and composition routes,
+/// hands the provider and its nested `git`, `gpg`, and `gh` the launch home
+/// unchanged. `HOMEDRIVE`/`HOMEPATH` are absent at launch and must stay absent
+/// rather than be synthesized. The overlay reaches the provider only through
+/// its own selector.
+fn verify_activation_reason(mut case: ActivationCase) {
+    let fixture = CliProcessFixture::named("overlay-home-reasons");
+    fixture.seed_user_config();
+    (case.seed)(&fixture);
+    if case.args.is_empty() {
+        let document = fixture.cwd().join("task.md");
+        case.args = vec!["compose".into(), "--codex".into(), "--repo".into(), document.display().to_string()];
+    }
+    write_executable(&fixture.bin_dir().join(case.binary), RECORD_OVERLAY);
+
+    let output = recording_command(&fixture)
+        .env("OPENCODE_MODEL", "test-model")
+        .args(&case.args)
+        .output()
+        .unwrap();
+    let name = case.name;
+    assert!(
+        output.status.success(),
+        "{name}: claudine failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recorded = recorded(&fixture).unwrap_or_else(|| panic!("{name}: provider was not spawned"));
+    assert_home_preserved(&fixture, &recorded);
+    let observers = std::iter::once(("provider", &recorded.child))
+        .chain(recorded.nested.iter().map(|(tool, text)| (*tool, text)));
+    for (who, text) in observers {
+        assert_no_home_sentinel(&format!("{name}: {who}"), text);
+        for absent in ["HOMEDRIVE=<unset>", "HOMEPATH=<unset>"] {
+            assert!(text.lines().any(|l| l == absent), "{name}: {who} synthesized {absent}:\n{text}");
+        }
+    }
+
+    let child = &recorded.child;
+    match case.selector {
+        Some((selector, slug)) => {
+            launch_root(&fixture, child, selector, slug);
+        }
+        None => {
+            for selector in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "OPENCODE_CONFIG_DIR"] {
+                assert_eq!(value_of(child, selector), Some("<unset>"), "{name}: {child}");
             }
         }
     }

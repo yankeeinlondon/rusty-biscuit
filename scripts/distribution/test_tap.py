@@ -21,7 +21,7 @@ from unittest import mock
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(_HERE)
 import tap  # noqa: E402
-from distribution import TARGETS, DistributionError, PendingSetup, RemoteAsset, Selection  # noqa: E402
+from distribution import TARGETS, DistributionError, PendingSetup, Policy, PolicyEntry, RemoteAsset, Selection  # noqa: E402
 from tool_guard import require_tools  # noqa: E402
 
 ENFORCED_BY = 'the repo-deps "distribution" companion suite (just distribution-test)'
@@ -88,6 +88,13 @@ def write_assets(root: Path, package: str = "darkmatter-cli", version: str = "0.
     return root
 
 
+def main_policy(package: str, channels: dict[str, str] | None) -> Policy:
+    """Canonical main's policy as the publisher reads it: `package` approved
+    with `channels`, or unapproved when `channels` is None."""
+    entry = PolicyEntry(package, package, channels is not None, dict(channels or {}))
+    return Policy("main docs/deployment.yaml", b"", {package: entry}, None)
+
+
 def checksums(package: str = "darkmatter-cli") -> dict[str, str]:
     return {f"{package}-{target}.tar.xz": digest for target, digest in DIGESTS.items()}
 
@@ -134,6 +141,15 @@ class Harness:
         self.fetched: list[str] = []
         self.verified: list[str] = []
         self.mangle = mangle
+        # What main approves at each read; None until the first run, which
+        # approves the selection as it is.
+        self.approved: tuple[str, dict[str, str] | None] | None = None
+        self.policy_reads = 0
+
+    def read_policy(self) -> Policy:
+        self.policy_reads += 1
+        assert self.approved is not None
+        return main_policy(*self.approved)
 
     def factory(self, token: str) -> FakeClient:
         self.factory_tokens.append(token)
@@ -151,8 +167,10 @@ class Harness:
         return tap.WEB_FLOW_SIGNING_KEY
 
     def run(self, sel: Selection, env: dict[str, str] = ENV, dry_run: bool = False) -> dict[str, Any]:
+        if self.approved is None:
+            self.approved = (sel.package, dict(sel.channels))
         return tap.publish(sel, self.assets, env=env, client_factory=self.factory, fetch=self.fetch,
-                           verify=self.verify, dry_run=dry_run)
+                           verify=self.verify, dry_run=dry_run, read_policy=self.read_policy)
 
 
 class TempCase(unittest.TestCase):
@@ -445,14 +463,86 @@ class PublishTest(TempCase):
             h.run(selection())
         self.assert_no_commit(h)
 
+    def test_main_is_read_once_immediately_before_the_commit(self) -> None:
+        h = self.harness()
+        reads_at: list[list[str]] = []
+        read = h.read_policy
+
+        def recording() -> tap.Policy:
+            reads_at.append(h.client.names())
+            return read()
+
+        h.read_policy = recording  # type: ignore[method-assign]
+        self.assertEqual(h.run(selection())["status"], "created")
+        self.assertEqual(reads_at, [["viewer_login", "branch_head", "read_file"]])
+
+    def test_a_revocation_on_main_before_the_commit_writes_nothing(self) -> None:
+        for name, approved, message in (
+            ("approval", ("darkmatter-cli", None), r"main docs/deployment\.yaml: packages\.darkmatter-cli\.approved: approval was revoked"),
+            ("brew channel", ("darkmatter-cli", {}), r"packages\.darkmatter-cli\.brew: resolved to 'darkmatter-cli' at preflight but is now None"),
+            ("brew rename", ("darkmatter-cli", {"brew": "md"}), r"but is now 'md'"),
+        ):
+            with self.subTest(name):
+                h = self.harness()
+                h.approved = approved
+                with self.assertRaisesRegex(DistributionError, message):
+                    h.run(selection())
+                self.assert_no_commit(h)
+                self.assertEqual((h.policy_reads, len(h.fetched)), (1, 4))
+        # Another channel's revocation is not the tap's to enforce.
+        h = self.harness()
+        h.approved = ("darkmatter-cli", {"brew": "darkmatter-cli"})
+        self.assertEqual(h.run(selection(channels={"brew": "darkmatter-cli", "binstall": "darkmatter-cli"}))["status"], "created")
+
+    def test_a_publish_without_main_refuses_before_any_client_call(self) -> None:
+        h = self.harness()
+        with self.assertRaisesRegex(DistributionError, "--current-root: is required to publish"):
+            tap.publish(selection(), h.assets, env=ENV, client_factory=h.factory, fetch=h.fetch, verify=h.verify)
+        self.assertEqual((h.factory_tokens, h.fetched), ([], []))
+        report = tap.publish(selection(), h.assets, env=ENV, client_factory=h.factory, fetch=h.fetch, verify=h.verify, dry_run=True)
+        self.assertEqual(report["status"], "dry-run")
+
 
 class CommandLineTest(TempCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # `distribution.read_main_policy` is tested with a real Git remote in
+        # test_distribution; here it is only wired.
+        self.main_reads: list[tuple[Path, Path | None]] = []
+        self.approved: dict[str, str] | None = {"brew": "darkmatter-cli"}
+
+        def read_main_policy(root: Path, *, metadata: Path | None = None, **_: Any) -> Any:
+            self.main_reads.append((root, metadata))
+            return tap.distribution.MainPolicy("0" * 40, main_policy("darkmatter-cli", self.approved), None)
+
+        patcher = mock.patch.object(tap.distribution, "read_main_policy", read_main_policy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def main(self, *argv: str, env: dict[str, str] = ENV, harness: Harness | None = None) -> tuple[int, dict[str, Any]]:
         out, err = io.StringIO(), io.StringIO()
         kwargs = {} if harness is None else dict(client_factory=harness.factory, fetch=harness.fetch, verify=harness.verify)
         with redirect_stdout(out), redirect_stderr(err):
             code = tap.main(list(argv), env=env, **kwargs)
         return code, json.loads(out.getvalue())
+
+    def test_publish_reads_main_from_the_current_root(self) -> None:
+        assets = write_assets(Path(tempfile.mkdtemp(dir=self.tmp)))
+        root, metadata = self.tmp / "main", self.tmp / "metadata.json"
+        h = Harness(assets)
+        code, result = self.main("publish", "--selection", self.write_selection(), "--assets-dir", str(assets),
+                                 "--current-root", str(root), "--current-metadata", str(metadata), harness=h)
+        self.assertEqual((code, result["status"], self.main_reads), (0, "created", [(root, metadata)]))
+        self.approved = None
+        h = Harness(assets)
+        code, result = self.main("publish", "--selection", self.write_selection(), "--assets-dir", str(assets),
+                                 "--current-root", str(root), harness=h)
+        self.assertEqual((code, result["status"]), (2, "failed"))
+        self.assertIn("approval was revoked", result["reason"])
+        self.assertNotIn("create_commit", h.client.names())
+        code, result = self.main("publish", "--selection", self.write_selection(), "--assets-dir", str(assets), harness=Harness(assets))
+        self.assertEqual((code, result["status"]), (2, "failed"))
+        self.assertIn("--current-root: is required to publish", result["reason"])
 
     def write_selection(self, **overrides: Any) -> str:
         path = self.tmp / "selection.json"
@@ -496,7 +586,8 @@ class CommandLineTest(TempCase):
         code, result = self.main("publish", "--selection", self.write_selection(mode="verify"), "--assets-dir", str(assets))
         self.assertEqual((code, result["status"]), (2, "failed"))
         h = Harness(assets, FakeClient(signature_valid=False))
-        code, result = self.main("publish", "--selection", self.write_selection(), "--assets-dir", str(assets), harness=h)
+        code, result = self.main("publish", "--selection", self.write_selection(), "--assets-dir", str(assets),
+                                 "--current-root", str(self.tmp), harness=h)
         self.assertEqual((code, result["status"], result["commit"]), (2, "failed", NEW))
 
 

@@ -235,13 +235,25 @@ fn leading_path_roots_stay_in_the_source() {
 
 #[test]
 fn a_rooted_external_path_keeps_its_leading_colons() {
-    let snip = snippet("a.rs", "pub use ::serde_json::Value;\npub use ::foo;\n");
+    let snip = snippet("a.rs", "pub use ::serde_json::Value;\npub use ::foo;\npub use ::{foo::F as alias};\npub use ::*;\n");
     assert_eq!(
         digests(&snip),
         vec![
             named("Value", "Value", "::serde_json", "Value", "::serde_json::Value", "pub use ::serde_json::Value;"),
-            named("foo", "foo", "-", "foo", "::foo", "pub use ::foo;"),
+            named("foo", "foo", "::", "foo", "::foo", "pub use ::foo;"),
+            named("alias", "F", "::foo", "alias", "foo::F as alias", "pub use ::{foo::F as alias};"),
+            wildcard("::", "-", "::*", "pub use ::*;"),
         ]
+    );
+}
+
+#[test]
+fn comments_between_path_segments_do_not_become_a_source_or_restriction() {
+    let statement = "pub(in crate /* visibility */ ::a) use dep /* path */ ::{m /* nested */ ::N};";
+    let snip = snippet("a.rs", statement);
+    assert_eq!(
+        digests(&snip),
+        [want("Named", ("N", "N"), "dep::m", "-", "in crate::a", false, "N", "m /* nested */ ::N", statement)]
     );
 }
 
@@ -265,7 +277,7 @@ fn restricted_visibility_keeps_its_written_text() {
 
 #[test]
 fn pub_self_is_private_and_forwards_nothing() {
-    let snip = snippet("a.rs", "pub(self) use a::D;\npub(self) extern crate x;\n");
+    let snip = snippet("a.rs", "pub(self) use a::D;\npub(self) extern crate x;\npub(in self) use a::E;\npub(in self) extern crate y;\n");
     let report = snip.report();
     assert_complete(&report);
     assert!(report.entries.is_empty());
@@ -474,6 +486,8 @@ fn damaged_forwarding_syntax_is_limited_and_never_a_complete_negative() {
         "pub use ;\n",
         "pub use a::{B,, C};\n",
         "pub extern crate ;\n",
+        "pub extern /* comment */ crate ;\n",
+        "pub use /* comment */ ;\n",
         "pub use\n",
         "#[cfg(x)]\npub use a::{B C};\n",
     ] {

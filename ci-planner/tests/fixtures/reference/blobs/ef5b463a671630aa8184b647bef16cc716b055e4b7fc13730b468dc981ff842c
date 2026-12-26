@@ -1,0 +1,7 @@
+mod app;
+mod color_context;
+mod event;
+mod history_modal;
+mod input_modal;
+mod modal;
+mod render;

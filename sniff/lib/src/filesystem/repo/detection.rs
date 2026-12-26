@@ -1427,16 +1427,25 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Derives the package area from a relative path.
+/// The package area of a package whose manifest directory is `relative`,
+/// a path relative to the repository root.
 ///
-/// The area is the directory path between the repo root and the package directory.
-/// Returns `""` when the package sits directly under the repo root.
-fn make_package_area(relative: &str) -> String {
+/// The area is the directory path between the repo root and the package
+/// directory, so `claudine/rendezvous/core` belongs to `claudine/rendezvous`.
+/// Returns `""` when the package sits directly under the repo root; callers
+/// that cannot use an empty name (the CI planner spells it `root`) map it
+/// themselves. The CI planner derives every plan's area grouping through this
+/// function, so a change here moves CI's area fan-out too.
+pub fn package_area_from_manifest_dir(relative: &str) -> String {
     let path = Path::new(relative);
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().to_string(),
         _ => String::new(),
     }
+}
+
+fn make_package_area(relative: &str) -> String {
+    package_area_from_manifest_dir(relative)
 }
 
 /// Detects structured file metadata in a package directory.
@@ -2015,6 +2024,13 @@ mod tests {
             is_updatable: false,
             has_major_update: false,
         }
+    }
+
+    #[test]
+    fn package_area_from_manifest_dir_is_the_parent_directory() {
+        assert_eq!(package_area_from_manifest_dir("claudine/lib"), "claudine");
+        assert_eq!(package_area_from_manifest_dir("claudine/rendezvous/core"), "claudine/rendezvous");
+        assert_eq!(package_area_from_manifest_dir("renderable"), "");
     }
 
     #[test]

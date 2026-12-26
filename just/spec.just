@@ -1,6 +1,5 @@
 import "./util.just"
 
-Today := `date +%F`
 bold := '\033[1m'
 dim := '\033[2m'
 italic := '\033[3m'

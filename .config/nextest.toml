@@ -33,8 +33,34 @@ command = 'just _ci_build_for_tests'
 # Feature attribution's wrapped fixture builds run under the same binary
 # (`wrapper_in`), so they read the same exported path.
 [[profile.default.scripts]]
-filter = 'binary_id(repo-deps::bin/ci-build) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared)))'
+filter = 'binary_id(repo-deps::bin/ci-build) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
 setup = 'build-ci-build'
+
+# repo-deps' plan-consumer tests read a plan the real planner writes, through
+# `scripts/ci/ci-planner.sh calc`. Without `BISCUIT_CI_PLANNER` that launcher
+# runs `cargo build` first, and from a cold target directory that build took
+# 26 s inside the test, so all three timed out at 30 s. The recipe builds the
+# planner once here and exports its path; the tests refuse to run without it.
+# A new test that runs the planner through the launcher belongs in this filter.
+[scripts.setup.build-ci-planner]
+command = 'just _ci_planner_for_tests'
+
+[[profile.default.scripts]]
+filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::every_build_record_the_shipped_planner_writes_round_trips_through_this_reader) | test(=archive::tests::every_real_build_record_declares_only_payloads_the_producer_can_emit))) | (binary_id(repo-deps::bin/ci-rollup) & test(=tests::the_real_planners_plan_rolls_up))'
+setup = 'build-ci-planner'
+
+# The archive end-to-end tests read one produced `archive-portability` fixture
+# (`shared_fixture`). Producing it inside the first test that asked charged
+# that test, and every test waiting on its lock, the whole build: about 5.4 s
+# on native Windows, so each was over the L1 budget. A new test that calls
+# `shared_fixture`, `relocated_fixture`, or `produce_shared_deps` belongs in
+# this filter; outside it, it still passes but builds the fixture itself.
+[scripts.setup.ci-build-archive-fixture]
+command = 'just _ci_build_archive_fixture'
+
+[[profile.default.scripts]]
+filter = 'binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_consumer_reports_its_extraction_apart_from_its_identity_checks) | test(=archive::tests::a_missing_sidecar_is_refused_end_to_end) | test(=archive::tests::a_produced_fixture_verifies_including_its_own_archive_inventory) | test(=archive::tests::a_refused_consumer_still_reports_what_its_transfer_cost) | test(=archive::tests::a_tampered_fixture_archive_is_refused_with_a_stable_code_and_exit_status) | test(=archive::tests::an_archive_missing_a_declared_binary_is_refused_before_any_test_starts) | test(=archive::tests::an_archive_of_more_programs_than_the_plan_resolved_is_refused) | test(=archive::tests::an_archive_offered_to_the_wrong_environment_is_refused_end_to_end) | test(=archive::tests::consumer_refuses_a_different_source_tree_even_with_a_recomputed_manifest_digest) | test(=archive::tests::relocated_archive_runs_headless_web_without_a_compiler) | test(=archive::tests::relocated_archive_runs_l1_without_a_compiler) | test(=archive::tests::relocated_archive_runs_l2_without_a_compiler) | test(=archive::tests::the_canonical_headless_web_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_canonical_l1_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_canonical_l2_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_fixture_archive_carries_every_declared_payload_class) | test(=archive::tests::the_manifest_records_the_workspace_the_producer_compiled_at) | test(=archive::tests::one_owner_tree_shares_a_dependency_compile_without_unifying_features))'
+setup = 'ci-build-archive-fixture'
 
 # A process's first CoreText font scan lists the directory its executable is
 # in, and concurrent listings are served one after another. A test binary's is
@@ -97,6 +123,21 @@ platform = { host = "cfg(target_os = \"macos\")" }
 filter = 'package(claudine-cli)'
 setup = 'claudine-first-exec'
 
+# A backlogged macOS code-signing check stalls every fresh executable before
+# `main`, and a run started then reports `TIMEOUT [30s]` on 0.01 s tests that
+# pass on rerun (2026-11-27). This probe starts a fresh executable once before
+# any test, so that wait is reported, sampled, and past its 60 s bound refused
+# with a diagnosis instead of charged to whichever tests start first. A
+# checkout without the script runs no probe.
+[scripts.setup.exec-preflight]
+command = '''sh -c 'script="$NEXTEST_WORKSPACE_ROOT/scripts/exec-preflight.sh"; if [ -f "$script" ]; then exec bash "$script"; fi; exit 0' '''
+capture-stderr = false
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = 'all()'
+setup = 'exec-preflight'
+
 [test-groups]
 # Claudine's L1 library tests repeatedly perform repository discovery, so CI
 # keeps their concurrency bounded on contended runners. Local runs use the
@@ -128,6 +169,17 @@ sniff-macos-coreaudio = { max-threads = 1 }
 # keeps each near its own time; the cheap inspections around them are not in
 # the group. The member list is the `repo-deps-fixture-compiles` override's.
 repo-deps-fixture-compiles = { max-threads = 4 }
+# repo-deps' process-heavy tests on a Windows host: the `ci-push` launcher and
+# parity pushes (each starts dozens of Git, Python, and shell processes), the
+# `ci-build` archive end-to-end tests, and the Cargo-running feature-attribution
+# tests. Windows pays far more per process start (Defender scans each), so ten
+# of them beside the package's cheap tests held `build-win` (12 logical CPUs)
+# at 100% CPU with a run queue of 10-35, and twelve tests taking 2.7-4.2 s
+# alone took 5.0-7.1 s (2026-11-23). Four at a time, after the cheap tests,
+# keeps every one under 5 s; the package run takes about 115 s instead of 75 s.
+# On Windows this group replaces `repo-deps-fixture-compiles`. The member list
+# is the `repo-deps-processes-windows` override's.
+repo-deps-processes-windows = { max-threads = 4 }
 # Darkmatter's `base_schema_end_to_end` tests on native Windows. Their bodies
 # take 0.7 s or less, but on `build-win` each of their processes waits
 # 0.2-0.5 s (now and then 2 s) between its creation and its first line, and
@@ -237,9 +289,34 @@ slow-timeout = { period = "30s", terminate-after = 3 }
 filter = 'package(tree-hugger) & test(/generic_boundary::|oversized_owner_warm_hits::|oversized_enclosing_generic|oversized_owner_impl/)'
 slow-timeout = { period = "30s", terminate-after = 3 }
 
-# A new repo-deps test that compiles a fixture workspace belongs here too.
+# The three longest fixture compiles (3.5-4.1 s alone on Windows) took
+# 5.1-5.4 s beside the group's other process-heavy tests with the host at
+# 30-75% CPU, so each has the group to itself.
 [[profile.default.overrides]]
-filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed) | test(=archive::tests::the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach) | test(=archive::tests::a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart) | test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::one_owner_tree_shares_a_dependency_compile_without_unifying_features) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared)))'
+platform = { host = "cfg(windows)" }
+filter = '(binary_id(repo-deps::bin/feature-attribution) & test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations)) | (binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision)))'
+threads-required = 4
+
+# A fixture compile's child Cargo uses every core, so on Windows each also
+# takes three of the four slots. Keep this filter equal to the
+# `repo-deps-fixture-compiles` override's.
+[[profile.default.overrides]]
+platform = { host = "cfg(windows)" }
+filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed) | test(=archive::tests::a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart) | test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
+threads-required = 3
+
+# `priority = -1` starts these after every cheap test: started beside them,
+# the first parity pushes still took 5.0-5.8 s.
+[[profile.default.overrides]]
+platform = { host = "cfg(windows)" }
+filter = '(binary_id(repo-deps::ci-push) & test(/^(launcher|parity)::/)) | (binary_id(repo-deps::bin/ci-build) & (test(/^archive::tests::/) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | binary_id(repo-deps::bin/feature-attribution)'
+test-group = 'repo-deps-processes-windows'
+priority = -1
+
+# A new repo-deps test that compiles a fixture workspace belongs here too, and
+# in the Windows `threads-required = 3` override above.
+[[profile.default.overrides]]
+filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed) | test(=archive::tests::a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart) | test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
 test-group = 'repo-deps-fixture-compiles'
 
 [[profile.default.overrides]]

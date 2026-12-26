@@ -1,0 +1,11 @@
+mod assignment;
+mod suffix;
+#[cfg(test)]
+#[path = "frontmatter_shell_expansion/tests/spanned_value_tests.rs"]
+mod spanned_value_tests;
+#[cfg(test)]
+#[path = "frontmatter_shell_expansion/tests/tests.rs"]
+mod tests;
+#[cfg(test)]
+#[path = "frontmatter_shell_expansion/tests/execution_tests.rs"]
+mod execution_tests;

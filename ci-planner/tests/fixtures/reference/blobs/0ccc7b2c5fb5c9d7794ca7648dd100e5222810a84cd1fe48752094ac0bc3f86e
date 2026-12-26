@@ -1,0 +1,568 @@
+//! L1 coverage of the public proof and immutable Git inbox boundaries.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+
+use async_trait::async_trait;
+use evidence_client::canonical::{canonical, observation_identity};
+use evidence_client::contracts::{Document, MEMBER_LIMIT, ProofCell};
+use evidence_client::git_inputs::{GixObjects, ObjectId};
+use evidence_client::inbox::{InboxCell, InboxManifest, InboxTransport, prepare_members, submit, validate, validate_with_budget};
+use evidence_client::pending::{MemberRef, SourceContext};
+use evidence_client::recording::staged::{junit_counts, project_public_completion, project_public_junit, project_public_listing};
+use evidence_client::{CellKey, EvidenceError, GitObjects, RepositoryContext};
+use serde_json::{Value, json};
+
+use crate::common::ready;
+use crate::recording::{Observed, lossless, observation};
+
+const ENVIRONMENT: &str = "windows-latest";
+
+fn proof_cell() -> ProofCell {
+    ProofCell {
+        package: "queue".to_owned(), gate: "L1".to_owned(), environment: ENVIRONMENT.to_owned(),
+        head: "c26823f69310efb3ef13ad6d9ffa92da6dda7e2f".to_owned(), target: "x86_64-pc-windows-msvc".to_owned(),
+        producer_kind: "hosted".to_owned(), run_id: Some("43053316051".to_owned()), attempt: Some(1),
+    }
+}
+
+#[test]
+fn public_proof_projects_shipped_nextest_listing_junit_and_completion() {
+    let original_listing = include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json");
+    let original_report = include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml");
+    let original_completion = include_bytes!("../../../tests/fixtures/hosted-cell/completion/completion.json");
+    let cell = proof_cell();
+    let listing = project_public_listing(original_listing, &cell).unwrap();
+    let report = project_public_junit(original_report, &listing, &cell.package).unwrap();
+    let completion = project_public_completion(original_completion, &cell).unwrap();
+    assert!(String::from_utf8_lossy(original_listing).contains("D:/a/"));
+    for bytes in [&report, &listing, &completion] {
+        assert!(!String::from_utf8_lossy(bytes).contains("D:/a/"));
+    }
+    assert_eq!(project_public_listing(&listing, &cell).unwrap(), listing);
+    assert_eq!(project_public_junit(&report, &listing, &cell.package).unwrap(), report);
+    assert_eq!(project_public_completion(&completion, &cell).unwrap(), completion);
+    assert_eq!(junit_counts(&report), junit_counts(original_report));
+}
+
+#[test]
+fn public_proof_rejects_unlisted_cases_and_strips_private_output_without_changing_failures() {
+    let listing = br#"{"packages":{"queue":{"tests":["queue::worker::failure"]}}}"#;
+    let input = br#"<testsuite name="queue" tests="1" failures="1" path="/private/data">
+        <testcase name="worker::failure" classname="/private/class"><failure message="credential-shaped-fixture">
+        private failure</failure><system-out>credential-shaped-fixture</system-out></testcase>
+        <properties><property name="fixture" value="credential-shaped-fixture"/></properties>
+    </testsuite>"#;
+    let report = project_public_junit(input, listing, "queue").unwrap();
+    let text = std::str::from_utf8(&report).unwrap();
+    assert!(!text.contains("private") && !text.contains("credential-shaped") && !text.contains("properties"));
+    let counts = junit_counts(&report).unwrap();
+    assert_eq!((counts.total, counts.failed, counts.passed), (1, 1, 0));
+    assert_eq!(counts.failing, ["queue::worker::failure"]);
+    let unsafe_xml = std::str::from_utf8(input).unwrap().replace("worker::failure", "../private");
+    assert!(project_public_junit(unsafe_xml.as_bytes(), listing, "queue").is_err());
+    let wrong_name = std::str::from_utf8(input).unwrap().replace("worker::failure", "worker::another");
+    assert!(project_public_junit(wrong_name.as_bytes(), listing, "queue").is_err());
+}
+
+fn commit(repository: &gix::Repository, tree: gix::ObjectId, parent: Option<gix::ObjectId>, msg: &str) -> ObjectId {
+    let signature = gix::actor::Signature {
+        name: "Fixture".into(), email: "fixture@invalid".into(), ..Default::default()
+    };
+    let id = repository.write_object(gix::objs::Commit {
+        tree, parents: parent.into_iter().collect(), author: signature.clone(), committer: signature,
+        encoding: None, message: msg.into(), extra_headers: Vec::new(),
+    }).unwrap().detach();
+    ObjectId(id.to_hex().to_string())
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    repository: gix::Repository,
+    git: GixObjects,
+    manifest: InboxManifest,
+    members: BTreeMap<String, Vec<u8>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = gix::init_bare(temp.path()).unwrap();
+        let tree = repository.write_object(gix::objs::Tree::empty()).unwrap().detach();
+        let head = commit(&repository, tree, None, "Unpushed source\n");
+        let tree = ObjectId(tree.to_hex().to_string());
+        let git = GixObjects::open(temp.path()).unwrap();
+        let source = SourceContext {
+            repository_id: RepositoryContext::rusty_biscuit().repository_id,
+            reference: "refs/heads/unpushed".to_owned(), head, tree,
+        };
+        let environment = ENVIRONMENT.to_owned();
+        let cell = CellKey { package: "queue".to_owned(), environment: environment.clone(), gate: "L1".to_owned() };
+        Self { _temp: temp, repository, git, manifest: InboxManifest {
+            source: source.clone(), environment, collections: Vec::new(), attachments: Vec::new(),
+            cells: vec![InboxCell { cell, inputs: format!("tree-{}", source.tree.0), expected_listing: None }],
+        }, members: BTreeMap::new() }
+    }
+
+    fn add_proof(&mut self, original_report: &[u8], original_listing: &[u8]) -> Vec<u8> {
+        let listing = project_public_listing(original_listing, &proof_cell()).unwrap();
+        let public = project_public_junit(original_report, &listing, "queue").unwrap();
+        let listing_ref = MemberRef::of(&listing);
+        let report_ref = MemberRef::of(&public);
+        let mut recorded = observation(&Observed::new("queue", "pass", &public));
+        recorded["producer"]["host"] = json!({"os": "Windows", "kernel": "public-inbox", "report_dir": "reports"});
+        recorded["cell"]["counts"] = json!({"total": 82, "passed": 82, "failed": 0, "skipped": 0, "errored": 0});
+        self.replace_collection(recorded);
+        self.members.insert(format!("blobs/sha256/{}", listing_ref.sha256), listing);
+        self.members.insert(format!("blobs/sha256/{}", report_ref.sha256), public.clone());
+        self.manifest.attachments = vec![listing_ref.clone(), report_ref];
+        self.manifest.attachments.sort();
+        self.manifest.cells[0].expected_listing = Some(listing_ref);
+        public
+    }
+
+    fn replace_collection(&mut self, mut observation: Value) {
+        let id = observation_identity(lossless(&observation).as_object().unwrap());
+        observation["observation_id"] = id.into();
+        let value = json!({
+            "schema_version": 3, "environment": ENVIRONMENT, "head": self.manifest.source.head.0,
+            "tree": self.manifest.source.tree.0, "observations": [observation],
+        });
+        let bytes = canonical(&lossless(&value)).into_bytes();
+        let reference = MemberRef::of(&bytes);
+        self.members.retain(|path, _| !path.starts_with("collections/"));
+        self.members.insert(format!("collections/{}", reference.sha256), bytes);
+        self.manifest.collections = vec![reference];
+    }
+}
+
+#[test]
+fn inbox_shipped_proof_round_trips_and_keeps_the_tested_commit_reachable() {
+    let mut fixture = Fixture::new();
+    let public = fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let first = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let second = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    assert_eq!(first.reference(), second.reference());
+    assert_eq!(first.commit(), second.commit());
+    assert_eq!(ready(fixture.git.is_ancestor(&fixture.manifest.source.head, first.commit())).unwrap(), Some(true));
+    assert_eq!(first.attachment(&MemberRef::of(&public).sha256), Some(public.as_slice()));
+    assert!(fixture.git.resolve(&fixture.manifest.source.reference).unwrap().is_none());
+    let bytes = first.member("manifest.json").unwrap();
+    let loaded = InboxManifest::load(bytes).unwrap();
+    assert_eq!(loaded, fixture.manifest);
+    let rewritten = loaded.to_canonical().unwrap();
+    assert_eq!(InboxManifest::load(rewritten.as_bytes()).unwrap().to_canonical().unwrap(), rewritten);
+
+    let mut charged = 0;
+    let result = ready(validate_with_budget(&fixture.git, loaded.source.repository_id, first.reference(), first.commit(), |amount| {
+        charged += amount;
+        Err(EvidenceError::Unavailable("budget exhausted".to_owned()))
+    }));
+    assert!(matches!(result, Err(EvidenceError::Unavailable(_))) && charged > 0);
+}
+
+#[test]
+fn inbox_manifest_rejects_invalid_shapes_at_their_pointer() {
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let text = fixture.manifest.to_canonical().unwrap();
+    let good: Value = serde_json::from_str(&text).unwrap();
+    assert!(InboxManifest::load(text.as_bytes()).is_ok());
+    for (pointer, bad) in [
+        ("/repository_id", Value::Null), ("/repository_id", json!("1131837348")),
+        ("/repository_id", json!(0)), ("/collections", Value::Null), ("/collections", json!([])),
+        ("/cells", json!({})), ("/cells", json!([])), ("/cells/0/expected_listing", Value::Null),
+        ("/attachments", json!(5)), ("/attachments", json!([{}])), ("/attachments", json!([5])),
+        ("/attachments/0/bytes", json!(0)), ("/attachments/0/bytes", json!(MEMBER_LIMIT as u64 + 1)),
+        ("/cells/0/inputs", json!("tree-short")),
+    ] {
+        let mut candidate = good.clone();
+        *candidate.pointer_mut(pointer).unwrap() = bad;
+        let error = InboxManifest::load(candidate.to_string().as_bytes()).unwrap_err().to_string();
+        assert!(error.contains(pointer), "{pointer}: {error}");
+    }
+    for field in ["repository_id", "tested_ref", "head", "tree", "environment", "collections", "cells", "attachments"] {
+        let mut candidate = good.clone();
+        candidate.as_object_mut().unwrap().remove(field);
+        assert!(InboxManifest::load(candidate.to_string().as_bytes()).unwrap_err().to_string().contains(field));
+    }
+    let duplicate = format!("{{\"kind\":\"inbox_submission\",{}", &text[1..]);
+    assert!(InboxManifest::load(duplicate.as_bytes()).unwrap_err().to_string().contains("duplicate"));
+    assert!(InboxManifest::load(format!("{text}x").as_bytes()).is_err());
+}
+
+#[test]
+fn inbox_rejects_original_report_or_count_bindings_that_do_not_match_the_projection() {
+    let mut fixture = Fixture::new();
+    let original = include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml");
+    let projected = fixture.add_proof(original,
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"));
+    let mut recorded = observation(&Observed::new("queue", "pass", &projected));
+    recorded["producer"]["host"] = json!({"os": "Windows", "kernel": "public-inbox", "report_dir": "reports"});
+    fixture.replace_collection(recorded.clone());
+    let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err();
+    assert!(error.to_string().contains("counts do not match"));
+    let existing = MemberRef::of(&projected);
+    let raw = MemberRef::of(original);
+    fixture.members.remove(&format!("blobs/sha256/{}", existing.sha256));
+    fixture.members.insert(format!("blobs/sha256/{}", raw.sha256), original.to_vec());
+    fixture.manifest.attachments.retain(|item| item != &existing);
+    fixture.manifest.attachments.push(raw.clone());
+    fixture.manifest.attachments.sort();
+    recorded["reports"][0]["sha256"] = raw.sha256.into();
+    recorded["reports"][0]["bytes"] = raw.bytes.into();
+    fixture.replace_collection(recorded);
+    let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap_err();
+    assert!(error.to_string().contains("outside its public projection"));
+}
+
+#[test]
+fn inbox_rejects_a_traversal_tree_and_requires_a_single_exact_parent() {
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
+    let raw = gix::ObjectId::from_bytes_or_panic(&tree.to_raw().unwrap());
+    let forged = commit(&fixture.repository, raw, None, "No parent\n");
+    let result = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), &forged));
+    assert!(result.unwrap_err().to_string().contains("sole parent"));
+
+    let blob = fixture.repository.write_blob(b"private bytes").unwrap().detach();
+    let tree = fixture.repository.write_object(gix::objs::Tree {
+        entries: vec![gix::objs::tree::Entry { mode: gix::objs::tree::EntryKind::Blob.into(), filename: "..".into(), oid: blob }],
+    }).unwrap().detach();
+    let parent = gix::ObjectId::from_bytes_or_panic(&fixture.manifest.source.head.to_raw().unwrap());
+    let forged = commit(&fixture.repository, tree, Some(parent), "Traversal\n");
+    let result = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), &forged));
+    assert!(result.unwrap_err().to_string().contains("forbidden member path"));
+}
+
+struct Transport {
+    tip: Mutex<Option<ObjectId>>,
+    creates: AtomicUsize,
+    response_lost: bool,
+}
+
+#[async_trait]
+impl InboxTransport for Transport {
+    async fn tip(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Ok(self.tip.lock().unwrap().clone())
+    }
+
+    async fn create(&self, reference: &str, commit: &ObjectId) -> Result<(), EvidenceError> {
+        assert!(reference.starts_with(evidence_client::inbox::REF_PREFIX));
+        self.creates.fetch_add(1, Ordering::Relaxed);
+        let mut tip = self.tip.lock().unwrap();
+        assert!(tip.is_none(), "attempted to replace an immutable ref");
+        *tip = Some(commit.clone());
+        if self.response_lost {
+            return Err(EvidenceError::Unavailable("create response lost".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn inbox_reconciles_lost_create_and_matching_replay_without_replacement() {
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    let transport = Transport { tip: Mutex::new(None), creates: AtomicUsize::new(0), response_lost: true };
+    for _ in 0..2 {
+        assert_eq!(ready(submit(&transport, &fixture.git, &submission)).unwrap(), *submission.commit());
+    }
+    assert_eq!(transport.creates.load(Ordering::Relaxed), 1);
+    *transport.tip.lock().unwrap() = Some(fixture.manifest.source.head.clone());
+    assert!(ready(submit(&transport, &fixture.git, &submission)).is_err());
+    assert_eq!(transport.creates.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn public_proof_command_projection_binds_status_to_fixed_invocation_without_retaining_process_data() {
+    use evidence_client::contracts::{ArtifactRef, CommandObservation, CommandObservationBody, CommandRun, Invocation};
+    use evidence_client::recording::staged::project_public_command;
+
+    let status = br#"{"package":"queue","job":"check","environment":"windows-latest","result":"failure","dependents":["claudine"],"argv":["/private/worktree"],"output":"credential-shaped-fixture"}"#;
+    let value = |bytes: &[u8]| ArtifactRef {
+        reference: "/private/status.json".to_owned(),
+        sha256: biscuit_hash::sha256_hash_bytes(bytes),
+        bytes: bytes.len() as u64,
+    };
+    let body = CommandObservationBody {
+        repository_id: RepositoryContext::rusty_biscuit().repository_id, environment: ENVIRONMENT.to_owned(),
+        head: "1".repeat(40), tree: "2".repeat(40),
+        run: CommandRun { workflow: ".github/workflows/ci.yml".to_owned(), run_id: "123".to_owned(), attempt: 1 },
+        package: "queue".to_owned(), gate: "check".to_owned(), gate_input_identity: "a".repeat(64),
+        invocation: Invocation { command: "check".to_owned(), target_kinds: vec!["lib".to_owned()],
+            dependents: vec!["claudine".to_owned()], companions: Vec::new() },
+        outcome: "fail".to_owned(), status: value(status), completion: None, retry_of: None,
+    };
+    let original = CommandObservation::new(body.clone()).unwrap();
+    let staged = project_public_command(&original, status, None).unwrap();
+    assert_ne!(original.id(), staged.observation.id());
+    assert_eq!(staged.observation.body().status.reference, "status.json");
+    assert_eq!(staged.observation.body().status.sha256, biscuit_hash::sha256_hash_bytes(&staged.status));
+    assert_eq!(staged.observation.body().invocation, body.invocation);
+    assert_eq!(serde_json::from_slice::<Value>(&staged.status).unwrap(), json!({
+        "package":"queue", "job":"check", "environment":ENVIRONMENT, "result":"failure", "dependents":["claudine"]
+    }));
+    let replay = project_public_command(&staged.observation, &staged.status, None).unwrap();
+    assert_eq!(replay.observation, staged.observation);
+    assert_eq!(replay.status, staged.status);
+    let changed = br#"{"package":"queue","job":"check","environment":"windows-latest","result":"failure","dependents":["other"]}"#;
+    let wrong = CommandObservation::new(CommandObservationBody { status: value(changed), ..body }).unwrap();
+    assert!(project_public_command(&wrong, changed, None).unwrap_err().to_string().contains("dependents"));
+}
+
+#[test]
+fn inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members() {
+    use evidence_client::inbox::prepare_with_listings;
+    use evidence_client::keys::branch_digest;
+    use evidence_client::pending::PendingStore;
+    use evidence_client::recording::{NativeFiles, RecordingRequest, record};
+    use evidence_client::Scope;
+
+    let mut fixture = Fixture::new();
+    let public = fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let dirs = crate::recording::dirs();
+    std::fs::write(dirs.run.join("queue-L1.xml"), &public).unwrap();
+    let context = RepositoryContext::rusty_biscuit();
+    let pending = PendingStore::open(&dirs.evidence, &context).unwrap();
+    let original = &fixture.manifest.collections[0];
+    let listing = fixture.manifest.cells[0].expected_listing.as_ref().unwrap();
+    let cell = &fixture.manifest.cells[0].cell;
+    let request = RecordingRequest {
+        context, source: fixture.manifest.source.clone(),
+        scope: Scope::Branch { digest: branch_digest(fixture.manifest.source.repository_id, "unpushed") },
+        plan: crate::recording::plan(json!({"cells":[{"package":"queue","environment":ENVIRONMENT,"gate":"L1","reusable":true}]})),
+        collection: fixture.members[&format!("collections/{}", original.sha256)].clone(),
+        run_root: dirs.run,
+    };
+    let recorded = ready(record(&request, &fixture.git, &NativeFiles, &pending)).unwrap();
+    let extra = BTreeMap::from([(cell.clone(), fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]);
+    let staged = ready(prepare_with_listings(&fixture.git, &recorded.bundle, &extra)).unwrap();
+    assert_eq!(staged.manifest(), &fixture.manifest);
+    assert_eq!(staged.collection(&original.sha256), Some(request.collection.as_slice()));
+    assert_eq!(staged.attachment(&MemberRef::of(&public).sha256), Some(public.as_slice()));
+
+    use evidence_client::inbox_transport::submit_saved;
+    use evidence_client::recording::public_staging::save_listings;
+    let bare = tempfile::tempdir().unwrap();
+    gix::init_bare(bare.path()).unwrap();
+    save_listings(recorded.bundle.path(), &extra).unwrap();
+    let remote = bare.path().to_str().unwrap();
+    let repo = fixture._temp.path();
+    let accepted = ready(submit_saved(repo, remote, &recorded.bundle)).unwrap();
+    assert_eq!(accepted.0, staged.reference());
+    assert_eq!(ready(submit_saved(repo, remote, &recorded.bundle)).unwrap(), accepted);
+    let deletion = std::process::Command::new("git").current_dir(bare.path())
+        .args(["update-ref", "-d", &accepted.0, &accepted.1.0]).output().unwrap();
+    assert!(deletion.status.success(), "{:?}", deletion.stderr);
+    let absent = ready(submit_saved(repo, remote, &recorded.bundle)).unwrap_err();
+    assert!(absent.to_string().contains("durable lifetime acknowledgment"), "{absent}");
+    assert!(GixObjects::open(bare.path()).unwrap().resolve(&accepted.0).unwrap().is_none());
+
+    let path = recorded.bundle.path().join("members").join(&original.sha256);
+    std::fs::write(path, b"replaced after staging").unwrap();
+    let refused = ready(prepare_with_listings(&fixture.git, &recorded.bundle, &extra)).unwrap_err();
+    assert!(refused.to_string().contains("declared size"));
+}
+
+struct SourceForge {
+    branch: Option<ObjectId>,
+}
+
+#[async_trait]
+impl evidence_client::Forge for SourceForge {
+    async fn pull_request(&self, _: u64) -> Result<Option<evidence_client::promotion::PullRequestFacts>, EvidenceError> { Ok(None) }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<evidence_client::promotion::PullRequestPage, EvidenceError> {
+        Ok(evidence_client::promotion::PullRequestPage { pulls: Vec::new(), next: None })
+    }
+    async fn branch_head(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        assert_eq!(name, "unpushed");
+        Ok(self.branch.clone())
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> { Ok(None) }
+    async fn release(&self, _: &str) -> Result<Option<evidence_client::promotion::ReleaseFacts>, EvidenceError> { Ok(None) }
+}
+
+struct InboxRounds(Mutex<std::collections::VecDeque<evidence_client::qualification::InboxRound>>);
+
+#[async_trait]
+impl evidence_client::qualification::InboxReader for InboxRounds {
+    async fn discover(
+        &self, budget: &mut evidence_client::provenance::DiscoveryBudget,
+    ) -> evidence_client::qualification::InboxRound {
+        budget.charge_ref().unwrap();
+        self.0.lock().unwrap().pop_front().expect("a scripted discovery round")
+    }
+}
+
+fn decision_request(head: ObjectId, filter: Option<&str>) -> evidence_client::VerificationRequest {
+    let repository = RepositoryContext::rusty_biscuit();
+    let scope = evidence_client::Scope::Branch { digest: evidence_client::keys::branch_digest(repository.repository_id, "unpushed") };
+    let mut cell = json!({ "package": "queue", "environment": ENVIRONMENT, "gate": "L1", "reusable": true });
+    if let Some(filter) = filter {
+        cell["test_filter"] = json!(filter);
+    }
+    let plan = evidence_client::qualification::Plan::from_bytes(json!({"cells":[cell]}).to_string().as_bytes(), "plan").unwrap();
+    evidence_client::VerificationRequest::every_cell(repository, scope, head, plan).unwrap()
+}
+
+#[test]
+fn inbox_pass_waits_for_the_source_push_and_a_readable_durable_lane() {
+    use evidence_client::qualification::{InboxRound, evaluate_sources};
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let request = decision_request(fixture.manifest.source.head.clone(), None);
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    let store = crate::common::memory::MemoryStore::new();
+    for (landed, readable, expected) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
+        let forge = SourceForge { branch: landed.then(|| fixture.manifest.source.head.clone()) };
+        let batch = InboxRound {
+            verified: vec![crate::provenance::verify_fixture_inbox(submission.clone())],
+            ..InboxRound::default()
+        };
+        let inbox = InboxRounds(Mutex::new([batch].into()));
+        let result = ready(evaluate_sources(
+            request.context(), &fixture.git, &forge, readable.then_some(&store as &dyn evidence_client::ObjectStore),
+            &request, Some(&inbox),
+        )).unwrap();
+        assert_eq!(result.accepted().count(), expected, "{result:?}");
+        if !landed {
+            assert!(result.rejections.iter().any(|reason| reason.contains("inbox-pending")));
+        } else if !readable {
+            assert!(result.rejections.iter().any(|reason| reason.contains("durable-evidence-unavailable")));
+        } else {
+            let proof = &result.accepted_evidence[0].entry;
+            let locator = proof.get("evidence").and_then(evidence_client::canonical::Json::as_object).unwrap();
+            assert_eq!(locator.get("inbox_ref").and_then(evidence_client::canonical::Json::as_str), Some(submission.reference()));
+        }
+    }
+}
+
+#[test]
+fn acknowledged_inbox_race_uses_the_durable_revision_and_keeps_narrowed_reuse_scoped() {
+    use evidence_client::qualification::{InboxRound, evaluate_sources, persist_inbox};
+    let mut fixture = Fixture::new();
+    let report = fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let filter = "test(=something)";
+    let mut item = observation(&Observed::new("queue", "pass", &report));
+    item["producer"]["host"] = json!({"os":"Windows","kernel":"public-inbox","report_dir":"reports"});
+    item["cell"]["counts"] = json!({"total":82,"passed":82,"failed":0,"skipped":0,"errored":0});
+    item["cell"]["test_filter"] = json!(filter);
+    fixture.replace_collection(item);
+    let head = fixture.manifest.source.head.clone();
+    fixture.manifest.cells[0].inputs = evidence_client::keys::InputDescriptor::narrowed(filter, fixture.manifest.source.tree.clone())
+        .segments().unwrap().join("/");
+    let request = decision_request(head.clone(), Some(filter));
+    let wrong = decision_request(head.clone(), Some("test(=another)"));
+    let forge = SourceForge { branch: Some(head) };
+    let store = crate::common::memory::MemoryStore::new();
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    let verified = crate::provenance::verify_fixture_inbox(submission);
+    ready(persist_inbox(request.context(), &store, request.scope(), &verified)).unwrap();
+    let inbox = InboxRounds(Mutex::new([InboxRound { changed: true, ..InboxRound::default() }, InboxRound::default()].into()));
+    let result = ready(evaluate_sources(request.context(), &fixture.git, &forge, Some(&store), &request, Some(&inbox))).unwrap();
+    assert_eq!(result.rounds, 2);
+    assert_eq!(result.accepted().count(), 1, "{result:?}");
+    assert!(canonical(&evidence_client::qualification::accepted_json(&result)).contains("revision"));
+    let absent = ready(evaluate_sources(wrong.context(), &fixture.git, &forge, Some(&store), &wrong, None)).unwrap();
+    assert_eq!(absent.accepted().count(), 0);
+}
+
+#[test]
+fn inbox_pass_cannot_hide_a_newer_durable_failure_and_pending_failures_stay_visible() {
+    use evidence_client::qualification::{InboxRound, evaluate_sources, persist_inbox};
+    let mut fixture = Fixture::new();
+    let expected = include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json");
+    fixture.add_proof(include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"), expected);
+    let previous = fixture.manifest.source.head.clone();
+    let pass = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+
+    let tree = gix::ObjectId::from_bytes_or_panic(&fixture.manifest.source.tree.to_raw().unwrap());
+    let parent = gix::ObjectId::from_bytes_or_panic(&previous.to_raw().unwrap());
+    let head = commit(&fixture.repository, tree, Some(parent), "New source\n");
+    fixture.manifest.source.head = head.clone();
+    fixture.members.clear();
+    let mut listing: Value = serde_json::from_slice(expected).unwrap();
+    listing["packages"]["queue"]["tests"] = json!(["queue::worker::failure"]);
+    let failure = fixture.add_proof(
+        br#"<testsuite name="queue" tests="1" failures="1"><testcase name="worker::failure"><failure/></testcase></testsuite>"#,
+        listing.to_string().as_bytes(),
+    );
+    let mut item = observation(&Observed::new("queue", "fail", &failure));
+    item["producer"]["host"] = json!({"os":"Windows","kernel":"public-inbox","report_dir":"reports"});
+    item["cell"]["counts"] = json!({"total":1,"passed":0,"failed":1,"skipped":0,"errored":0});
+    item["cell"]["failed_tests"] = json!(["queue::worker::failure"]);
+    fixture.replace_collection(item);
+    let failed = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+
+    let request = decision_request(head.clone(), None);
+    let forge = SourceForge { branch: Some(head) };
+    let store = crate::common::memory::MemoryStore::new();
+    let verified = crate::provenance::verify_fixture_inbox(failed.clone());
+    ready(persist_inbox(request.context(), &store, request.scope(), &verified)).unwrap();
+
+    for (item, storage) in [(pass, Some(&store as &dyn evidence_client::ObjectStore)), (failed, None)] {
+        let inbox = InboxRounds(Mutex::new([InboxRound {
+            verified: vec![crate::provenance::verify_fixture_inbox(item)],
+            ..InboxRound::default()
+        }].into()));
+        let result = ready(evaluate_sources(request.context(), &fixture.git, &forge, storage, &request, Some(&inbox))).unwrap();
+        assert_eq!(result.accepted().count(), 0, "{result:?}");
+        assert!(result.blocked.values().any(|reason| reason.contains("fail")), "{result:?}");
+        let evidence = result.known_failures.values().next().expect("verified unresolved failure");
+        assert_eq!(evidence.get("outcome").and_then(evidence_client::canonical::Json::as_str), Some("fail"));
+        let locator = evidence.get("evidence").and_then(evidence_client::canonical::Json::as_object).unwrap();
+        let reference = locator.get("ref").and_then(evidence_client::canonical::Json::as_str).unwrap();
+        assert!(reference.starts_with(if storage.is_some() { "r2:" } else { "inbox:" }), "{reference}");
+    }
+}
+
+#[test]
+fn inbox_acknowledgment_waits_for_durable_hook_listing_bytes() {
+    use crate::common::memory::{Fault, MemoryStore, Op};
+    use evidence_client::qualification::persist_inbox;
+
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let listing = fixture.manifest.cells[0].expected_listing.as_ref().unwrap().sha256.clone();
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    let verified = crate::provenance::verify_fixture_inbox(submission);
+    let store = MemoryStore::new();
+    let repository = evidence_client::RepositoryContext::rusty_biscuit();
+    let listing_key = evidence_client::keys::Keys::new(&repository).blob(&listing).unwrap();
+    store.hook(Op::Get, &listing_key.0, 1, |_| {
+        Some(Fault::Fail(EvidenceError::Unavailable("durable listing read lost".to_owned())))
+    });
+    let write = || ready(persist_inbox(&repository, &store, &evidence_client::Scope::Main, &verified));
+    assert!(matches!(write(), Err(EvidenceError::Unavailable(reason)) if reason == "durable listing read lost"));
+    assert!(!store.keys().iter().any(|key| key.contains("/inbox/ingested/")));
+    assert!(!write().unwrap().is_empty());
+    assert!(store.bytes(&listing_key.0).is_some());
+}

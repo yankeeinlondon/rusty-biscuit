@@ -50,8 +50,9 @@ fn reexports(&self) -> Result<ReexportReport, TreeHuggerError> // whole-file for
 the same captures); it carries no owner, kind or confidence.
 
 `ImportSymbol::is_reexport` on `imported_symbols()` is `true` for an import a
-`syntax`/`declared` entry of `reexports()` forwards (all languages; Rust
-`pub(self) use` is not one); `reexports()` itself has the full evidence.
+`syntax`/`declared` entry of `reexports()` forwards. Rust's `pub(self)`
+and `pub(in self)` keep the import private. See `reexports()` for the
+full evidence.
 
 #### Reference Evidence (`shared/schema_v2/occurrences.rs`)
 
@@ -147,6 +148,37 @@ cache.key(&source)?;                                    // the analysis key, 64 
 let (result, source) = SourceFile::read("src/lib.rs")?.query_retaining(&query)?;
 let (cached, source) = cache.query_retaining(source, &query)?;
 ```
+
+Text that is not a file on disk (a committed or staged version):
+`SourceFile::from_identified_source(identity: PathBuf, language, source: String) -> SourceFile`
+(no I/O; `identity` is never read), then `TreeFile::captured_rust_analysis() ->
+Result<CapturedRustAnalysis, TreeHuggerError>` (`file/captured.rs`): the
+unfinished `FileSymbolIndex` (occurrences, semantics, structured docs,
+reexports, flags; `finish()` and `is_test_file` are bypassed), syntax-error,
+attribute, doc-comment, ordinary-comment (`comment_spans`) and
+macro-invocation spans, `impl_blocks: Vec<RustImplBlock { span, header,
+trait_impl }>`, `declaration_spans: HashMap<SymbolId, TextSpan>` (every
+record's whole item node: the parent of its name node when that is a
+declaration item, else its `declaration_span`; widens the name-only records
+of `const`, `macro_rules!`, fields and enum variants), and literal
+`mod name;` declarations (`RustModuleDeclaration` with inline ancestry and
+`RustPathAttribute::{Absent, Literal, Unsupported}`, conditional context
+and a literal `cfg(test)` qualifier). The captured result also includes the
+locations and scopes of inner conditional attributes. The extra spans are
+computed per call from the syntax tree and never cached, so records and
+`EXTRACTOR_REVISION` are unaffected. Used by `change-detection`.
+
+`TreeFile::captured_rust_module_declarations()` uses the same module
+projection from a parsed tree without running a symbol query or building
+a whole-tree parent index. Its source-order results include recovered
+module syntax. Use it for module placement and reuse the same tree if a
+consumer requests the detailed analysis.
+
+Use `rust_identifier_key` for comparisons of individual Rust identifier
+segments. It shares the raw-prefix and NFC rules of lexical resolution.
+`is_rust_test_attribute` and `is_rust_conditional_attribute` use the same
+key for classifying authored attribute names. The facts retain the spelling
+captured from the source.
 
 ### SymbolQuery and Capability
 

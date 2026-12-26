@@ -71,6 +71,12 @@ are not enabled. To deploy, operate, back up, or restore it, follow the
 - `spike/d1-guard/` and `cli/prove-d1.ts`: the D1 feasibility checkpoint,
   which proves on a disposable database that a conflicting collection is
   rolled back whole.
+- `spike/free-cpu/`, `cli/prove-free-cpu.ts`, and `cli/free-cpu-check.ts`:
+  checks that the advertised request bounds (ingestion, finalization, and read
+  pages) and the daily scheduled job finish under the free plan's native CPU
+  budget (documented as 10 ms per request), on a disposable Worker deployed
+  with no CPU setting. See
+  [Check the free-tier CPU budget](../../docs/cicd/evidence-store.md#check-the-free-tier-cpu-budget).
 
 ## Install
 
@@ -92,6 +98,7 @@ just inventory --out /tmp/evidence-inventory.json
 just provision                                               # needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 just deploy --manifest /abs/deploy.json                     # needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 just test-real --report /abs/results.json                    # deployed acceptance suite
+just prove-free-cpu --out /abs/free-cpu.json               # free-tier CPU check; needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 ```
 
 Operating the service (`operator`, `evidence-ingest`, `evidence-resume`,
@@ -99,6 +106,7 @@ Operating the service (`operator`, `evidence-ingest`, `evidence-resume`,
 task in the [operating guide](../../docs/cicd/evidence-store.md), and every
 route, limit, and error code in [`api/README.md`](api/README.md).
 
-`prove-d1` (the D1 feasibility checkpoint) never logs in interactively. It
-exits 2 and names the missing variables when it has no credentials. When it
-does run, it deletes the database and Worker it created.
+`prove-d1` (the D1 feasibility checkpoint) and `prove-free-cpu` (the free-tier
+CPU check) never log in interactively. They exit 2 and name the missing
+variables when they have no credentials. When they do run, they delete the
+resources they created.

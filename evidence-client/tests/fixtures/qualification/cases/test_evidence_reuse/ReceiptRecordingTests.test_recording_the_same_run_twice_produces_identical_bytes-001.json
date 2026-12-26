@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "88b0ec80d4dbe99ba5a1e01219afd9b108b0a441",
+      "8ecc2efa06545696ac6aaf07705b816548ea8911",
+      "fbb36ab2b26e5a4bf789735e2bcba380b16195d0"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9f044dab3a1f14c625b0dcf77a92848b9ceeb6cc6a2708e235443459d0bcfd67.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_recording_the_same_run_twice_produces_identical_bytes-001",
+  "nested_in": "ReceiptRecordingTests.test_recording_the_same_run_twice_produces_identical_bytes-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt128-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_recording_the_same_run_twice_produces_identical_bytes-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_recording_the_same_run_twice_produces_identical_bytes",
+  "test_outcome": "pass"
+}

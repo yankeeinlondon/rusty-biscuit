@@ -1,0 +1,6 @@
+//! One `#[test]` per row and command keeps each process spawn its own test;
+                #[test]
+                #[test]
+                #[test]
+#[test]
+#[test]

@@ -2310,6 +2310,41 @@ finalize:
 
 See [Flow Control Reference — Passing values with `with:`](flow-control-reference.md#passing-values-with-with).
 
+### Verify a phase on disk before advancing
+
+A provider can exit with status 0 without finishing its work. When a loop
+should advance only on finished work, have the agent write a result into a
+file, and check that result in `success` before you advance anything.
+`success` runs after the provider exits, so an `error` there sends the pass to
+`failure` instead, and the loop stops.
+
+```yaml
+---
+log: notes/log.md
+start:
+  # A result left by an earlier pass must not count for this one.
+  - when: "frontmatter(log, 'phase-result')"
+    then:
+      - delete_frontmatter: ["{{log}}", "phase-result"]
+success:
+  - set: { recorded: "{{ frontmatter(log, 'phase-result') || null }}" }
+  - when: "!recorded || recorded.phase != phase"
+    then:
+      - error: "phase {{phase}} ended without recording its result in {{log}}"
+  - when: "recorded.status != 'complete'"
+    then:
+      - error: "phase {{phase}} is {{recorded.status}}: {{recorded.reason}}"
+  - set_frontmatter: ["{{plan}}", "phase", "{{phase + 1}}"]
+loop:
+  until: "phase >= total-phases"
+  action: "increment(phase)"
+---
+```
+
+For Goose, Claudine sends large headless prompts through Goose's standard
+input to keep the launch within Windows' command-line limit.
+[Goose task guide](https://goose-docs.ai/docs/guides/running-tasks/#with-stdin)
+
 ### Resume after a timeout
 
 Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `session/timed-out/wall-clock` and `session/timed-out/silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).

@@ -1,0 +1,438 @@
+{
+  "class": "identity-keyed-lookup",
+  "entries": [
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on 4aee4f182 the Python's gate-input identity is 7d774de5d6ca, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on f02d15a41 the Python's gate-input identity is 764f13489564, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on f8f47c832 the Python's gate-input identity is 8bba46166e9d, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 failed-cell",
+      "python": 2,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "the Python reports each of the 2 failures of this cell on the head's ancestors; 2 are under other keys (observation de1af871a67c: on 4aee4f182 the Python's gate-input identity is 7d774de5d6ca, the head's is 0b1013bcc719, and the trees differ; observation 9af1f4836c2e: on f02d15a41 the Python's gate-input identity is 764f13489564, the head's is 0b1013bcc719, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on 4aee4f182",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on 4aee4f182 the Python's gate-input identity is 7d774de5d6ca, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on f02d15a41 the Python's gate-input identity is 764f13489564, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on f8f47c832 the Python's gate-input identity is 8bba46166e9d, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation c34f5675cfd5: on 8d7d56084 the Python's gate-input identity is 8bba46166e9d, the head's is 0b1013bcc719, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on 8d7d56084 the Python's gate-input identity is 8bba46166e9d, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on af7ec2d63 the Python's gate-input identity is f25f59ec097f, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-claudine",
+      "why": "on af7ec2d63 the Python's gate-input identity is f25f59ec097f, the head's is 0b1013bcc719, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-models",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation d4021d1bb2f2: on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on 758c39850",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-models",
+      "why": "on 758c39850 the Python's gate-input identity is cbbf09ea0989, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-models",
+      "why": "on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-models",
+      "why": "on af7ec2d63 the Python's gate-input identity is f561e73619e8, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation d4021d1bb2f2: on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on 758c39850",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "on 758c39850 the Python's gate-input identity is cbbf09ea0989, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "on af7ec2d63 the Python's gate-input identity is f561e73619e8, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "test-toolkit/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation 64f7e17632cd: on 758c39850 the Python's gate-input identity is 5ece3dfb357a, the head's is cc5dc15e3e43, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "test-toolkit/windows-latest/L1 gate-inputs-changed on 758c39850",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "on 758c39850 the Python's gate-input identity is 5ece3dfb357a, the head's is cc5dc15e3e43, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "test-toolkit/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-nightly",
+      "why": "on af7ec2d63 the Python's gate-input identity is 2d5f7354aa84, the head's is cc5dc15e3e43, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation d4021d1bb2f2: on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "on 8d7d56084 the Python's gate-input identity is 76f6bc0356b3, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 observation-report-unavailable observation 1235233fdca7",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "on af7ec2d63 the Python's gate-input identity is f561e73619e8, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "model_id/windows-latest/L1 observation-report-unavailable observation 39208a6c8895",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "on 758c39850 the Python's gate-input identity is cbbf09ea0989, the head's is 875d51608d04, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "zed-dmls-cli/macos-latest/L1 observation-report-unavailable observation 8a2ab44397ac",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-pruned",
+      "why": "on 4aee4f182 the Python's gate-input identity is 61aa411e4694, the head's is 8c2dfb3bd08a, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-file-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f02d15a41 the Python's gate-input identity is 5a7a823d27aa, the head's is a52ae440f6aa, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-file-cli/windows-latest/L1 observation-report-unavailable observation 70d4e7590c93",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on 8d7d56084 the Python's gate-input identity is 5a7a823d27aa, the head's is a52ae440f6aa, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f02d15a41 the Python's gate-input identity is 83d1ffac0e5e, the head's is 284219f036df, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f8f47c832 the Python's gate-input identity is 250779f90397, the head's is 284219f036df, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L2 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation 2cef58aaa97e: on f02d15a41 the Python's gate-input identity is 83d1ffac0e5e, the head's is 284219f036df, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f02d15a41 the Python's gate-input identity is 83d1ffac0e5e, the head's is 284219f036df, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f8f47c832 the Python's gate-input identity is 250779f90397, the head's is 284219f036df, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/windows-latest/L1 observation-report-unavailable observation 4b77fd8fb3ce",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on 8d7d56084 the Python's gate-input identity is 250779f90397, the head's is 284219f036df, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L1 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f02d15a41 the Python's gate-input identity is 93f42e826821, the head's is 15f0f0a0fb76, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L1 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f8f47c832 the Python's gate-input identity is 40437c490a6d, the head's is 15f0f0a0fb76, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L2 gate-inputs-changed on f02d15a41",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f02d15a41 the Python's gate-input identity is 93f42e826821, the head's is 15f0f0a0fb76, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "sniff-detection-cli/macos-latest/L2 gate-inputs-changed on f8f47c832",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-terminal",
+      "why": "on f8f47c832 the Python's gate-input identity is 40437c490a6d, the head's is 15f0f0a0fb76, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 4aee4f182 the Python's gate-input identity is 42cffe27e0c2, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/macos-latest/L2 gate-inputs-changed on 4aee4f182",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 4aee4f182 the Python's gate-input identity is 42cffe27e0c2, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation dba748e66157: on 8d7d56084 the Python's gate-input identity is d37ba358a4c3, the head's is 4ff93be6f555, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on 758c39850",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 758c39850 the Python's gate-input identity is 12f2ad316d64, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 8d7d56084 the Python's gate-input identity is d37ba358a4c3, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on af7ec2d63 the Python's gate-input identity is fbd34dd425ac, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "git-wt-cli/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on af7ec2d63 the Python's gate-input identity is fbd34dd425ac, the head's is 4ff93be6f555, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/macos-latest/L1 gate-inputs-changed on 4aee4f182",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 4aee4f182 the Python's gate-input identity is 6684b72333b9, the head's is 75ddd1dd61c7, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/windows-latest/L1 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation 6d4a14f36319: on 8d7d56084 the Python's gate-input identity is 127df77a203e, the head's is 75ddd1dd61c7, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/windows-latest/L1 gate-inputs-changed on 758c39850",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 758c39850 the Python's gate-input identity is 6f4c1d7bb0e0, the head's is 75ddd1dd61c7, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/windows-latest/L1 gate-inputs-changed on 8d7d56084",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on 8d7d56084 the Python's gate-input identity is 127df77a203e, the head's is 75ddd1dd61c7, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/windows-latest/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on af7ec2d63 the Python's gate-input identity is 053c683d1fc8, the head's is 75ddd1dd61c7, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "messenger/wsl2-ubuntu/L1 gate-inputs-changed on af7ec2d63",
+      "python": 1,
+      "rust": null,
+      "scenario": "main-tip-workspace",
+      "why": "on af7ec2d63 the Python's gate-input identity is 053c683d1fc8, the head's is 75ddd1dd61c7, and the trees differ"
+    },
+    {
+      "dimension": "rejections",
+      "key": "claudine-cli/macos-latest/L2 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "merge-146-claudine",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation 9af1f4836c2e: on f02d15a41 the Python's gate-input identity is 764f13489564, the head's is 8bba46166e9d, and the trees differ)"
+    },
+    {
+      "dimension": "rejections",
+      "key": "biscuit-terminal-cli/macos-latest/L2 failed-cell",
+      "python": 1,
+      "rust": null,
+      "scenario": "merge-146-terminal",
+      "why": "the Python reports each of the 1 failures of this cell on the head's ancestors; 1 are under other keys (observation 2cef58aaa97e: on f02d15a41 the Python's gate-input identity is 83d1ffac0e5e, the head's is 250779f90397, and the trees differ)"
+    }
+  ],
+  "justification": "The import files each note observation under the input keys its own commit proves: the cell's gate-input identity there and that commit's exact tree. A head's lookup reads only the head's keys. Evidence whose identity and tree both differ from the head's is therefore never a Rust candidate, while the Python reads every annotated ancestor's note and reports a rejection for each observation it cannot use, before or while finding that its inputs differ. Such evidence is never accepted by either verifier, so only rejection diagnostics differ. Each entry names the commits and the identities the Python itself computed."
+}

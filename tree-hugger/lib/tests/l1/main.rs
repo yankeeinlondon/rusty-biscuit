@@ -18,6 +18,7 @@ mod cache_index_repair;
 mod cache_read_set;
 mod cache_store;
 mod cache_tests;
+mod captured_rust;
 mod cargo_dependency_edges;
 mod change_compare;
 mod changed_capture;

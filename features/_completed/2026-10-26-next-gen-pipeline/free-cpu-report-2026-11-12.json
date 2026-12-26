@@ -1,0 +1,242 @@
+{
+  "verdict": "fail",
+  "reasons": [
+    "reads: seeding the reads: POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+    "report finalization: no sampled bound passed",
+    "proof finalization: no sampled bound passed",
+    "history page: no bound was sampled",
+    "collection export page: no bound was sampled",
+    "observation change page: no bound was sampled",
+    "location change page: no bound was sampled",
+    "scheduled daily job: stopped by error 1102 (CPU or memory); it has no bound to reduce, so the job itself must do less per run"
+  ],
+  "ran_at": "2026-11-13T01:24:26.233Z",
+  "wrangler": "4.160.1",
+  "budget": {
+    "cpu_ms": 10,
+    "settings": {
+      "kind": "native"
+    },
+    "calibration": "resource_limit",
+    "calibration_burns": 4,
+    "rung_sends": 8,
+    "source": "free-plan-native"
+  },
+  "advertised": {
+    "collection_observations": 256,
+    "request_json_bytes": 1048576,
+    "upload_part_bytes": 1048576,
+    "upload_object_max_bytes": 67108864,
+    "page_max_records": 256,
+    "page_max_encoded_bytes": 1048576,
+    "reachable_heads": 256
+  },
+  "ingestion": [
+    {
+      "observations": 256,
+      "request_bytes": 1048576,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 128,
+      "request_bytes": 524288,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 64,
+      "request_bytes": 262144,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 32,
+      "request_bytes": 131072,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 16,
+      "request_bytes": 65536,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 8,
+      "request_bytes": 32768,
+      "outcome": "resource_limit",
+      "status": 503,
+      "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+      "sends": 1
+    },
+    {
+      "observations": 4,
+      "request_bytes": 16384,
+      "outcome": "pass",
+      "status": 200,
+      "detail": null,
+      "sends": 8
+    }
+  ],
+  "finalization": {
+    "report": [
+      {
+        "object_bytes": 67108864,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/2b60b6d1d11fea1d371e735f46481ba4/parts/2 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 33554432,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/47f0a741be9fe9e79cabe65f0526c661/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 16777216,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/ac4233d8cd9194b366bab4b2a9085c4a/parts/0 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 8388608,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/05276b18fd7c0d535c13a5f24bf26a64/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 4194304,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/614b422a0d9e36594db94d499742c336/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 2097152,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/efde3a14a3430f93156f06ca6225b0b1/parts/0 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 1048576,
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/d027a12308c571dfde22cf5ef95626d9/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      }
+    ],
+    "expected-listing": [
+      {
+        "object_bytes": 67108864,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/e375ce7da7c580021062820de98dbd83/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 33554432,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 16777216,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/fc446e38430e8e4365a538e73ad2d803/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 8388608,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/31240e01ec666873397d81f4b37ce173/parts/1 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 4194304,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/7167f02d4e8495cc7ed02135805cbaaa/parts/2 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 2097152,
+        "parts": "resource_limit",
+        "finalize": null,
+        "outcome": "resource_limit",
+        "detail": "PUT /v1/repos/1000000001/uploads/81dabc5e353f00ca5bda3d5ce27710e5/parts/0 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      },
+      {
+        "object_bytes": 1048576,
+        "parts": "pass",
+        "finalize": "resource_limit",
+        "outcome": "resource_limit",
+        "detail": "POST /v1/repos/1000000001/uploads/2109a1207a49baf1bf86852485e43659/finalize answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+        "sends": 1
+      }
+    ]
+  },
+  "reads": {
+    "seed": {
+      "collection_id": "4748d793afe1a086c9eb63ab38ed53428c2b69ab23456e831953451cf2d69672",
+      "collections": 1,
+      "observations": 4,
+      "location_events": 0,
+      "failure": "seeding the reads: POST /v1/repos/1000000001/collections answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!"
+    },
+    "authentication": "host-token",
+    "history": [],
+    "export": [],
+    "observation-changes": [],
+    "location-changes": []
+  },
+  "scheduled": {
+    "outcome": "resource_limit",
+    "status": 503,
+    "detail": "POST /probe/scheduled?offset_hours=49 answered 503: <!DOCTYPE html>\n<!--[if lt IE 7]> <html class=\"no-js ie6 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 7]>    <html class=\"no-js ie7 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if IE 8]>    <html class=\"no-js ie8 oldie\" lang=\"en-US\"> <![endif]-->\n<!--[if gt IE 8]><!--> <html class=\"no-js\" lang=\"en-US\"> <!",
+    "scheduled_offset_hours": 49
+  },
+  "largest_passing": {
+    "collection_observations": 4,
+    "request_json_bytes": 16384,
+    "report_object_bytes": null,
+    "proof_object_bytes": null,
+    "history_page_records": null,
+    "history_reachable_heads": null,
+    "export_page_records": null,
+    "observation_changes_page_records": null,
+    "location_changes_page_records": null
+  },
+  "failure": null
+}

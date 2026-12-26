@@ -1,0 +1,52 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/e24d4367ab45d75cc3cb4f3a9b25b2fa9906d88815773fd752e573ec618970be.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "1e991940f8aaa632230e77b32f121df685faba01",
+      "38ae5324779e9e65f6012ba9ce3c9b25f336ce13",
+      "77fa936b21cacd47127c81af2db0bf4eec3c8a7f",
+      "9b32687464daee2667391579d106e3d1e7c73836",
+      "d417ac85cbd1f4a34cdc76e78934e3121275d10f",
+      "f35a516eb82a483b23852e3c9a4a4f25555a7d19"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/4ca5b198e9aad69fc99a6814b7d9e00840e47f012324b69898a1d8ea3d13aee1.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_a_recovered_failure_is_recorded_and_earns_no_credit-001",
+  "nested_in": "RecoveryTests.test_a_recovered_failure_is_recorded_and_earns_no_credit-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt036-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_a_recovered_failure_is_recorded_and_earns_no_credit-000",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_a_recovered_failure_is_recorded_and_earns_no_credit",
+  "test_outcome": "pass"
+}

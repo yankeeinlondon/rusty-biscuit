@@ -214,7 +214,7 @@ bench-inventory *args="":
 bench-network *args="":
     @cargo bench -p sniff --features network,bench-internals --bench perf -- ^network {{ args }}
 
-# run the narrow CI subset of benches (matches sniff-performance.yml)
+# run the narrow subset of benches listed in lib/benches/ci-bench-ids.txt
 bench-ci *args="":
     #!/usr/bin/env bash
     set -euo pipefail

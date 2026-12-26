@@ -1,9 +1,8 @@
 //! Canonical bytes and content identities, as `schema.canonical`,
 //! `schema.identity`, and `schema.observation_identity` compute them.
 
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { isJsonNumber, objectKeys, type Canonicalizer, type JsonNumber, type JsonObject, type JsonValue } from "./json.ts";
+import { createHash } from "node:crypto";
+import { isJsonNumber, type Canonicalizer, type JsonNumber, type JsonObject, type JsonValue } from "./json.ts";
 
 /** Orders two strings by Unicode code point (Python `str` order); a lone surrogate is its own code point. */
 export function compareCodePoints(left: string, right: string): number {
@@ -71,8 +70,8 @@ const PLAIN = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/;
 
 /** `json.dumps` with `ensure_ascii=True`: every UTF-16 unit outside printable ASCII becomes `\uXXXX`. */
 function quote(text: string): string {
-  // Most evidence strings need no escape; skipping the per-unit loop keeps a
-  // 1 MiB collection inside the Worker CPU budget.
+  // Most evidence strings need no escape, so one regex test avoids the
+  // per-unit loop for them.
   if (PLAIN.test(text)) return `"${text}"`;
   let result = '"';
   for (let index = 0; index < text.length; index += 1) {
@@ -85,6 +84,16 @@ function quote(text: string): string {
   return `${result}"`;
 }
 
+/** A surrogate unit: only these make UTF-16 order differ from code point order. */
+const SURROGATE = /[\ud800-\udfff]/;
+
+/** Keys sorted by code point. Without surrogates, UTF-16 order is code point order, so the native sort applies. */
+function sortedKeys(object: JsonObject): string[] {
+  // Document order is irrelevant here: the keys are sorted.
+  const keys = Object.keys(object);
+  return keys.some((key) => SURROGATE.test(key)) ? keys.sort(compareCodePoints) : keys.sort();
+}
+
 function write(value: JsonValue): string {
   if (value === null) return "null";
   if (value === true) return "true";
@@ -93,8 +102,9 @@ function write(value: JsonValue): string {
   if (isJsonNumber(value)) return formatPythonNumber(value, "json");
   if (Array.isArray(value)) return `[${value.map(write).join(",")}]`;
   const object: JsonObject = value;
-  const keys = objectKeys(object).sort(compareCodePoints);
-  return `{${keys.map((key) => `${quote(key)}:${write(object[key] as JsonValue)}`).join(",")}}`;
+  return `{${sortedKeys(object)
+    .map((key) => `${quote(key)}:${write(object[key] as JsonValue)}`)
+    .join(",")}}`;
 }
 
 /**
@@ -103,18 +113,50 @@ function write(value: JsonValue): string {
  */
 export const canonical: Canonicalizer = write;
 
-/** Lowercase SHA-256 hex of the UTF-8 bytes of `text`. */
+/**
+ * Lowercase SHA-256 hex of the UTF-8 bytes of `text` (a lone surrogate encodes
+ * as U+FFFD, as `TextEncoder` does). Native `node:crypto`, which the Worker
+ * gets through `nodejs_compat`.
+ */
 export function identity(text: string): string {
-  return bytesToHex(sha256(utf8ToBytes(text)));
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** Lowercase SHA-256 hex of `bytes`. */
+export function bytesIdentity(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * An observation's canonical text, and the canonical text of its content
+ * without `observation_id` (what `observation_id` must be the identity of),
+ * rendered in one pass over its members.
+ */
+export function observationCanonical(observation: JsonObject): { readonly text: string; readonly identityText: string } {
+  const members: string[] = [];
+  let identityMembers: string[] | null = null;
+  for (const key of sortedKeys(observation)) {
+    const member = `${quote(key)}:${write(observation[key] as JsonValue)}`;
+    if (key === "observation_id") identityMembers = [...members];
+    else identityMembers?.push(member);
+    members.push(member);
+  }
+  return { text: `{${members.join(",")}}`, identityText: `{${(identityMembers ?? members).join(",")}}` };
 }
 
 /** The identity an observation's `observation_id` must equal: its content without that key. */
 export function observationIdentity(observation: JsonObject): string {
-  const body: JsonObject = Object.create(null) as JsonObject;
-  for (const key of objectKeys(observation)) {
-    if (key !== "observation_id") body[key] = observation[key] as JsonValue;
-  }
-  return identity(canonical(body));
+  return identity(observationCanonical(observation).identityText);
+}
+
+/**
+ * `canonical(object)` where the members named in `rendered` are replaced by
+ * their already-canonical text, so a large member is not rendered twice.
+ */
+export function canonicalWith(object: JsonObject, rendered: ReadonlyMap<string, string>): string {
+  return `{${sortedKeys(object)
+    .map((key) => `${quote(key)}:${rendered.get(key) ?? write(object[key] as JsonValue)}`)
+    .join(",")}}`;
 }
 
 /** A collection's id: the identity of the whole canonical collection. */

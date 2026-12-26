@@ -1,0 +1,20 @@
+mod attrs;
+mod diagnostic;
+mod document;
+pub mod embed;
+mod error;
+pub mod graphics;
+mod inherit;
+mod node;
+pub mod render;
+mod source;
+mod validate;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

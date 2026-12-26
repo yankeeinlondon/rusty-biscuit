@@ -1,0 +1,11 @@
+#[cfg(test)]
+#[path = "policy/session_end_tests.rs"]
+pub(crate) mod session_end_tests;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

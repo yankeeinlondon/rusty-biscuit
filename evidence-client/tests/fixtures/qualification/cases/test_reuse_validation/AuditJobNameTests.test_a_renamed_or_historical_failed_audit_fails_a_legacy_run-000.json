@@ -1,0 +1,49 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/10/jobs?filter=latest&per_page=100&page=1"
+          ],
+          "result": {
+            "jobs": [
+              {
+                "conclusion": "failure",
+                "name": "area-ci (a) / Check required results"
+              },
+              {
+                "conclusion": "success",
+                "name": "area-ci (b) / coverage-audit"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "repo": "owner/repo",
+    "run": {
+      "id": 10
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.legacy_audits_passed",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "AuditJobNameTests.test_a_renamed_or_historical_failed_audit_fails_a_legacy_run-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": false,
+  "schema": "qualification-case/v1",
+  "state_of": "AuditJobNameTests.test_a_renamed_or_historical_failed_audit_fails_a_legacy_run-000",
+  "suite": "test_reuse_validation",
+  "test_id": "AuditJobNameTests.test_a_renamed_or_historical_failed_audit_fails_a_legacy_run",
+  "test_outcome": "pass"
+}

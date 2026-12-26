@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "plan_path": "<tmp>/tmpt041-00/scratch/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/ae71931f8f133a672693444275cef183f7259b873fc3b8a87dfdce894284a732.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected-035",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt041-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected-035",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_runs_that_are_not_completed_nightlies_of_this_workflow_are_never_collected",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,40 @@
+{
+  "arguments": {
+    "repo": {
+      "$path": "<tmp>/tmpt002-00/repo"
+    },
+    "root": {
+      "$path": "<tmp>/tmpt002-00/evidence/absent"
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "evidence_index.collect",
+  "filesystem": {
+    "file": "snapshots/563525bc143ece2915c65b5a0114bbc0693a211086ec978808f2571d6651b6fc.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/feat/listing",
+    "objects": "graphs/2f0f26a20af7e9756cc71f4c89d23a288093d9211fb68d8534a59b92fe9889c5.json",
+    "refs": {
+      "refs/heads/feat/listing": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "refs/heads/main": "afc6b5f29072991f58c744c9cd27c15bcfc23f94"
+    },
+    "repository": "<tmp>/tmpt002-00/repo",
+    "symrefs": {}
+  },
+  "id": "EvidenceIndexTests.test_a_missing_root_lists_nothing-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_index/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_index"
+  },
+  "result": [],
+  "schema": "qualification-case/v1",
+  "state_of": "EvidenceIndexTests.test_a_missing_root_lists_nothing-000",
+  "suite": "test_evidence_index",
+  "test_id": "EvidenceIndexTests.test_a_missing_root_lists_nothing",
+  "test_outcome": "pass"
+}

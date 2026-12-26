@@ -25,21 +25,22 @@ const HELPER_ARG: &str = "review-fix-stub=";
 
 const PROMPTS: &[&str] = &["prompts/_implement/implement-suggestions.md", "prompts/_reviews/feature-review.md"];
 
-/// What one review stage writes.
+/// What one review stage writes. A ready review has no findings, so the
+/// constructors cannot express a ready review that still asks for repair.
 #[derive(Clone, Serialize, Deserialize)]
 struct Review {
     ready: bool,
     findings: Vec<String>,
-    observations: Vec<String>,
 }
 
 impl Review {
-    fn ready(findings: &[&str], observations: &[&str]) -> Self {
-        Self { ready: true, findings: strings(findings), observations: strings(observations) }
+    fn ready() -> Self {
+        Self { ready: true, findings: Vec::new() }
     }
 
     fn not_ready(findings: &[&str]) -> Self {
-        Self { ready: false, findings: strings(findings), observations: Vec::new() }
+        assert!(!findings.is_empty(), "a not-ready review reports at least one finding");
+        Self { ready: false, findings: strings(findings) }
     }
 }
 
@@ -258,13 +259,13 @@ fn write_frontmatter(path: &Path, map: &Mapping, body: &str) {
 }
 
 fn spec_iterations(spec: &Path) -> u64 {
-    frontmatter(spec).0.get("review_iterations").and_then(Value::as_u64).unwrap_or(0)
+    frontmatter(spec).0.get("review-iterations").and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn write_spec(spec: &Path, iterations: u64, completed: bool) {
     let mut map = Mapping::new();
     map.insert("implemented".into(), true.into());
-    map.insert("review_iterations".into(), iterations.into());
+    map.insert("review-iterations".into(), iterations.into());
     map.insert("completed".into(), completed.into());
     write_frontmatter(spec, &map, "# Demo spec\n");
 }
@@ -276,7 +277,6 @@ fn write_review(path: &Path, review: &Review) {
     map.insert("implemented".into(), false.into());
     let list = |items: &[String]| Value::Sequence(items.iter().map(|item| item.as_str().into()).collect());
     map.insert("findings".into(), list(&review.findings));
-    map.insert("observations".into(), list(&review.observations));
     write_frontmatter(path, &map, "# Review\n");
 }
 
@@ -298,7 +298,7 @@ fn portable(path: &Path) -> String {
 
 #[test]
 fn just_codex_runs_both_roles_on_codex_without_prompts() {
-    let rehearsal = Rehearsal::new("review-fix-just-codex", vec![Review::ready(&[], &[])]);
+    let rehearsal = Rehearsal::new("review-fix-just-codex", vec![Review::ready()]);
 
     let outcome = rehearsal.run_with_args(&["--just-codex"]);
 
@@ -317,63 +317,49 @@ fn just_codex_runs_both_roles_on_codex_without_prompts() {
 }
 
 #[test]
-fn a_ready_review_gets_one_follow_up_pass_and_no_further_review() {
-    let rehearsal = Rehearsal::new("review-fix-follow-up", vec![Review::ready(&["R1-F1 (medium): absent cap reads as zero"], &[])]);
+fn a_ready_review_ends_the_cycle_and_a_rerun_launches_nothing() {
+    let rehearsal = Rehearsal::new("review-fix-ready", vec![Review::ready()]);
 
     let outcome = rehearsal.run();
 
     assert_eq!(outcome.code, Some(0), "{}", outcome.output);
-    assert_eq!(outcome.trail, ["review", "repair"], "{}", outcome.output);
-    let repair = rehearsal.prompt(2, "repair");
-    assert!(repair.contains("### Follow-up pass"), "the repair is the follow-up pass:\n{repair}");
-    assert!(!repair.contains("### Inventory before implementation"), "not a full repair:\n{repair}");
-    assert_eq!(rehearsal.review(1).get("implemented"), Some(&Value::Bool(true)));
+    assert_eq!(outcome.trail, ["review"], "a ready review is terminal:\n{}", outcome.output);
+    assert!(outcome.output.contains("production ready"), "{}", outcome.output);
+    assert_eq!(rehearsal.review(1).get("implemented"), Some(&Value::Bool(false)), "nothing repaired the ready review");
 
     let rerun = rehearsal.run();
     assert_eq!(rerun.code, Some(0), "{}", rerun.output);
-    assert_eq!(rerun.trail, ["review", "repair"], "a finished follow-up pass launches nothing:\n{}", rerun.output);
+    assert_eq!(rerun.trail, ["review"], "a rerun on a ready spec launches nothing:\n{}", rerun.output);
     assert!(rerun.output.contains("nothing to do"), "{}", rerun.output);
 }
 
 #[test]
-fn a_ready_review_with_nothing_open_launches_no_repair() {
-    let rehearsal = Rehearsal::new("review-fix-nothing-open", vec![Review::ready(&[], &[])]);
-
-    let outcome = rehearsal.run();
-
-    assert_eq!(outcome.code, Some(0), "{}", outcome.output);
-    assert_eq!(outcome.trail, ["review"], "{}", outcome.output);
-}
-
-#[test]
-fn a_not_ready_review_is_repaired_and_the_ready_one_gets_its_follow_up_pass() {
+fn a_not_ready_review_is_repaired_and_the_next_ready_review_ends_the_cycle() {
     let rehearsal = Rehearsal::new(
         "review-fix-repair-then-ready",
-        vec![
-            Review::not_ready(&["R1-F1 (high): the cap is never applied"]),
-            Review::ready(&["R2-F1 (low): a message names the wrong key"], &[]),
-        ],
+        vec![Review::not_ready(&["R1-F1 (high): the cap is never applied"]), Review::ready()],
     );
 
     let outcome = rehearsal.run();
 
     assert_eq!(outcome.code, Some(0), "{}", outcome.output);
-    assert_eq!(outcome.trail, ["review", "repair", "review", "repair"], "{}", outcome.output);
-    let full_repair = rehearsal.prompt(2, "repair");
-    assert!(full_repair.contains("### Inventory before implementation"), "a full repair:\n{full_repair}");
-    let follow_up = rehearsal.prompt(4, "repair");
-    assert!(follow_up.contains("### Follow-up pass"), "the follow-up pass:\n{follow_up}");
+    assert_eq!(outcome.trail, ["review", "repair", "review"], "{}", outcome.output);
+    let repair = rehearsal.prompt(2, "repair");
+    assert!(repair.contains("### Inventory before implementation"), "a full repair:\n{repair}");
+    assert_eq!(rehearsal.review(1).get("implemented"), Some(&Value::Bool(true)), "the repair marked review 1");
+    assert_eq!(rehearsal.review(2).get("ready"), Some(&Value::Bool(true)));
+    assert_eq!(rehearsal.review(2).get("implemented"), Some(&Value::Bool(false)), "nothing repaired the ready review");
 }
 
 #[test]
-fn a_rerun_on_a_ready_spec_runs_its_open_follow_up_pass() {
-    let rehearsal = Rehearsal::new("review-fix-startup-follow-up", Vec::new());
-    write_review(&review_path(&rehearsal.scenario.spec, 1), &Review::ready(&[], &["the old parser ignores tabs"]));
+fn a_rerun_on_a_completed_spec_launches_nothing() {
+    let rehearsal = Rehearsal::new("review-fix-already-ready", Vec::new());
+    write_review(&review_path(&rehearsal.scenario.spec, 1), &Review::ready());
     write_spec(&rehearsal.scenario.spec, 1, true);
 
     let outcome = rehearsal.run();
 
     assert_eq!(outcome.code, Some(0), "{}", outcome.output);
-    assert_eq!(outcome.trail, ["repair"], "only the follow-up pass, and no review:\n{}", outcome.output);
-    assert!(rehearsal.prompt(1, "repair").contains("### Follow-up pass"));
+    assert!(outcome.trail.is_empty(), "no review and no repair:\n{}", outcome.output);
+    assert!(outcome.output.contains("already") && outcome.output.contains("nothing to do"), "{}", outcome.output);
 }

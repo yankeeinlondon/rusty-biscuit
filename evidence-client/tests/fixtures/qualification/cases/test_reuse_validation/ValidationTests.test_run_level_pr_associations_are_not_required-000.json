@@ -1,0 +1,95 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/commits/cccccccccccccccccccccccccccccccccccccccc/pulls?per_page=100"
+          ],
+          "result": [
+            {
+              "base": {
+                "ref": "main",
+                "repo": {
+                  "full_name": "owner/repo"
+                },
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "head": {
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              },
+              "merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "merged_at": "2026-09-08T00:00:00Z",
+              "number": 70
+            }
+          ]
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&per_page=20"
+          ],
+          "result": {
+            "workflow_runs": [
+              {
+                "conclusion": "success",
+                "event": "pull_request",
+                "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "id": 295,
+                "path": ".github/workflows/ci.yml",
+                "pull_requests": [],
+                "repository": {
+                  "full_name": "owner/repo"
+                },
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/295/artifacts?name=ci-validation-v1-dddddddddddddddddddddddddddddddddddddddd-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&per_page=100"
+          ],
+          "result": {
+            "artifacts": [
+              {
+                "expired": false,
+                "name": "ci-validation-v1-dddddddddddddddddddddddddddddddddddddddd-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": "owner/repo",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [
+    "wait"
+  ],
+  "entry_point": "reuse_validation.find_validation",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "ValidationTests.test_run_level_pr_associations_are_not_required-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      "295",
+      "The tested PR tree and integration base match this push."
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ValidationTests.test_run_level_pr_associations_are_not_required-000",
+  "suite": "test_reuse_validation",
+  "test_id": "ValidationTests.test_run_level_pr_associations_are_not_required",
+  "test_outcome": "pass"
+}

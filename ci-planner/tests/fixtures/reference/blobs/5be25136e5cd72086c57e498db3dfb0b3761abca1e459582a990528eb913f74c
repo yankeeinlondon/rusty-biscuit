@@ -1,0 +1,4 @@
+::file claudine/docs/shared-resources/agent-skills/cli-sync.md
+::file claudine/docs/shared-resources/agent-skills/cli-report.md 
+::file do-the-following.md
+::file best-practices.md exclude="## Bad Ideas"

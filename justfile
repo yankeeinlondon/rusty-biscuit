@@ -17,7 +17,7 @@ set positional-arguments
 #
 # It must reach bash through the environment rather than just's `export`, which
 # covers recipe shells but NOT the shells just spawns to evaluate backtick
-# assignments — `KACHE_MIN_VERSION` below is one.
+# assignments.
 set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
 
 import "./just/lifecycle.just"
@@ -42,7 +42,7 @@ import "./just/distribution.just"
 # Those four carry zero or one test, so a canonical recipe set would gate
 # nothing (`agent-sandbox` and `tabby` have no justfile at all). Add each one
 # here at the same time it gains a suite worth running.
-areas := "biscuit-hash biscuit-location biscuit-speaks biscuit-terminal biscuit-tui schematic biscuit-file unchained-ai playa tree-hugger darkmatter sniff model-citizen claudine research queue homelab biscuit-contract biscuit-icon renderable worktree tools biscuit-test-harness biscuit-browser-harness messenger biscuit-visualized biscuit-clipboard simplified-schema"
+areas := "biscuit-hash biscuit-location biscuit-speaks biscuit-terminal biscuit-tui schematic biscuit-file unchained-ai playa tree-hugger darkmatter sniff model-citizen claudine research queue homelab biscuit-contract biscuit-icon renderable worktree tools biscuit-test-harness biscuit-browser-harness messenger biscuit-visualized biscuit-clipboard simplified-schema evidence-client change-detection"
 
 # The `areas :=` list above is a LOCAL convenience (canonical-recipe validation
 # and `_orchestrate` iteration). CI does not read it: CI selects and records
@@ -57,7 +57,10 @@ YELLOW := '\033[33m'
 # Single kache version FLOOR (D2). Hosts run the latest kache; the repository
 # only states the minimum it has verified against (0.7.x was silently
 # write-only). Read here and by the maintenance audit, so the two cannot drift.
-KACHE_MIN_VERSION := trim(`cat .github/kache-min-version`)
+# `read()`, not a backtick: every `just` start evaluates every assignment, and
+# a backtick is a bash start (about 0.1 s on native Windows) paid by each of
+# the nested `just` calls a recipe makes.
+KACHE_MIN_VERSION := trim(read(source_directory() / ".github/kache-min-version"))
 
 default:
     #!/usr/bin/env bash
@@ -122,6 +125,8 @@ test-prompts:
     step "claudine-cli L2" just _test_l2 claudine-cli \
         --features terminal-tests,test-fixtures,prompt-tests --test level2 shipped_implement
     step "darkmatter" cargo nextest run -p darkmatter -F prompt-tests --test prompts
+    step "release notes prompt" node --experimental-strip-types --no-warnings --test \
+        .github/actions/draft-release-notes/prompt.test.ts
     echo
     if (( ${#failed[@]} )); then
         echo "Prompt tests failed (informational; prompts may be drafts): ${failed[*]}"
@@ -164,14 +169,17 @@ pre-push *selectors="":
     @just ci-local --l2 {{ selectors }}
 
 # run one package's L1 suite on the standing build-host clones (real Linux,
-# native Windows, WSL2 in CI's nextest-archive mode, and macOS) against the
-# LOCAL tree — no commit or push needed. Hosts come from BUILD_LINUX,
+# native Windows, WSL2, and macOS) against the LOCAL tree — no commit or push
+# needed. `--mode archive` (the default) runs CI's verified nextest archive;
+# `--mode native` runs the native recipes on the host (always smoke on WSL2,
+# which CI runs only from an archive). A `--features` override implies native
+# and is refused with `--mode archive`. Hosts come from BUILD_LINUX,
 # BUILD_WIN, BUILD_WSL, and BUILD_MACOS (SSH destinations); an unset variable
 # means that host is not available here. `--os all` (the default) runs every
 # declared OS except the local one. Runs on a host queue behind a per-host
 # lock. The expected pre-push step for changes touching path semantics,
 # process spawning, or terminal behavior, which the local L1 cannot exercise.
-# Usage: just cross-check <package> [--os linux|windows|wsl|macos|all] [nextest args]
+# Usage: just cross-check <package> [--os linux|windows|wsl|macos|all] [--mode native|archive] [nextest args]
 cross-check *args:
     @./scripts/cross-check.sh {{ args }}
 
@@ -194,11 +202,12 @@ init-test:
 cross-check-test:
     @./scripts/cross-check-hosts-tests.sh
 
-# Seed the nightly's native Windows and WSL2 evidence on the BUILD_WIN and
-# BUILD_WSL rigs at a clean, pinned `main` checkout, publishing each cell as
-# it finishes. Rerun to resume; `--plan` previews without proving anything.
+# Seed Windows and WSL2 Level 1 evidence ahead of the post-merge run on the
+# BUILD_WIN and BUILD_WSL rigs at a clean, pinned `main` checkout, publishing
+# each cell as it finishes; the post-merge run reuses it instead of running
+# those cells. Rerun to resume; `--plan` previews without proving anything.
 # Level 1 cells only: a pending cell of another gate is reported `unsupported`
-# and left for the nightly, and the exit stays nonzero while it remains.
+# and left for post-merge CI, and the exit stays nonzero while it remains.
 # Usage: just ci-seed [--plan] [--os windows|wsl|all] [--package <name>]...
 ci-seed *args:
     @python3 scripts/ci/seed.py {{ args }}

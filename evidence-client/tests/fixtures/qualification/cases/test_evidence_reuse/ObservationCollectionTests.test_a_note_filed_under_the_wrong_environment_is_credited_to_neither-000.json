@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/c971d2febc6da994309cf0142e7918d24fa9eadb939a62bbe3014dff26be01b2.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/ubuntu-latest": "1bb6d31f82791b3d8e838de9a399727b46844786"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationCollectionTests.test_a_note_filed_under_the_wrong_environment_is_credited_to_neither-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt067-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "environment-mismatch: the note on 8fa24cff2 under refs/notes/ci-local/ubuntu-latest declares environment 'macos-latest'; it is credited to neither"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationCollectionTests.test_a_note_filed_under_the_wrong_environment_is_credited_to_neither-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationCollectionTests.test_a_note_filed_under_the_wrong_environment_is_credited_to_neither",
+  "test_outcome": "pass"
+}

@@ -37,6 +37,7 @@ describe("migrations", () => {
       "0006_feed_horizons.sql",
       "0007_maintenance.sql",
       "0008_retention_state.sql",
+      "0009_tombstone_indexes.sql",
     ]);
     const tables = await db()
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")

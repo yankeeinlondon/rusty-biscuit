@@ -1,0 +1,142 @@
+name: Download artifacts into per-artifact directories
+description: >-
+  Download every artifact a pattern selects into <path>/<artifact-name>/, for
+  zero, one, or many matches. actions/download-artifact extracts a lone match
+  straight into its path, so a pattern download that readers find by
+  directory name must go through this action instead.
+
+# The layout rules, and why each form is shaped the way it is, are in
+# scripts/ci/artifact_dirs.py. The script is found beside this action, so a
+# job that checks the repository out under a subdirectory (the run record's
+# sparse `record-tools` checkout) can use it too.
+
+inputs:
+  pattern:
+    description: "One glob or one flat {a,b,...} list of artifact-name globs."
+    required: true
+  path:
+    description: "Destination; each selected artifact lands in <path>/<name>/."
+    required: true
+  key:
+    description: >-
+      In-run downloads only: a name for this call that no other job of the
+      run uses. It names the job's anchor artifact,
+      ci-download-anchor-<key>-<attempt>.
+    default: ""
+  run-wide:
+    description: >-
+      'true' to read the run's newest artifact of each name across every
+      attempt through the REST API (the job needs `actions: read`); otherwise
+      the current attempt's artifacts through the in-run service.
+    default: "false"
+  github-token:
+    description: "Token for the run-wide REST listing and downloads."
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+        RUN_WIDE: ${{ inputs.run-wide }}
+      run: |
+        set -euo pipefail
+        case "$RUN_WIDE" in
+          true) ;;
+          false) [[ "$KEY" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || {
+            echo "::error title=download-artifacts::an in-run download needs a key of letters, digits, '-' and '_' (got '$KEY')"
+            exit 1
+          } ;;
+          *) echo "::error title=download-artifacts::run-wide must be 'true' or 'false' (got '$RUN_WIDE')"; exit 1 ;;
+        esac
+
+    - name: Write this job's anchor
+      id: anchor
+      if: inputs.run-wide != 'true'
+      shell: bash
+      env:
+        PATTERN: ${{ inputs.pattern }}
+        ANCHOR: ci-download-anchor-${{ inputs.key }}-${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        stage="$RUNNER_TEMP/download-artifacts/$ANCHOR"
+        widened="$(python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/artifact_dirs.py" anchor \
+          --name "$ANCHOR" --dir "$stage/anchor" --pattern "$PATTERN")"
+        {
+          echo "name=$ANCHOR"
+          echo "pattern=$widened"
+          echo "anchor-dir=$stage/anchor"
+          echo "download=$stage/download"
+        } >>"$GITHUB_OUTPUT"
+
+    # Retained for a day: nothing reads an anchor after its own job.
+    - name: Upload this job's anchor
+      if: inputs.run-wide != 'true'
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ steps.anchor.outputs.name }}
+        path: ${{ steps.anchor.outputs.anchor-dir }}
+        retention-days: 1
+        if-no-files-found: error
+
+    - name: Download the current attempt's matching artifacts
+      if: inputs.run-wide != 'true'
+      uses: actions/download-artifact@v7
+      with:
+        pattern: ${{ steps.anchor.outputs.pattern }}
+        path: ${{ steps.anchor.outputs.download }}
+        merge-multiple: false
+
+    # The listing behind a pattern download can lag an upload finalized
+    # moments earlier (`artifact_dirs.py`, `listed`).
+    - name: Check that the listing had caught up
+      id: listing
+      if: inputs.run-wide != 'true'
+      shell: bash
+      env:
+        ANCHOR: ${{ steps.anchor.outputs.name }}
+        DOWNLOAD: ${{ steps.anchor.outputs.download }}
+      run: |
+        set -euo pipefail
+        listed="$(python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/artifact_dirs.py" listed \
+          --download "$DOWNLOAD" --anchor "$ANCHOR")"
+        echo "listed=$listed" >>"$GITHUB_OUTPUT"
+        if [[ "$listed" != "true" ]]; then
+          echo "::notice title=download-artifacts::GitHub's artifact listing did not yet hold $ANCHOR; downloading once more in 20 seconds"
+          sleep 20
+        fi
+
+    - name: Download again after a stale listing
+      if: inputs.run-wide != 'true' && steps.listing.outputs.listed != 'true'
+      uses: actions/download-artifact@v7
+      with:
+        pattern: ${{ steps.anchor.outputs.pattern }}
+        path: ${{ steps.anchor.outputs.download }}
+        merge-multiple: false
+
+    - name: Place each artifact in its own directory
+      if: inputs.run-wide != 'true'
+      shell: bash
+      env:
+        ANCHOR: ${{ steps.anchor.outputs.name }}
+        DOWNLOAD: ${{ steps.anchor.outputs.download }}
+        DEST: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/artifact_dirs.py" normalize \
+          --download "$DOWNLOAD" --anchor "$ANCHOR" --dest "$DEST"
+
+    - name: Download the run's newest matching artifacts
+      if: inputs.run-wide == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PATTERN: ${{ inputs.pattern }}
+        DEST: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/artifact_dirs.py" fetch \
+          --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --pattern "$PATTERN" --dest "$DEST" \
+          --scratch "$RUNNER_TEMP/download-artifacts/fetch"

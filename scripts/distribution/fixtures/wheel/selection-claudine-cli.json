@@ -1,0 +1,17 @@
+{
+  "channels": {
+    "uv": "claudine-cli"
+  },
+  "command": "claudine",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "formula_update": false,
+  "license": "AGPL-3.0-only",
+  "manifest_path": "claudine/cli/Cargo.toml",
+  "mode": "release",
+  "package": "claudine-cli",
+  "prerelease": false,
+  "publishable": true,
+  "status": "selected",
+  "tag": "claudine-cli-v0.1.0",
+  "version": "0.1.0"
+}

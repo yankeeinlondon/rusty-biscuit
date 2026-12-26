@@ -1,0 +1,229 @@
+{
+  "argument_files": {
+    "arguments": "1d0dbe325669b132dce19bfe433f6b7706a018f817d8e6c791d27ef07afdf6ae"
+  },
+  "argv": [
+    "--repo",
+    "{root}",
+    "--plan-out",
+    "{out}/plan.json",
+    "--base",
+    "0fcf848a84b4a2ad407281d27b93f6c99686692b",
+    "--head",
+    "9af0c0e158103177cd37d5745503e468d36a8e44",
+    "--event",
+    "push",
+    "--proven-event",
+    "pull_request",
+    "--arguments-file",
+    "{out}/arguments"
+  ],
+  "canned": {},
+  "description": "the a816f1447 regression, repaired: a changed library with an unchanged direct consumer and no example or bench target, on a push its pull request proved. No Linux dependents check; Windows and WSL2 execute; Linux is WSL2's archive-only producer",
+  "environment": {
+    "BISCUIT_EVIDENCE_CLIENT": "evidence-client",
+    "CARGO_NET_OFFLINE": "true",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_AUTHOR_EMAIL": "ci@example.com",
+    "GIT_AUTHOR_NAME": "CI Test",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_EMAIL": "ci@example.com",
+    "GIT_COMMITTER_NAME": "CI Test",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C.UTF-8",
+    "PYTHONHASHSEED": "0",
+    "TZ": "UTC"
+  },
+  "expected": {
+    "error": null,
+    "exit": 0,
+    "plan_sha256": "9a359a9d86be5d11571ba52ba6f2e458c198f6bb0e74c94e9a9e5747aebf6363",
+    "stderr": "",
+    "stdout_sha256": "d56ceb5db0683e28bcd1ccb2456c6494ac1e33a58df134c41519ca6990df265f"
+  },
+  "inputs": {
+    "files": {
+      ".github/ci/environments.json": "de36412ad162595f8fc5e0f33a165ac04b12cc09704cd818e3f86fdddf5e7c0d",
+      "Cargo.lock": "2d91b0d7d3ca7a2afbf17521c60deb3a780f4b182971f9ef20655e602ad48866",
+      "Cargo.toml": "259a1d6d3fa2d820c7e9a40111f6b4efdec724d82e6b8b57584f32b4474c2cef",
+      "rust-toolchain.toml": "84bb517d1546a76491a92f9716c0a73b3df5aff6600c44f908fb590733bdc2e4"
+    },
+    "listings": {
+      ".": [
+        [
+          ".git",
+          "dir"
+        ],
+        [
+          ".github",
+          "dir"
+        ],
+        [
+          "Cargo.lock",
+          "file"
+        ],
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "alpha",
+          "dir"
+        ],
+        [
+          "beta",
+          "dir"
+        ],
+        [
+          "rust-toolchain.toml",
+          "file"
+        ]
+      ],
+      ".git": [
+        [
+          "COMMIT_EDITMSG",
+          "file"
+        ],
+        [
+          "HEAD",
+          "file"
+        ],
+        [
+          "config",
+          "file"
+        ],
+        [
+          "description",
+          "file"
+        ],
+        [
+          "hooks",
+          "dir"
+        ],
+        [
+          "index",
+          "file"
+        ],
+        [
+          "info",
+          "dir"
+        ],
+        [
+          "logs",
+          "dir"
+        ],
+        [
+          "objects",
+          "dir"
+        ],
+        [
+          "refs",
+          "dir"
+        ]
+      ],
+      ".github": [
+        [
+          "ci",
+          "dir"
+        ]
+      ],
+      "alpha": [
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "beta": [
+        [
+          "app",
+          "dir"
+        ]
+      ]
+    },
+    "minimization": "structure",
+    "stats": {
+      ".": "dir",
+      ".cargo/config": "missing",
+      ".cargo/config.toml": "missing",
+      ".github/ci/ci-baseline.toml": "missing",
+      ".github/ci/environments.json": "file",
+      "Cargo.lock": "file",
+      "Cargo.toml": "file",
+      "alpha/lib": "dir",
+      "alpha/lib/Cargo.toml": "file",
+      "beta/app": "dir",
+      "beta/app/Cargo.toml": "file",
+      "rust-toolchain.toml": "file"
+    }
+  },
+  "name": "a816f1447-proven-push",
+  "path_lists": {
+    "changed": [
+      "alpha/lib/src/lib.rs"
+    ],
+    "deleted": [],
+    "renamed_from": []
+  },
+  "policy_date": "2026-11-25",
+  "tapes": [
+    {
+      "argv": [
+        "cargo",
+        "metadata",
+        "--no-deps",
+        "--offline",
+        "--format-version",
+        "1"
+      ],
+      "cwd": "{root}",
+      "returncode": 0,
+      "stderr": "",
+      "stdin": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "4e008bafd11c3783b2532026bea63a74fa6bba8a4cb937eaa64f03542bc1ada2",
+      "stdout_text": true
+    },
+    {
+      "argv": [
+        "{ci-build}",
+        "key"
+      ],
+      "cwd": "{repo}",
+      "returncode": 0,
+      "stderr": "",
+      "stdin": "c04ef1e739b1a60d6032da5d7124631bc379421c736daeff5c90ea58f04a5330",
+      "stdout": "d3727ec1001885bd36fa05d9929db58ba929da74c907e27b45c911c998730398",
+      "stdout_text": true
+    },
+    {
+      "argv": [
+        "{ci-build}",
+        "key"
+      ],
+      "cwd": "{repo}",
+      "returncode": 0,
+      "stderr": "",
+      "stdin": "1f5f0c9a2451a55402374558d53454bd4a9ee047cde7a41a5aeb3ba97cf5908f",
+      "stdout": "07d323824841c956464a2503d6e7b4700d3e1b96ef8320ea6c796a7cc8920653",
+      "stdout_text": true
+    },
+    {
+      "argv": [
+        "{ci-build}",
+        "key"
+      ],
+      "cwd": "{repo}",
+      "returncode": 0,
+      "stderr": "",
+      "stdin": "c269f46c51475d1f81c5fd90faad2e4c958b26df94aa77baa0db0f9836868867",
+      "stdout": "e998b12a0ae8eebca9a0c74a3d18232e7892dcd36efc7ae2dc73a4652cd64b95",
+      "stdout_text": true
+    }
+  ],
+  "tree": {
+    "base": "0fcf848a84b4a2ad407281d27b93f6c99686692b",
+    "head": "9af0c0e158103177cd37d5745503e468d36a8e44",
+    "kind": "synthetic"
+  }
+}

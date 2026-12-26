@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {produceOwner, byPackageThenKey, directoryUpload} = require('./produce.cjs');
+const {produceOwner, byPackageThenKey, directoryUpload, bindingWriter} = require('./produce.cjs');
 const {finalizeOwner} = require('./publish.cjs');
 
 const exists = file => fs.access(file).then(() => true, () => false);
@@ -51,6 +51,19 @@ test("records are produced in ci-build's byte order, each published before the n
     assert.deepEqual(events.filter(e => e.startsWith('run ')).map(e => e.slice(4)), ['Beta', 'alpha', 'zeta', 'éclair']);
     assert.deepEqual(events, ['Beta', 'alpha', 'zeta', 'éclair'].flatMap(pkg => [
       `run ${pkg}`, `upload build-${pkg}-linux-k-${pkg}`, `upload build-status-${pkg}-linux-k-${pkg}`]));
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test('an owner holding no records produces, stages, and uploads nothing', async () => {
+  const {out, verifier, plan} = await owner([]);
+  try {
+    const uploads = [];
+    const ok = await produceOwner({plan, producer: 'linux', out, verifier, measure: true,
+      upload: async name => { uploads.push(name); },
+      runRecord: async record => { throw new Error(`ran ${record.package}`); }});
+    assert.equal(ok, true);
+    assert.deepEqual(uploads, []);
+    assert.deepEqual(await fs.readdir(out), ['ci-build'], 'no verifier copy, ledger, or timing is written');
   } finally { await fs.rm(out, {recursive: true, force: true}); }
 });
 
@@ -136,6 +149,10 @@ test('records the owner never reached get synthesized statuses, and the owner me
     const beta = JSON.parse(await fs.readFile(
       path.join(uploads, 'build-status-beta-linux-k-beta', 'build-status.json'), 'utf8'));
     assert.equal(beta.result, 'cancelled');
+    const classified = JSON.parse(await fs.readFile(
+      path.join(uploads, 'build-status-beta-linux-k-beta', 'build-classification.json'), 'utf8'));
+    assert.deepEqual([classified.outcome, classified.stage, classified.completed_stages, classified.diagnostic.failure_class],
+      ['infrastructure', 'preflight', [], 'cancelled'], 'a key the runner never reached is classified, never built');
     const measured = JSON.parse(await fs.readFile(
       path.join(uploads, 'compiler-work-owner-linux', 'owner-compiler-work.json'), 'utf8'));
     assert.equal(measured.requested_records, 2);
@@ -151,4 +168,26 @@ test('records the owner never reached get synthesized statuses, and the owner me
       'the verifier travels with every archive');
     assert(await exists(path.join(out, 'build-alpha-linux-k-alpha.manifest.json')));
   } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test("the hosted bind hook writes the shared Python writer's binding of the exact plan bytes", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ci-bind-'));
+  try {
+    const status = path.join(dir, 'build-status-alpha-linux-k');
+    await fs.mkdir(status);
+    await fs.writeFile(path.join(status, 'build-status.json'), '{"result":"success"}');
+    const planPath = path.join(dir, 'resolved-plan.json');
+    await fs.writeFile(planPath, '{"head":"plan"}');
+    const env = {GITHUB_RUN_ID: '900', GITHUB_RUN_ATTEMPT: '2', ADMITTED_HEAD: '2'.repeat(40), JOB_CHECK_RUN_ID: ''};
+    const bind = bindingWriter({root: path.join(__dirname, '..', '..', '..'), planPath, env});
+    await bind(path.basename(status), status, ['build-status.json']);
+    const binding = JSON.parse(await fs.readFile(path.join(status, 'binding.json'), 'utf8'));
+    const sha256 = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+    assert.deepEqual(binding, {
+      kind: 'ci_artifact_binding', schema_version: 1, run_id: 900, source_attempt: 2, admitted_head: '2'.repeat(40),
+      plan_sha256: sha256('{"head":"plan"}'), artifact: 'build-status-alpha-linux-k', area: null,
+      producer_job_id: null, members: {'build-status.json': sha256('{"result":"success"}')},
+    });
+    await assert.rejects(bind('build-status-alpha-linux-k', path.join(dir, 'absent'), ['build-status.json']));
+  } finally { await fs.rm(dir, {recursive: true, force: true}); }
 });

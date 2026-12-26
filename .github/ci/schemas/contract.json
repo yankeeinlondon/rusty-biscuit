@@ -1,13 +1,57 @@
 {
   "resolved_plan": {
-    "schema_version": 7,
+    "schema_version": 12,
+    "reporting_schema_version": 13,
+    "predecessor_schema_version": 10,
+    "predecessor_reporting_schema_version": 11,
+    "readable_schema_versions": [
+      10,
+      11,
+      12,
+      13
+    ],
+    "reporting_schema_versions": [
+      11,
+      13
+    ],
+    "maintenance_schema_versions": [
+      12,
+      13
+    ],
+    "maintenance_shapes": {
+      "cell": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "companion": [
+        "maintenance"
+      ],
+      "reporting_coverage": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "coverage_anchor": [
+        "component_coverage"
+      ],
+      "coverage_required_cell": [
+        "components"
+      ]
+    },
+    "historical_schema_versions": [
+      7,
+      8,
+      9
+    ],
+    "historical_reporting_schema_version": 9,
+    "historical_document": {
+      "archive_guard": true
+    },
     "document": {
       "schema_version": true,
       "base": true,
       "head": true,
       "change_class": true,
       "change_inventory": true,
-      "archive_guard": true,
       "full_scope": true,
       "full_scope_gates": true,
       "areas": true,
@@ -28,11 +72,54 @@
       "preflight_reason": true,
       "flags": true,
       "event": false,
+      "rust_toolchain": false,
       "deferred_environments": false,
       "proven_environments": false,
       "producing_environments": false,
-      "coverage_anchors": false
+      "coverage_anchors": false,
+      "release_scope": false,
+      "release_comparison": false
     },
+    "reporting_document": {
+      "reporting_environments": true,
+      "reporting_requirements": true,
+      "fresh_output_guards": true
+    },
+    "reporting_requirement": {
+      "package": true,
+      "area": true,
+      "environment": true,
+      "gate": true,
+      "coverage": true
+    },
+    "reporting_coverage": {
+      "mode": true,
+      "target_kinds": true,
+      "features": true,
+      "invocation": true,
+      "companions": true,
+      "gap": true,
+      "profile": false,
+      "test_filter": false,
+      "backends": false,
+      "dependents": false,
+      "companions_only": false,
+      "cargo_gap": false
+    },
+    "reporting_invocation": {
+      "check_args": true,
+      "runner_tools": true
+    },
+    "reporting_modes": [
+      "native-or-archive",
+      "archive",
+      "native"
+    ],
+    "fresh_output_guard": {
+      "producer": true,
+      "native": true
+    },
+    "fresh_output_package": "schematic-gen",
     "area": {
       "area": true,
       "selection_reason": true,
@@ -59,7 +146,8 @@
       "exclusion": false,
       "input_paths": false,
       "dependent_seam": false,
-      "unimplemented": false
+      "unimplemented": false,
+      "reporting_only": false
     },
     "cell": {
       "package": true,
@@ -74,11 +162,14 @@
       "compile_coverage_from": true,
       "selection_reason": true,
       "evidence": false,
+      "failure_reason": false,
+      "blocking_evidence": false,
       "gap": false,
       "prohibition": false,
       "dependents": false,
       "companions": false,
       "companions_only": false,
+      "cargo_gap": false,
       "build": false,
       "profile": false,
       "requires_node": false,
@@ -153,12 +244,6 @@
       "lint",
       "wsl"
     ],
-    "archive_guard": {
-      "selected": true,
-      "mode": false,
-      "paths": false,
-      "reason": true
-    },
     "coverage_anchor": {
       "environment": true,
       "mode": true,
@@ -168,16 +253,81 @@
       "policy_delta": true,
       "inherited_cells": true,
       "reopened_cells": true,
-      "required_cells": true
+      "required_cells": true,
+      "inherited_probe": false,
+      "component_coverage": false
     },
     "coverage_source": {
       "kind": true,
       "run_id": true,
-      "head": true
+      "head": true,
+      "certification_sha256": false,
+      "plan_sha256": false
+    },
+    "inherited_probe": {
+      "packages": true,
+      "cells": true,
+      "builds": true
+    },
+    "release_scope": {
+      "packages": true,
+      "ineligible_packages": true,
+      "environments_without_cells": true
+    },
+    "release_comparison": {
+      "head": true,
+      "outcome": true,
+      "reason": true,
+      "applied_environments": true,
+      "pr": false,
+      "base": false,
+      "verdict": false,
+      "path": false
+    },
+    "release_comparison_reasons": {
+      "conforming": [
+        "verified"
+      ],
+      "rejected": [
+        "guard-rejected",
+        "package-selection",
+        "changelog-input"
+      ],
+      "unavailable": [
+        "record-missing",
+        "record-invalid",
+        "association-mismatch",
+        "stale-base",
+        "tree-mismatch",
+        "comparison-unavailable"
+      ]
+    },
+    "release_verdict": {
+      "schema_version": true,
+      "base": true,
+      "head": true,
+      "base_tree": true,
+      "head_tree": true,
+      "outcome": true,
+      "packages": true,
+      "paths": true,
+      "violations": true
+    },
+    "release_verdict_package": {
+      "name": true,
+      "manifest": true,
+      "changelog": true,
+      "from": true,
+      "to": true
+    },
+    "release_verdict_violation": {
+      "path": true,
+      "code": true,
+      "detail": true
     }
   },
   "certification": {
-    "schema_version": 1,
+    "schema_version": 2,
     "coverage_policy_version": 1,
     "document": {
       "schema_version": true,
@@ -224,7 +374,22 @@
       "nightly-certified",
       "nightly-legacy",
       "none"
-    ]
+    ],
+    "anchor": {
+      "environment": true,
+      "mode": true,
+      "anchor": true,
+      "reason": true,
+      "source": true,
+      "policy_delta": true,
+      "inherited_cells": true,
+      "reopened_cells": true
+    },
+    "anchor_source": {
+      "kind": true,
+      "run_id": true,
+      "head": true
+    }
   },
   "receipt": {
     "schema_version": 2,
@@ -495,7 +660,8 @@
       "pending",
       "reused",
       "accepted-gap",
-      "prohibited"
+      "prohibited",
+      "known-failure"
     ],
     "execution_paths": [
       "rows"
@@ -506,10 +672,6 @@
       "documentation",
       "source",
       "other"
-    ],
-    "archive_guard_modes": [
-      "changed",
-      "full"
     ],
     "accepted_gap_state": "ACCEPTED GAP",
     "completions": [

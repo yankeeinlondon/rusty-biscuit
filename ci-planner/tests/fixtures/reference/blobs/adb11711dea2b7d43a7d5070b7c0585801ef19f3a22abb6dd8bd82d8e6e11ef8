@@ -1,0 +1,5 @@
+/// Stamps one `#[test]` per labeled shape in the module `$module`, each
+                #[test]
+#[test]
+#[test]
+#[test]

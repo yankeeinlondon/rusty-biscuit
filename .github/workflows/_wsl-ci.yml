@@ -42,7 +42,22 @@ name: WSL2 tests
 # cell: one build, two environments, two cells.
 #
 # No rustup, no toolchain, no compile inside WSL — the guest only *runs* the
-# archived binaries. L1 ONLY: the L2 tier needs a live tmux server, and the
+# archived binaries.
+#
+# A ROW WITH NO CARGO WORK NEEDS NO ARCHIVE
+#
+# A companion-only L1 row (the contract's `cargo_work` empty: a registered
+# maintenance check such as `sweep`) consumes no build. Its leg boots and
+# verifies the same guest, stages the source and the admitted plan, runs the
+# companion runner as the unprivileged user, and brings the staged case
+# results back. Every archive step (build status, transfer, verification,
+# census, sidecars, nextest, the expected listing, and the archive gate) is
+# gated on the contract's `consumes_archive` or `cargo_work`, so the leg runs
+# with no Linux producer and a skipped `build` job. A row with both an archive
+# and an attachment runs both components and stages both reports before
+# completion, and either one failing fails the cell.
+#
+# L1 ONLY: the L2 tier needs a live tmux server, and the
 # environment capability table (`.github/ci/environments.json`) records
 # `wsl2-ubuntu` as archive-only with no tmux, so the rollup renders the
 # package's L2 cell there as a POLICY GAP.
@@ -62,6 +77,20 @@ on:
         description: "WSL distribution to provision."
         type: string
         default: Ubuntu-24.04
+      evidence-proof:
+        description: "`legacy` (the default) records the guest cell exactly as before. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
+        type: string
+        required: false
+        default: legacy
+      evidence-writes:
+        description: "`false` when the scope job's activation decision withholds evidence writes: the leg records no observation and installs no capture client. See the same input of `_package-ci.yml`."
+        type: boolean
+        required: true
+      plan-artifact:
+        description: "Physical name of the resolved-plan artifact to download (`ci-resolved-plan-<attempt>` on a scoped `main` run). See the same input of `_area-ci.yml`."
+        type: string
+        required: false
+        default: ci-resolved-plan
 
 env:
   # No rustc wrapper is tracked by the repository; cleared explicitly so a stray
@@ -73,6 +102,14 @@ env:
   # runner a piped stdout is cp1252 without UTF-8 mode, so the print raised
   # UnicodeEncodeError and failed every Windows cell whose tests all passed.
   PYTHONUTF8: "1"
+  # No Python bytecode in the guest. Its steps run repository Python in the
+  # guest clone the attempt capture checks, and a `__pycache__` written there
+  # is an ignored path outside the declared outputs: the capture refuses it as
+  # a dirty checkout. `wsl-bash` carries a host variable into the guest only
+  # when WSLENV lists it, so WSLENV names it here, and every step that sets
+  # its own WSLENV (which replaces this one) lists it first.
+  PYTHONDONTWRITEBYTECODE: "1"
+  WSLENV: PYTHONDONTWRITEBYTECODE
   COLORTERM: truecolor
   NEXTEST_PROFILE: ci
   # Used for both the host and guest so they run the same recipes. The guest
@@ -106,6 +143,12 @@ jobs:
       # returns, it resolves to nothing here and the cell fails.
       GUEST_ROOT: /home/biscuit/checkout
     steps:
+      # The reference point for a Bash-only row's `bootstrap_seconds`: the
+      # shared setup, guest provisioning included, apart from the suites.
+      - name: Mark the bootstrap start
+        id: bootstrap
+        shell: bash
+        run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.tested-revision }}
@@ -114,7 +157,7 @@ jobs:
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ${{ github.workspace }}/ci-resolved-plan
       # The one reader, on the WINDOWS HOST rather than in the guest: the guest
       # does not exist yet, and a row the plan does not schedule must be
@@ -137,11 +180,13 @@ jobs:
       # The owner's per-record outcome, on the HOST and before the guest exists,
       # so a build that failed or never reported costs no provisioning. This
       # download alone may fail: an absent status is a finding the check below
-      # reports as `producer outcome unknown`, not a broken download. Not gated
-      # on `consumes_archive`, like the archive download below: every WSL2 cell
-      # consumes one, and a contract without a build is refused by the check.
+      # reports as `producer outcome unknown`, not a broken download. Every
+      # archive step is gated on the contract's `consumes_archive`: a
+      # companion-only row consumes no build, and its leg must run when the
+      # run built nothing at all.
       - name: Download this cell's build status
         id: build_status_download
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@v7
         with:
@@ -153,6 +198,7 @@ jobs:
       # starts.
       - name: Check this cell's build status
         id: build_status
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         shell: bash
         run: |
           python3 scripts/ci/build_status.py \
@@ -166,9 +212,11 @@ jobs:
       # closes the window.
       - name: Mark the build transfer start
         id: transfer
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - name: Download this cell's build
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         uses: actions/download-artifact@v7
         with:
           name: ${{ steps.cell.outputs.build_artifact }}
@@ -179,6 +227,7 @@ jobs:
       # reaches it through GitHub expression interpolation.
       - name: Read the producer's manifest
         id: manifest
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -361,12 +410,18 @@ jobs:
           git clone --no-hardlinks "$workspace" "$guest_root"
           git -C "$guest_root" checkout --detach "$revision"
 
-          cp -R "$workspace/ci-build-artifact/." '${{ env.GUEST_BUILD }}/'
+          # A companion-only row downloaded no build; the admitted plan always
+          # comes along, because the guest's runner and completion read it.
+          if [ '${{ steps.cell.outputs.consumes_archive }}' = true ]; then
+            cp -R "$workspace/ci-build-artifact/." '${{ env.GUEST_BUILD }}/'
+          fi
           cp "$workspace/ci-resolved-plan/resolved-plan.json" '${{ env.GUEST_BUILD }}/'
           # The test step runs as `biscuit` (see the user-creation step); every
           # tree it touches must be writable by that user, not root.
           chown -R biscuit:biscuit "$guest_root" '${{ env.GUEST_BUILD }}' /home/biscuit
+      # Archive-only tools: a companion-only row runs `python3` and Bash alone.
       - name: Install just and cargo-nextest in the guest
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
@@ -391,6 +446,7 @@ jobs:
           just --version
           cargo-nextest nextest --version
       - name: Install native prerequisites in the guest
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
@@ -421,6 +477,7 @@ jobs:
       # Cargo and could not build one.
       - name: Verify the build in the guest
         id: verified
+        if: ${{ steps.cell.outputs.consumes_archive == 'true' }}
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
@@ -477,7 +534,7 @@ jobs:
       # already died, so the measurement that matters is taken BEFORE extraction,
       # where it is guaranteed to reach the log.
       - name: Census the Windows host before extraction
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cell.outputs.consumes_archive == 'true' }}
         continue-on-error: true
         shell: pwsh
         run: |
@@ -489,7 +546,7 @@ jobs:
                                 @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}} |
             Format-Table | Out-String | Write-Host
       - name: Census the guest before the archive is extracted
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cell.outputs.consumes_archive == 'true' }}
         shell: wsl-bash {0}
         run: |
           set -uo pipefail
@@ -524,6 +581,7 @@ jobs:
       # would make the unprivileged suite unable to stage anything.
       - name: List this cell's expected tests
         id: expected
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
@@ -539,6 +597,9 @@ jobs:
           export BISCUIT_CI_ENVIRONMENT='${{ env.BISCUIT_CI_ENVIRONMENT }}'
           export NEXTEST_PROFILE='${{ env.NEXTEST_PROFILE }}'
           export BISCUIT_L1_INCLUDE_SLOW='${{ steps.cell.outputs.l1_include_slow }}'
+          # The planned narrowing, exactly as the capture's `--filter` records
+          # it; `_tier_filter` intersects it with the tier, as on the host legs.
+          export BISCUIT_TEST_NARROW='${{ steps.cell.outputs.test_filter }}'
           export BISCUIT_NEXTEST_BIN='cargo-nextest nextest'
           export BISCUIT_JUNIT_WORKSPACE_ROOT="$guest_root"
           export BISCUIT_JUNIT_TARGET_DIR="$guest_root/target"
@@ -551,11 +612,95 @@ jobs:
             --archive-file "$archive" \
             --workspace-remap "$guest_root" \
             ${{ steps.cell.outputs.test_args }}
+      # PROOF MODE ONLY (`evidence-proof: attempt-proof`); the default runs
+      # none of the capture steps. The capture runs where the tests run: the
+      # guest, against its own clone, with the Linux client the pin names
+      # (the interpreter's platform picks the asset, so this is the verified
+      # Linux build, not the host's). Nothing is built; `install.py` verifies
+      # the release asset by size and SHA-256. The guest has no `GITHUB_ENV`,
+      # so the installer's line goes to a file this leg reads back. The token
+      # is the run's read-only `github.token` for the release download,
+      # forwarded by WSLENV alone; it is never a bucket credential. Every
+      # capture step is `continue-on-error` and never changes the verdict.
+      - name: Install the evidence client in the guest
+        id: guest_client
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
+        continue-on-error: true
+        shell: wsl-bash {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WSLENV: PYTHONDONTWRITEBYTECODE:GH_TOKEN
+        run: |
+          set -euo pipefail
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          capture=/home/biscuit/capture
+          rm -rf "$capture"
+          mkdir -p "$capture"
+          GITHUB_ENV="$capture/client.env" python3 -I \
+            '${{ env.GUEST_ROOT }}/.github/actions/setup-evidence-client/install.py' \
+            --dest "$capture/tools"
+          sed -n 's/^BISCUIT_EVIDENCE_CLIENT=//p' "$capture/client.env" >"$capture/client"
+          "$(cat "$capture/client")" --version
+      # The build facts are the verified manifest's and the verdict is the
+      # guest verifier's; the nextest version is the expected listing's. The
+      # clone is the checkout the capture binds, and `target/` (where the
+      # archive extracts) is its one declared output.
+      - name: Begin this cell's attempt capture in the guest
+        id: capture
+        if: ${{ inputs.evidence-proof == 'attempt-proof' && steps.guest_client.outcome == 'success' }}
+        continue-on-error: true
+        shell: wsl-bash {0}
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          GATE: ${{ steps.cell.outputs.gate }}
+          TEST_FILTER: ${{ steps.cell.outputs.test_filter }}
+          BUILD_ARTIFACT: ${{ steps.cell.outputs.build_artifact }}
+          CONSUMES_ARCHIVE: ${{ steps.cell.outputs.consumes_archive }}
+          WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE:TEST_FILTER:BUILD_ARTIFACT:CONSUMES_ARCHIVE
+        run: |
+          set -euo pipefail
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          capture=/home/biscuit/capture
+          client="$(cat "$capture/client")"
+          guest_root='${{ env.GUEST_ROOT }}'
+          build='${{ env.GUEST_BUILD }}'
+          manifest="$build/$BUILD_ARTIFACT.manifest.json"
+          verdict="$build/$BUILD_ARTIFACT.verdict.json"
+          # A companion-only row consumed no archive: it is a native run of
+          # the attached cases, with no build facts to cite.
+          selection=(--mode native)
+          if [[ "$CONSUMES_ARCHIVE" == true ]]; then selection=(--mode archive); fi
+          if [[ -n "$TEST_FILTER" ]]; then selection+=(--filter "$TEST_FILTER"); fi
+          session="$("$client" capture begin --plan "$build/resolved-plan.json" --cell "$CELL" "${selection[@]}" \
+            --checkout "$guest_root" --isolation disposable-checkout --output target \
+            --staging "$capture/staging" | jq -r '.session')"
+          facts=(--capture-staging "$capture/staging" --capture-session "$session")
+          nextest="$(jq -r '.nextest_version // empty' "$guest_root/target/nextest/ci-reports/expected-$GATE.json" 2>/dev/null || true)"
+          if [[ -n "$nextest" ]]; then facts+=(--nextest "$nextest"); fi
+          if [[ "$CONSUMES_ARCHIVE" == true ]]; then
+            identity="$(jq -c '.identity' "$manifest")"
+            facts+=(--rust "$(jq -r '.realized.rustc' "$manifest")"
+              --target "$(jq -r '.target' <<<"$identity")" --profile "$(jq -r '.profile' <<<"$identity")"
+              --rustflags "$(jq -r '.rustflags' <<<"$identity")" --cargo-config "$(jq -c '.cargo_config' <<<"$identity")"
+              --linker "$(jq -r '.linker' <<<"$identity")"
+              --archive-build-key "$(jq -r '.key' "$manifest")"
+              --archive-sha256 "$(sha256sum "$build/$(jq -r '.archive.file' "$manifest")" | cut -d' ' -f1)"
+              --archive-verdict "$(jq -r 'if .accepted == true then "verified" else "rejected" end' "$verdict")")
+          fi
+          # The build settings are the verified manifest's; only the runner
+          # tools are observed in the guest, which provisions no capability.
+          observed="$("$client" capture observe --plan "$build/resolved-plan.json" --cell "$CELL" \
+            --checkout "$guest_root" --profile test --tools-only)"
+          {
+            printf '%s\n' "${facts[@]}"
+            jq -r '.tools[] | "--tool", "\(.name)=\(.version)"' <<<"$observed"
+          } >"$capture/facts"
       # Gate command: a failed suite fails this producer visibly. The status
       # and report steps below still run when the job was not cancelled, so
       # the area rollup can render the cell-level diagnosis.
       - name: Run Level 1 tests from the archive
         id: l1
+        if: ${{ steps.cell.outputs.cargo_work == 'true' }}
         shell: wsl-bash {0}
         env:
           GUEST_ROOT: ${{ env.GUEST_ROOT }}
@@ -583,6 +728,8 @@ jobs:
           export NEXTEST_PROFILE='${{ env.NEXTEST_PROFILE }}'
           export COLORTERM='${{ env.COLORTERM }}'
           export BISCUIT_L1_INCLUDE_SLOW='${{ steps.cell.outputs.l1_include_slow }}'
+          # The same planned narrowing the expected listing and the capture use.
+          export BISCUIT_TEST_NARROW='${{ steps.cell.outputs.test_filter }}'
           guest_root='${{ env.GUEST_ROOT }}'
           # WSL appends the Windows host PATH by default. On hosted runners that
           # adds dozens of /mnt/c entries, so every intentionally missing binary
@@ -668,6 +815,47 @@ jobs:
           # why the verifier reports its own extraction separately.
           mkdir -p "$workspace/wsl-timing"
           echo "$(( $(date +%s) - started ))" >"$workspace/wsl-timing/l1.seconds"
+          exit "$status"
+      # The cell's companion suites, IN THE GUEST and as the unprivileged user,
+      # like the archive gate: a maintenance check's Bash cases must run on
+      # the WSL2 kernel, filesystem, and user the cell is named for. The runner
+      # and its result validation are stdlib Python (ruling R2), which the
+      # guest's apt set provides. It runs whether or not the archive gate
+      # passed, so a mixed row reports both components. The case listing and
+      # results are staged under the same JUnit root the gate writes, so the
+      # staging step below carries them back with the reports; the legacy
+      # result map and the timing cross the 9p mount for the host's status step.
+      - name: Run companion suites in the guest
+        id: companion
+        if: ${{ !cancelled() && steps.cell.outputs.companion_suites != '[]' }}
+        shell: wsl-bash {0}
+        run: |
+          set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
+          export BISCUIT_CI_ENVIRONMENT='${{ env.BISCUIT_CI_ENVIRONMENT }}'
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          workspace="$(pwd)"
+          guest_root='${{ env.GUEST_ROOT }}'
+          mkdir -p "$workspace/wsl-timing" "$workspace/wsl-companions"
+          stage=()
+          if [ '${{ steps.cell.outputs.maintenance }}' = true ]; then
+            stage=(--stage "$guest_root/target/nextest/ci-reports")
+          fi
+          cd "$guest_root"
+          started="$(date +%s)"
+          echo "$started" >"$workspace/wsl-timing/companion.started"
+          status=0
+          python3 scripts/ci/companion_suites.py \
+            --suites '${{ steps.cell.outputs.companion_suites }}' \
+            --environment wsl2-ubuntu \
+            --gate '${{ steps.cell.outputs.gate }}' \
+            --plan '${{ env.GUEST_BUILD }}/resolved-plan.json' \
+            --package '${{ steps.cell.outputs.package }}' \
+            ${stage[@]+"${stage[@]}"} \
+            --out "$workspace/wsl-companions/companions.json" || status=$?
+          echo "$(( $(date +%s) - started ))" >"$workspace/wsl-timing/companion.seconds"
           exit "$status"
       - name: Stage the JUnit reports for upload
         id: stage_junit
@@ -789,6 +977,10 @@ jobs:
           PROVISION: ${{ steps.provision.outcome == 'success' && 'success' || steps.provision_retry.outcome }}
           PROVISION_FIRST: ${{ steps.provision.outcome }}
           L1: ${{ steps.l1.outcome }}
+          COMPANION: ${{ steps.companion.outcome }}
+          CARGO_WORK: ${{ steps.cell.outputs.cargo_work }}
+          CONSUMES_ARCHIVE: ${{ steps.cell.outputs.consumes_archive }}
+          BOOTSTRAP_EPOCH: ${{ steps.bootstrap.outputs.epoch }}
           STAGED: ${{ steps.stage_junit.outcome }}
           VERIFIED: ${{ steps.verified.outcome }}
           BUILD_STATUS: ${{ steps.build_status.outcome }}
@@ -803,9 +995,21 @@ jobs:
           # directly; folding L1 remains defensive and keeps the status format
           # correct if GitHub reports a healthy job during an `always()` step.
           result="$JOB_STATUS"
-          if [ "$result" = "success" ] && [ "$L1" = "failure" ]; then
+          if [ "$result" = "success" ] && { [ "$L1" = "failure" ] || [ "$COMPANION" = "failure" ]; }; then
             result=failure
-            echo "::error title=${PACKAGE} ${JOB} (${ENVIRONMENT}) failed::the L1 suite failed in the WSL2 guest."
+            echo "::error title=${PACKAGE} ${JOB} (${ENVIRONMENT}) failed::in the WSL2 guest, L1 suite: ${L1}; companion suites: ${COMPANION}."
+          fi
+          # INVARIANT, Bash-only row: the companions ARE the cell, so only
+          # their `success` passes; the skipped archive gate says nothing.
+          companion_uncovered=""
+          if [ "$result" = "success" ] && [ "$CARGO_WORK" != true ] && [ "$COMPANION" != "success" ]; then
+            result=failure
+            companion_uncovered=1
+            echo "::error title=${PACKAGE} ${JOB} (${ENVIRONMENT}) failed::companion suites: ${COMPANION}. This row runs no archive, so a companion that did not succeed leaves it with no evidence."
+          fi
+          companions='{}'
+          if [ -f wsl-companions/companions.json ] && jq -e 'type == "object"' wsl-companions/companions.json >/dev/null 2>&1; then
+            companions="$(cat wsl-companions/companions.json)"
           fi
           # Name WHY no evidence exists, when that is the case.
           #
@@ -824,10 +1028,15 @@ jobs:
             detail="build ${BUILD_KEY} produced on ${BUILD_PRODUCER} has no successful build status; the guest was not provisioned and no test was started"
           elif [ "$PROVISION" != "success" ]; then
             detail="the WSL2 guest failed to provision (attempt 1: ${PROVISION_FIRST}, attempt 2: ${PROVISION}); no test could run"
-          elif [ "$VERIFIED" != "success" ]; then
+          elif [ "$CONSUMES_ARCHIVE" = true ] && [ "$VERIFIED" != "success" ]; then
             detail="build ${BUILD_KEY} produced on ${BUILD_PRODUCER} was refused by the guest's verification (${VERIFIED}); no test was started and nothing was compiled to replace it"
           elif [ "$STAGED" != "success" ]; then
-            detail="the WSL2 guest became unreachable after the test step (L1: ${L1}, staging: ${STAGED}); its reports could not be collected"
+            detail="the WSL2 guest became unreachable after the test step (L1: ${L1}, companions: ${COMPANION}, staging: ${STAGED}); its reports could not be collected"
+          elif [ -n "$companion_uncovered" ]; then
+            detail="companion suite(s) produced no success evidence (${COMPANION}); this row runs no archive, so nothing else covers them"
+          elif [ "$COMPANION" = "failure" ]; then
+            failed="$(jq -r '[to_entries[] | select(.value.outcome != "success") | .key] | join(", ")' <<<"$companions")"
+            detail="companion suite(s) ${failed:-unreported} FAILED in the WSL2 guest; the Rust JUnit report does not cover them"
           fi
           # This cell's stages. The guest cannot write `$GITHUB_OUTPUT`, so each
           # window it measured crossed the 9p mount as a file; a guest that died
@@ -855,26 +1064,67 @@ jobs:
           if [ -f wsl-timing/verdict.json ]; then
             extract_ms="$(jq -r '.timings.extract_ms // ""' wsl-timing/verdict.json 2>/dev/null || true)"
           fi
-          timings="$(jq -cn \
-            --argjson download "$(number "${DOWNLOAD_SECONDS:-}")" \
-            --argjson verify "$(read_seconds verify.seconds)" \
-            --argjson extract "$(number "$extract_ms")" \
-            --argjson execute "$(read_seconds l1.seconds)" \
-            '{download_seconds: $download, verify_seconds: $verify,
-              extract_ms: $extract, execute_seconds: $execute}
-             | with_entries(select(.value != null))')"
+          if [ "$CONSUMES_ARCHIVE" = true ]; then
+            timings="$(jq -cn \
+              --argjson download "$(number "${DOWNLOAD_SECONDS:-}")" \
+              --argjson verify "$(read_seconds verify.seconds)" \
+              --argjson extract "$(number "$extract_ms")" \
+              --argjson execute "$(read_seconds l1.seconds)" \
+              '{download_seconds: $download, verify_seconds: $verify,
+                extract_ms: $extract, execute_seconds: $execute}
+               | with_entries(select(.value != null))')"
+          else
+            # No transfer, verification, extraction, or archive gate: the
+            # shared bootstrap (guest provisioning included) and the suites.
+            # The start crossed the mount from the guest's clock, which WSL
+            # keeps in step with the host's.
+            started="$(read_seconds companion.started)"
+            epoch="$(number "${BOOTSTRAP_EPOCH:-}")"
+            bootstrap=null
+            if [ "$started" != null ] && [ "$epoch" != null ] && [ "$started" -ge "$epoch" ]; then
+              bootstrap=$(( started - epoch ))
+            fi
+            timings="$(jq -cn \
+              --argjson bootstrap "$bootstrap" \
+              --argjson companion "$(read_seconds companion.seconds)" \
+              '{bootstrap_seconds: $bootstrap, companion_seconds: $companion}
+               | with_entries(select(.value != null))')"
+          fi
           jq -cn \
             --arg package "$PACKAGE" --arg job "$JOB" --arg environment "$ENVIRONMENT" \
             --arg result "$result" --arg detail "$detail" \
             --arg key "${BUILD_KEY:-}" --arg producer "${BUILD_PRODUCER:-}" \
             --arg digest "${BUILD_DIGEST:-}" \
+            --argjson companions "$companions" \
             --argjson timings "$timings" \
             '{package: $package, job: $job, environment: $environment, result: $result}
              + (if $detail == "" then {} else {detail: $detail} end)
+             + (if ($companions | length) == 0 then {} else {companions: $companions} end)
              + (if $key == "" then {}
                 else {build: {key: $key, producer: $producer, digest: $digest}} end)
              + {timings: $timings}' \
             >"$RUNNER_TEMP/status/status.json"
+      # EVERY EVENT, on the HOST: see the same step of `_package-ci.yml`.
+      - name: Bind producer status to this attempt
+        if: ${{ always() && steps.cell.outputs.status_artifact != '' }}
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+          # Through `toJSON` because the pinned actionlint does not know
+          # `job.check_run_id`; empty (written as `null`) where GitHub omits it.
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/artifact_binding.py write \
+            --dir "$RUNNER_TEMP/status" \
+            --artifact "$ARTIFACT" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --admitted-head "$ADMITTED_HEAD" \
+            --plan ci-resolved-plan/resolved-plan.json \
+            --producer-job-id "${JOB_CHECK_RUN_ID:-}" \
+            --member status.json
       # Named by the cell contract, so skipped when it never resolved: an empty
       # name would add a second, misleading error, and the failed resolution
       # step already blocks the gate.
@@ -891,6 +1141,9 @@ jobs:
       # and the Windows host cannot read them. `completion.py` is stdlib Python
       # precisely so it can run where there is no compiler. The record crosses
       # the 9p mount once, as a file, for the upload below.
+      #
+      # A companion-only row has no nextest listing: its staged case results
+      # are its whole proof. A mixed row is proven only when both hold.
       - name: Verify all expected results reported
         id: completion
         shell: wsl-bash {0}
@@ -900,12 +1153,17 @@ jobs:
           rm -rf "$workspace/wsl-completion"
           mkdir -p "$workspace/wsl-completion"
           stage='${{ env.GUEST_ROOT }}/target/nextest/ci-reports'
+          expected=()
+          if [ '${{ steps.cell.outputs.cargo_work }}' = true ]; then
+            expected=(--expected-manifest "$stage/expected-${{ steps.cell.outputs.gate }}.json")
+          fi
           cd '${{ env.GUEST_ROOT }}'
           python3 scripts/ci/completion.py \
             --plan '${{ env.GUEST_BUILD }}/resolved-plan.json' \
             --cell '${{ steps.cell.outputs.cell }}' \
-            --expected-manifest "$stage/expected-${{ steps.cell.outputs.gate }}.json" \
+            ${expected[@]+"${expected[@]}"} \
             --artifacts "$stage" \
+            --companions "$workspace/wsl-companions/companions.json" \
             --backend-proofs "$stage/backend-proofs.json" \
             --target '${{ steps.cell.outputs.target }}' \
             --run '${{ github.run_id }}' \
@@ -918,10 +1176,10 @@ jobs:
         with:
           name: ${{ steps.cell.outputs.completion_artifact }}
           path: wsl-completion
-      # THE CELL'S DURABLE OBSERVATION, scheduled runs only. See the same
-      # step in `_package-ci.yml` for the reasoning: `github.event_name` is the
-      # CALLER's event, `!cancelled()` records an honest failure but nothing for
-      # a cancelled job, and the recorder never changes the cell's verdict.
+      # THE CELL'S DURABLE OBSERVATION, on every event. See the same step in
+      # `_package-ci.yml` for the reasoning: it holds no credential,
+      # `!cancelled()` records an honest failure but nothing for a cancelled
+      # job, and the recorder never changes the cell's verdict.
       #
       # It runs on the Windows host, where the staged reports (`wsl-junit`) and
       # the completion record (`wsl-completion`) already are after crossing the
@@ -929,12 +1187,13 @@ jobs:
       # described is the guest, so the host fields say Linux. A guest that died
       # before staging leaves `wsl-junit` empty, and the recorder then refuses.
       - name: Record this cell's observation
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        if: ${{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || steps.guest_client.outcome != 'success') }}
         continue-on-error: true
         shell: bash
         env:
           CELL: ${{ steps.cell.outputs.cell }}
-          GATE_OUTCOME: ${{ steps.l1.outcome }}
+          # A Bash-only row's gate is its companion step.
+          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.l1.outcome || steps.companion.outcome }}
         run: |
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
@@ -949,8 +1208,54 @@ jobs:
             --host-os Linux \
             --host-kernel "WSL2 Ubuntu guest on a hosted $RUNNER_OS runner" \
             --out "$RUNNER_TEMP/observation/observation.json"
+      # PROOF MODE ONLY, and IN THE GUEST, where the capture's session is.
+      # It reads the same staged reports and completion record the host
+      # uploaded (`wsl-junit`, `wsl-completion`, across the 9p mount) and the
+      # producer status from the runner's temporary directory, and writes the
+      # version 2 observation where the upload below collects it. The two
+      # recorder guards are disjoint, so exactly one of them records the cell.
+      - name: Record this cell's observation in the guest
+        if: ${{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && steps.guest_client.outcome == 'success' }}
+        continue-on-error: true
+        shell: wsl-bash {0}
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          # A Bash-only row's gate is its companion step.
+          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.l1.outcome || steps.companion.outcome }}
+          CAPTURED: ${{ steps.capture.outcome }}
+          HOST_TEMP: ${{ runner.temp }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE_OUTCOME:CAPTURED:HOST_TEMP:RUN_ID:RUN_ATTEMPT:WORKFLOW_REF
+        run: |
+          set -euo pipefail
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          workspace="$(pwd)"
+          host_temp="$(wslpath -u "$HOST_TEMP")"
+          capture=/home/biscuit/capture
+          facts=()
+          if [[ "$CAPTURED" == success ]]; then
+            while IFS= read -r fact; do facts+=("$fact"); done <"$capture/facts"
+          fi
+          "$(cat "$capture/client")" hosted emit \
+            --envelope-version 2 \
+            --plan '${{ env.GUEST_BUILD }}/resolved-plan.json' \
+            --cell "$CELL" \
+            --stage "$workspace/wsl-junit" \
+            --completion "$workspace/wsl-completion/completion.json" \
+            --status "$host_temp/status/status.json" \
+            --gate-outcome "$GATE_OUTCOME" \
+            --run-id "$RUN_ID" \
+            --attempt "$RUN_ATTEMPT" \
+            --workflow "$WORKFLOW_REF" \
+            --host-os Linux \
+            --host-kernel 'WSL2 Ubuntu guest on a hosted ${{ runner.os }} runner' \
+            --repo '${{ env.GUEST_ROOT }}' \
+            --out "$host_temp/observation/observation.json" \
+            ${facts[@]+"${facts[@]}"}
       - name: Upload this cell's observation
-        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.cell.outputs.package != '' }}
+        if: ${{ !cancelled() && inputs.evidence-writes && steps.cell.outputs.package != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: observation-${{ steps.cell.outputs.package }}-${{ steps.cell.outputs.gate }}-wsl2-ubuntu

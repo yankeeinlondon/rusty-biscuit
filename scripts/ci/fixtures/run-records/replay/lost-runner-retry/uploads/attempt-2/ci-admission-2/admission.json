@@ -1,0 +1,1 @@
+{"admitted_at":"2026-11-22T13:01:30Z","admitted_head":"004f0dbd6a69a59f962693ea78e0bdc3095c2a70","attempt":2,"event":"push","kind":"ci_admission","mode":"push","repository":"yankeeinlondon/rusty-biscuit","repository_id":1131837348,"run_id":900,"schema_version":1,"triggering_head":"004f0dbd6a69a59f962693ea78e0bdc3095c2a70","workflow_path":".github/workflows/ci.yml"}

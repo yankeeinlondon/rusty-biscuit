@@ -1,0 +1,179 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=success&per_page=50&page=1"
+          ],
+          "result": {
+            "total_count": 1,
+            "workflow_runs": [
+              {
+                "conclusion": "success",
+                "event": "schedule",
+                "head_branch": "main",
+                "head_sha": "2222222222222222222222222222222222222222",
+                "id": 11,
+                "path": ".github/workflows/ci.yml",
+                "repository": {
+                  "full_name": "owner/repo"
+                },
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/11/artifacts?name=ci-coverage-v1-windows-latest-2222222222222222222222222222222222222222-9be0124ce34e6686&per_page=100"
+          ],
+          "result": {
+            "artifacts": []
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/11/artifacts?name=ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db&per_page=100"
+          ],
+          "result": {
+            "artifacts": [
+              {
+                "expired": false,
+                "id": 1102,
+                "name": "ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db"
+              }
+            ]
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/11/artifacts?name=ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db&per_page=100"
+          ],
+          "result": {
+            "artifacts": [
+              {
+                "expired": false,
+                "id": 1102,
+                "name": "ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "download": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "owner/repo",
+            1102
+          ],
+          "raised": {
+            "message": "duplicate key 'head'",
+            "type": "builtins.ValueError"
+          }
+        },
+        {
+          "args": [
+            "owner/repo",
+            1102
+          ],
+          "raised": {
+            "message": "duplicate key 'head'",
+            "type": "builtins.ValueError"
+          }
+        }
+      ]
+    },
+    "environments_at": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "is_ancestor": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "2222222222222222222222222222222222222222"
+          ],
+          "result": true
+        }
+      ]
+    },
+    "repo": "owner/repo",
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ]
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.resolve_anchors",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "NightlyAnchorTests.test_certification_input_matrix_every_edit_loses_the_anchor-083",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors": [
+      {
+        "anchor": null,
+        "covered_cells": null,
+        "environment": "windows-latest",
+        "mode": "full",
+        "reason": "policy-uncertified",
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      },
+      {
+        "anchor": null,
+        "covered_cells": null,
+        "environment": "wsl2-ubuntu",
+        "mode": "full",
+        "reason": "policy-uncertified",
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      }
+    ],
+    "schema_version": 1
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NightlyAnchorTests.test_certification_input_matrix_every_edit_loses_the_anchor-083",
+  "suite": "test_reuse_validation",
+  "test_id": "NightlyAnchorTests.test_certification_input_matrix_every_edit_loses_the_anchor",
+  "test_outcome": "pass"
+}

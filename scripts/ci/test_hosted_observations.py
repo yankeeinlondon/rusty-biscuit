@@ -35,13 +35,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import cell_contract  # noqa: E402
 import hosted_observations  # noqa: E402
 import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 
 REPOSITORY = "owner/repo"
 WORKFLOW_REF = "owner/repo/.github/workflows/ci.yml@refs/heads/main"
@@ -222,10 +222,18 @@ class HostedFixture(unittest.TestCase):
             "base": self.first,
             "head": head,
             "change_class": "package",
-            "change_inventory": affected_scope.change_inventory(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
-            "archive_guard": plan_fixtures.archive_guard(["alpha/src/lib.rs"]),
+            # The planner's inventory of these two paths, as it writes it.
+            "change_inventory": {
+                "diff_available": True,
+                "paths": {
+                    "configuration": [],
+                    "documentation": [],
+                    "source": ["alpha/src/lib.rs", "beta/src/lib.rs"],
+                    "other": [],
+                },
+                "counts": {"configuration": 0, "documentation": 0, "source": 2, "other": 0, "total": 2},
+                "deleted": [],
+            },
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -629,6 +637,216 @@ class EmitTests(HostedFixture):
         )
 
 
+
+class CompanionOnlyEmitTests(HostedFixture):
+    """A maintenance-bearing cell's observation, as the Rust emitter writes it.
+
+    A companion-only L1 (a Bash-only row) runs no nextest: its staged case
+    results are its report, its case listing and completion record are its
+    proof, and its `gate_input_identity` is the maintenance identity over the
+    attachment's declared inputs. A mixed cell needs its nextest proof and
+    its case report both. Mirrors `hosted::build_envelope` and
+    `recording::staged::maintenance_cell` in the evidence client.
+    """
+
+    CASES = ("case_one", "case_two")
+
+    def maintenance_plan(self, *, mixed: bool = False, inputs: tuple[str, ...] = ("pkg/alpha/src/lib.rs",),
+                         head: str | None = None) -> dict:
+        plan = self.plan(head)
+        companion = {
+            "name": "sweep", "recipe": "bash scripts/sweep-tests.sh", "environment": "ubuntu-latest",
+            "counts": None, "counts_reason": "a maintenance suite reports one result per listed case",
+            "maintenance": {"cases": list(self.CASES), "inputs": list(inputs)},
+        }
+        (cell,) = [cell for cell in plan["cells"] if (cell["package"], cell["environment"]) == ("alpha", "ubuntu-latest")]
+        cell["companions"] = [companion]
+        if not mixed:
+            cell.update(companions_only=True, target_kinds=[], compile_coverage_from="")
+            cell.pop("build", None)
+            cell.pop("profile", None)
+        plan["cells"] = [cell]
+        plan["packages"] = [package for package in plan["packages"] if package["package"] == "alpha"]
+        plan["packages"][0]["companion_suites"] = ["sweep"]
+        plan["areas"][0]["packages"] = ["alpha"]
+        plan["job_estimate"] = 1
+        if mixed:
+            plan_fixtures.attach_builds(plan)
+        else:
+            plan["builds"] = []
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def maintenance_plan_file(self, plan: dict) -> Path:
+        path = self.scratch / f"maintenance-plan-{self.staged}.json"
+        path.write_text(schema.canonical(plan), encoding="utf-8")
+        return path
+
+    def stage_cases(self, stage: Path, plan: dict, outcomes: dict[str, str] | None, *, listing: bool = True) -> None:
+        (cell,) = plan["cells"]
+        (companion,) = cell["companions"]
+        label = "alpha/ubuntu-latest/L1"
+        directory = stage / schema.companion_stage_dir("L1", "alpha")
+        directory.mkdir(parents=True, exist_ok=True)
+        if listing:
+            (directory / schema.COMPANIONS_EXPECTED_FILE).write_text(
+                schema.canonical(schema.companions_expected(label, [companion])), encoding="utf-8"
+            )
+        if outcomes is not None:
+            failed = sum(outcome == "fail" for outcome in outcomes.values())
+            (directory / schema.COMPANIONS_RESULT_FILE).write_text(json.dumps({"sweep": {
+                "cell": label,
+                "identity": schema.companion_identity(companion),
+                "outcome": "failure" if failed else "success",
+                "duration_s": 0.5,
+                "counts": {"total": len(outcomes), "passed": len(outcomes) - failed, "failed": failed,
+                           "skipped": 0, "errored": 0},
+                "cases": {case: {"outcome": outcome, "duration_s": 0.25} for case, outcome in outcomes.items()},
+            }}), encoding="utf-8")
+
+    def companion_only_stage(self, plan: dict, outcomes: dict[str, str] | None, *, listing: bool = True,
+                             completion: bool = True, tag: str = "") -> tuple[Path, Path]:
+        self.staged += 1
+        base = self.scratch / f"{self.staged:03d}-companions{tag}"
+        stage = base / "stage"
+        stage.mkdir(parents=True)
+        self.stage_cases(stage, plan, outcomes, listing=listing)
+        completion_path = base / "completion" / "completion.json"
+        if completion:
+            completion_path.parent.mkdir()
+            completion_path.write_text(json.dumps({
+                "schema_version": schema.COMPLETION_RECORD_SCHEMA_VERSION,
+                "package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "complete": True,
+                "head": plan["head"], "run": "100", "attempt": 1,
+                "reports": [schema.companion_report_path("L1", "alpha")],
+            }), encoding="utf-8")
+        return stage, completion_path
+
+    def passing(self) -> dict[str, str]:
+        return {case: "pass" for case in self.CASES}
+
+    def test_a_companion_only_cell_proves_through_its_case_listing(self) -> None:
+        plan = self.maintenance_plan()
+        stage, completion_path = self.companion_only_stage(plan, self.passing())
+        code, out, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path,
+                                          plan=self.maintenance_plan_file(plan))
+        self.assertEqual(0, code, errors)
+        observation = json.loads(out.read_text(encoding="utf-8"))["observation"]
+        self.assertEqual([], schema.validate_observation(observation, "ubuntu-latest"))
+        listing = stage / schema.companion_stage_dir("L1", "alpha") / schema.COMPANIONS_EXPECTED_FILE
+        self.assertEqual(
+            {"expected_listing_digest": hashlib.sha256(listing.read_bytes()).hexdigest(),
+             "completion_record_digest": hashlib.sha256(completion_path.read_bytes()).hexdigest()},
+            observation["proof"],
+            "no nextest version or target: the case listing is the provenance",
+        )
+        report = stage / schema.companion_report_path("L1", "alpha")
+        self.assertEqual(
+            [{"path": "companions/L1/alpha/companions.json", "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+              "bytes": len(report.read_bytes()), "store": "artifact"}],
+            observation["reports"],
+        )
+        cell = observation["cell"]
+        self.assertEqual(("pass", "complete", 0, "companions/L1/alpha/companions.json"),
+                         (cell["outcome"], cell["completion"], cell["exit_code"], cell["report"]))
+        self.assertEqual({"total": 2, "passed": 2, "failed": 0, "skipped": 0, "errored": 0}, cell["counts"])
+        self.assertEqual(0.5, cell["duration_s"])
+        self.assertEqual(
+            hosted_observations.maintenance_gate_identity(plan, plan["cells"][0], plan["head"]),
+            cell["gate_input_identity"],
+        )
+
+    def test_a_failing_case_is_observed_and_attributed_by_suite_and_case(self) -> None:
+        plan = self.maintenance_plan()
+        stage, completion_path = self.companion_only_stage(
+            plan, {"case_one": "pass", "case_two": "fail"}, completion=False
+        )
+        code, out, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path,
+                                          gate_outcome="failure", plan=self.maintenance_plan_file(plan))
+        self.assertEqual(0, code, errors)
+        observation = json.loads(out.read_text(encoding="utf-8"))["observation"]
+        self.assertEqual([], schema.validate_observation(observation, "ubuntu-latest"))
+        cell = observation["cell"]
+        self.assertEqual(("fail", 1, ["sweep::case_two"]), (cell["outcome"], cell["exit_code"], cell["failed_tests"]))
+        self.assertEqual(["expected_listing_digest"], sorted(observation["proof"]))
+
+    def test_work_that_proves_nothing_writes_nothing(self) -> None:
+        plan = self.maintenance_plan()
+        plan_path = self.maintenance_plan_file(plan)
+        rows = {
+            "no case report": ({"outcomes": None}, "success", "stages no case report"),
+            "no case listing": ({"listing": False}, "success", "case listing"),
+            "no completion record": ({"completion": False}, "success", "completion record is absent"),
+            "a failed case under a green gate": (
+                {"outcomes": {"case_one": "pass", "case_two": "fail"}}, "success", "records a failure"),
+            "a green report under a failed gate": ({}, "failure", "records no failing test"),
+            "a case the plan does not list": (
+                {"outcomes": {"case_one": "pass", "case_two": "pass", "case_three": "pass"}}, "success",
+                "does not list"),
+        }
+        for label, (options, gate_outcome, reason) in [("control", ({}, "success", ""))] + list(rows.items()):
+            with self.subTest(label):
+                options = dict(options)
+                outcomes = options.pop("outcomes", self.passing())
+                stage, completion_path = self.companion_only_stage(
+                    plan, outcomes, tag=label.replace(" ", "-"), **options
+                )
+                code, out, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path,
+                                                  gate_outcome=gate_outcome, plan=plan_path)
+                if label == "control":
+                    self.assertEqual(0, code, errors)
+                else:
+                    self.assertEqual(hosted_observations.EXIT_REFUSED, code, errors)
+                    self.assertFalse(out.exists())
+                    self.assertIn(reason, errors)
+
+    def test_the_maintenance_identity_binds_exactly_the_declared_inputs(self) -> None:
+        alpha_first = self.maintenance_plan(head=self.first)["cells"][0]
+        alpha_second = self.maintenance_plan()["cells"][0]
+        identity = hosted_observations.maintenance_gate_identity
+        self.assertNotEqual(
+            identity(self.plan(self.first), alpha_first, self.first),
+            identity(self.plan(), alpha_second, self.second),
+            "the head edits a declared input",
+        )
+        beta = self.maintenance_plan(inputs=("pkg/beta/src/lib.rs",))["cells"][0]
+        self.assertEqual(
+            identity(self.plan(self.first), beta, self.first),
+            identity(self.plan(), beta, self.second),
+            "an edit outside the declared inputs keeps the identity",
+        )
+        self.assertNotEqual(
+            local_evidence.gate_input_identity(["pkg/alpha/src/lib.rs"], self.second),
+            identity(self.plan(), alpha_second, self.second),
+            "domain-tagged: never the plain input identity",
+        )
+
+    def test_a_mixed_cell_needs_its_nextest_proof_and_its_case_report(self) -> None:
+        plan = self.maintenance_plan(mixed=True)
+        plan_path = self.maintenance_plan_file(plan)
+        stage, completion_path = self.stage_cell("alpha", "ubuntu-latest")
+        code, _, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path, plan=plan_path)
+        self.assertEqual(hosted_observations.EXIT_REFUSED, code)
+        self.assertIn("stages no case report", errors)
+
+        self.stage_cases(stage, plan, self.passing())
+        code, out, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path, plan=plan_path)
+        self.assertEqual(0, code, errors)
+        observation = json.loads(out.read_text(encoding="utf-8"))["observation"]
+        self.assertEqual([], schema.validate_observation(observation, "ubuntu-latest"))
+        self.assertEqual(("0.9.99", "x86_64-unknown-linux-gnu"),
+                         (observation["proof"]["nextest_version"], observation["proof"]["target"]))
+        self.assertEqual(["L1/alpha.xml", "companions/L1/alpha/companions.json"],
+                         [report["path"] for report in observation["reports"]])
+        cell = observation["cell"]
+        self.assertEqual("companions/L1/alpha/companions.json", cell["report"])
+        self.assertEqual({"total": 5, "passed": 5, "failed": 0, "skipped": 0, "errored": 0}, cell["counts"])
+        self.assertEqual(7.5, cell["duration_s"], "the Rust report's 7 s plus both cases")
+        self.assertEqual(
+            hosted_observations.maintenance_gate_identity(plan, plan["cells"][0], plan["head"]),
+            cell["gate_input_identity"],
+        )
+
 class PublishTests(HostedFixture):
     def test_emit_publish_verify_round_trip_credits_the_pass(self) -> None:
         alpha = self.finish_cell("alpha", "ubuntu-latest")
@@ -811,6 +1029,23 @@ class PublishTests(HostedFixture):
         self.assertIsNotNone(self.remote_collection("wsl2-ubuntu", self.second))
 
 
+_JUNIT = "junit-alpha-L1-ubuntu-latest"
+_COMPLETION = "completion-alpha-L1-ubuntu-latest"
+
+#: What each `DiscoveryTests` artifact scenario does to the passing run's
+#: artifacts before verification.
+ARTIFACT_DAMAGE = {
+    "control": lambda github: None,
+    "report altered": lambda github: github.alter("100", _JUNIT, "L1/alpha.xml", b"<testsuites/>"),
+    "listing altered": lambda github: github.alter("100", _JUNIT, "expected-L1.json", b"{}"),
+    "artifact deleted": lambda github: github.delete("100", _JUNIT),
+    "junit expired": lambda github: github.expire("100", _JUNIT),
+    "completion altered": lambda github: github.alter("100", _COMPLETION, "completion.json", b"{}"),
+    "completion expired": lambda github: github.expire("100", _COMPLETION),
+    "api down": lambda github: setattr(github, "broken", True),
+}
+
+
 class DiscoveryTests(HostedFixture):
     """`gh_probe` through the public verifier: credit only for bytes that match."""
 
@@ -834,35 +1069,23 @@ class DiscoveryTests(HostedFixture):
         self.assertEqual(2, len(downloads), "the junit and completion archives, once each")
         self.assertEqual(1, len([c for c in self.github.calls if "/runs/" in c]))
 
-    def test_altered_expired_or_missing_artifacts_earn_no_credit(self) -> None:
-        junit = "junit-alpha-L1-ubuntu-latest"
-        completion_name = "completion-alpha-L1-ubuntu-latest"
-        scenarios = {
-            "control": lambda: None,
-            "report altered": lambda: self.github.alter("100", junit, "L1/alpha.xml", b"<testsuites/>"),
-            "listing altered": lambda: self.github.alter("100", junit, "expected-L1.json", b"{}"),
-            "artifact deleted": lambda: self.github.delete("100", junit),
-            "junit expired": lambda: self.github.expire("100", junit),
-            "completion altered": lambda: self.github.alter(
-                "100", completion_name, "completion.json", b"{}"),
-            "completion expired": lambda: self.github.expire("100", completion_name),
-            "api down": lambda: setattr(self.github, "broken", True),
-        }
-        for label, damage in scenarios.items():
-            with self.subTest(label):
-                self.reset_notes()
-                self.github = FakeGitHub()
-                self.published_pass()
-                damage()
-                accepted, rejections = self.verify(self.plan_file(), self.first, self.second)
-                if label == "control":
-                    self.assertEqual(["alpha"], [c["package"] for c in accepted])
-                else:
-                    self.assertEqual([], accepted)
-                    self.assertTrue(
-                        any(r.startswith("observation-report-unavailable") for r in rejections),
-                        rejections,
-                    )
+    def check_artifact_damage(self, label: str) -> None:
+        """One altered, expired, or missing artifact earns no credit; the
+        undamaged control does. Each scenario is its own test (stamped below)."""
+        self.published_pass()
+        ARTIFACT_DAMAGE[label](self.github)
+        accepted, rejections = self.verify(self.plan_file(), self.first, self.second)
+        if label == "control":
+            self.assertEqual(["alpha"], [c["package"] for c in accepted])
+        else:
+            self.assertEqual([], accepted)
+            self.assertTrue(
+                any(r.startswith("observation-report-unavailable") for r in rejections),
+                rejections,
+            )
+
+    def test_every_artifact_damage_scenario_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_artifact_damage", ARTIFACT_DAMAGE)
 
     def test_the_probe_never_raises(self) -> None:
         self.published_pass()
@@ -976,6 +1199,11 @@ class DiscoveryTests(HostedFixture):
         self.assertEqual([], [o for o in collection["observations"] if "retry_of" in o],
                          "a stored observation is never re-identified")
         self.assertEqual([], self.credited(self.plan_file(), self.first, self.second))
+
+
+stamp_row_tests(
+    DiscoveryTests, "test_artifact_damage", ARTIFACT_DAMAGE, DiscoveryTests.check_artifact_damage
+)
 
 
 class RecoveryTests(HostedFixture):
@@ -1111,6 +1339,49 @@ class RecoveryTests(HostedFixture):
         self.assertIn("cannot list earlier scheduled runs", errors)
         self.github.broken = False
         self.assertEqual([], self.credited(self.plan_file(), self.first, self.second))
+
+
+class ListingCapacityTests(unittest.TestCase):
+    """The artifact listing is complete at `total_count`, within the page cap.
+
+    1,144 is the shipped full plan's 286 executing L1 cells times their four
+    uploads; `artifact_dirs.py` and evidence-client share these bounds.
+    """
+
+    def serve(self, count: int, total: object = None) -> tuple[list[int], hosted_observations.Fetch]:
+        rows = [{"id": index + 1, "name": f"observation-{index + 1}", "expired": False} for index in range(count)]
+        pages: list[int] = []
+
+        def fetch(path: str) -> bytes:
+            page = int(re.search(r"[?&]page=(\d+)", path).group(1))
+            pages.append(page)
+            size = hosted_observations.PAGE_SIZE
+            body: dict = {"artifacts": rows[(page - 1) * size:page * size]}
+            if total != "absent":
+                body["total_count"] = count if total is None else total
+            return json.dumps(body).encode()
+        return pages, fetch
+
+    def test_a_full_scope_listing_completes_at_its_total_count(self) -> None:
+        for count, wanted in ((999, 10), (1_000, 10), (1_144, 12)):
+            with self.subTest(count=count):
+                pages, fetch = self.serve(count)
+                self.assertEqual(count, len(hosted_observations.list_artifacts(REPOSITORY, "500", fetch)))
+                self.assertEqual(list(range(1, wanted + 1)), pages)
+
+    def test_an_oversized_incomplete_or_uncounted_listing_is_refused(self) -> None:
+        cap = hosted_observations.MAX_PAGES * hosted_observations.PAGE_SIZE
+        for label, count, total, message in (
+            ("over the cap", 100, cap + 1, f"has {cap + 1} artifacts, more than {cap}"),
+            ("short page", 150, 250, "page 2: total_count is 250, but 150"),
+            ("absent", 5, "absent", "page 1: total_count must be a non-negative integer"),
+            ("negative", 5, -1, "page 1: total_count must be a non-negative integer"),
+            ("a boolean", 5, True, "page 1: total_count must be a non-negative integer"),
+        ):
+            with self.subTest(label):
+                _, fetch = self.serve(count, total)
+                with self.assertRaisesRegex(hosted_observations.HostedError, message):
+                    hosted_observations.list_artifacts(REPOSITORY, "500", fetch)
 
 
 class ObservationFieldMatrixTests(HostedFixture):

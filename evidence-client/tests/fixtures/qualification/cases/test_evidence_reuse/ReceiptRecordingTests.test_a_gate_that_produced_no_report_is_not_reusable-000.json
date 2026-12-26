@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "<root>/stage",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/a38939462a72c94330d8d5cc5157c3141c1e7bfc8d8402c8bf8a56c9ed4f0aef.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "72b126b0dc74a9508b5ee7a4dc4f116cd32b9165",
+      "7b4227e41e505ac9bc60e66b0e3d2975770c6554",
+      "f51dcfac4191d4fe6d9fa9552670e8d508518b24"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/d5cd45f9ca94cafd5d534806f77353e4d4c694c7485a87ad86416251e7859774.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_a_gate_that_produced_no_report_is_not_reusable-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt119-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "{\"base\":\"6e623047e40d653c65da09740e01079a08839488\",\"cells\":[{\"backends\":[],\"completion\":\"partial\",\"counts\":{\"errored\":0,\"failed\":0,\"passed\":0,\"skipped\":0,\"total\":0},\"duration_s\":12,\"exit_code\":101,\"gate\":\"L1\",\"gate_input_identity\":\"f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a\",\"outcome\":\"fail\",\"package\":\"alpha\",\"report\":\"L1/alpha.xml\"}],\"completion\":\"complete\",\"environment\":\"macos-latest\",\"head\":\"8fa24cff22cbc22809c363962a9757deaa5301ea\",\"host\":{\"kernel\":\"Darwin 27.2.0\",\"os\":\"Darwin\",\"report_dir\":\"<root>/stage\"},\"schema_version\":2,\"scope_identity\":\"0bd41215be38a5f4e1e3e755b330f1afe1c566721959f944548aef5e367b752c\",\"tree\":\"fce3fdb921670eca643f98d3e0eab23b32c2e33a\"}",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_a_gate_that_produced_no_report_is_not_reusable-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_a_gate_that_produced_no_report_is_not_reusable",
+  "test_outcome": "pass"
+}

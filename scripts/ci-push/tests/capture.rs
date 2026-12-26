@@ -1,0 +1,490 @@
+//! The capture of a reusable gate run: where the gates run, what is printed
+//! before they start, which runs can never become passing proof under any
+//! authority, and which cell-record generation a captured run stages.
+
+use std::sync::atomic::Ordering;
+
+use evidence_client::RepositoryContext;
+use evidence_client::activation::{Capabilities, PinReading};
+use evidence_client::pending::PendingStore;
+use rstest::rstest;
+
+use super::bucket::{MemoryStore, bucket_fake};
+use super::orchestration::{
+    Call, Fake, Gates, HEAD, MAIN_TIP, OTHER, WSL_EXECUTING, blocked, feature, id, main_push, push,
+    record,
+};
+use crate::ci_push::process::CancelSignal;
+use crate::ci_push::{BlockReason, Validation, WithholdReason};
+
+fn gates(fake: &Fake) -> (std::path::PathBuf, std::collections::HashMap<String, String>) {
+    match fake.gate_calls().as_slice() {
+        [Call::Gates { cwd, variables, .. }] => (cwd.clone(), variables.clone()),
+        other => panic!("expected one gate run, got {other:?}"),
+    }
+}
+
+/// Every bundle the evidence directory holds, each record's JSON.
+pub(super) fn staged_records(fake: &Fake) -> Vec<serde_json::Value> {
+    let Ok(store) = PendingStore::open(&fake.evidence_root(), &RepositoryContext::rusty_biscuit()) else {
+        return Vec::new();
+    };
+    let mut records = Vec::new();
+    for bundle in store.bundles().unwrap() {
+        for target in &bundle.manifest().targets {
+            let bytes = bundle.member(&target.record).unwrap();
+            records.push(serde_json::from_slice(&bytes).unwrap());
+        }
+    }
+    records
+}
+
+/// A fake for `authority`: the notes default, or the bucket fixture.
+fn under(authority: &str) -> Fake {
+    match authority {
+        "notes" => Fake::new(),
+        state => bucket_fake(&MemoryStore::with_state(if state == "paused" { "paused" } else { "r2" })),
+    }
+}
+
+/// The push each authority publishes from: main under notes, a branch of
+/// this repository otherwise.
+fn input(authority: &str) -> String {
+    if authority == "notes" { main_push(MAIN_TIP) } else { feature(HEAD) }
+}
+
+#[rstest]
+#[case::notes("notes")]
+#[case::paused("paused")]
+#[case::r2("r2")]
+fn a_reusable_run_executes_in_the_private_worktree_and_not_the_checkout(#[case] authority: &str) {
+    let (outcome, fake) = push(under(authority), "strict", None, &input(authority));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let (cwd, variables) = gates(&fake);
+    let worktree = fake.root.parent().unwrap().join("tree-1");
+    assert_eq!(cwd, worktree);
+    assert_ne!(cwd, fake.root);
+    assert_eq!(outcome.gates.as_ref().unwrap().cwd, worktree);
+    // Cargo builds outside the worktree, in a target only the hook uses.
+    assert_eq!(variables["BISCUIT_CI_TARGET_DIR"], fake.root.join("target").join("ci-push").to_string_lossy());
+    // No helper leaves bytecode in the tree the after check inspects.
+    assert_eq!(variables["PYTHONDONTWRITEBYTECODE"], "1");
+    // Materialized from the outgoing HEAD before the gates, released after.
+    let position = |wanted: &dyn Fn(&Call) -> bool| fake.calls.iter().position(wanted).unwrap();
+    let materialized = position(&|call| *call == Call::Materialize(id(HEAD)));
+    let ran = position(&|call| matches!(call, Call::Gates { .. }));
+    assert!(materialized < ran);
+    assert_eq!(fake.calls.last(), Some(&Call::Release));
+    assert!(!matches!(outcome.validation, Some(Validation::Withheld(_))), "{:?}", outcome.validation);
+}
+
+#[test]
+fn a_developer_target_directory_is_kept() {
+    let mut fake = Fake::new();
+    fake.variables.insert("BISCUIT_CI_TARGET_DIR".to_owned(), "/elsewhere".into());
+    let (_, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert!(!gates(&fake).1.contains_key("BISCUIT_CI_TARGET_DIR"), "the gates read the developer's own setting");
+}
+
+#[test]
+fn the_capture_preflight_is_printed_before_the_gates_run() {
+    let (outcome, fake) = push(Fake::new(), "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let started = fake.emitted_before_gates.expect("the gates ran");
+    let preflight = fake.emitted.iter().position(|line| line.starts_with("capture: cells alpha/macos-latest/L1")).unwrap();
+    assert!(preflight < started, "{:#?}", fake.emitted);
+    let lines = &fake.emitted[preflight];
+    assert!(lines.contains("capture: mode native"), "{lines}");
+    // The fixture plan has no execution contract, which the preflight names.
+    assert!(lines.contains("capture: smoke: contract-unknown"), "{lines}");
+}
+
+#[test]
+fn editing_the_checkout_during_an_isolated_run_does_not_withhold_it() {
+    let mut fake = Fake::new();
+    fake.gates = Gates { head_after: Some(id(OTHER)), dirty_after: true, ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(matches!(outcome.validation, Some(Validation::Published { .. })), "{:?}", outcome.validation);
+    assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
+}
+
+/// A dirty working tree runs as smoke in the checkout and can never
+/// become proof, under any authority.
+#[rstest]
+#[case::notes("notes")]
+#[case::paused("paused")]
+#[case::r2("r2")]
+fn a_dirty_working_tree_runs_as_smoke_and_records_nothing(#[case] authority: &str) {
+    let mut fake = under(authority);
+    fake.dirty = true;
+    let (outcome, fake) = push(fake, "strict", None, &input(authority));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(gates(&fake).0, fake.root, "a smoke run uses the checkout");
+    assert!(!fake.emitted.iter().any(|line| line.starts_with("capture: cells")), "a smoke run is not captured");
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
+    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
+    assert!(staged_records(&fake).is_empty());
+    assert_eq!(fake.inbox_attempts, 0);
+}
+
+/// The private worktree itself was not the outgoing tree: before the gates
+/// (its capture is smoke) or after them.
+#[rstest]
+#[case::notes_before("notes", true)]
+#[case::notes_after("notes", false)]
+#[case::paused_after("paused", false)]
+#[case::r2_before("r2", true)]
+#[case::r2_after("r2", false)]
+fn a_worktree_that_is_not_the_outgoing_tree_proves_nothing(#[case] authority: &str, #[case] before: bool) {
+    let mut fake = under(authority);
+    if before {
+        fake.checkout.dirty_before.store(true, Ordering::SeqCst);
+    } else {
+        fake.gates.tree_dirtied = true;
+    }
+    let (outcome, fake) = push(fake, "strict", None, &input(authority));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    if before {
+        assert!(fake.emitted.iter().any(|line| line.contains("capture: smoke: dirty-checkout")), "{:#?}", fake.emitted);
+    }
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::SnapshotChanged)));
+    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
+    assert!(staged_records(&fake).is_empty());
+    assert_eq!(fake.inbox_attempts, 0);
+}
+
+#[rstest]
+#[case::notes("notes")]
+#[case::r2("r2")]
+fn a_refused_constraint_runs_and_captures_nothing(#[case] authority: &str) {
+    let mut fake = under(authority);
+    fake.plans.insert(id(HEAD), WSL_EXECUTING);
+    fake.constraint("wsl.json", &record("wsl2-ubuntu", ""));
+    let (outcome, fake) = push(fake, "strict", None, &input(authority));
+    assert_eq!(outcome.exit_code, 1, "{:#?}", outcome.diagnostics);
+    assert!(matches!(blocked(&outcome), BlockReason::Constraint { .. }));
+    assert!(fake.gate_calls().is_empty());
+    assert!(!fake.calls.contains(&Call::Materialize(id(HEAD))));
+    assert!(staged_records(&fake).is_empty());
+    assert_eq!(fake.inbox_attempts, 0);
+}
+
+#[rstest]
+#[case::notes("notes")]
+#[case::paused("paused")]
+#[case::r2("r2")]
+fn an_interrupted_run_stages_and_submits_nothing(#[case] authority: &str) {
+    let mut fake = under(authority);
+    fake.gates.signal = Some(CancelSignal::Interrupt);
+    let (outcome, fake) = push(fake, "warn", None, &input(authority));
+    assert_eq!(outcome.exit_code, 130);
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::Interrupted)));
+    assert!(staged_records(&fake).is_empty());
+    assert_eq!(fake.inbox_attempts, 0);
+    assert_eq!(fake.calls.last(), Some(&Call::Release), "the worktree is released after an interruption");
+}
+
+/// Submission is advisory: its result never decides the hook's status,
+/// which is the gates' alone.
+#[rstest]
+#[case::passed_submission_failed(0, true, 0)]
+#[case::failed_submission_succeeded(3, false, 3)]
+#[case::failed_submission_failed(3, true, 3)]
+fn the_submission_result_never_rewrites_the_gate_status(
+    #[case] code: i32,
+    #[case] submission_fails: bool,
+    #[case] exit_code: u8,
+) {
+    let mut fake = under("r2");
+    fake.gates.code = code;
+    fake.inbox_failure = submission_fails;
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, exit_code, "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.inbox_attempts, 1, "a complete run is evidence whether it passed or failed");
+    let expected = if submission_fails { "RecordedLocally" } else { "Published" };
+    assert!(format!("{:?}", outcome.validation).contains(expected), "{:?}", outcome.validation);
+    if code != 0 {
+        assert_eq!(blocked(&outcome), &BlockReason::GateFailed { exit_code });
+    }
+}
+
+#[test]
+fn a_run_with_no_capturable_cell_withholds_validation() {
+    // The macOS plan leaves nothing for a Windows host to run.
+    let mut fake = Fake::new();
+    fake.environment = Some("windows-latest");
+    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(gates(&fake).0, fake.root.parent().unwrap().join("tree-1"), "still isolated");
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::CaptureUnavailable)));
+    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
+}
+
+/// `r2` with a pin that advertises every generation this build does.
+fn activated() -> Fake {
+    let mut fake = under("r2");
+    fake.pin = PinReading::Read(Capabilities::runtime());
+    fake
+}
+
+#[rstest]
+#[case::paused("paused")]
+#[case::r2("r2")]
+fn legacy_writes_are_the_default_and_stage_version_1_records(#[case] authority: &str) {
+    let fake = under(authority);
+    assert_eq!(fake.pin, PinReading::Absent);
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let records = staged_records(&fake);
+    assert!(!records.is_empty(), "{:#?}", outcome.diagnostics);
+    for record in records {
+        assert_eq!(record["schema_version"], 1, "{record}");
+        assert!(record.get("attempt_proofs").is_none(), "{record}");
+    }
+}
+
+#[test]
+fn attempt_proof_writes_stage_version_2_records() {
+    let (outcome, fake) = push(activated(), "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let records = staged_records(&fake);
+    assert!(!records.is_empty(), "{:#?}", outcome.diagnostics);
+    for record in records {
+        assert_eq!(record["schema_version"], 2, "{record}");
+        assert!(record.get("attempt_proofs").is_some(), "{record}");
+    }
+}
+
+#[test]
+fn a_hook_l1_observation_is_proved_by_the_listing_the_gates_ran_with() {
+    let (outcome, fake) = push(activated(), "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(!fake.emitted.iter().any(|line| line.contains("capture: unproved")), "{:#?}", fake.emitted);
+    let records = staged_records(&fake);
+    // The fixture plan's only cell is alpha/macos-latest/L1.
+    let proofs: Vec<&serde_json::Value> = records
+        .iter()
+        .flat_map(|record| record["attempt_proofs"].as_object().into_iter().flat_map(|proofs| proofs.values()))
+        .collect();
+    assert!(!proofs.is_empty(), "{records:#?}");
+    for proof in proofs {
+        assert_eq!(proof.pointer("/coverage/selection/listing").and_then(serde_json::Value::as_str), Some("alpha-L1.expected.json"), "{proof}");
+    }
+}
+
+/// The settings the hook records are compared with the contract the
+/// committed environment table derives for the cell: an unconfigured gate environment proves the
+/// contract's spelling (`cc`, the plan's config identity), and a linker
+/// override in it is recorded as observed, so the verifier refuses it.
+#[rstest]
+#[case::unconfigured("{}", true)]
+#[case::linker_override(r#"{"CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER":"clang"}"#, false)]
+fn the_hook_records_the_build_settings_its_gates_observed(#[case] build_env: &'static str, #[case] matches: bool) {
+    let mut fake = activated();
+    fake.gates = Gates { build_env, ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    // The fixture plan's environments carry no build records; the verifier
+    // reads the committed ones.
+    let committed: serde_json::Value = serde_json::from_str(include_str!("../../../.github/ci/environments.json")).unwrap();
+    let mut document: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
+    document["environments"] = committed["environments"].clone();
+    let plan = evidence_client::qualification::Plan::from_bytes(&serde_json::to_vec(&document).unwrap(), "plan").unwrap();
+    let contract = plan.execution_contract("macos-latest").unwrap();
+    let records = staged_records(&fake);
+    let proofs: Vec<serde_json::Value> = records
+        .iter()
+        .flat_map(|record| record["attempt_proofs"].as_object().into_iter().flat_map(|proofs| proofs.values().cloned()))
+        .collect();
+    assert!(!proofs.is_empty(), "{records:#?}");
+    for proof in proofs {
+        let build = &proof["execution"]["build"];
+        assert_eq!(build["profile"], contract.profile.as_str(), "{proof}");
+        assert_eq!(build["config_sha256"], contract.config_sha256.as_str(), "{proof}");
+        assert_eq!(build["flags"], serde_json::json!(contract.rustflags), "{proof}");
+        let linker = build["linker"].as_str().unwrap();
+        assert_eq!(linker == contract.linker, matches, "{proof}");
+        if !matches {
+            assert_eq!(linker, "clang", "{proof}");
+        }
+    }
+}
+
+/// A build no proof can spell withholds an attempt-proof run's bundle, with
+/// the reason, and leaves a legacy run's version-1 records as they were.
+#[test]
+fn a_withheld_build_withholds_only_the_attempt_proof_generation() {
+    let withheld = r#"{"CARGO_PROFILE_TEST_OPT_LEVEL":"3"}"#;
+    let mut legacy = under("r2");
+    legacy.gates = Gates { build_env: withheld, ..Gates::default() };
+    let (outcome, legacy) = push(legacy, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let records = staged_records(&legacy);
+    assert!(!records.is_empty() && records.iter().all(|record| record["schema_version"] == 1), "{records:#?}");
+
+    let mut active = activated();
+    active.gates = Gates { build_env: withheld, ..Gates::default() };
+    let (outcome, active) = push(active, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(staged_records(&active).is_empty());
+    assert!(
+        format!("{:?}", outcome.diagnostics).contains("the build settings are withheld: CARGO_PROFILE_TEST_OPT_LEVEL is set"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+}
+
+/// [`MACOS_EXECUTING`](super::orchestration::MACOS_EXECUTING) with an
+/// executing `alpha` lint on macOS that owes the `frontend` suite.
+fn with_lint() -> &'static str {
+    let mut plan: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
+    plan["packages"][0]["gates"] = serde_json::json!(["L1", "lint"]);
+    plan["cells"].as_array_mut().unwrap().push(serde_json::json!({
+        "area": "pkg", "compile_coverage_from": "lint", "environment": "macos-latest", "execution": "execute",
+        "gate": "lint", "origin": "ci", "package": "alpha", "reusable": false, "state": "pending",
+        "selection_reason": "source change", "target_kinds": ["lib", "test"],
+        "companions": [{"counts": null, "counts_reason": "fixture", "environment": "macos-latest", "name": "frontend",
+            "recipe": "just frontend"}],
+    }));
+    Box::leak(plan.to_string().into_boxed_str())
+}
+
+/// A hook lint cell records a command observation whose run is the capture
+/// session, built and proved as the planned lint (`dev`, `-D warnings`),
+/// with its companion suite's activity, and the session's ID reaches the
+/// gates so `completion.py` binds the same run.
+#[test]
+fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
+    let mut fake = activated();
+    let plan = with_lint();
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates { lint: true, plan_document: Some(plan), ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let run_id = gates(&fake).1.get("BISCUIT_CI_RUN_ID").cloned().expect("the session ID reaches the gates");
+    assert!(
+        !fake.emitted.iter().any(|line| line.contains("capture: unproved") || line.contains("not recorded")),
+        "{:#?} {:#?}",
+        fake.emitted,
+        outcome.diagnostics
+    );
+    let records = staged_records(&fake);
+    let lint: Vec<&serde_json::Value> = records.iter().filter(|record| record["cell"]["gate"] == "lint").collect();
+    assert!(!lint.is_empty(), "{records:#?}");
+    for record in lint {
+        let text = record.to_string();
+        assert!(text.contains(evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW), "{record:#}");
+        assert!(text.contains(&run_id), "the capture session is the command's run: {record:#}");
+        let proof = record["attempt_proofs"].as_object().and_then(|proofs| proofs.values().next()).expect("a proof");
+        assert_eq!(proof["execution"]["build"]["profile"], "dev", "{proof}");
+        assert_eq!(proof["execution"]["build"]["flags"], serde_json::json!(["-D", "warnings"]), "{proof}");
+        assert_eq!(proof["coverage"]["companions"][0]["name"], "frontend", "{proof}");
+        assert_eq!(proof["coverage"]["companions"][0]["outcome"], "pass", "{proof}");
+        assert_eq!(proof["coverage"]["selection"]["argv"], serde_json::json!(["just", "_lint", "alpha"]), "{proof}");
+    }
+}
+
+/// The changed-input reader the narrowed fixture plan selects.
+const NARROWED: &str = "binary_id(alpha::l1)";
+
+/// [`with_lint`] with `alpha`'s macOS L1 narrowed to a changed test input's
+/// readers: one capture of a narrowed reader beside a whole-tier lint.
+fn narrowed_with_lint() -> &'static str {
+    let mut plan: serde_json::Value = serde_json::from_str(with_lint()).unwrap();
+    plan["cells"][0]["test_filter"] = serde_json::json!(NARROWED);
+    Box::leak(plan.to_string().into_boxed_str())
+}
+
+/// The hook binds each cell's own planned selection from the reviewed
+/// plan: the narrowed L1 reader's proof states its filter, the lint beside
+/// it is proved as the planned command, and neither selection is smoke.
+#[test]
+fn a_hook_capture_binds_each_planned_cells_own_filter() {
+    let mut fake = activated();
+    let plan = narrowed_with_lint();
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates { lint: true, plan_document: Some(plan), ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    // The fixture's environments carry no build records, so the run is
+    // smoke for `contract-unknown`; its selection must not be a reason.
+    assert!(fake.emitted.iter().any(|line| line.contains("capture: cells alpha/macos-latest/L1, alpha/macos-latest/lint")), "{:#?}", fake.emitted);
+    assert!(!fake.emitted.iter().any(|line| line.contains("filter-mismatch")), "{:#?}", fake.emitted);
+    let records = staged_records(&fake);
+    let proof_of = |gate: &str| {
+        let record = records.iter().find(|record| record["cell"]["gate"] == gate).unwrap_or_else(|| panic!("a {gate} record: {records:#?}"));
+        record["attempt_proofs"].as_object().and_then(|proofs| proofs.values().next()).cloned().expect("a proof")
+    };
+    assert_eq!(proof_of("L1")["coverage"]["selection"]["filter"], NARROWED);
+    assert_eq!(proof_of("lint")["coverage"]["selection"]["argv"], serde_json::json!(["just", "_lint", "alpha"]));
+}
+
+/// The cells and filters the hook binds are exactly what `just ci-local`
+/// runs from the same plan: each narrowed cell with its own filter, and a
+/// reused failure rerun only for a whole-tier cell (a narrowed one is never
+/// rerun, so it is never captured).
+#[test]
+fn the_hook_selection_is_what_the_plan_runs_here_with_each_cells_filter() {
+    let cell = |package: &str, gate: &str, extra: serde_json::Value| {
+        let mut cell = serde_json::json!({"package": package, "environment": "macos-latest", "gate": gate, "execution": "execute"});
+        cell.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        cell
+    };
+    let failed = serde_json::json!({"execution": "reuse", "evidence": {"outcome": "fail"}});
+    let plan = serde_json::json!({"head": HEAD, "cells": [
+        cell("alpha", "L1", serde_json::json!({"test_filter": NARROWED})),
+        cell("alpha", "lint", serde_json::json!({})),
+        cell("beta", "L1", failed),
+        cell("gamma", "L1", serde_json::json!({"test_filter": NARROWED, "execution": "reuse", "evidence": {"outcome": "fail"}})),
+        cell("delta", "L1", serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}})),
+        {"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "execution": "execute", "test_filter": "test(=elsewhere)"},
+    ]});
+    let selected = crate::ci_push::capture::selection(plan.to_string().as_bytes(), "macos-latest").unwrap();
+    let key = |package: &str, gate: &str| evidence_client::keys::CellKey {
+        package: package.into(), environment: "macos-latest".into(), gate: gate.into(),
+    };
+    assert_eq!(selected.head, HEAD);
+    assert_eq!(selected.cells, [key("alpha", "L1"), key("alpha", "lint"), key("beta", "L1")]);
+    assert_eq!(selected.filters, std::collections::BTreeMap::from([(key("alpha", "L1"), NARROWED.to_owned())]));
+}
+
+/// A Node companion suite installs its dependencies into the private
+/// worktree, and pnpm installs the whole workspace from any member: the root
+/// and every `pnpm-workspace.yaml` member gain `node_modules`. Each must be a
+/// declared output, or the after-check refuses the run as ignored-input
+/// contamination; nothing broader may be, or an ignored input would pass.
+/// The workspace file is read here so a new member fails this test rather
+/// than silently stranding the hook's cells as unproved.
+#[test]
+fn every_node_companion_install_is_a_declared_capture_output() {
+    let registry = include_str!("../../../ci-planner/lib/src/tables/suite_registry.json");
+    let workspace = include_str!("../../../pnpm-workspace.yaml");
+    let members: Vec<&str> = workspace
+        .lines()
+        .skip_while(|line| *line != "packages:")
+        .skip(1)
+        .map_while(|line| line.strip_prefix("  - "))
+        .map(str::trim)
+        .collect();
+    for (project, recipe) in [
+        ("homelab/server/frontend", "cd homelab && just test-frontend"),
+        ("tools/test-audit", "pnpm --dir tools/test-audit test"),
+    ] {
+        assert!(registry.contains(recipe), "the companion registry still runs {project} with `{recipe}`");
+        assert!(members.contains(&project), "{project} installs through the pnpm workspace: {members:?}");
+    }
+    let mut expected: Vec<String> = vec!["target".to_owned(), "node_modules".to_owned()];
+    expected.extend(members.iter().map(|member| format!("{member}/node_modules")));
+    expected.sort();
+    let mut declared: Vec<String> = super::super::capture::OUTPUTS.iter().map(|output| (*output).to_owned()).collect();
+    declared.sort();
+    assert_eq!(declared, expected, "the hook declares exactly `target` and the workspace's install directories");
+
+    // A rig leg's capture runs the same companions in its checkout.
+    let rig = include_str!("../../cross-check.sh");
+    let list = rig.split_once("\nNODE_OUTPUTS=(").and_then(|(_, rest)| rest.split_once(')')).map(|(list, _)| list);
+    let mut rig_declared: Vec<String> = ["target"].into_iter().chain(list.expect("cross-check.sh declares NODE_OUTPUTS").split_whitespace()).map(str::to_owned).collect();
+    rig_declared.sort();
+    assert_eq!(rig_declared, expected, "cross-check.sh declares `target` and exactly the workspace's install directories");
+}

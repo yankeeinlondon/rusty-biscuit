@@ -1,0 +1,97 @@
+{
+  "executing-and-reused": {
+    "claudine": {
+      "check": [],
+      "has_check_rows": false,
+      "has_lint_rows": false,
+      "has_test_rows": true,
+      "has_wsl_rows": false,
+      "lint": [],
+      "test": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "package": "claudine",
+          "runner": "ubuntu-latest"
+        }
+      ],
+      "wsl": []
+    }
+  },
+  "executing-check-and-reused": {
+    "claudine": {
+      "check": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "check",
+          "package": "claudine",
+          "runner": "ubuntu-latest"
+        }
+      ],
+      "has_check_rows": true,
+      "has_lint_rows": false,
+      "has_test_rows": true,
+      "has_wsl_rows": false,
+      "lint": [],
+      "test": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "package": "claudine",
+          "runner": "ubuntu-latest"
+        }
+      ],
+      "wsl": []
+    }
+  },
+  "gap": {
+    "claudine": {
+      "check": [],
+      "has_check_rows": false,
+      "has_lint_rows": false,
+      "has_test_rows": false,
+      "has_wsl_rows": false,
+      "lint": [],
+      "test": [],
+      "wsl": []
+    }
+  },
+  "mixed": {
+    "claudine": {
+      "check": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "check",
+          "package": "claudine",
+          "runner": "ubuntu-latest"
+        }
+      ],
+      "has_check_rows": true,
+      "has_lint_rows": false,
+      "has_test_rows": true,
+      "has_wsl_rows": false,
+      "lint": [],
+      "test": [
+        {
+          "environment": "ubuntu-latest",
+          "gate": "L1",
+          "package": "claudine",
+          "runner": "ubuntu-latest"
+        }
+      ],
+      "wsl": []
+    }
+  },
+  "reused": {
+    "claudine": {
+      "check": [],
+      "has_check_rows": false,
+      "has_lint_rows": false,
+      "has_test_rows": false,
+      "has_wsl_rows": false,
+      "lint": [],
+      "test": [],
+      "wsl": []
+    }
+  }
+}

@@ -432,3 +432,64 @@ fn a_pull_request_base_is_wired_to_required_text() {
     let error = parse_pull_requests(&output, "gh").unwrap_err();
     assert_located(error, "[0].baseRefName", "found \"\"");
 }
+
+// --- The plan generation: read first, version 10 to 13, arrays iff 11 or 13. ---
+
+const REPORTING_PLAN: &str = include_str!("../../ci/fixtures/resolved-plan/plan-v11-reporting.json");
+/// The previous reporting generation, still carrying the retired `archive_guard`.
+const OLD_REPORTING_PLAN: &str = include_str!("../../ci/fixtures/resolved-plan/plan-v9-reporting.json");
+
+#[test]
+fn a_version_11_plan_is_read_and_keeps_its_reporting_arrays() {
+    let plan = parse_resolved_plan(REPORTING_PLAN.as_bytes(), "plan.json").expect("version 11 reads");
+    assert!(!plan.cells.is_empty());
+    for field in crate::ci_push::REPORTING_PLAN_FIELDS {
+        assert!(plan.document[field].is_array(), "{field}");
+    }
+    assert_eq!(crate::ci_push::READABLE_PLAN_SCHEMA_VERSIONS, [10, 11, 12, 13]);
+}
+
+#[rstest]
+#[case::absent(remove("schema_version"), "is required; this reader reads 10, 11, 12, 13")]
+#[case::historical(set("schema_version", json!(7)), "is 7; this reader reads 10, 11, 12, 13")]
+#[case::obsolete_plain(set("schema_version", json!(8)), "is 8; this reader reads 10, 11, 12, 13")]
+#[case::obsolete_reporting(set("schema_version", json!(9)), "is 9; this reader reads 10, 11, 12, 13")]
+#[case::newer(set("schema_version", json!(14)), "is 14; this reader reads 10, 11, 12, 13")]
+#[case::string(set("schema_version", json!("11")), "must be the integer 10, 11, 12, 13, found \"11\"")]
+#[case::float(set("schema_version", json!(11.0)), "must be the integer 10, 11, 12, 13, found 11.0")]
+#[case::boolean(set("schema_version", json!(true)), "must be the integer 10, 11, 12, 13, found true")]
+#[case::null(set("schema_version", Value::Null), "must be the integer 10, 11, 12, 13, found null")]
+fn only_a_readable_integer_generation_is_read(#[case] edit: impl FnOnce(&mut Value), #[case] problem: &str) {
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, edit), "plan.json").unwrap_err();
+    assert_located(error, "schema_version", problem);
+}
+
+/// The old generations carry `archive_guard` and here also lack `cells`; the
+/// refusal names the generation, not the missing field.
+#[rstest]
+#[case::reporting(9)]
+#[case::plain(8)]
+fn the_generation_is_read_before_the_fields_it_shapes(#[case] version: u64) {
+    assert!(OLD_REPORTING_PLAN.contains("\"archive_guard\""));
+    let plan = edited(OLD_REPORTING_PLAN, |root| {
+        let root = root.as_object_mut().unwrap();
+        root.insert("schema_version".to_owned(), json!(version));
+        root.remove("cells");
+    });
+    let error = parse_resolved_plan(&plan, "plan.json").unwrap_err();
+    assert_located(error, "schema_version", &format!("is {version}; this reader reads 10, 11, 12, 13"));
+}
+
+#[rstest]
+#[case::fresh_output_guards("fresh_output_guards")]
+#[case::reporting_environments("reporting_environments")]
+#[case::reporting_requirements("reporting_requirements")]
+fn each_reporting_array_follows_the_generation(#[case] field: &'static str) {
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, remove(field)), "plan.json").unwrap_err();
+    assert_located(error, field, "is required");
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, set(field, Value::Null)), "plan.json").unwrap_err();
+    assert_located(error, field, "must be an array, found null");
+    let older = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-executing.json");
+    let error = parse_resolved_plan(&edited(older, set(field, json!([]))), "plan.json").unwrap_err();
+    assert_located(error, field, "only in a version 13 plan; this one is version 12");
+}

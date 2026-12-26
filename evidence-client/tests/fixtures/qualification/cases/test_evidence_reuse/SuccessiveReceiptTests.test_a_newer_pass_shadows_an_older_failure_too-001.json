@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/669ad64e6cd5b2f9a09398eb823f11a7791d636fe1d6435abcabbdba58050dab.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/020f3cfedc1439b28ad1b7f6fe4c90c6bc0bcd4cf65247bafe2823324671f6db.json",
+    "refs": {
+      "refs/heads/main": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+      "refs/notes/ci-local/wsl2-ubuntu": "4a2ecca41dba11b2d6c32ce64baf364dfccd95ae"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too-001",
+  "nested_in": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt176-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_a_newer_pass_shadows_an_older_failure_too",
+  "test_outcome": "pass"
+}

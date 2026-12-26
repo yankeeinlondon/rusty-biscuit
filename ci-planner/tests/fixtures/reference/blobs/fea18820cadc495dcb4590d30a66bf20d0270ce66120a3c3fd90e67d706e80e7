@@ -1,0 +1,10 @@
+#[cfg(feature = "xx_hash")]
+pub mod xx;
+#[cfg(feature = "blake3")]
+pub mod blake;
+#[cfg(feature = "argon2id")]
+pub mod argon;
+#[cfg(feature = "json")]
+pub mod json;
+#[cfg(feature = "sha256")]
+pub mod sha256;

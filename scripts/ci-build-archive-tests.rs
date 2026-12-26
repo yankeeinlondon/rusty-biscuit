@@ -919,23 +919,39 @@ fn tier_filter_for(tier: &str, package: &str) -> String {
 
 fn fixture_git(workspace: &Path, args: &[&str]) -> String {
     let output = Command::new("git").current_dir(workspace)
-        // `gc.auto=0`: committing the repository's ~11k files crosses the loose-object
-        // threshold, and the background repack then deletes the very objects a
-        // concurrent `git clone` is midway through reading — an intermittent
-        // "failed to copy file to .git/objects/…: No such file or directory".
-        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "-c", "gc.auto=0"])
+        // `gc.auto=0` and `maintenance.auto=false`: committing the repository's
+        // ~11k files crosses the loose-object threshold, and the detached repack
+        // then deletes the very objects a concurrent `git clone` is midway
+        // through reading ("failed to copy file", "unable to parse commit").
+        // Git 2.54 starts that repack through `git maintenance run --auto`,
+        // which `gc.auto=0` alone no longer stops.
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// `git add -A` and `git commit -m message` in-process, as the fixture
+/// identity: each Git start is 30-60 ms on native Windows, and a fixture
+/// history takes several.
+fn fixture_commit_all(repo: &git2::Repository, message: &str) -> git2::Oid {
+    let mut index = repo.index().expect("the fixture index");
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).expect("staging the fixture");
+    index.update_all(["*"], None).expect("staging the fixture's removals");
+    index.write().expect("writing the fixture index");
+    let tree = repo.find_tree(index.write_tree().expect("writing the fixture tree")).expect("the fixture tree");
+    let signature = git2::Signature::now("Fixture", "fixture@example.com").expect("the fixture identity");
+    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &parents).expect("committing the fixture")
 }
 
 fn fixture_checkout(dir: &Path, source: &Path) -> String {
     let workspace = dir.join("workspace");
     if !workspace.join(".git").exists() {
         copy_tree(source, &workspace);
-        fixture_git(&workspace, &["init", "--quiet"]);
-        fixture_git(&workspace, &["add", "-A"]);
-        fixture_git(&workspace, &["commit", "--quiet", "-m", "fixture"]);
+        let repo = git2::Repository::init(&workspace).expect("initializing the fixture repository");
+        return fixture_commit_all(&repo, "fixture").to_string();
     }
     fixture_git(&workspace, &["rev-parse", "HEAD"])
 }
@@ -943,6 +959,16 @@ fn fixture_checkout(dir: &Path, source: &Path) -> String {
 /// A resolved plan naming exactly the fixture's one build record.
 fn fixture_plan(dir: &Path, triple: &str) -> PathBuf {
     let commit = fixture_checkout(dir, &fixture_workspace());
+    let plan = fixture_plan_value(&commit, triple);
+    let path = dir.join("plan.json");
+    fs::write(&path, serde_json::to_string_pretty(&plan).unwrap()).expect("writing the plan");
+    path
+}
+
+/// The plan [`fixture_plan`] writes for a checkout at `commit`. The
+/// `ci-build-archive-fixture` setup script (`_ci_build_archive_fixture`) writes
+/// the same document; [`setup_fixture`] holds it to this one.
+fn fixture_plan_value(commit: &str, triple: &str) -> Value {
     let (arch, abi, libc) = host_runtime();
     let identity = json!({
         "source_commit": commit,
@@ -966,7 +992,7 @@ fn fixture_plan(dir: &Path, triple: &str) -> PathBuf {
         ],
         "sidecars": ["fixture-tool"],
     });
-    let plan = json!({
+    json!({
         "head": commit,
         "environments": [{
             "name": "local-host",
@@ -988,31 +1014,28 @@ fn fixture_plan(dir: &Path, triple: &str) -> PathBuf {
             ],
             "identity": identity,
         }],
-    });
-    let path = dir.join("plan.json");
-    fs::write(&path, serde_json::to_string_pretty(&plan).unwrap()).expect("writing the plan");
-    path
+    })
 }
 
 fn fixture_sidecars(dir: &Path) -> PathBuf {
     let path = dir.join("sidecars.json");
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&json!({
-            "schema_version": SIDECAR_SCHEMA_VERSION,
-            "sidecars": {
-                "fixture-tool": {
-                    "package": "archive-portability-sidecar",
-                    "features": [],
-                    "bins": ["archive-portability-sidecar"],
-                    "reason": "stands in for the monorepo's compile-time tools: another package's binary that a consumer cannot build for itself.",
-                },
-            },
-        }))
-        .unwrap(),
-    )
-    .expect("writing the fixture sidecar table");
+    fs::write(&path, serde_json::to_string_pretty(&fixture_sidecars_value()).unwrap())
+        .expect("writing the fixture sidecar table");
     path
+}
+
+fn fixture_sidecars_value() -> Value {
+    json!({
+        "schema_version": SIDECAR_SCHEMA_VERSION,
+        "sidecars": {
+            "fixture-tool": {
+                "package": "archive-portability-sidecar",
+                "features": [],
+                "bins": ["archive-portability-sidecar"],
+                "reason": "stands in for the monorepo's compile-time tools: another package's binary that a consumer cannot build for itself.",
+            },
+        },
+    })
 }
 
 /// Everything one produced fixture build leaves behind.
@@ -1082,7 +1105,7 @@ const FIXTURE_MANIFEST: &str = "build-archive-portability-local-host-0f1e2d3c4b5
 /// `out` directory and checkout in `dir`, for a test that reads or tampers
 /// with the archive and manifest but needs no build of its own. Its target
 /// directory is the shared build's: read it, never change it. A test that
-/// hides or edits it calls [`produce_fixture`].
+/// needs it gone reads [`relocated_fixture`].
 ///
 /// The consumer checkout and the plan are copies too, the checkout with its Git
 /// history so its tree matches the manifest, so nothing the shipped `verify`
@@ -1090,30 +1113,79 @@ const FIXTURE_MANIFEST: &str = "build-archive-portability-local-host-0f1e2d3c4b5
 /// inside nextest's own extraction, and `verify --workspace` against it once
 /// wrote no verdict on ubuntu-latest.
 ///
-/// Every test is its own process, so the build is shared through the target
-/// directory: the first test to take the lock builds it, keyed by the shipped
-/// binary and the fixture's sources, and later runs reuse it until either
-/// changes.
+/// Under Nextest the `ci-build-archive-fixture` setup script has produced it
+/// before any test starts ([`setup_fixture`]): built inside the first test that
+/// asked, it charged that test and every test waiting on its lock the whole
+/// build (about 5.4 s on native Windows). Without the setup script,
+/// [`shared_build`] builds it once per binary and fixture source.
 fn shared_fixture(dir: &Path) -> Produced {
-    let shared = shared_build();
+    let triple = host_triple();
+    let shared = setup_fixture("BISCUIT_CI_BUILD_ARCHIVE_FIXTURE", &triple).unwrap_or_else(shared_build);
+    copied_fixture(&shared, dir, triple)
+}
+
+/// A produced fixture whose target directory has been renamed to
+/// `target-hidden`, so every absolute path its binaries baked in names
+/// nothing; private copies as in [`shared_fixture`].
+///
+/// It cannot be the shared build, whose target directory other tests read.
+/// The setup script produces this one too; without it the test builds its own.
+fn relocated_fixture(dir: &Path) -> Produced {
+    let triple = host_triple();
+    let root = setup_fixture("BISCUIT_CI_BUILD_RELOCATED_FIXTURE", &triple).unwrap_or_else(|| {
+        let root = dir.join("producer");
+        fs::create_dir_all(&root).expect("creating the private build directory");
+        produce_fixture(&root);
+        fs::rename(root.join("target"), root.join("target-hidden")).expect("hiding the producer target directory");
+        root
+    });
+    copied_fixture(&root, dir, triple)
+}
+
+fn copied_fixture(root: &Path, dir: &Path, triple: String) -> Produced {
     let out = dir.join("out");
-    copy_tree(&shared.join("out"), &out);
+    copy_tree(&root.join("out"), &out);
     let manifest_path = out.join(FIXTURE_MANIFEST);
     let manifest = read_manifest(&manifest_path).expect("the shared manifest must parse");
     let workspace = dir.join("workspace");
-    copy_tree(&shared.join("workspace"), &workspace);
+    copy_tree(&root.join("workspace"), &workspace);
     let plan = dir.join("plan.json");
-    fs::copy(shared.join("plan.json"), &plan).expect("copying the shared plan");
+    fs::copy(root.join("plan.json"), &plan).expect("copying the shared plan");
     Produced {
         out,
-        target: shared.join("target"),
+        target: root.join("target"),
         workspace,
-        producer_workspace: shared.join("workspace"),
+        producer_workspace: root.join("workspace"),
         manifest_path,
         manifest,
         plan,
-        triple: host_triple(),
+        triple,
     }
+}
+
+/// The fixture the `ci-build-archive-fixture` setup script produced for this
+/// run and named in `variable`, if it did. Its plan and sidecar table must be
+/// exactly the documents [`produce_fixture`] would have written, so the
+/// script's copy of them cannot drift from this file's.
+fn setup_fixture(variable: &str, triple: &str) -> Option<PathBuf> {
+    setup_documents(variable, |commit| fixture_plan_value(commit, triple), &fixture_sidecars_value())
+}
+
+/// The setup script's directory named in `variable`, if it wrote one, after
+/// checking that its `plan.json` is `plan_for` its own head and its
+/// `sidecars.json` is `sidecars`.
+fn setup_documents(variable: &str, plan_for: impl Fn(&str) -> Value, sidecars: &Value) -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os(variable)?);
+    assert!(root.join("ready").is_file(), "the setup script's fixture at {} is incomplete", root.display());
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(root.join(name)).expect("reading the setup fixture"))
+            .expect("the setup fixture's documents are JSON")
+    };
+    let plan = read("plan.json");
+    let commit = plan["head"].as_str().expect("the setup plan names its head");
+    assert_eq!(plan, plan_for(commit), "_ci_build_archive_fixture wrote a different plan for {variable}");
+    assert_eq!(&read("sidecars.json"), sidecars, "_ci_build_archive_fixture wrote a different sidecar table for {variable}");
+    Some(root)
 }
 
 fn shared_build() -> PathBuf {
@@ -1435,13 +1507,17 @@ fn an_archive_offered_to_the_wrong_environment_is_refused_end_to_end() {
 fn toolchain_free_path(dir: &Path, sidecar_dir: &Path) -> OsString {
     let bin = dir.join("consumer-bin");
     fs::create_dir_all(&bin).expect("creating the consumer bin directory");
-    // Copied, not referenced in place: on Windows both of these live beside
-    // `cargo.exe` in `~/.cargo/bin`, so the directory itself can never be on a
-    // toolchain-free PATH.
+    // Placed here, not referenced in place: on Windows both of these live
+    // beside `cargo.exe` in `~/.cargo/bin`, so the directory itself can never
+    // be on a toolchain-free PATH. Hard-linked where the volume allows: on
+    // native Windows Defender scans a freshly copied executable on its first
+    // run, which for a 21 MB `cargo-nextest.exe` was most of a second per test.
     for tool in ["cargo-nextest", "just"] {
         let source = which(tool).unwrap_or_else(|| panic!("{tool} must be installed"));
-        fs::copy(&source, bin.join(source.file_name().expect("a file name")))
-            .unwrap_or_else(|error| panic!("copying {tool}: {error}"));
+        let placed = bin.join(source.file_name().expect("a file name"));
+        if fs::hard_link(&source, &placed).is_err() {
+            fs::copy(&source, &placed).unwrap_or_else(|error| panic!("copying {tool}: {error}"));
+        }
     }
 
     let mut entries = vec![bin, sidecar_dir.to_path_buf()];
@@ -1474,18 +1550,34 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-#[test]
-fn the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach() {
+fn relocated_archive_runs_tier_without_a_compiler(tier: &str, expected: usize) {
     let dir = Scratch::new("relocate");
-    let produced = produce_fixture(dir.path());
+    let produced = relocated_fixture(dir.path());
 
     // A different checkout path, and the producer's target tree renamed out of
     // the way: every compile-time absolute path the binaries baked in is now
     // wrong, so anything that still resolves did so at run time.
-    let checkout = dir.path().join("second-checkout");
-    copy_tree(&dir.path().join("workspace"), &checkout);
-    let hidden = dir.path().join("target-hidden");
-    fs::rename(&produced.target, &hidden).expect("hiding the producer target directory");
+    let checkout = &produced.workspace;
+    assert_ne!(checkout, &produced.producer_workspace);
+    let hidden = produced.target.with_file_name("target-hidden");
+    assert!(!produced.target.exists() && hidden.is_dir(), "the producer target directory is hidden");
+
+    // The consumer's admission comes first, as in `_ci_build_verify`. The
+    // archived dylib is the archive's own payload, not a host library, so
+    // neither side may require it at the producer's path.
+    let libraries = &produced.manifest.realized.runtime.native_libraries;
+    assert!(
+        !libraries.iter().any(|library| library.contains("archive_portability_dylib")),
+        "the shipped dylib is not an external native library: {libraries:?}"
+    );
+    let mut admission = options(&produced.out, "local-host");
+    admission.manifest = produced.manifest_path.clone();
+    admission.plan = Some(produced.plan.clone());
+    admission.workspace = Some(checkout.clone());
+    assert!(
+        run_verify(&admission, &Terminal::default()).expect("verifying the relocated archive"),
+        "the relocated archive must be admitted before its {tier} tier runs"
+    );
 
     let sidecar_dir = produced
         .out
@@ -1501,48 +1593,61 @@ fn the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach()
     fs::create_dir_all(&extract).expect("creating the extraction directory");
     let archive = produced.out.join(&produced.manifest.archive.file);
 
-    for (tier, expected) in [("L1", 6_usize), ("L2", 1), ("browser", 1)] {
-        let output = Command::new("cargo-nextest")
-            .env("NEXTEST_PROFILE", "default")
-            .arg("nextest")
-            .arg("run")
-            .arg("--archive-file")
-            .arg(&archive)
-            .arg("--workspace-remap")
-            .arg(&checkout)
-            .arg("--extract-to")
-            .arg(&extract)
-            .arg("--extract-overwrite")
-            .arg("-E")
-            .arg(tier_filter(tier))
-            .arg("--no-tests=fail")
-            .env("PATH", &path)
-            .env_remove("RUSTC")
-            .env_remove("CARGO")
-            .current_dir(dir.path())
-            .output()
-            .expect("running the archive");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "the {tier} tier must run from the archive:\n{stderr}"
-        );
-        // nextest says "1 test run" and "2 tests run"; match the part that
-        // does not inflect.
-        assert!(
-            stderr.contains(&format!("run: {expected} passed")),
-            "the {tier} tier must run {expected} test(s):\n{stderr}"
-        );
-        assert!(
-            !stderr.contains("Compiling") && !stderr.contains("Finished"),
-            "a consumer must not compile:\n{stderr}"
-        );
-    }
+    let output = Command::new("cargo-nextest")
+        .env("NEXTEST_PROFILE", "default")
+        .arg("nextest")
+        .arg("run")
+        .arg("--archive-file")
+        .arg(&archive)
+        .arg("--workspace-remap")
+        .arg(checkout)
+        .arg("--extract-to")
+        .arg(&extract)
+        .arg("--extract-overwrite")
+        .arg("-E")
+        .arg(tier_filter(tier))
+        .arg("--no-tests=fail")
+        .env("PATH", &path)
+        .env_remove("RUSTC")
+        .env_remove("CARGO")
+        .current_dir(dir.path())
+        .output()
+        .expect("running the archive");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the {tier} tier must run from the archive:\n{stderr}"
+    );
+    // nextest says "1 test run" and "2 tests run"; match the part that
+    // does not inflect.
+    assert!(
+        stderr.contains(&format!("run: {expected} passed")),
+        "the {tier} tier must run {expected} test(s):\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Compiling") && !stderr.contains("Finished"),
+        "a consumer must not compile:\n{stderr}"
+    );
 
     // And the producer's target tree stayed hidden throughout, so nothing
     // silently fell back to it.
     assert!(!produced.target.exists());
     assert!(hidden.exists());
+}
+
+#[test]
+fn relocated_archive_runs_l1_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("L1", 6);
+}
+
+#[test]
+fn relocated_archive_runs_l2_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("L2", 1);
+}
+
+#[test]
+fn relocated_archive_runs_headless_web_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("browser", 1);
 }
 
 /// Copy `source` to `destination`, skipping the build outputs a second checkout
@@ -1565,16 +1670,12 @@ fn copy_tree(source: &Path, destination: &Path) {
     }
 }
 
-#[test]
-fn the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it() {
+fn canonical_recipe_runs_the_fixture_archive_without_rebuilding_it(recipe: &str) {
     // Validation checkpoint 3's recipe half: the same three `just` entry points
     // CI calls, in archive mode, over the relocated fixture.
     let dir = Scratch::new("recipes");
-    let produced = produce_fixture(dir.path());
-    let checkout = dir.path().join("second-checkout");
-    copy_tree(&dir.path().join("workspace"), &checkout);
-    fs::rename(&produced.target, dir.path().join("target-hidden"))
-        .expect("hiding the producer target directory");
+    let produced = shared_fixture(dir.path());
+    let checkout = &produced.workspace;
 
     let archive = produced.out.join(&produced.manifest.archive.file);
     let extract = dir.path().join("extracted");
@@ -1589,39 +1690,52 @@ fn the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it() {
     let staging = dir.path().join("junit");
     fs::create_dir_all(&staging).expect("creating the staging directory");
 
-    for recipe in ["_test", "_test_l2", "_test_browser"] {
-        let output = Command::new("just")
-            .arg("--justfile")
-            .arg(repo_root().join("justfile"))
-            .arg("--working-directory")
-            .arg(repo_root())
-            .arg(recipe)
-            .arg("archive-portability")
-            .arg(format!("--archive-file={}", recipe_path(&archive)))
-            .arg(format!("--workspace-remap={}", recipe_path(&checkout)))
-            .arg(format!("--extract-to={}", recipe_path(&extract)))
-            .arg("--extract-overwrite")
-            // The standalone driver, because the consumer has no Cargo.
-            .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
-            .env("NEXTEST_PROFILE", "default")
-            // JUnit staging asks Cargo where the target directory is when it is
-            // not told; an archive consumer tells it.
-            .env("BISCUIT_JUNIT_TARGET_DIR", &staging)
-            .env("BISCUIT_JUNIT_WORKSPACE_ROOT", &checkout)
-            .env("PATH", &path)
-            .output()
-            .expect("running the canonical recipe");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "just {recipe} must run the archive:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
-        assert!(
-            !stderr.contains("Compiling"),
-            "just {recipe} must not compile:\n{stderr}"
-        );
-    }
+    let output = Command::new("just")
+        .arg("--justfile")
+        .arg(repo_root().join("justfile"))
+        .arg("--working-directory")
+        .arg(repo_root())
+        .arg(recipe)
+        .arg("archive-portability")
+        .arg(format!("--archive-file={}", recipe_path(&archive)))
+        .arg(format!("--workspace-remap={}", recipe_path(checkout)))
+        .arg(format!("--extract-to={}", recipe_path(&extract)))
+        .arg("--extract-overwrite")
+        // The standalone driver, because the consumer has no Cargo.
+        .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
+        .env("NEXTEST_PROFILE", "default")
+        // JUnit staging asks Cargo where the target directory is when it is
+        // not told; an archive consumer tells it.
+        .env("BISCUIT_JUNIT_TARGET_DIR", &staging)
+        .env("BISCUIT_JUNIT_WORKSPACE_ROOT", checkout)
+        .env("PATH", &path)
+        .output()
+        .expect("running the canonical recipe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "just {recipe} must run the archive:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Compiling"),
+        "just {recipe} must not compile:\n{stderr}"
+    );
+}
+
+#[test]
+fn the_canonical_l1_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test");
+}
+
+#[test]
+fn the_canonical_l2_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test_l2");
+}
+
+#[test]
+fn the_canonical_headless_web_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test_browser");
 }
 
 #[test]
@@ -1690,40 +1804,52 @@ fn an_archive_of_more_programs_than_the_plan_resolved_is_refused() {
     );
 }
 
-#[test]
-fn every_archive_mode_recipe_refuses_to_run_without_a_nextest_driver() {
+fn archive_mode_recipe_refuses_to_run_without_a_nextest_driver(recipe: &str) {
     // The one fallback that must never exist: `cargo test` cannot consume an
     // archive, so a missing driver has to stop the tier rather than quietly
     // recompile the program under test.
-    for recipe in ["_test", "_test_l2", "_test_browser"] {
-        let output = Command::new("just")
-            .arg("--justfile")
-            .arg(repo_root().join("justfile"))
-            .arg("--working-directory")
-            .arg(repo_root())
-            .arg(recipe)
-            .arg("archive-portability")
-            .arg("--archive-file=/nonexistent/archive.tar.zst")
-            .env("BISCUIT_NEXTEST_BIN", "biscuit-no-such-nextest-driver")
-            .output()
-            .expect("running the canonical recipe");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            !output.status.success(),
-            "just {recipe} must fail without a driver:\n{stderr}"
-        );
-        assert!(
-            stderr.contains("requires cargo-nextest"),
-            "just {recipe} must name the missing driver:\n{stderr}"
-        );
-        // The banner the recipes print when they take the `cargo test` path.
-        // Naming that path in the refusal is fine; entering it is not.
-        assert!(
-            !stdout.contains("using") || !stdout.contains("cargo test"),
-            "just {recipe} must not fall back to a recompiling runner:\n{stdout}"
-        );
-    }
+    let output = Command::new("just")
+        .arg("--justfile")
+        .arg(repo_root().join("justfile"))
+        .arg("--working-directory")
+        .arg(repo_root())
+        .arg(recipe)
+        .arg("archive-portability")
+        .arg("--archive-file=/nonexistent/archive.tar.zst")
+        .env("BISCUIT_NEXTEST_BIN", "biscuit-no-such-nextest-driver")
+        .output()
+        .expect("running the canonical recipe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success(),
+        "just {recipe} must fail without a driver:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("requires cargo-nextest"),
+        "just {recipe} must name the missing driver:\n{stderr}"
+    );
+    // The banner the recipes print when they take the `cargo test` path.
+    // Naming that path in the refusal is fine; entering it is not.
+    assert!(
+        !stdout.contains("using") || !stdout.contains("cargo test"),
+        "just {recipe} must not fall back to a recompiling runner:\n{stdout}"
+    );
+}
+
+#[test]
+fn the_l1_recipe_refuses_to_run_an_archive_without_a_nextest_driver() {
+    archive_mode_recipe_refuses_to_run_without_a_nextest_driver("_test");
+}
+
+#[test]
+fn the_l2_recipe_refuses_to_run_an_archive_without_a_nextest_driver() {
+    archive_mode_recipe_refuses_to_run_without_a_nextest_driver("_test_l2");
+}
+
+#[test]
+fn the_headless_web_recipe_refuses_to_run_an_archive_without_a_nextest_driver() {
+    archive_mode_recipe_refuses_to_run_without_a_nextest_driver("_test_browser");
 }
 
 /// An archive path that did not survive its caller is named, not guessed at.
@@ -1734,38 +1860,50 @@ fn every_archive_mode_recipe_refuses_to_run_without_a_nextest_driver() {
 /// which reports only `The system cannot find the file specified`, for a path
 /// nobody typed. The recipes refuse first, and say where the spelling comes
 /// from.
+fn an_archive_file_that_names_nothing_is_refused_before_the_tier_starts(recipe: &str) {
+    let output = Command::new("just")
+        .arg("--justfile")
+        .arg(repo_root().join("justfile"))
+        .arg("--working-directory")
+        .arg(repo_root())
+        .arg(recipe)
+        .arg("archive-portability")
+        .arg("--archive-file=/nonexistent/archive.tar.zst")
+        // A real driver: this is the archive path's refusal, not the
+        // missing-driver one.
+        .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
+        .env("NEXTEST_PROFILE", "default")
+        .output()
+        .expect("running the canonical recipe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "just {recipe} must refuse an archive it cannot read:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("--archive-file names no readable file")
+            && stderr.contains("/nonexistent/archive.tar.zst"),
+        "just {recipe} must name the value it could not read:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Compiling"),
+        "just {recipe} must not compile a replacement:\n{stderr}"
+    );
+}
+
 #[test]
-fn an_archive_file_that_names_nothing_is_refused_before_the_tier_starts() {
-    for recipe in ["_test", "_test_l2", "_test_browser"] {
-        let output = Command::new("just")
-            .arg("--justfile")
-            .arg(repo_root().join("justfile"))
-            .arg("--working-directory")
-            .arg(repo_root())
-            .arg(recipe)
-            .arg("archive-portability")
-            .arg("--archive-file=/nonexistent/archive.tar.zst")
-            // A real driver: this is the archive path's refusal, not the
-            // missing-driver one.
-            .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
-            .env("NEXTEST_PROFILE", "default")
-            .output()
-            .expect("running the canonical recipe");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success(),
-            "just {recipe} must refuse an archive it cannot read:\n{stderr}"
-        );
-        assert!(
-            stderr.contains("--archive-file names no readable file")
-                && stderr.contains("/nonexistent/archive.tar.zst"),
-            "just {recipe} must name the value it could not read:\n{stderr}"
-        );
-        assert!(
-            !stderr.contains("Compiling"),
-            "just {recipe} must not compile a replacement:\n{stderr}"
-        );
-    }
+fn an_archive_file_that_names_nothing_is_refused_before_the_l1_tier_starts() {
+    an_archive_file_that_names_nothing_is_refused_before_the_tier_starts("_test");
+}
+
+#[test]
+fn an_archive_file_that_names_nothing_is_refused_before_the_l2_tier_starts() {
+    an_archive_file_that_names_nothing_is_refused_before_the_tier_starts("_test_l2");
+}
+
+#[test]
+fn an_archive_file_that_names_nothing_is_refused_before_the_headless_web_tier_starts() {
+    an_archive_file_that_names_nothing_is_refused_before_the_tier_starts("_test_browser");
 }
 
 /// `_native_path` answers a spelling a recipe's argument list survives.
@@ -1927,6 +2065,47 @@ fn failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish() {
     .expect("the status is JSON");
     assert_eq!(refused["stage"], "preflight");
     assert!(refused["digest"].is_null(), "a refused key realized no digest: {refused}");
+
+    // Each status has its classification beside it.
+    let built = classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    let manifest = read_manifest(&out.join(FIXTURE_MANIFEST)).expect("the built key's manifest");
+    assert_eq!(built["kind"], CLASSIFICATION_KIND);
+    assert_eq!(built["schema_version"], CLASSIFICATION_SCHEMA_VERSION);
+    assert_eq!((&built["outcome"], &built["stage"], &built["diagnostic"]), (&json!("built"), &Value::Null, &Value::Null));
+    assert_eq!(built["completed_stages"], json!(["preflight", "setup", "compile", "archive", "manifest"]));
+    assert_eq!(
+        built["archive"],
+        json!({"realized_digest": good["digest"], "archive_blake3": manifest.archive.blake3}),
+        "a built key names the archive its manifest verifies"
+    );
+
+    let interrupted = classification(&out, "build-no-such-package-local-host-dead0000dead0000");
+    assert_eq!(
+        (&interrupted["outcome"], &interrupted["stage"], &interrupted["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted")),
+        "a compile command that failed without a structured compiler error is no compile failure: {interrupted}"
+    );
+    assert_eq!(interrupted["completed_stages"], json!(["preflight", "setup"]));
+    assert!(interrupted["archive"].is_null());
+
+    let refused = classification(&out, "build-no-such-package-local-host-beef0000beef0000");
+    assert_eq!(
+        (&refused["outcome"], &refused["stage"], &refused["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("preflight"), &json!("preflight-refused"))
+    );
+    assert_eq!(refused["completed_stages"], json!([]));
+    assert!(
+        refused["diagnostic"]["text"].as_str().is_some_and(|text| text.contains("s390x-unknown-linux-gnu")),
+        "the refusal's text is the status detail, bounded: {refused}"
+    );
+}
+
+/// A record's `build-classification.json` as the producer wrote it.
+fn classification(out: &Path, artifact: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(classification_path(out, artifact)).expect("every attempted key leaves a classification"),
+    )
+    .expect("the classification is JSON")
 }
 
 /// The owner matrix expands one leg per record, so a leg produces exactly the
@@ -2056,8 +2235,8 @@ fn the_hosted_wrapper_samples_each_record_through_the_shipped_sampler() {
         assert!(sample["locations"]["output"]["free_bytes"].is_u64(), "{sample}");
     }
     assert_eq!(
-        samples[1]["categories"]["metadata"]["entries"], 1,
-        "the refused record's status is already on disk when it is sampled"
+        samples[1]["categories"]["metadata"]["entries"], 2,
+        "the refused record's status and classification are already on disk when it is sampled"
     );
 }
 
@@ -2271,6 +2450,16 @@ fn shared_deps_artifact(package: &str, key: &str) -> String {
 /// A plan naming one build record per fixture package, both owned by this host.
 fn shared_deps_plan(dir: &Path, triple: &str) -> PathBuf {
     let commit = fixture_checkout(dir, &shared_deps_workspace());
+    let plan = shared_deps_plan_value(&commit, triple);
+    let path = dir.join("shared-deps-plan.json");
+    fs::write(&path, serde_json::to_string_pretty(&plan).unwrap()).expect("writing the plan");
+    path
+}
+
+/// The plan [`shared_deps_plan`] writes for a checkout at `commit`.
+/// `_ci_build_archive_fixture` writes the same document; [`produce_shared_deps`]
+/// holds it to this one.
+fn shared_deps_plan_value(commit: &str, triple: &str) -> Value {
     let (arch, abi, libc) = host_runtime();
     let record = |package: &str, key: &str| {
         json!({
@@ -2302,7 +2491,7 @@ fn shared_deps_plan(dir: &Path, triple: &str) -> PathBuf {
             },
         })
     };
-    let plan = json!({
+    json!({
         "head": commit,
         "environments": [{
             "name": "local-host",
@@ -2314,10 +2503,7 @@ fn shared_deps_plan(dir: &Path, triple: &str) -> PathBuf {
             record("shared-deps-alpha", ALPHA_KEY),
             record("shared-deps-beta", BETA_KEY),
         ],
-    });
-    let path = dir.join("shared-deps-plan.json");
-    fs::write(&path, serde_json::to_string_pretty(&plan).unwrap()).expect("writing the plan");
-    path
+    })
 }
 
 /// A sidecar table with no entries: this fixture declares none, and handing the
@@ -2325,16 +2511,16 @@ fn shared_deps_plan(dir: &Path, triple: &str) -> PathBuf {
 /// nothing to do with it.
 fn empty_sidecars(dir: &Path) -> PathBuf {
     let path = dir.join("shared-deps-sidecars.json");
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&json!({
-            "schema_version": SIDECAR_SCHEMA_VERSION,
-            "sidecars": {},
-        }))
-        .unwrap(),
-    )
-    .expect("writing the sidecar table");
+    fs::write(&path, serde_json::to_string_pretty(&empty_sidecars_value()).unwrap())
+        .expect("writing the sidecar table");
     path
+}
+
+fn empty_sidecars_value() -> Value {
+    json!({
+        "schema_version": SIDECAR_SCHEMA_VERSION,
+        "sidecars": {},
+    })
 }
 
 struct SharedDeps {
@@ -2342,6 +2528,8 @@ struct SharedDeps {
     uploaded: PathBuf,
     counters: PathBuf,
     target: PathBuf,
+    /// The checkout the records were produced from.
+    workspace: PathBuf,
 }
 
 impl SharedDeps {
@@ -2362,17 +2550,29 @@ impl SharedDeps {
     }
 }
 
-/// Produce both fixture records, measured, into one owner target tree through
+/// Both fixture records, produced measured into one owner target tree through
 /// the hosted coordinator: one `produce-owner.sh --key` child per record, each
 /// published to a directory standing in for the artifact service before the
-/// next starts.
+/// next starts. Read it, never change it: under Nextest it is the run's one
+/// production.
+///
+/// The `ci-build-archive-fixture` setup script produces it before any test
+/// starts, beside the archive fixture builds. Produced inside the test, it was
+/// most of the test's 5 s on native Windows and over 10 s in a loaded package
+/// run. Without the setup script the test produces it in `dir`.
 fn produce_shared_deps(dir: &Path) -> SharedDeps {
+    let triple = host_triple();
+    if let Some(root) = setup_documents(
+        "BISCUIT_CI_BUILD_SHARED_DEPS_FIXTURE",
+        |commit| shared_deps_plan_value(commit, &triple),
+        &empty_sidecars_value(),
+    ) {
+        return shared_deps_in(&root);
+    }
     let binary = crate::tests::shipped_wrapper();
-    let plan = shared_deps_plan(dir, &host_triple());
-    let out = dir.join("build");
-    let uploaded = dir.join("uploaded");
-    let counters = dir.join("build-counters");
-    let target = dir.join("owner-target");
+    let plan = shared_deps_plan(dir, &triple);
+    // `produce-owner.sh` counts into `$RUNNER_TEMP/build-counters`.
+    let produced = shared_deps_in(dir);
 
     let node = which("node").unwrap_or_else(|| {
         panic!("node must be on PATH: the owner's records are produced by scripts/ci/artifacts/produce.cjs")
@@ -2384,17 +2584,17 @@ fn produce_shared_deps(dir: &Path) -> SharedDeps {
         .arg("--producer")
         .arg("local-host")
         .arg("--out")
-        .arg(&out)
+        .arg(&produced.out)
         .arg("--verifier")
         .arg(&binary)
         .arg("--upload-dir")
-        .arg(&uploaded)
+        .arg(&produced.uploaded)
         .arg("--measure")
         .arg("--")
         .arg("--workspace")
-        .arg(dir.join("workspace"))
+        .arg(&produced.workspace)
         .arg("--target-dir")
-        .arg(&target)
+        .arg(&produced.target)
         .arg("--sidecars")
         .arg(empty_sidecars(dir))
         .arg("--json")
@@ -2410,11 +2610,17 @@ fn produce_shared_deps(dir: &Path) -> SharedDeps {
         "producing both fixture records failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    produced
+}
+
+/// The layout [`produce_shared_deps`] and `_ci_build_archive_fixture` share.
+fn shared_deps_in(dir: &Path) -> SharedDeps {
     SharedDeps {
-        out,
-        uploaded,
-        counters,
-        target,
+        out: dir.join("build"),
+        uploaded: dir.join("uploaded"),
+        counters: dir.join("build-counters"),
+        target: dir.join("owner-target"),
+        workspace: dir.join("workspace"),
     }
 }
 
@@ -2530,7 +2736,7 @@ fn one_owner_tree_shares_a_dependency_compile_without_unifying_features() {
             .arg("--archive-file")
             .arg(produced.archive(package, key))
             .arg("--workspace-remap")
-            .arg(dir.path().join("workspace"))
+            .arg(&produced.workspace)
             .arg("--extract-to")
             .arg(&extract)
             .arg("--extract-overwrite")
@@ -2582,8 +2788,11 @@ fn a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart() {
     let dir = Scratch::new("shared-deps-combined");
     let output = Command::new("cargo")
         .env("NEXTEST_PROFILE", "default")
+        .env("RUSTC_WRAPPER", "")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .arg("nextest")
         .arg("run")
+        .arg("--offline")
         .arg("--manifest-path")
         .arg(shared_deps_workspace().join("Cargo.toml"))
         .arg("--workspace")
@@ -2622,13 +2831,7 @@ fn a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart() {
 fn every_build_record_the_shipped_planner_writes_round_trips_through_this_reader() {
     let dir = Scratch::new("planner-corpus");
     let plan_path = dir.path().join("resolved-plan.json");
-    let output = Command::new(python())
-        .arg(repo_root().join("scripts/ci/affected_scope.py"))
-        .arg("--all")
-        .arg("--resolved-plan")
-        .current_dir(repo_root())
-        .output()
-        .expect("running the shipped planner");
+    let output = shipped_planner_plan();
     assert!(
         output.status.success(),
         "the planner must resolve a plan: {}",
@@ -2678,20 +2881,75 @@ fn every_build_record_the_shipped_planner_writes_round_trips_through_this_reader
     }
 }
 
-/// `python3` where it exists, `python` where only that name is installed.
+/// The shipped planner's whole-workspace resolved plan, from `ci-planner`
+/// run through `scripts/ci/ci-planner.sh`, the launcher every local caller
+/// uses.
 ///
-/// The Windows runners and `build-win-native` ship the launcher as `python`.
-fn python() -> String {
-    for candidate in ["python3", "python"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            return candidate.to_owned();
+/// The launcher runs the planner `BISCUIT_CI_PLANNER` names, which the
+/// `build-ci-planner` Nextest setup script builds from this checkout before
+/// any test starts. Without it the launcher would compile the planner inside
+/// this test's budget, so the test refuses instead.
+fn shipped_planner_plan() -> std::process::Output {
+    require_prebuilt_planner();
+    without_crate_variables(&mut Command::new(launcher_bash()))
+        .arg("scripts/ci/ci-planner.sh")
+        .args(["calc", "select", "--all", "--resolved-plan"])
+        .current_dir(repo_root())
+        .output()
+        .expect("running the shipped planner through its launcher")
+}
+
+/// Panics unless `BISCUIT_CI_PLANNER` names the prebuilt planner.
+fn require_prebuilt_planner() {
+    assert!(
+        std::env::var_os("BISCUIT_CI_PLANNER").is_some_and(|path| !path.is_empty()),
+        "BISCUIT_CI_PLANNER is unset: run this test through `cargo nextest`, whose \
+         `build-ci-planner` setup script (.config/nextest.toml) builds the planner and \
+         sets it, or set it to a built ci-planner yourself"
+    );
+}
+
+/// Removes the variables Cargo sets for the crate under test (`CARGO`,
+/// `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, …) from a child that runs Cargo.
+///
+/// The planner runs `cargo metadata`, which should see what a shell would.
+/// `ring`'s build script reruns when `CARGO_MANIFEST_DIR` changes, so a
+/// planner build with them set would recompile its TLS stack, and again on
+/// the next build from a shell; the `build-ci-planner` setup script removes
+/// the same variables before it builds.
+fn without_crate_variables(command: &mut std::process::Command) -> &mut std::process::Command {
+    for (name, _) in std::env::vars_os() {
+        let Some(text) = name.to_str() else { continue };
+        let set_by_cargo = text == "CARGO"
+            || text == "OUT_DIR"
+            || ["CARGO_MANIFEST_", "CARGO_PKG_", "CARGO_BIN_", "CARGO_CRATE_", "CARGO_PRIMARY_PACKAGE", "CARGO_TARGET_TMPDIR", "CARGO_RUSTC_CURRENT_DIR"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix));
+        if set_by_cargo {
+            command.env_remove(&name);
         }
     }
-    panic!("python3 is required: it runs `scripts/ci/affected_scope.py`, the scheduling authority");
+    command
+}
+
+/// The Bash the planner's launcher runs under. On Windows that is Git for
+/// Windows' `bin\bash.exe` above the `git` on `PATH`, never
+/// `System32\bash.exe`: that one is WSL's, and would run the launcher under
+/// Linux.
+fn launcher_bash() -> PathBuf {
+    if !cfg!(windows) {
+        return PathBuf::from("bash");
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("git.exe"))
+        .find(|candidate| candidate.is_file())
+        .and_then(|git| {
+            git.ancestors()
+                .skip(1)
+                .flat_map(|top| [top.join("bin").join("bash.exe"), top.join("usr").join("bin").join("bash.exe")])
+                .find(|bash| bash.is_file())
+        })
+        .expect("Git for Windows' Bash is required: it runs `scripts/ci/ci-planner.sh`, the scheduling authority")
 }
 
 // ---------------------------------------------------------------------------
@@ -2760,13 +3018,7 @@ impl WorkspaceManifest {
 fn every_real_build_record_declares_only_payloads_the_producer_can_emit() {
     let dir = Scratch::new("inventory-corpus");
     let plan_path = dir.path().join("resolved-plan.json");
-    let output = Command::new(python())
-        .arg(repo_root().join("scripts/ci/affected_scope.py"))
-        .arg("--all")
-        .arg("--resolved-plan")
-        .current_dir(repo_root())
-        .output()
-        .expect("running the shipped planner");
+    let output = shipped_planner_plan();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     fs::write(&plan_path, &output.stdout).expect("writing the resolved plan");
     let plan = read_plan(&plan_path).expect("the planner's own document");
@@ -2918,6 +3170,196 @@ fn an_example_include_naming_no_target_fails_the_record_at_compile() {
             .contains("no-such-example"),
         "the refusal must name the example it could not build: {status}"
     );
+    let classified = classification(&dir.path().join("out"), "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted")),
+        "Cargo refused the example before rustc reported anything: {classified}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Build classification
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_diagnostic_is_stripped_of_terminal_sequences_and_control_characters() {
+    let raw = "\u{1b}[1m\u{1b}[38;5;9merror[E0308]\u{1b}[0m: mismatched types\r\n\
+               \u{1b}]8;;https://example.invalid\u{7}link\u{1b}]8;;\u{1b}\\ text\r\
+               \ttabbed\u{0}\u{7}\u{8}\u{9b}end\n\n";
+    assert_eq!(
+        sanitize_diagnostic(raw).as_deref(),
+        Some("error[E0308]: mismatched types\nlink text\n\ttabbedend")
+    );
+    assert_eq!(sanitize_diagnostic("\u{1b}[0m\r\n\u{7}"), None, "nothing printable is no text");
+}
+
+#[test]
+fn a_long_diagnostic_is_cut_within_its_bounds_and_marked() {
+    let many: String = (0..40).map(|line| format!("line {line}\n")).collect();
+    let cut = sanitize_diagnostic(&many).expect("text");
+    assert_eq!(cut.split('\n').count(), DIAGNOSTIC_MAX_LINES);
+    assert!(cut.starts_with("line 0\n") && cut.ends_with("\n[truncated]"), "{cut}");
+
+    // A multibyte character straddling the byte bound is dropped whole.
+    let wide = "é".repeat(DIAGNOSTIC_MAX_BYTES);
+    let cut = sanitize_diagnostic(&wide).expect("text");
+    assert!(cut.len() <= DIAGNOSTIC_MAX_BYTES && cut.ends_with("\n[truncated]"), "{}", cut.len());
+    assert!(cut.trim_end_matches("\n[truncated]").chars().all(|character| character == 'é'));
+
+    let exact = "x".repeat(DIAGNOSTIC_MAX_BYTES);
+    assert_eq!(sanitize_diagnostic(&exact).as_deref(), Some(exact.as_str()), "text at the bound is kept whole");
+}
+
+#[test]
+fn the_first_error_of_a_cargo_stream_is_kept_and_a_link_failure_is_named() {
+    let mut first = None;
+    for line in [
+        r#"{"reason":"compiler-artifact","target":{"name":"dep"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","code":null,"rendered":"warning: unused\n"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":{"code":"E0308","explanation":null},"rendered":"error[E0308]: mismatched types\n"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"aborting due to 1 previous error","code":null,"rendered":"error: aborting\n"}}"#,
+        "not json at all",
+    ] {
+        relay_cargo_message(line, &mut first);
+    }
+    assert_eq!(
+        first,
+        Some(CompilerError {
+            code: Some("E0308".to_owned()),
+            rendered: Some("error[E0308]: mismatched types\n".to_owned()),
+            linker: false,
+        })
+    );
+
+    let mut link = None;
+    relay_cargo_message(
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"linking with `cc` failed: exit status: 1","code":null,"rendered":"error: linking with `cc` failed\n"}}"#,
+        &mut link,
+    );
+    assert!(link.as_ref().is_some_and(|error| error.linker && error.code.is_none()), "{link:?}");
+}
+
+/// A stand-in for `cargo` or the Nextest driver: a POSIX shell script, so a
+/// classification test compiles nothing.
+#[cfg(unix)]
+fn fake_tool(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("writing the fake tool");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("marking the fake tool executable");
+    path.to_string_lossy().into_owned()
+}
+
+/// Produce the fixture record with fake build tools, returning the run's
+/// output, the record's status, and its classification.
+#[cfg(unix)]
+fn produce_faked(tag: &str, cargo: &str, nextest: &str) -> (std::process::Output, Value, Value) {
+    let dir = Scratch::new(tag);
+    let plan = fixture_plan(dir.path(), &host_triple());
+    let cargo = fake_tool(dir.path(), "fake-cargo", cargo);
+    let nextest = fake_tool(dir.path(), "fake-nextest", nextest);
+    let output = produce_with(dir.path(), &plan, &["--cargo", &cargo, "--nextest", &nextest]);
+    assert!(!output.status.success(), "a failed record fails the producer");
+    let out = dir.path().join("out");
+    (output, fixture_status(dir.path()), classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978"))
+}
+
+/// Only a structured compiler error makes a compile failure, and the record
+/// carries its code and sanitized rendering while the job log keeps reading
+/// like a build.
+#[cfg(unix)]
+#[test]
+fn a_structured_compiler_error_is_a_compile_failure_with_its_code_and_text() {
+    let message = r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":{"code":"E0308","explanation":null},"rendered":"\u001b[1merror[E0308]\u001b[0m: mismatched types\n --> src/lib.rs:1:20\n"}}"#;
+    let (output, status, classified) =
+        produce_faked("compile-failed", &format!("printf '%s\\n' '{message}'\nexit 101"), "exit 0");
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("compile")));
+    assert_eq!(
+        classified,
+        json!({
+            "kind": CLASSIFICATION_KIND, "schema_version": CLASSIFICATION_SCHEMA_VERSION,
+            "package": "archive-portability", "key": "0f1e2d3c4b5a6978", "producer": "local-host",
+            "artifact": "build-archive-portability-local-host-0f1e2d3c4b5a6978",
+            "outcome": "compile-failed", "stage": "compile", "completed_stages": ["preflight", "setup"],
+            "archive": null,
+            "diagnostic": {
+                "failure_class": "compiler-error", "compiler_code": "E0308",
+                "text": "error[E0308]: mismatched types\n --> src/lib.rs:1:20",
+            },
+        })
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mismatched types"), "the rendered diagnostic reaches the job log: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_failure_is_a_compile_failure_of_the_linker() {
+    let message = r#"{"reason":"compiler-message","message":{"level":"error","message":"linking with `cc` failed: exit status: 1","code":null,"rendered":"error: linking with `cc` failed: exit status: 1\n"}}"#;
+    let (_, status, classified) =
+        produce_faked("link-failed", "exit 0", &format!("printf '%s\\n' '{message}'\nexit 101"));
+    assert_eq!(status["stage"], "compile");
+    assert_eq!((&classified["outcome"], &classified["stage"]), (&json!("compile-failed"), &json!("compile")));
+    assert_eq!(
+        classified["diagnostic"],
+        json!({"failure_class": "linker-error", "compiler_code": null,
+               "text": "error: linking with `cc` failed: exit status: 1"})
+    );
+}
+
+/// Nextest's build-failure exit without a structured error is an interrupted
+/// build, never a compile failure.
+#[cfg(unix)]
+#[test]
+fn a_build_exit_without_a_structured_error_is_an_interrupted_build() {
+    let (_, status, classified) = produce_faked("interrupted", "exit 0", "echo 'error: runner lost' >&2\nexit 101");
+    assert_eq!(status["stage"], "compile");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted"))
+    );
+    assert_eq!(classified["diagnostic"]["compiler_code"], Value::Null);
+    assert!(
+        classified["diagnostic"]["text"].as_str().is_some_and(|text| text.contains("exit code 101")),
+        "{classified}"
+    );
+}
+
+/// Nextest's archive-creation exit is an archive failure, reported to the v1
+/// status as `produce` rather than `compile`.
+#[cfg(unix)]
+#[test]
+fn an_archive_creation_failure_is_an_archive_stage_infrastructure_failure() {
+    let (_, status, classified) = produce_faked("archive-failed", "exit 0", "exit 103");
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("produce")));
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("archive"), &json!("archive-failed"))
+    );
+    assert_eq!(classified["completed_stages"], json!(["preflight", "setup"]));
+}
+
+/// A setup step that cannot finish is a setup failure; nothing compiles.
+#[test]
+fn a_setup_failure_is_classified_before_anything_compiles() {
+    let dir = Scratch::new("setup-failed");
+    let plan = fixture_plan(dir.path(), &host_triple());
+    // The tool config cannot be written over a directory of the same name.
+    let out = dir.path().join("out");
+    fs::create_dir_all(out.join("build-archive-portability-local-host-0f1e2d3c4b5a6978.nextest.toml"))
+        .expect("blocking the tool config");
+    let output = produce_with(dir.path(), &plan, &[]);
+    assert!(!output.status.success());
+    let status = fixture_status(dir.path());
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("produce")));
+    let classified = classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("setup"), &json!("setup-failed"))
+    );
+    assert_eq!(classified["completed_stages"], json!(["preflight"]));
+    assert!(!dir.path().join("target").exists(), "nothing compiled");
 }
 
 #[test]
@@ -2951,24 +3393,39 @@ fn produce_accepts_the_planned_head_and_refuses_the_merge_revision() {
     let dir = Scratch::new("pr-merge-identity");
     let workspace = dir.path().join("workspace");
     let plan_path = fixture_plan(dir.path(), &host_triple());
-    let base = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    // Built in-process: the history's dozen Git commands took most of a
+    // second on native Windows.
+    let repo = git2::Repository::open(&workspace).expect("opening the fixture repository");
+    let base = repo.head().unwrap().peel_to_commit().unwrap();
+    let force = || {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.force();
+        checkout
+    };
 
     // The PR head: one commit off the base, carrying the tested change.
-    fixture_git(&workspace, &["checkout", "--quiet", "-b", "feature"]);
+    repo.branch("feature", &base, false).unwrap();
+    repo.set_head("refs/heads/feature").unwrap();
     let source = workspace.join("crate/src/lib.rs");
     let original = fs::read_to_string(&source).expect("reading the fixture crate");
     fs::write(&source, format!("{original}\n// pull-request change\n")).unwrap();
-    fixture_git(&workspace, &["commit", "--quiet", "-am", "pull-request change"]);
-    let head = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    let head = fixture_commit_all(&repo, "pull-request change");
 
     // The base branch moves on, and GitHub's merge ref is the result.
-    fixture_git(&workspace, &["checkout", "--quiet", "-B", "base", &base]);
+    repo.branch("base", &base, true).unwrap();
+    repo.checkout_tree(base.as_object(), Some(&mut force())).unwrap();
+    repo.set_head("refs/heads/base").unwrap();
     fs::write(workspace.join("BASE-MOVED.txt"), "base advanced\n").unwrap();
-    fixture_git(&workspace, &["add", "-A"]);
-    fixture_git(&workspace, &["commit", "--quiet", "-m", "base advanced"]);
-    fixture_git(&workspace, &["merge", "--quiet", "--no-ff", "-m", "merge", "feature"]);
-    let merge = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    let moved = repo.find_commit(fixture_commit_all(&repo, "base advanced")).unwrap();
+    let feature = repo.find_commit(head).unwrap();
+    let mut merged = repo.merge_commits(&moved, &feature, None).unwrap();
+    assert!(!merged.has_conflicts(), "the fixture's merge is clean");
+    let tree = repo.find_tree(merged.write_tree_to(&repo).unwrap()).unwrap();
+    repo.checkout_tree(tree.as_object(), Some(&mut force())).unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.com").unwrap();
+    let merge = repo.commit(Some("HEAD"), &signature, &signature, "merge", &tree, &[&moved, &feature]).unwrap();
     assert_ne!(merge, head, "the merge revision is not the pull-request head");
+    let head = head.to_string();
 
     let mut plan: Value = serde_json::from_str(&fs::read_to_string(&plan_path).unwrap()).unwrap();
     plan["head"] = json!(head);
@@ -2984,7 +3441,8 @@ fn produce_accepts_the_planned_head_and_refuses_the_merge_revision() {
     assert!(!dir.path().join("target").exists(), "nothing may compile before the verdict");
 
     // The pinned checkout: the same plan, the same producer, and it produces.
-    fixture_git(&workspace, &["checkout", "--quiet", "--detach", &head]);
+    repo.checkout_tree(feature.as_object(), Some(&mut force())).unwrap();
+    repo.set_head_detached(feature.id()).unwrap();
     let output = produce_with(dir.path(), &plan_path, &[]);
     assert!(
         output.status.success(),
@@ -3089,9 +3547,9 @@ unsafe extern "C" { fn review_native() -> i32; }
 
 /// Trees a relocation producer must not inherit from the live checkout.
 ///
-/// `assets` is 440 MB of images no package under test reads, and copying it
-/// twice dominates the fixture's wall clock; the rest are build or VCS state
-/// that a fresh `git init` replaces.
+/// `assets` is 440 MB of tracked images no package under test reads, and
+/// copying it twice dominates the fixture's wall clock; the rest are build or
+/// VCS state that a fresh `git init` replaces.
 const UNCOPIED: &[&str] = &["target", ".git", "assets", "node_modules"];
 
 /// Copy the repository's WORKING tree — not its committed state — into
@@ -3099,28 +3557,32 @@ const UNCOPIED: &[&str] = &["target", ".git", "assets", "node_modules"];
 ///
 /// The working tree is the point: a migration that has not been committed yet is
 /// exactly what this fixture has to test, so a `git worktree` or `git clone` of
-/// `HEAD` would silently prove the wrong revision relocates.
+/// `HEAD` would silently prove the wrong revision relocates. Only what the
+/// producer's `git add -A` would commit is copied — tracked and untracked files
+/// that are not ignored. Ignored trees are never committed, and walking them
+/// is unbounded: a local code index alone has reached 4 GB.
 fn copy_repository(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).expect("creating the relocation checkout");
-    for entry in fs::read_dir(source).expect("reading the repository") {
-        let entry = entry.expect("a repository entry");
-        let name = entry.file_name();
-        if UNCOPIED.iter().any(|skip| *skip == name) {
+    let listed = Command::new("git").current_dir(source)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .output().expect("git must be present to list the working tree");
+    assert!(listed.status.success(), "listing the working tree: {}", String::from_utf8_lossy(&listed.stderr));
+    for relative in listed.stdout.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        let relative = Path::new(std::str::from_utf8(relative).expect("a UTF-8 repository path"));
+        if relative.components().any(|part| UNCOPIED.iter().any(|skip| part.as_os_str() == *skip)) {
             continue;
         }
-        let from = entry.path();
-        let to = destination.join(&name);
+        let from = source.join(relative);
         // Skipped rather than dereferenced: `fs::copy` would turn `AGENTS.md`
         // into a second copy of `CLAUDE.md`, and a symlink into `target` would
         // undo the exclusion above. No package this fixture relocates reads one.
-        if from.is_symlink() {
+        // A tracked file deleted in the working tree is absent here too.
+        if from.is_symlink() || !from.is_file() {
             continue;
         }
-        if from.is_dir() {
-            copy_repository(&from, &to);
-        } else {
-            fs::copy(&from, &to).expect("copying a repository file");
-        }
+        let to = destination.join(relative);
+        fs::create_dir_all(to.parent().expect("a copied file has a parent"))
+            .expect("creating the relocation checkout");
+        fs::copy(&from, &to).expect("copying a repository file");
     }
 }
 
@@ -3240,7 +3702,7 @@ fn relocate_real_packages(dir: &Path, packages: &[&str]) -> Vec<(PathBuf, PathBu
         fs::create_dir_all(consumer.parent().expect("the consumer has a parent"))
             .expect("creating the consumer's directory");
         let cloned = Command::new("git")
-            .args(["-c", "gc.auto=0"])
+            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .arg("clone")
             .arg("--quiet")
             .arg(&producer)

@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/d45e175f13bedc948b50e08be2427525808516de7e9fb8e43fa539e738b4947e.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "fa9790c64630603293c5a3f88f3ddd2f9ffd4261"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "StrictDocumentTests.test_trailing_content_is_refused-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt171-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: the macos-latest note on 8fa24cff2 is not valid JSON (Extra data: line 2 column 1 (char 942))"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "StrictDocumentTests.test_trailing_content_is_refused-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "StrictDocumentTests.test_trailing_content_is_refused",
+  "test_outcome": "pass"
+}

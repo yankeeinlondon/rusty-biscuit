@@ -1,0 +1,72 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ac3ff7039343446687ae71fada84c121899a0116a3238f439e5308348b351243.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "6cc0e302831b9dd94620c45e4f891c5dc4fb201f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "LegacyReceiptTests.test_a_v1_cell_renders_its_measurements_as_unrecorded-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt043-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "completion": "complete",
+          "environment": "macos-latest",
+          "evidence": {
+            "ref": "refs/notes/ci-local/macos-latest",
+            "schema_version": 1
+          },
+          "gate": "L1",
+          "measurements": "not recorded (v1 receipt)",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha"
+        },
+        {
+          "completion": "complete",
+          "environment": "macos-latest",
+          "evidence": {
+            "ref": "refs/notes/ci-local/macos-latest",
+            "schema_version": 1
+          },
+          "gate": "L1",
+          "measurements": "not recorded (v1 receipt)",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "beta"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "LegacyReceiptTests.test_a_v1_cell_renders_its_measurements_as_unrecorded-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "LegacyReceiptTests.test_a_v1_cell_renders_its_measurements_as_unrecorded",
+  "test_outcome": "pass"
+}

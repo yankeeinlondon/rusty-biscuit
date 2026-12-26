@@ -1,0 +1,9 @@
+#[path = "../common/type_scope_cases.rs"]
+mod cases;
+/// Generates one `#[test]` per run-here cell and lists the generated cells in
+                    #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

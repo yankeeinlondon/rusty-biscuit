@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "c85c1d8f59e985dc79e74e987f8ece3092c428b8"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/6ba492ca79965cafb6ee7551e91cf7a1d1e3ae1bc5702720734e4043faaa7ebd.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/368c8769823b8eaacd81bd2a896d6626497215eeb5102be6a4b77d91b1b0ffe3.json",
+    "refs": {
+      "refs/heads/main": "8c0a4344d611b3870a0d743278f5c8b013c23915",
+      "refs/heads/side": "c85c1d8f59e985dc79e74e987f8ece3092c428b8",
+      "refs/notes/ci-local/macos-latest": "524f9036f84c0e866d4436ab9f437c903a36bee7"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationCollectionTests.test_results_on_unordered_commits_conflict-003",
+  "nested_in": "ObservationCollectionTests.test_results_on_unordered_commits_conflict-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt073-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationCollectionTests.test_results_on_unordered_commits_conflict-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationCollectionTests.test_results_on_unordered_commits_conflict",
+  "test_outcome": "pass"
+}

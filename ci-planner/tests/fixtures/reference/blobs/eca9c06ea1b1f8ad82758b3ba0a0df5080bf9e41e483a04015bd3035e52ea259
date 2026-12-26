@@ -1,0 +1,4 @@
+#[path = "signatures.rs"]
+mod signatures;
+#[cfg(test)]
+mod tests;

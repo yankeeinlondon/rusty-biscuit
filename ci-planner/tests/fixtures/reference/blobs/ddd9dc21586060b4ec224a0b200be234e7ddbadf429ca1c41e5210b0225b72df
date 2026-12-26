@@ -1,0 +1,13 @@
+#[path = "../common/mod.rs"]
+mod common;
+#[cfg(feature = "test-fixtures")]
+mod pr_flow_rehearsal;
+mod implementation_phase;
+mod prompt_guide_defects;
+#[cfg(unix)]
+mod review_fix_rehearsal;
+#[cfg(feature = "test-fixtures")]
+mod shipped_implement_router;
+mod shipped_prompt_contract;
+mod shipped_prompt_route_drift;
+mod shipped_prompts;

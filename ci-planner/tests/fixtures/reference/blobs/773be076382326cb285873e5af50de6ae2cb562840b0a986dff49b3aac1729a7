@@ -1,0 +1,4 @@
+#[cfg(unix)]
+pub mod pty;
+#[cfg(all(unix, feature = "terminal-tests"))]
+pub mod real_terminal;

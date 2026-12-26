@@ -2,18 +2,24 @@
 //! boundary faked: the review ledger, the order of reviews, gates, and
 //! publication, and every rule that blocks a push or withholds evidence.
 //!
-//! The fake answers the Python helpers the way the real ones do on success
-//! (the planner writes a resolved plan, `--apply-to` writes the reviewed
-//! plan, `record-cells` prints a receipt), and each failure is injected one
-//! step at a time.
+//! The fake planner answers with a fixture plan of the revision it is asked
+//! about, the Python helpers answer the way the real ones do on success
+//! (`verify` accepts nothing, `publish-receipt` publishes), the gates stage
+//! what `just ci-local` stages, and each failure is injected one step at a
+//! time. The validation receipt is recorded by the real recorder. Evidence application, the
+//! planning context, and the selection claim run for real, over the frozen
+//! environments table each reviewed tree carries.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::NaiveDate;
+use evidence_client::activation::{Capabilities, PinReading, decide};
+use evidence_client::recording::capture::{CheckoutFacts, CheckoutInspector, HostFacts, HostPlatform};
 use gix::ObjectId;
 use rstest::rstest;
 
@@ -22,22 +28,29 @@ use crate::ci_push::process::{CancelSignal, Completed, ProcessError, Termination
 use crate::ci_push::python::PythonSelectionError;
 use crate::ci_push::worktree::{CleanupFailure, CreateError};
 use crate::ci_push::{
-    BlockReason, ContextSource, Diagnostic, PushMode, PushOutcome, PushRequest, PushServices,
-    PushSession, ReviewStatus, ScopePublication, TreeSource, Validation, WithholdReason, run,
+    BlockReason, ContextSource, Diagnostic, EvidenceStore, PushMode, PushOutcome, PushRequest,
+    PushServices, PushSession, ReviewStatus, SelectionPublication, SelectionSubmission, TreeSource,
+    Validation, WithholdReason, run,
 };
 
 pub(super) const MACOS_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
 pub(super) const WSL_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-executing.json");
 pub(super) const WSL_REUSED: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-reused.json");
+pub(super) const MACOS_COMPANION_ONLY: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-companion-only.json");
 pub(super) const WSL_ABSENT: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-absent.json");
 pub(super) const TWO_OPEN: &str = include_str!("../../ci/fixtures/pre-push/pull-requests/two-open.json");
 pub(super) const NONE_OPEN: &str = include_str!("../../ci/fixtures/pre-push/pull-requests/none.json");
+/// The environments table a reviewed tree's planning context is prepared
+/// from: the frozen reference table, with approvals that do not expire.
+const ENVIRONMENTS: &str = include_str!("../../ci/fixtures/pre-push/policy/environments.json");
 
 pub(super) const HEAD: &str = "1111111111111111111111111111111111111111";
 pub(super) const OTHER: &str = "2222222222222222222222222222222222222222";
 pub(super) const MAIN_TIP: &str = "3333333333333333333333333333333333333333";
 pub(super) const BASE_TIP: &str = "4444444444444444444444444444444444444444";
 pub(super) const ZERO: &str = "0000000000000000000000000000000000000000";
+/// The root tree of every fake commit.
+pub(super) const TREE: &str = "5555555555555555555555555555555555555555";
 pub(super) const GITHUB: &str = "git@github.com:owner/repo.git";
 pub(super) const ELSEWHERE: &str = "https://example.com/owner/repo.git";
 pub(super) const ARGUMENTS: &[u8] = b"--deleted\0gone.rs\0--\0kept.rs\0";
@@ -69,7 +82,7 @@ fn exited(code: i32, stdout: impl Into<Vec<u8>>, stderr: &str) -> Completed {
 }
 
 /// Every boundary the session crossed, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Call {
     SelectPython,
     RemoteTip(String),
@@ -78,11 +91,13 @@ pub(super) enum Call {
     PullRequests(String, String),
     Materialize(ObjectId),
     Release,
+    /// The planner's tree and request.
+    Select { root: PathBuf, request: Box<ci_planner::SelectRequest> },
     /// The helper's script file name, its subcommand or first flag, and
     /// every argument.
     Python { script: String, cwd: PathBuf, args: Vec<String> },
-    Note(ObjectId),
-    Gates { selection: Vec<String>, variables: HashMap<String, String> },
+    Submit(Box<SelectionSubmission>),
+    Gates { cwd: PathBuf, selection: Vec<String>, variables: HashMap<String, String> },
 }
 
 /// A one-shot change to the checkout, made while a named session call runs:
@@ -112,7 +127,26 @@ pub(super) struct Gates {
     pub(super) signal: Option<CancelSignal>,
     pub(super) head_after: Option<ObjectId>,
     pub(super) dirty_after: bool,
+    /// The gates leave an untracked file in the tree they ran in.
+    pub(super) tree_dirtied: bool,
     pub(super) report: Option<(&'static str, &'static str)>,
+    /// The `env` object `just ci-local` records in its build facts.
+    pub(super) build_env: &'static str,
+    /// Under proof staging, the gates also ran `alpha`'s lint and its
+    /// `frontend` companion suite and recorded both as `just ci-local` does.
+    pub(super) lint: bool,
+    /// The plan the gates write in place of [`MACOS_EXECUTING`].
+    pub(super) plan_document: Option<&'static str>,
+    /// The gates staged a maintenance attachment's case results, as a
+    /// companion-only cell does in place of a nextest report.
+    pub(super) maintenance: bool,
+    /// The manifest the gates stage in place of `alpha`'s one L1 record.
+    pub(super) manifest_text: Option<&'static str>,
+    /// Under `maintenance`, whether every staged case passed.
+    pub(super) cases_pass: bool,
+    /// Under `maintenance`, the runner staged its case listing and stopped
+    /// before writing results.
+    pub(super) results_missing: bool,
 }
 
 impl Default for Gates {
@@ -125,8 +159,77 @@ impl Default for Gates {
             signal: None,
             head_after: None,
             dirty_after: false,
+            tree_dirtied: false,
             report: Some(("alpha-L1.xml", "<testsuites/>")),
+            build_env: "{}",
+            lint: false,
+            plan_document: None,
+            maintenance: false,
+            manifest_text: None,
+            cases_pass: true,
+            results_missing: false,
         }
+    }
+}
+
+/// The case listing and results the companion runner stages for `alpha`'s
+/// maintenance-bearing `macos-latest` L1 cell of `plan`: its `sweep` suite's
+/// two cases, the second failing unless `pass`.
+fn stage_cases(reports: &Path, plan: &str, pass: bool) {
+    use evidence_client::qualification::maintenance::{listing_path, results_path};
+    let cell = evidence_client::CellKey { package: "alpha".into(), environment: "macos-latest".into(), gate: "L1".into() };
+    let plan = evidence_client::qualification::Plan::from_bytes(plan.as_bytes(), "plan").unwrap();
+    let identity = plan.cell(&cell).expect("a maintenance-bearing alpha cell").companions[0].identity.clone();
+    let label = "alpha/macos-latest/L1";
+    let second = if pass { "pass" } else { "fail" };
+    let listing = serde_json::json!({"cell": label, "suites": {"sweep": {
+        "identity": identity, "recipe": "bash scripts/sweep-tests.sh", "cases": ["space_above_floor", "space_at_floor"],
+    }}});
+    let results = serde_json::json!({"sweep": {
+        "cell": label, "identity": identity, "outcome": if pass { "success" } else { "failure" }, "duration_s": 0.5,
+        "counts": {"total": 2, "passed": if pass { 2 } else { 1 }, "failed": usize::from(!pass), "skipped": 0, "errored": 0},
+        "cases": {"space_above_floor": {"outcome": "pass", "duration_s": 0.25}, "space_at_floor": {"outcome": second, "duration_s": 0.25}},
+    }});
+    for (member, value) in [(listing_path("alpha", "L1"), listing), (results_path("alpha", "L1"), results)] {
+        let path = reports.join(member);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("{value}\n")).unwrap();
+    }
+}
+
+/// What Git reports about a gate checkout: always the expected head and
+/// [`TREE`], with an untracked file once the tree is dirtied.
+#[derive(Default)]
+pub(super) struct FakeCheckout {
+    pub(super) dirty_before: AtomicBool,
+    pub(super) dirty_after: AtomicBool,
+    pub(super) inspections: AtomicUsize,
+}
+
+impl CheckoutInspector for FakeCheckout {
+    fn inspect(
+        &self, _checkout: &Path, expected: &evidence_client::git_inputs::ObjectId,
+    ) -> Result<CheckoutFacts, evidence_client::EvidenceError> {
+        let first = self.inspections.fetch_add(1, Ordering::SeqCst) == 0;
+        let dirty = if first { &self.dirty_before } else { &self.dirty_after };
+        let tree = evidence_client::git_inputs::ObjectId(TREE.to_owned());
+        Ok(CheckoutFacts {
+            head: Some(expected.clone()),
+            tree: Some(tree.clone()),
+            expected_tree: Some(tree),
+            linked: true,
+            untracked: if dirty.load(Ordering::SeqCst) { vec!["stray.txt".to_owned()] } else { Vec::new() },
+            ..CheckoutFacts::default()
+        })
+    }
+}
+
+/// An Apple-silicon macOS host.
+pub(super) struct FakeHost;
+
+impl HostFacts for FakeHost {
+    fn platform(&self) -> Result<HostPlatform, evidence_client::EvidenceError> {
+        HostPlatform::new("macos", false, "aarch64")
     }
 }
 
@@ -152,18 +255,39 @@ pub(super) struct Fake {
     pub(super) fail: Option<(&'static str, usize, i32)>,
     /// A signal arrives while this step runs.
     pub(super) signal_during: Option<(&'static str, CancelSignal)>,
-    pub(super) unreadable_review: bool,
     pub(super) gates: Gates,
     pub(super) environment: Option<&'static str>,
     pub(super) variables: HashMap<String, OsString>,
-    pub(super) note_fails: bool,
-    /// `(call, change)`: applied once, during `select-python` or `note`.
+    pub(super) submit_fails: bool,
+    /// `(call, change)`: applied once, during `select-python`, `render`, or
+    /// `submit`.
     pub(super) transition: Option<(&'static str, Transition)>,
     pub(super) head_unreadable: bool,
     pub(super) status_unreadable: bool,
+    /// The evidence store the host is configured for; none by default, so
+    /// the Git-note path is authoritative.
+    pub(super) store: EvidenceStore,
+    pub(super) authority: evidence_client::migration::AuthorityReading,
+    /// What the fake read from main's pin at the authority's commit; absent
+    /// by default, which keeps every authority on the previous generations.
+    pub(super) pin: PinReading,
+    /// The generations the client advertises; this build's by default.
+    pub(super) runtime: Capabilities,
+    /// Under proof staging, the gates also stage `alpha`'s selected test
+    /// listing, as `just ci-local` does.
+    pub(super) public_listing: bool,
+    /// The receipt each `publish-receipt` was handed.
+    pub(super) published: Vec<Vec<u8>>,
+    /// The raw plan each `verify` was handed.
+    pub(super) verified_plans: Vec<Vec<u8>>,
+    pub(super) inbox_attempts: usize,
+    pub(super) inbox_failure: bool,
+    /// Every reviewed plan, as rendered.
+    pub(super) reviewed: Vec<Vec<u8>>,
+    pub(super) checkout: FakeCheckout,
+    /// How many diagnostics had been emitted when the gates started.
+    pub(super) emitted_before_gates: Option<usize>,
     cancelled: Cell<Option<CancelSignal>>,
-    /// The `--arguments-file` contents each planner run was handed.
-    arguments_seen: Vec<Vec<u8>>,
     counts: HashMap<&'static str, usize>,
     worktrees: usize,
     pub(super) calls: Vec<Call>,
@@ -177,6 +301,7 @@ impl Fake {
         let home = temp.path().join("home");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&home).unwrap();
+        policy_tree(&root);
         let mut tips = HashMap::new();
         tips.insert("main".to_owned(), id(MAIN_TIP));
         let mut variables = HashMap::new();
@@ -200,16 +325,26 @@ impl Fake {
             context_plans: HashMap::new(),
             fail: None,
             signal_during: None,
-            unreadable_review: false,
             gates: Gates::default(),
             environment: Some("macos-latest"),
             variables,
-            note_fails: false,
+            submit_fails: false,
             transition: None,
             head_unreadable: false,
             status_unreadable: false,
+            store: EvidenceStore::Unconfigured,
+            authority: super::bucket::reading("notes"),
+            pin: PinReading::Absent,
+            runtime: Capabilities::runtime(),
+            public_listing: false,
+            published: Vec::new(),
+            verified_plans: Vec::new(),
+            inbox_attempts: 0,
+            inbox_failure: false,
+            reviewed: Vec::new(),
+            checkout: FakeCheckout::default(),
+            emitted_before_gates: None,
             cancelled: Cell::new(None),
-            arguments_seen: Vec::new(),
             counts: HashMap::new(),
             worktrees: 0,
             calls: Vec::new(),
@@ -242,8 +377,37 @@ impl Fake {
         self.calls.iter().filter(|call| matches!(call, Call::Gates { .. })).collect()
     }
 
-    pub(super) fn notes(&self) -> usize {
-        self.calls.iter().filter(|call| matches!(call, Call::Note(_))).count()
+    /// The planner requests, in order.
+    pub(super) fn selections(&self) -> Vec<(&Path, &ci_planner::SelectRequest)> {
+        self.calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::Select { root, request } => Some((root.as_path(), request.as_ref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn submissions(&self) -> Vec<&SelectionSubmission> {
+        self.calls
+            .iter()
+            .filter_map(|call| match call {
+                Call::Submit(submission) => Some(submission.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The first reviewed plan's `field`.
+    pub(super) fn reviewed_field(&self, field: &str) -> serde_json::Value {
+        let plan: serde_json::Value = serde_json::from_slice(&self.reviewed[0]).unwrap();
+        plan[field].clone()
+    }
+
+    /// The one receipt `publish-receipt` was handed.
+    pub(super) fn published_receipt(&self) -> serde_json::Value {
+        let [receipt] = self.published.as_slice() else { panic!("{} receipts were published", self.published.len()) };
+        serde_json::from_slice(receipt).unwrap()
     }
 
     pub(super) fn python_args(&self, label: &str) -> Vec<Vec<String>> {
@@ -286,6 +450,82 @@ impl Fake {
             _ => None,
         }
     }
+}
+
+/// `fixture` as the planner would select it for `request`: of the revision
+/// and base asked about, in the generation asked for. A reporting-generation
+/// plan gains the reporting view the planner derives from its cells.
+pub(super) fn fixture_plan(
+    fixture: &str, request: &ci_planner::SelectRequest,
+) -> Result<evidence_client::canonical::Json, ci_planner::PlanError> {
+    use ci_planner::selection::builds::{fresh_output_guards, requirement_row};
+    use evidence_client::canonical::{Json, Object};
+
+    let text = fixture
+        .replace("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &request.head)
+        .replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &request.base);
+    let mut plan = evidence_client::canonical::load_strict(text.as_bytes(), usize::MAX)
+        .map_err(|problem| ci_planner::PlanError::runtime(format!("the plan is not JSON: {problem:?}")))?;
+    let Json::Object(document) = &mut plan else { panic!("a fixture plan is an object") };
+    if let Some(event) = &request.event {
+        document.insert("event", Json::string(event));
+    }
+    let Some(generation) = request.plan_generation else {
+        return Ok(plan);
+    };
+    let objects = |name: &str| -> Vec<Object> {
+        document.get(name).and_then(Json::as_array).unwrap_or_default().iter().filter_map(Json::as_object).cloned().collect()
+    };
+    let (cells, packages, environments) = (objects("cells"), objects("packages"), objects("environments"));
+    let named = |records: &[Object], key: &str, name: &str| -> Object {
+        records.iter().find(|record| record.get(key).and_then(Json::as_str) == Some(name)).cloned().unwrap()
+    };
+    let field = |cell: &Object, key: &str| cell.get(key).and_then(Json::as_str).unwrap().to_owned();
+    let mut rows = Vec::new();
+    for cell in &cells {
+        let (package, environment) = (field(cell, "package"), field(cell, "environment"));
+        let row = requirement_row(cell, &named(&packages, "package", &package), &named(&environments, "name", &environment))?;
+        rows.push(Json::Object(row));
+    }
+    // Every dispatch environment is in the reporting view.
+    let mut view = environments.clone();
+    view.sort_by_key(|record| field(record, "name"));
+    let guards = fresh_output_guards(&cells, &packages, &environments)?;
+    document.insert("schema_version", Json::from(u64::from(generation)));
+    document.insert(
+        "reporting_environments",
+        Json::Array(view.into_iter().map(Json::Object).collect()),
+    );
+    document.insert("reporting_requirements", Json::Array(rows));
+    document.insert("fresh_output_guards", Json::Array(guards.into_iter().map(Json::Object).collect()));
+    Ok(plan)
+}
+
+#[test]
+fn every_fixture_plan_meets_the_contract_in_every_generation() {
+    let today = evidence_client::plan_contract::PolicyDate::new(2026, 11, 10).unwrap();
+    // A maintenance attachment exists from generation 12 on.
+    let fixtures = [(MACOS_EXECUTING, 11), (MACOS_COMPANION_ONLY, 13), (WSL_EXECUTING, 11), (WSL_REUSED, 11), (WSL_ABSENT, 11)];
+    for (fixture, reporting) in fixtures {
+        for plan_generation in [None, Some(reporting)] {
+            let request = ci_planner::SelectRequest {
+                base: MAIN_TIP.to_owned(),
+                head: HEAD.to_owned(),
+                plan_generation,
+                ..ci_planner::SelectRequest::default()
+            };
+            let plan = fixture_plan(fixture, &request).unwrap();
+            let problems = evidence_client::plan_contract::validate_resolved_plan(&plan, today, false);
+            assert!(problems.is_empty(), "{plan_generation:?}: {problems:#?}");
+        }
+    }
+}
+
+/// The policy files a reviewed tree carries.
+fn policy_tree(root: &Path) {
+    let directory = root.join(".github").join("ci");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("environments.json"), ENVIRONMENTS).unwrap();
 }
 
 pub(super) fn value<'a>(args: &'a [String], flag: &str) -> &'a str {
@@ -371,6 +611,7 @@ impl PushSession for Fake {
         self.worktrees += 1;
         let path = self.root.parent().unwrap().join(format!("tree-{}", self.worktrees));
         std::fs::create_dir_all(&path).unwrap();
+        policy_tree(&path);
         Ok(path)
     }
 
@@ -388,11 +629,7 @@ impl PushSession for Fake {
             args: args.clone(),
         });
         let step = match (script.as_str(), args[1].as_str()) {
-            ("affected_scope.py", "--event") => "plan",
-            ("affected_scope.py", "--apply-to") => "apply",
             ("local_evidence.py", "verify") => "verify",
-            ("local_evidence.py", "scope-record") => "scope-record",
-            ("local_evidence.py", "record-cells") => "record-cells",
             ("observation_notes.py", "publish-receipt") => "publish-receipt",
             other => panic!("unexpected helper {other:?}"),
         };
@@ -408,57 +645,68 @@ impl PushSession for Fake {
             });
         }
         let stdout: Vec<u8> = match step {
-            "plan" => {
-                if args.iter().any(|arg| arg == "--arguments-file") {
-                    self.arguments_seen.push(std::fs::read(value(&args, "--arguments-file")).unwrap());
-                }
-                let head = id(value(&args, "--head"));
-                let base = id(value(&args, "--base"));
-                let plan = self
-                    .context_plans
-                    .get(&(base, head))
-                    .or_else(|| self.plans.get(&head))
-                    .copied()
-                    .unwrap_or(MACOS_EXECUTING);
-                std::fs::write(value(&args, "--plan-out"), plan).unwrap();
-                b"{\"scope\": \"doc\"}\n".to_vec()
-            }
             "verify" => {
+                self.verified_plans.push(std::fs::read(value(&args, "--plan")).unwrap());
                 std::fs::write(value(&args, "--rejections"), "[]").unwrap();
                 b"[]\n".to_vec()
             }
-            "apply" => {
-                let review = if self.unreadable_review {
-                    format!("{{\"base\": \"{MAIN_TIP}\", \"head\": \"{HEAD}\", \"cells\": 7}}")
-                } else {
-                    std::fs::read_to_string(value(&args, "--apply-to")).unwrap()
-                };
-                std::fs::write(value(&args, "--plan-out"), review).unwrap();
+            _ => {
+                self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
                 Vec::new()
             }
-            "scope-record" => b"{\"receipt\": \"scope\"}\n".to_vec(),
-            "record-cells" => b"{\"cells\": [{}, {}]}\n".to_vec(),
-            _ => Vec::new(),
         };
         Ok(exited(0, stdout, ""))
     }
 
+    fn tree_of(&mut self, _commit: ObjectId) -> Result<ObjectId, GitError> {
+        Ok(id(TREE))
+    }
+
+    fn select_scope(
+        &mut self, root: &Path, request: &ci_planner::SelectRequest,
+    ) -> Result<ci_planner::Outcome, ci_planner::PlanError> {
+        self.calls.push(Call::Select { root: root.to_owned(), request: Box::new(request.clone()) });
+        if self.step("plan").is_some() {
+            return Err(ci_planner::PlanError::runtime("plan refused"));
+        }
+        let head = id(&request.head);
+        let base = id(&request.base);
+        let plan = self
+            .context_plans
+            .get(&(base, head))
+            .or_else(|| self.plans.get(&head))
+            .copied()
+            .unwrap_or(MACOS_EXECUTING);
+        // The real planner plans the revision it is given.
+        let plan = fixture_plan(plan, request)?;
+        Ok(ci_planner::Outcome {
+            stdout: plan.clone(),
+            plan,
+            diagnostics: Vec::new(),
+            exclusion_expiries: Vec::new(),
+        })
+    }
+
     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String> {
+        self.reviewed.push(plan.to_vec());
+        self.transition("render");
         Ok(format!("(rendered {} bytes)", plan.len()))
     }
 
-    fn publish_scope_note(&mut self, _receipt: &[u8], head: ObjectId) -> Result<(), String> {
-        self.calls.push(Call::Note(head));
-        self.transition("note");
-        if self.note_fails {
-            Err("the remote refused the notes ref".to_owned())
-        } else {
-            Ok(())
+    fn submit_selection(
+        &mut self, _: &tokio::runtime::Runtime, _remote: &str, submission: &SelectionSubmission,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        self.calls.push(Call::Submit(Box::new(submission.clone())));
+        self.transition("submit");
+        if self.submit_fails {
+            return Err(evidence_client::EvidenceError::Unavailable("the remote refused the inbox ref".to_owned()));
         }
+        Ok(format!("refs/heads/evidence/inbox/selection@{}", "6".repeat(40)))
     }
 
     fn run_gates(
         &mut self,
+        cwd: &Path,
         selection: &[String],
         variables: &[(OsString, OsString)],
         staging: &Path,
@@ -468,20 +716,83 @@ impl PushSession for Fake {
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
             .collect();
         self.calls.push(Call::Gates {
+            cwd: cwd.to_owned(),
             selection: selection.to_vec(),
             variables: variables.clone(),
         });
+        self.emitted_before_gates = Some(self.emitted.len());
         assert!(staging.is_dir());
         let gates = self.gates.clone();
         let reports = PathBuf::from(&variables["BISCUIT_CI_REPORTS_OUT"]);
         if let Some((name, body)) = gates.report {
             std::fs::write(reports.join(name), body).unwrap();
         }
+        std::fs::write(
+            reports.join("build-facts.json"),
+            format!(
+                r#"{{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"cargo-nextest 0.9.100","profile":"test","lint_rustflags":"-D warnings","env":{}}}"#,
+                gates.build_env
+            ),
+        )
+        .unwrap();
+        if gates.tree_dirtied {
+            self.checkout.dirty_after.store(true, Ordering::SeqCst);
+        }
+        if variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") && self.public_listing {
+            let directory = reports.join("public-listings").join("L1");
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("alpha.json"), r#"{
+                "schema_version":2, "environment":"macos-latest", "tier":"L1",
+                "target":"aarch64-apple-darwin", "nextest_version":"cargo-nextest 0.9.100",
+                "from_archive":false, "selection":{"filter":"all()","profile":"default","test_args":""},
+                "packages":{"alpha":{"tests":["alpha::suite::works"],"ignored":[],"excluded":[]}}
+            }"#).unwrap();
+        }
+        if gates.lint && variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") {
+            let commands = reports.join("commands").join("alpha-lint");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(
+                commands.join("status.json"),
+                r#"{"package":"alpha","job":"lint","environment":"macos-latest","result":"success"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                commands.join("completion.json"),
+                format!(
+                    r#"{{"schema_version":1,"package":"alpha","environment":"macos-latest","gate":"lint","complete":true,"head":"{}","run":"{}","attempt":1,"reports":[]}}"#,
+                    self.head, variables["BISCUIT_CI_RUN_ID"]
+                ),
+            )
+            .unwrap();
+            std::fs::write(commands.join("argv.json"), r#"["just","_lint","alpha"]"#).unwrap();
+            std::fs::create_dir_all(reports.join("companions")).unwrap();
+            std::fs::write(
+                reports.join("companions").join("alpha-lint.json"),
+                r#"{"frontend":{"outcome":"success","duration_s":2,"counts":null}}"#,
+            )
+            .unwrap();
+        }
         if gates.manifest {
-            std::fs::write(reports.join("manifest.jsonl"), "{\"cell\": \"alpha\"}\n").unwrap();
+            let manifest = gates.manifest_text.map_or_else(
+                || {
+                    format!(
+                        "{{\"tier\":\"L1\",\"package\":\"alpha\",\"xml\":\"alpha-L1.xml\",\"exit_code\":{},\"environment\":\"macos-latest\",\"duration_s\":3}}\n",
+                        gates.code
+                    )
+                },
+                str::to_owned,
+            );
+            std::fs::write(reports.join("manifest.jsonl"), manifest).unwrap();
+        }
+        if gates.maintenance {
+            stage_cases(&reports, gates.plan_document.unwrap_or(MACOS_EXECUTING), gates.cases_pass);
+            if gates.results_missing {
+                let results = evidence_client::qualification::maintenance::results_path("alpha", "L1");
+                std::fs::remove_file(reports.join(results)).unwrap();
+            }
         }
         if gates.plan {
-            std::fs::write(&variables["BISCUIT_CI_PLAN_OUT"], MACOS_EXECUTING).unwrap();
+            std::fs::write(&variables["BISCUIT_CI_PLAN_OUT"], gates.plan_document.unwrap_or(MACOS_EXECUTING)).unwrap();
         }
         if gates.marker {
             std::fs::write(reports.join("interrupted"), "").unwrap();
@@ -508,6 +819,54 @@ impl PushSession for Fake {
         self.environment.map(str::to_owned)
     }
 
+    fn checkout_inspector(&self) -> &dyn CheckoutInspector {
+        &self.checkout
+    }
+
+    fn host_facts(&self) -> &dyn HostFacts {
+        &FakeHost
+    }
+
+    fn evidence_activation(
+        &mut self, _: &tokio::runtime::Runtime,
+    ) -> (evidence_client::migration::AuthorityReading, evidence_client::activation::Activation) {
+        let activation = decide(self.authority.authority, &self.pin, &self.runtime);
+        (self.authority.clone(), activation)
+    }
+
+    fn evidence_store(&mut self) -> EvidenceStore {
+        self.store.clone()
+    }
+
+    fn evaluate_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
+        store: &EvidenceStore, request: &evidence_client::VerificationRequest,
+    ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError> {
+        let store = match store {
+            EvidenceStore::Configured(store) => store.as_ref(),
+            EvidenceStore::Invalid(problem) => return Err(evidence_client::EvidenceError::Unavailable(problem.clone())),
+            EvidenceStore::Unconfigured => return Err(evidence_client::EvidenceError::Unavailable("no bucket read".to_owned())),
+        };
+        let forge = evidence_client::github::GitHubForge::from_env(&request.context().full_name, |_| None)?;
+        runtime.block_on(evidence_client::qualification::evaluate_sources(request.context(), git, &forge, Some(store), request, None))
+    }
+
+    fn submit_evidence(
+        &mut self, _: &tokio::runtime::Runtime, _: &str, _: &evidence_client::pending::PendingBundle,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        self.inbox_attempts += 1;
+        if self.inbox_failure {
+            return Err(evidence_client::EvidenceError::Unavailable("fixture inbox transport".to_owned()));
+        }
+        Ok("refs/heads/evidence/inbox/fixture".to_owned())
+    }
+
+    fn evidence_git(
+        &mut self,
+    ) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
+        Ok(std::sync::Arc::new(super::bucket::FakeGit))
+    }
+
     fn home(&self) -> Option<PathBuf> {
         Some(self.home.clone())
     }
@@ -518,6 +877,10 @@ impl PushSession for Fake {
 
     fn today(&self) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 10).unwrap()
+    }
+
+    fn policy_today(&self) -> NaiveDate {
+        self.today()
     }
 
     fn cancelled(&self) -> Option<CancelSignal> {
@@ -635,12 +998,14 @@ fn updates_are_reviewed_in_git_order_and_skipped_updates_are_not() {
         ]
     );
     assert!(outcome.reviews.iter().all(|review| review.status == ReviewStatus::Passed));
-    assert_eq!(fake.helpers().iter().filter(|label| label.ends_with("--event")).count(), 2);
+    assert_eq!(fake.selections().len(), 2);
     // Each update is planned against the remote's main with its own path set.
     assert_eq!(
         fake.calls.iter().filter(|call| matches!(call, Call::ArgumentsFile(..))).cloned().collect::<Vec<_>>(),
         [Call::ArgumentsFile(id(MAIN_TIP), id(HEAD)), Call::ArgumentsFile(id(MAIN_TIP), id(OTHER))]
     );
+    let heads: Vec<&str> = fake.selections().iter().map(|(_, request)| request.head.as_str()).collect();
+    assert_eq!(heads, [HEAD, OTHER]);
 }
 
 #[test]
@@ -651,9 +1016,9 @@ fn a_push_to_main_is_compared_with_the_remote_previous_tip_and_starts_a_run() {
     assert_eq!(review.context.source, ContextSource::MainPush);
     assert_eq!(review.context.base, id(MAIN_TIP));
     assert!(fake.calls.contains(&Call::EnsureCommit(id(MAIN_TIP), "main".to_owned())));
-    let planner = &fake.python_args("affected_scope.py --event")[0];
-    assert_eq!(value(planner, "--event"), "push");
-    assert_eq!(value(planner, "--base"), MAIN_TIP);
+    let (_, planner) = fake.selections()[0];
+    assert_eq!(planner.event.as_deref(), Some("push"));
+    assert_eq!(planner.base, MAIN_TIP);
     // Auto resolved to strict because the push starts a run.
     assert_eq!(outcome.gates.as_ref().unwrap().mode, PushMode::Strict);
 }
@@ -665,21 +1030,21 @@ fn a_remote_main_tip_that_cannot_be_fetched_blocks() {
     let (outcome, fake) = push(fake, "auto", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 2);
     assert!(problem(&outcome).contains("not available locally even after fetching origin"));
-    assert!(fake.helpers().is_empty());
+    assert!(fake.helpers().is_empty() && fake.selections().is_empty());
 }
 
 #[test]
 fn a_branch_creating_push_of_main_plans_full_scope_and_its_gates_replan() {
     let (outcome, fake) = push(Fake::new(), "strict", None, &main_push(ZERO));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    let planner = &fake.python_args("affected_scope.py --event")[0];
-    assert!(planner.contains(&"--all".to_owned()));
-    assert!(!planner.contains(&"--arguments-file".to_owned()));
+    let (_, planner) = fake.selections()[0];
+    assert!(planner.all);
+    assert!(planner.files.is_empty() && planner.deleted.is_empty());
     assert!(!fake.calls.iter().any(|call| matches!(call, Call::ArgumentsFile(..))));
-    // No receipt binds an all-zero base, so nothing is recorded or
-    // published, and the gates replan rather than consume the plan.
-    assert!(fake.python_args("local_evidence.py scope-record").is_empty());
-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+    // No receipt binds an all-zero base, and the gates replan rather than
+    // consume the plan. The selection is still drafted (its context has an
+    // unavailable base) and withheld here, as every anonymous one is.
+    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
     assert_eq!(
         outcome.validation,
@@ -711,10 +1076,10 @@ fn every_open_pull_request_is_reviewed_in_gh_order() {
     assert_eq!(sources, expected);
     // An open pull request starts a run, so auto gates strictly.
     assert_eq!(outcome.gates.as_ref().unwrap().mode, PushMode::Strict);
-    // One note binds HEAD's first context only.
-    let recorded = fake.python_args("local_evidence.py scope-record");
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(value(&recorded[0], "--base"), outcome.reviews[0].context.base.to_string());
+    // Every context is planned; one selection is drafted, for HEAD's first,
+    // and an anonymous remote's is withheld.
+    assert_eq!(fake.selections().len(), outcome.reviews.len());
+    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
 }
 
 /// The fixture's `(number, base)` pairs, with a distinct tip per base.
@@ -789,7 +1154,7 @@ fn a_push_deleting_an_open_pull_requests_base_is_refused() {
     let text = problem(&outcome);
     assert!(text.contains("pull request #7 into develop"), "{text}");
     assert!(text.contains("this push also deletes develop"), "{text}");
-    assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty() && fake.notes() == 0);
+    assert!(fake.selections().is_empty() && fake.gate_calls().is_empty() && fake.submissions().is_empty());
 }
 
 #[rstest]
@@ -812,7 +1177,7 @@ fn a_pull_request_lookup_that_fails_blocks_every_mode(#[case] gh: Gh, #[case] ex
         if matches!(gh, Gh::Missing | Gh::Fails(_)) {
             assert!(problem(&outcome).contains("push with --no-verify"), "{mode}: {}", problem(&outcome));
         }
-        assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty() && fake.notes() == 0);
+        assert!(fake.selections().is_empty() && fake.gate_calls().is_empty() && fake.submissions().is_empty());
     }
 }
 
@@ -836,7 +1201,7 @@ fn a_non_github_remote_never_asks_gh_and_gets_a_provisional_plan() {
     assert!(fake.emitted.iter().any(|line| line.contains(&format!(
         "provisional: no open pull request, since {ELSEWHERE} is not a GitHub remote"
     ))));
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
     // A provisional plan starts no run: auto runs no gate.
     assert!(outcome.diagnostics.contains(&Diagnostic::NoGateRuns));
     assert!(fake.gate_calls().is_empty());
@@ -856,9 +1221,8 @@ fn a_github_branch_with_no_open_pull_request_gets_a_provisional_plan() {
     assert!(fake.emitted.iter().any(|line| line.contains(
         "provisional: no open pull request from feature on owner/repo; a pull request opened against main before main advances will run this plan"
     )));
-    let planner = &fake.python_args("affected_scope.py --event")[0];
-    assert_eq!((value(planner, "--base"), value(planner, "--head")), (MAIN_TIP, HEAD));
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+    let (_, planner) = fake.selections()[0];
+    assert_eq!((planner.base.as_str(), planner.head.as_str()), (MAIN_TIP, HEAD));
     assert!(outcome.diagnostics.contains(&Diagnostic::NoGateRuns));
 
     // The pull request opened next is the trigger, so the provisional plan
@@ -871,7 +1235,8 @@ fn a_github_branch_with_no_open_pull_request_gets_a_provisional_plan() {
     assert_eq!(outcome.exit_code, 1);
     let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
     assert!(refusals[0].contains("no wsl2-ubuntu here"), "{refusals:?}");
-    assert_eq!(fake.notes(), 0);
+    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
+    assert!(fake.submissions().is_empty());
 }
 
 #[test]
@@ -884,52 +1249,82 @@ fn a_provisional_base_that_cannot_be_read_blocks() {
 }
 
 #[test]
-fn the_planner_gets_the_committed_arguments_file_and_no_constraint_store() {
+fn the_planner_gets_the_committed_paths_and_no_constraint_store() {
     let (outcome, fake) = push(Fake::new(), "scope-only", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
-    let planner = &fake.python_args("affected_scope.py --event")[0];
-    assert_eq!(value(planner, "--event"), "pull_request");
-    assert_eq!(value(planner, "--head"), HEAD);
-    assert_eq!(fake.arguments_seen, [ARGUMENTS.to_vec()]);
-    assert!(!planner.iter().any(|arg| arg.contains("constraint")));
-    // Verify, apply, and scope recording read the plan the planner wrote.
-    let plan = value(planner, "--plan-out");
-    assert_eq!(value(&fake.python_args("local_evidence.py verify")[0], "--plan"), plan);
-    assert_eq!(value(&fake.python_args("affected_scope.py --apply-to")[0], "--apply-to"), plan);
-    assert_eq!(value(&fake.python_args("local_evidence.py scope-record")[0], "--plan"), plan);
+    let (root, planner) = fake.selections()[0];
+    assert_eq!(root, crate::ci_push::planner::planned_root(&fake.root));
+    assert_eq!(planner.event.as_deref(), Some("pull_request"));
+    assert_eq!(planner.head, HEAD);
+    assert!(!planner.all && planner.plan_generation.is_none());
+    // The `--arguments-file` tail, as the planner read it.
+    assert_eq!(planner.files, ["kept.rs"]);
+    assert_eq!(planner.deleted, ["gone.rs"]);
+    assert!(planner.constraints.is_none() && planner.prohibitions.is_empty());
+    // The evidence verifier reads the plan the planner selected, and the
+    // reviewed plan is it with no evidence applied.
+    let verify = &fake.python_args("local_evidence.py verify")[0];
+    assert!(value(verify, "--plan").ends_with("plan.json"), "{verify:?}");
+    assert_eq!(fake.reviewed_field("head"), HEAD);
+    assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
 }
 
 
-#[rstest]
-#[case::plan("plan", "the planner could not resolve the committed scope of 111111111")]
-#[case::verify("verify", "published evidence could not be verified against the resolved plan of 111111111")]
-#[case::apply("apply", "the verified evidence could not be applied to the resolved plan of 111111111")]
-fn a_helper_failure_blocks_naming_the_revision_and_the_command(#[case] step: &'static str, #[case] expected: &str) {
+#[test]
+fn a_planner_failure_blocks_naming_the_revision_and_its_error() {
     let mut fake = Fake::new();
-    fake.fail = Some((step, 1, 3));
+    fake.fail = Some(("plan", 1, 3));
     let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 2);
     let text = problem(&outcome);
-    assert!(text.contains(expected), "{text}");
-    assert!(text.contains("exited with status 3") && text.contains(&format!("{step} refused")), "{text}");
+    assert!(text.contains("the planner could not resolve the committed scope of 111111111 against 333333333"), "{text}");
+    assert!(text.contains("plan refused"), "{text}");
+    assert_eq!(outcome.reviews[0].status, ReviewStatus::Blocked);
+    assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty());
+}
+
+#[test]
+fn a_verifier_failure_blocks_naming_the_revision_and_the_command() {
+    let mut fake = Fake::new();
+    fake.fail = Some(("verify", 1, 3));
+    let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 2);
+    let text = problem(&outcome);
+    assert!(text.contains("published evidence could not be verified against the resolved plan of 111111111"), "{text}");
+    assert!(text.contains("exited with status 3") && text.contains("verify refused"), "{text}");
     assert!(text.contains("`python ") && text.contains(".py "), "{text}");
     assert_eq!(outcome.reviews[0].status, ReviewStatus::Blocked);
-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
+    assert!(fake.gate_calls().is_empty() && fake.reviewed.is_empty());
+}
+
+/// A plan the overlay refuses: one of its cells names no known execution.
+const UNKNOWN_EXECUTION: &str = "\"execution\": \"elsewhere\"";
+
+#[test]
+fn an_evidence_application_failure_blocks_naming_the_revision() {
+    let mut fake = Fake::new();
+    let plan: &'static str = MACOS_EXECUTING.replacen("\"execution\": \"execute\"", UNKNOWN_EXECUTION, 1).leak();
+    assert!(plan.contains(UNKNOWN_EXECUTION));
+    fake.plans.insert(id(HEAD), plan);
+    let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 2);
+    let text = problem(&outcome);
+    assert!(text.contains("the verified evidence could not be applied to the resolved plan of 111111111"), "{text}");
+    assert!(fake.gate_calls().is_empty() && fake.reviewed.is_empty());
 }
 
 #[test]
 fn a_later_context_failure_publishes_nothing_and_runs_no_gate() {
-    // HEAD's own context records a scope receipt; the next update's review
-    // fails, so neither the note nor any gate may follow.
+    // HEAD's own context drafts a selection; the next update's review
+    // fails, so neither the submission nor any gate may follow.
     let mut fake = Fake::new();
     fake.fail = Some(("verify", 2, 1));
     let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
     let (outcome, fake) = push(fake, "strict", None, &input);
     assert_eq!(outcome.exit_code, 2);
-    assert_eq!(fake.python_args("local_evidence.py scope-record").len(), 1);
-    assert_eq!(fake.notes(), 0);
+    assert!(fake.submissions().is_empty());
     assert!(fake.gate_calls().is_empty());
-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
     assert!(matches!(blocked(&outcome), BlockReason::Review { update: Some(update), .. } if update == "refs/heads/second -> refs/heads/second"));
@@ -959,13 +1354,13 @@ fn a_revision_that_is_not_the_clean_checkout_is_reviewed_in_a_temporary_tree(
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(outcome.reviews[0].tree, TreeSource::Temporary);
     let tree = fake.root.parent().unwrap().join("tree-1");
-    let planner = fake.calls.iter().find_map(|call| match call {
-        Call::Python { script, cwd, args } if script == "affected_scope.py" && args[1] == "--event" => Some((cwd.clone(), args[0].clone())),
+    let (root, _) = fake.selections()[0];
+    assert_eq!(root, crate::ci_push::planner::planned_root(&tree));
+    let verify = fake.calls.iter().find_map(|call| match call {
+        Call::Python { script, args, .. } if script == "local_evidence.py" => Some(args[0].clone()),
         _ => None,
     });
-    let (cwd, script) = planner.unwrap();
-    assert_eq!(cwd, tree);
-    assert!(Path::new(&script).starts_with(&tree));
+    assert!(Path::new(&verify.unwrap()).starts_with(&tree));
     // The tree is released after the update's last context.
     let position = |wanted: &Call| fake.calls.iter().position(|call| call == wanted).unwrap();
     assert!(position(&Call::Materialize(id(pushed))) < position(&Call::Release));
@@ -981,7 +1376,7 @@ fn the_clean_checkout_is_planned_in_place() {
 
 /// The checkout changes after the push-start snapshot, while the
 /// interpreter is selected: the committed tree is materialized from the
-/// pushed commit, and the scope of that committed tree still publishes.
+/// pushed commit, and that committed tree is what is planned.
 #[rstest]
 #[case::dirtied(Transition::Dirty, "the checkout has uncommitted changes")]
 #[case::head_moved(Transition::Head(id(OTHER)), "HEAD moved off 111111111")]
@@ -995,18 +1390,17 @@ fn a_checkout_that_changes_before_tree_selection_is_not_reused(#[case] change: T
     assert_eq!(outcome.reviews[0].trigger, id(HEAD));
     assert_eq!(outcome.reviews[0].tree, TreeSource::Temporary);
     assert!(fake.calls.contains(&Call::Materialize(id(HEAD))));
-    let planner = &fake.python_args("affected_scope.py --event")[0];
-    assert!(Path::new(&planner[0]).starts_with(fake.root.parent().unwrap().join("tree-1")));
-    assert_eq!(value(planner, "--head"), HEAD);
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
-    assert!(fake.calls.contains(&Call::Note(id(HEAD))));
+    let (root, planner) = fake.selections()[0];
+    assert_eq!(root, crate::ci_push::planner::planned_root(&fake.root.parent().unwrap().join("tree-1")));
+    assert_eq!(planner.head, HEAD);
+    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
     assert!(fake.emitted.iter().any(|line| line.contains(why)), "{:#?}", fake.emitted);
 }
 
 #[test]
 fn a_temporary_tree_is_released_when_its_review_fails() {
     let mut fake = Fake::new();
-    fake.fail = Some(("apply", 1, 1));
+    fake.fail = Some(("verify", 1, 1));
     let (outcome, fake) = push(fake, "scope-only", None, &feature(OTHER));
     assert_eq!(outcome.exit_code, 2);
     assert_eq!(fake.calls.last(), Some(&Call::Release));
@@ -1019,8 +1413,8 @@ fn a_signal_during_review_blocks_with_its_status_and_runs_nothing_after() {
     let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 143);
     assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code: 143 });
-    assert!(fake.python_args("affected_scope.py --apply-to").is_empty());
-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
+    assert!(fake.reviewed.is_empty(), "no plan is reviewed after the signal");
+    assert!(fake.gate_calls().is_empty() && fake.submissions().is_empty());
 }
 
 // ----------------------------------------------------------- constraints --
@@ -1043,7 +1437,7 @@ fn an_executing_prohibited_cell_blocks_every_mode(#[case] mode: &str) {
         }
         other => panic!("{other:?}"),
     }
-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
+    assert!(fake.gate_calls().is_empty() && fake.submissions().is_empty());
 }
 
 #[rstest]
@@ -1106,68 +1500,149 @@ fn a_malformed_record_binds_and_names_its_field() {
     assert!(refusals[0].contains("bad.json") && refusals[0].contains("branch"), "{refusals:?}");
 }
 
-#[test]
-fn an_unreadable_reviewed_plan_blocks_even_with_an_empty_store() {
-    let mut fake = Fake::new();
-    fake.unreadable_review = true;
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 1);
-    let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
-    assert!(refusals[0].contains("review.json") && refusals[0].contains("cells"), "{refusals:?}");
-    assert_eq!(fake.notes(), 0);
-}
-
-// ------------------------------------------------------------ scope note --
+// ------------------------------------------------------------- selection --
 
 #[test]
-fn scope_is_published_after_every_review_and_before_auto_decides() {
+fn a_selection_is_submitted_after_every_review_and_before_auto_decides() {
     let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
-    let (outcome, fake) = push(Fake::new(), "auto", None, &input);
-    assert_eq!(outcome.exit_code, 0);
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
-    let note = fake.calls.iter().position(|call| *call == Call::Note(id(HEAD))).unwrap();
-    let last_helper = fake.calls.iter().rposition(|call| matches!(call, Call::Python { .. })).unwrap();
-    assert!(last_helper < note, "the note waits for every review");
+    let (outcome, fake) = push(publishing_fake(), "auto", None, &input);
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { base, .. } if *base == id(MAIN_TIP)));
+    let submitted = fake.calls.iter().position(|call| matches!(call, Call::Submit(_))).unwrap();
+    let last_selection = fake.calls.iter().rposition(|call| matches!(call, Call::Select { .. })).unwrap();
+    assert!(last_selection < submitted, "the submission waits for every review");
     assert!(fake.gate_calls().is_empty());
 }
 
 #[test]
-fn a_dirty_checkout_still_publishes_its_committed_scope() {
-    let mut fake = Fake::new();
+fn scope_only_submits_heads_selection_built_from_its_claim() {
+    let (outcome, fake) = push(publishing_fake(), "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let [submission] = fake.submissions()[..] else { panic!("{:#?}", fake.calls) };
+    assert_eq!(submission.environment, "macos-latest");
+    assert_eq!(submission.source.reference, "refs/heads/feature");
+    assert_eq!(submission.source.head.0, HEAD);
+    assert_eq!(submission.source.tree.0, TREE);
+    assert_eq!(submission.source.repository_id, evidence_client::RepositoryContext::rusty_biscuit().repository_id);
+    // The claim names the selection's own bytes and the context it planned.
+    let claim = &submission.claim;
+    assert_eq!(claim.selection_bytes, submission.selection.len() as u64);
+    assert_eq!(claim.context.head.0, HEAD);
+    assert_eq!(claim.context.base.as_ref().map(|base| base.0.as_str()), Some(MAIN_TIP));
+    assert_eq!(claim.context.diff_kind, evidence_client::plan_contract::transport::DiffKind::Computed);
+    assert_eq!(claim.context.integration_ref, "refs/heads/main");
+    let selection: serde_json::Value = serde_json::from_slice(&submission.selection).unwrap();
+    assert_eq!(selection["head"], HEAD);
+    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { locator, .. } if locator.starts_with("refs/heads/evidence/inbox/")));
+    assert!(advised(&fake, "Submitted the selection of 111111111 (base 333333333) at refs/heads/evidence/inbox/"));
+    assert!(fake.gate_calls().is_empty());
+}
+
+#[test]
+fn an_unpublishable_context_submits_nothing_and_says_so_once() {
+    // A remote that is not this repository plans an anonymous context.
+    let mut fake = publishing_fake();
+    fake.url = Some(ELSEWHERE.to_owned());
+    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(fake.submissions().is_empty());
+    let said: Vec<&String> = fake.emitted.iter().filter(|line| line.starts_with("No selection is submitted for 111111111")).collect();
+    assert_eq!(said.len(), 1, "{:#?}", fake.emitted);
+    assert!(said[0].contains("its planning context is unpublishable (anonymous)"), "{said:?}");
+    assert_eq!(outcome.selection, SelectionPublication::Withheld("its planning context is unpublishable (anonymous)".to_owned()));
+}
+
+#[rstest]
+#[case::notes(Fake::new(), "the evidence authority is notes")]
+#[case::paused(paused_fake(), "evidence publication is paused")]
+fn an_authority_that_ingests_no_submission_withholds_the_selection(#[case] mut fake: Fake, #[case] why: &str) {
+    fake.url = Some(super::bucket::THIS_REPOSITORY.to_owned());
+    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(fake.submissions().is_empty());
+    assert!(matches!(&outcome.selection, SelectionPublication::Withheld(reason) if reason.contains(why)), "{:?}", outcome.selection);
+}
+
+#[test]
+fn a_dirty_checkout_still_submits_its_committed_selection() {
+    let mut fake = publishing_fake();
     fake.dirty = true;
     let (outcome, _) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { base, .. } if *base == id(MAIN_TIP)));
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
 }
 
+/// The checkout is clean when it is chosen as the tree, then changes after
+/// its selection ran (the render step follows it): the selection may hold
+/// the edit, so it is not submitted as the commit's.
 #[test]
-fn a_failed_scope_publication_is_named_and_leaves_the_exit_code_alone() {
-    let mut fake = Fake::new();
-    fake.note_fails = true;
+fn a_checkout_that_changes_while_it_is_planned_in_place_submits_no_selection() {
+    let mut fake = publishing_fake();
+    fake.transition = Some(("render", Transition::Dirty));
     let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0);
-    assert!(matches!(&outcome.scope, ScopePublication::Failed { message, .. } if message.contains("refused")));
-    assert!(fake.emitted.iter().any(|line| line.contains("Scope evidence PUBLICATION failed for 111111111")));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
+    assert!(fake.submissions().is_empty());
+    assert_eq!(
+        outcome.selection,
+        SelectionPublication::Withheld(
+            "the checkout changed while it was planned (the checkout has uncommitted changes)".to_owned()
+        )
+    );
 }
 
 #[test]
-fn a_refused_scope_recording_still_feeds_the_reviewed_plan_to_the_gates() {
-    // `scope-record` refuses a base that is not an ancestor; the comparison
-    // itself is still the reviewed one.
-    let mut fake = Fake::new();
-    fake.fail = Some(("scope-record", 1, 1));
+fn a_failed_submission_is_named_and_leaves_the_exit_code_alone() {
+    let mut fake = publishing_fake();
+    fake.submit_fails = true;
+    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(matches!(&outcome.selection, SelectionPublication::Failed { message, .. } if message.contains("refused")));
+    assert!(advised(&fake, "Selection SUBMISSION failed for 111111111"), "{:#?}", fake.emitted);
+    assert!(!outcome.diagnostics.iter().any(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(_))));
+}
+
+#[test]
+fn a_failed_submission_still_feeds_the_reviewed_plan_to_the_gates() {
+    let mut fake = publishing_fake();
+    fake.submit_fails = true;
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.exit_code, 0);
-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
-    assert_eq!(fake.notes(), 0);
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(matches!(outcome.selection, SelectionPublication::Failed { .. }));
     assert!(outcome.gates.as_ref().unwrap().plan_in.is_some());
-    assert!(fake.emitted.iter().any(|line| line.contains("Scope evidence RECORDING failed")));
+    assert_eq!(fake.gate_calls().len(), 1);
+}
+
+#[test]
+fn no_session_call_writes_a_scope_note() {
+    // The session has no note boundary at all; every Git write a push makes
+    // is a submission through the inbox transport.
+    let (_, fake) = push(publishing_fake(), "strict", None, &feature(HEAD));
+    assert!(fake.calls.iter().all(|call| !format!("{call:?}").contains("ci-local/scope")));
+    assert_eq!(fake.submissions().len(), 1);
+}
+
+/// A fake that pushes this repository under `r2` with writes enabled, so its
+/// selection is published.
+pub(super) fn publishing_fake() -> Fake {
+    let mut fake = super::bucket::bucket_fake(&super::bucket::MemoryStore::with_state("r2"));
+    fake.pin = PinReading::Read(Capabilities::runtime());
+    fake
+}
+
+fn paused_fake() -> Fake {
+    super::bucket::bucket_fake(&super::bucket::MemoryStore::with_state("paused"))
+}
+
+fn advised(fake: &Fake, needle: &str) -> bool {
+    fake.emitted.iter().any(|line| line.contains(needle))
 }
 
 // ----------------------------------------------------------------- gates --
 
-/// The checkout changes after the review, while scope is published: the
-/// gates get no reviewed plan, so they replan, and validation is withheld.
+/// The checkout changes after the tree was chosen, while the plan is
+/// rendered: the gates get no reviewed plan, so they replan, and validation
+/// is withheld.
 #[rstest]
 #[case::dirtied(Transition::Dirty, WithholdReason::FinalDirty)]
 #[case::unreadable_status(Transition::UnreadableStatus, WithholdReason::FinalDirty)]
@@ -1178,15 +1653,14 @@ fn a_checkout_that_changes_before_the_gates_replans_and_publishes_no_validation(
     #[case] reason: WithholdReason,
 ) {
     let mut fake = Fake::new();
-    fake.transition = Some(("note", change));
+    fake.transition = Some(("render", change));
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
 }
 
 fn gate_variables(fake: &Fake) -> HashMap<String, String> {
@@ -1201,24 +1675,26 @@ fn a_clean_head_feeds_its_reviewed_plan_to_the_gates_and_publishes_validation() 
     let (outcome, fake) = push(Fake::new(), "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     let variables = gate_variables(&fake);
-    let review = value(&fake.python_args("affected_scope.py --apply-to")[0], "--plan-out").to_owned();
-    assert_eq!(variables["BISCUIT_CI_PLAN_IN"], review);
+    let review = &variables["BISCUIT_CI_PLAN_IN"];
+    assert!(review.ends_with("review.json"), "{review}");
     for name in ["BISCUIT_CI_SCOPE_OUT", "BISCUIT_CI_PLAN_OUT", "BISCUIT_CI_REPORTS_OUT"] {
         assert!(variables.contains_key(name), "{name}");
     }
     // The receipt is recorded against the same context's raw plan and base.
-    let record = &fake.python_args("local_evidence.py record-cells")[0];
-    let raw = value(&fake.python_args("affected_scope.py --event")[0], "--plan-out").to_owned();
-    assert_eq!(value(record, "--plan"), raw);
-    assert_eq!(value(record, "--base"), MAIN_TIP);
-    assert_eq!(value(record, "--environment"), "macos-latest");
+    let receipt = fake.published_receipt();
+    let raw = evidence_client::canonical::load_strict(&fake.verified_plans[0], usize::MAX).unwrap();
+    let scope_identity = evidence_client::canonical::identity(&evidence_client::canonical::canonical(&raw));
+    assert_eq!(receipt["scope_identity"], scope_identity.as_str());
+    assert_eq!((receipt["base"].as_str(), receipt["head"].as_str(), receipt["tree"].as_str()), (Some(MAIN_TIP), Some(HEAD), Some(TREE)));
+    assert_eq!(receipt["environment"], "macos-latest");
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
-    assert_eq!(value(record, "--report-dir"), report_dir.to_string_lossy());
+    assert_eq!(receipt["host"]["report_dir"], report_dir.to_string_lossy().as_ref());
+    assert_eq!(receipt["cells"][0]["report"], "alpha-L1.xml");
     assert_eq!(
         outcome.validation,
         Some(Validation::Published {
             environment: "macos-latest".to_owned(),
-            cells: Some(2),
+            cells: Some(1),
             report_dir: report_dir.clone(),
         })
     );
@@ -1238,15 +1714,16 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
     fake.dirty = dirty;
     let (outcome, fake) = push(fake, "strict", selection, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
-    let Call::Gates { selection: selectors, variables } = fake.gate_calls()[0].clone() else { panic!() };
+    let Call::Gates { selection: selectors, variables, .. } = fake.gate_calls()[0].clone() else { panic!() };
     assert!(!variables.contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
     if selection.is_some() {
         assert_eq!(selectors, ["alpha", "beta"]);
     }
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     // The override narrows the gates only, never the review.
-    assert_eq!(fake.helpers().iter().filter(|label| label.ends_with("--event")).count(), 1);
+    assert_eq!(fake.selections().len(), 1);
+    assert!(fake.selections()[0].1.environments.is_empty() && fake.selections()[0].1.files == ["kept.rs"]);
 }
 
 #[test]
@@ -1255,7 +1732,7 @@ fn a_push_that_does_not_carry_head_reviews_its_revision_and_withholds_validation
     let (outcome, fake) = push(Fake::new(), "strict", None, &input);
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.reviews[0].trigger, id(OTHER));
-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"));
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::OutgoingHeadMissing)));
 }
@@ -1272,7 +1749,7 @@ fn a_strict_failure_publishes_its_complete_evidence_then_blocks() {
     assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
     // Publication comes before the verdict.
-    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Info(text) if text.starts_with("Published 2"))).unwrap();
+    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Info(text) if text.starts_with("Published 1"))).unwrap();
     let verdict = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(_))).unwrap();
     assert!(published < verdict);
 }
@@ -1300,14 +1777,13 @@ fn an_interrupted_run_blocks_even_in_warn_and_withholds_validation(#[case] gates
         assert_eq!(outcome.exit_code, exit_code, "{mode}");
         assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code });
         assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::Interrupted)));
-        assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+        assert!(fake.published.is_empty());
         assert!(!fake.evidence_root().exists(), "nothing is retained for an interrupted run");
     }
 }
 
 #[rstest]
-#[case::head_moved(Gates { head_after: Some(id(OTHER)), ..Gates::default() }, WithholdReason::HeadChanged)]
-#[case::dirtied(Gates { dirty_after: true, ..Gates::default() }, WithholdReason::FinalDirty)]
+#[case::tree_dirtied(Gates { tree_dirtied: true, ..Gates::default() }, WithholdReason::SnapshotChanged)]
 #[case::no_plan(Gates { plan: false, ..Gates::default() }, WithholdReason::NoLocalPlan)]
 #[case::no_manifest(Gates { manifest: false, ..Gates::default() }, WithholdReason::EmptyManifest)]
 fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gates, #[case] reason: WithholdReason) {
@@ -1316,8 +1792,49 @@ fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gate
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     assert!(fake.emitted.iter().any(|line| line.starts_with("No validation receipt:")));
+}
+
+/// A companion-only cell runs no nextest and stages no manifest record: its
+/// staged case results are the run, and the receipt names them. A failing
+/// case is published as the cell's failure.
+#[rstest]
+#[case::passing(true, "pass")]
+#[case::failing(false, "fail")]
+fn a_companion_only_run_is_recorded_from_its_case_results(#[case] pass: bool, #[case] outcome: &str) {
+    let mut fake = Fake::new();
+    fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
+    fake.gates = Gates {
+        manifest: false, report: None, maintenance: true, cases_pass: pass, plan_document: Some(MACOS_COMPANION_ONLY),
+        ..Gates::default()
+    };
+    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
+    let receipt = fake.published_receipt();
+    let cell = &receipt["cells"][0];
+    assert_eq!(cell["report"], "companions/L1/alpha/companions.json");
+    assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some(outcome), Some("complete")));
+    assert_eq!(cell["counts"]["total"], 2);
+    assert!(cell.get("cargo_reports").is_none(), "a companion-only cell has no nextest report");
+    let retained = fake.evidence_root().join(HEAD).join("macos-latest").join("companions/L1/alpha/companions.json");
+    assert!(retained.is_file(), "the case results are retained before the receipt names them");
+}
+
+/// The case listing alone (the runner stopped before writing results)
+/// records the companion-only cell `partial` and failing.
+#[test]
+fn a_companion_only_run_without_case_results_is_recorded_partial() {
+    let mut fake = Fake::new();
+    fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
+    fake.gates = Gates {
+        manifest: false, report: None, maintenance: true, plan_document: Some(MACOS_COMPANION_ONLY), ..Gates::default()
+    };
+    fake.gates.results_missing = true;
+    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
+    let cell = &fake.published_receipt()["cells"][0];
+    assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some("fail"), Some("partial")));
 }
 
 #[test]
@@ -1361,7 +1878,7 @@ fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::ReportRetentionFailed)));
-    assert!(fake.python_args("local_evidence.py record-cells").is_empty());
+    assert!(fake.published.is_empty());
     let kept = fake
         .emitted
         .iter()
@@ -1375,7 +1892,6 @@ fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
 #[rstest]
 #[case::recorded_locally(("publish-receipt", 1, 4), "RecordedLocally")]
 #[case::publish_failed(("publish-receipt", 1, 2), "PublishFailed")]
-#[case::record_refused(("record-cells", 1, 1), "RecordFailed")]
 fn a_publication_failure_is_advisory_and_keeps_the_reports(
     #[case] fail: (&'static str, usize, i32),
     #[case] expected: &str,
@@ -1387,6 +1903,25 @@ fn a_publication_failure_is_advisory_and_keeps_the_reports(
     let validation = format!("{:?}", outcome.validation.unwrap());
     assert!(validation.starts_with(expected), "{validation}");
     assert!(fake.evidence_root().join(HEAD).join("macos-latest").join("alpha-L1.xml").is_file());
+}
+
+/// The recorder refuses a staging manifest it cannot read: no receipt is
+/// published, the advisory names the refusal, and the reports stay retained.
+#[test]
+fn a_refused_recording_is_advisory_and_keeps_the_reports() {
+    let mut fake = Fake::new();
+    fake.gates.manifest_text = Some("{\"cell\": \"alpha\"}\n");
+    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0);
+    let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
+    assert_eq!(outcome.validation, Some(Validation::RecordFailed { report_dir: report_dir.clone() }));
+    assert!(fake.published.is_empty());
+    assert!(
+        fake.emitted.iter().any(|line| line.contains("record-cells refused the staged reports") && line.contains("tier is absent")),
+        "{:#?}",
+        fake.emitted
+    );
+    assert!(report_dir.join("alpha-L1.xml").is_file());
 }
 
 #[test]

@@ -10,6 +10,12 @@ import type { JsonNumber, JsonValue } from "./json.ts";
 
 export const COLLECTION_SCHEMA_VERSION = 3;
 export const RECEIPT_SCHEMA_VERSION = 2;
+/**
+ * The optional receipt-cell field naming a mixed cell's nextest reports,
+ * whose `report` is its maintenance case results. The adapter cites each
+ * beside `report` and leaves the field out of the observation's cell.
+ */
+export const CARGO_REPORTS = "cargo_reports";
 /** A version-1 receipt is legacy evidence; this store has no adapter for it. */
 export const LEGACY_RECEIPT_SCHEMA_VERSION = 1;
 
@@ -72,6 +78,8 @@ export interface ReceiptCell {
   failure_detail_truncated?: JsonValue;
   build?: ReceiptBuild;
   test_filter?: string;
+  /** A receipt's mixed cell only (`CARGO_REPORTS`); never on an observation's cell. */
+  cargo_reports?: string[];
 }
 
 export interface ReceiptHost {

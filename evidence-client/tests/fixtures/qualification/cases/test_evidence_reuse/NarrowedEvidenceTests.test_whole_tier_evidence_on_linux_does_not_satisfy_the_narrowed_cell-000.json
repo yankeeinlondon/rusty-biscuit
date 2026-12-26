@@ -1,0 +1,76 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/736fdd828bf785e8ac5aeb9966c0274fe2575eb26ff030bad7d6e1263aaaa67b.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9086e269bedb3ac4d23e593707400c393d19550c8665bc4b176ead48ff6b0348.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/ubuntu-latest": "17a207f3c59fdd66ccbcc688bee70c8703aefb40"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "NarrowedEvidenceTests.test_whole_tier_evidence_on_linux_does_not_satisfy_the_narrowed_cell-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt055-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "ubuntu-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "6.8",
+              "os": "Linux",
+              "report_dir": "/r"
+            },
+            "ref": "refs/notes/ci-local/ubuntu-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NarrowedEvidenceTests.test_whole_tier_evidence_on_linux_does_not_satisfy_the_narrowed_cell-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "NarrowedEvidenceTests.test_whole_tier_evidence_on_linux_does_not_satisfy_the_narrowed_cell",
+  "test_outcome": "pass"
+}

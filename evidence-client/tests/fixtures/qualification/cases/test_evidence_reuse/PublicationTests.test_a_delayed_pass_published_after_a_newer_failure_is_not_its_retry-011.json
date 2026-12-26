@@ -1,0 +1,238 @@
+{
+  "arguments": {
+    "existing": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 1,
+            "passed": 3,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 33,
+          "exit_code": 100,
+          "failed_tests": [
+            "suite::boom"
+          ],
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "fail",
+          "package": "alpha",
+          "report": "alpha-L1-fail-33.xml"
+        },
+        "completion": "complete",
+        "observation_id": "c4fc1552334dc24140558fc185ec191d5a82053d52342a84b310f07d21adacff",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "seed",
+          "seed_id": "seed-1"
+        },
+        "proof": {
+          "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+          "nextest_version": "0.9.99",
+          "target": "aarch64-apple-darwin"
+        },
+        "reports": [
+          {
+            "bytes": 36,
+            "path": "alpha-L1-fail-33.xml",
+            "sha256": "43a6c27b0b91c2e63617b6002f349e772b7c5242b614e828369b758ec200773c",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ],
+    "new": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-12.xml"
+        },
+        "completion": "complete",
+        "observation_id": "7c871cc394fdd006ec6df941d38835f2282c1e1aaafef9c3baae8f5de2cee2d5",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "seed",
+          "seed_id": "seed-1"
+        },
+        "proof": {
+          "completion_record_digest": "795e20e8ff45d839bd7fb9e8f4bc6bf021330ee2bb105529a726a149218f704a",
+          "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+          "nextest_version": "0.9.99",
+          "target": "aarch64-apple-darwin"
+        },
+        "reports": [
+          {
+            "bytes": 36,
+            "path": "alpha-L1-pass-12.xml",
+            "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/4709bf67614891a8f2e6e43903d3ed4477f0cb4b8ff2fd445a5587c6f873acc7.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "198ad8998e351a905e43035e135427c46206d852",
+      "885da910cecdc60ed03ba3a8721f928f8351844e",
+      "e1fa19e606b7db581d6619ed7dc9fc8cc912f281"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9eed3d6950a00147567c0e7ed405fdbb45cc063067d221e9e382056616ac8e38.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "8a568b351486b360c6bd7888e12b014c72abe7e7",
+      "refs/notes/ci-remote/macos-latest": "e30f3f91753c87680aec795a8de1f5ddc68194fa",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry-011",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt104-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 12,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "alpha",
+        "report": "alpha-L1-pass-12.xml"
+      },
+      "completion": "complete",
+      "observation_id": "7c871cc394fdd006ec6df941d38835f2282c1e1aaafef9c3baae8f5de2cee2d5",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "seed",
+        "seed_id": "seed-1"
+      },
+      "proof": {
+        "completion_record_digest": "795e20e8ff45d839bd7fb9e8f4bc6bf021330ee2bb105529a726a149218f704a",
+        "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+        "nextest_version": "0.9.99",
+        "target": "aarch64-apple-darwin"
+      },
+      "reports": [
+        {
+          "bytes": 36,
+          "path": "alpha-L1-pass-12.xml",
+          "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    },
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 1,
+          "passed": 3,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 33,
+        "exit_code": 100,
+        "failed_tests": [
+          "suite::boom"
+        ],
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "fail",
+        "package": "alpha",
+        "report": "alpha-L1-fail-33.xml"
+      },
+      "completion": "complete",
+      "observation_id": "c4fc1552334dc24140558fc185ec191d5a82053d52342a84b310f07d21adacff",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "seed",
+        "seed_id": "seed-1"
+      },
+      "proof": {
+        "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+        "nextest_version": "0.9.99",
+        "target": "aarch64-apple-darwin"
+      },
+      "reports": [
+        {
+          "bytes": 36,
+          "path": "alpha-L1-fail-33.xml",
+          "sha256": "43a6c27b0b91c2e63617b6002f349e772b7c5242b614e828369b758ec200773c",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry-011",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry",
+  "test_outcome": "pass"
+}

@@ -147,15 +147,19 @@ def receipt_observations(
     for cell in receipt["cells"]:
         reports = []
         if cell["completion"] == "complete":
-            try:
-                digest, size = file_digest(directory / cell["report"])
-            except OSError as error:
-                raise PublicationError(
-                    f"{directory} does not retain {cell['report']}: {error}"
-                ) from error
-            reports.append(
-                {"path": cell["report"], "sha256": digest, "bytes": size, "store": "host-dir"}
-            )
+            # A mixed cell cites its nextest reports before its case results,
+            # in the order a hosted mixed observation does.
+            for path in [*cell.get(schema.CARGO_REPORTS, []), cell["report"]]:
+                try:
+                    digest, size = file_digest(directory / path)
+                except OSError as error:
+                    raise PublicationError(
+                        f"{directory} does not retain {path}: {error}"
+                    ) from error
+                reports.append(
+                    {"path": path, "sha256": digest, "bytes": size, "store": "host-dir"}
+                )
+        cell = {key: value for key, value in cell.items() if key != schema.CARGO_REPORTS}
         producer: dict[str, Any] = {"kind": kind, "host": dict(host)}
         if run_id:
             producer["run_id"] = run_id

@@ -2,21 +2,25 @@
 //! retired shell suite's `make_publishing_repo`, `stage_fixture_tools`,
 //! `make_stacked_repo`, and `stage_ci_local_harness`.
 //!
-//! The checkout commits the real evidence helpers `ci-push` runs
-//! (`scripts/ci/local_evidence.py`, `observation_notes.py`, and the helper
-//! modules they import) and, as `scripts/ci/affected_scope.py`, the
-//! stub planner in `scripts/ci/fixtures/pre-push/affected_scope_stub.py`: the
-//! real planner needs the Cargo workspace it lives in. `main` is on a bare
-//! `origin.git`; `feature` is checked out one commit ahead.
+//! The checkout is the Cargo workspace of [`crate::workspace`], which the
+//! planner `ci-push` runs in process plans for real, with only the host's
+//! CI environment scheduled unless a test names another. It also commits
+//! the real evidence helpers `ci-push` runs (`scripts/ci/local_evidence.py`,
+//! `observation_notes.py`, and the helper modules they import) and the
+//! gate-input policy `local_evidence.py` reads beside itself
+//! (`scripts/ci/gate-input-policy.json`). `main` is on a bare `origin.git`;
+//! `feature` is checked out one commit ahead.
 //!
 //! `ci-push` runs with a cleared environment: `PATH` is the stub directory
-//! (`just`, `gh`, `sniff` copies of `ci-push-test-tool`) followed by the
+//! (`just`, `gh`, `sniff`, and `cargo` copies of `ci-push-test-tool`; the
+//! `cargo` stub answers the planner's `cargo metadata`) followed by the
 //! directories of the real tools a run needs, and home, temporary, evidence,
 //! and constraint directories all live in the fixture.
 //!
 //! The CI environment is the host's (`ci-push` reads it through sniff), so
-//! every plan fixture is relabeled before use: its `macos-latest` and the
-//! host's environment trade names. On macOS that is the identity.
+//! a plan fixture fed straight to the recipe is relabeled before use: its
+//! `macos-latest` and the host's environment trade names. On macOS that is
+//! the identity.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -36,7 +40,12 @@ pub const GITHUB_URL: &str = "git@github.com:acme/widgets.git";
 /// The reason every whole-environment prohibition here states.
 pub const PROHIBITION_REASON: &str = "do not rerun WSL for this branch";
 
-const STUB_PLANNER: &str = include_str!("../../ci/fixtures/pre-push/affected_scope_stub.py");
+/// The fixture's global Git configuration. Automatic maintenance is off: a
+/// push otherwise starts `git maintenance run --auto` on both ends, two
+/// more processes (20–50 ms each on Windows) that no assertion reads.
+const FIXTURE_GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+
+const GATE_INPUT_POLICY: &str = include_str!("../../ci/gate-input-policy.json");
 
 /// The host's CI environment, as `ci-push` derives it.
 pub fn host_environment() -> &'static str {
@@ -153,37 +162,137 @@ fn recipe_bash() -> PathBuf {
 }
 
 /// A Python 3.10 or newer from the inherited `PATH`, as `ci-push` will find
-/// it once its directory leads the fixture `PATH`. With `compile`, the same
-/// interpreter start also writes the bytecode of every module in that
-/// directory beside it (in `__pycache__`, which a fixture checkout ignores).
-/// `ci-push` runs its helpers with `PYTHONDONTWRITEBYTECODE=1`, which stops
-/// them writing bytecode but not reading it: without this, every helper
-/// start recompiles thousands of lines, about 55 ms each on native Windows.
-fn real_python(compile: Option<&Path>) -> PathBuf {
+/// it once its directory leads the fixture `PATH`.
+pub fn real_python() -> PathBuf {
     for name in ["python3", "python"] {
         let Some(candidate) = find_tool(name) else {
             continue;
         };
-        let mut probe = Command::new(&candidate);
-        probe.args([
-            "-c",
-            "import sys\n\
-             if sys.version_info < (3, 10): sys.exit(1)\n\
-             if len(sys.argv) > 1:\n\
-             \x20   import compileall\n\
-             \x20   sys.exit(0 if compileall.compile_dir(sys.argv[1], quiet=1) else 86)\n",
-        ]);
-        if let Some(directory) = compile {
-            probe.arg(directory);
-        }
-        let output = probe.stdin(Stdio::null()).output();
-        match output.map(|output| output.status.code()) {
-            Ok(Some(0)) => return candidate,
-            Ok(Some(86)) => panic!("{} could not compile {compile:?}", candidate.display()),
-            _ => continue,
+        let qualifies = Command::new(&candidate)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 10))"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if qualifies {
+            return candidate;
         }
     }
     panic!("python3 (3.10 or newer) must be on PATH: this L1 test runs the real evidence helpers");
+}
+
+/// The start every repository fixture copies: `repo/` with `main` checked
+/// out and on the bare `origin.git/`, its helpers' bytecode in
+/// `scripts/ci/__pycache__` (which the checkout ignores). Built once per
+/// build of this test binary, interpreter, and set of helper sources, and
+/// shared by its test processes (nextest runs each test in a process of its
+/// own): building it starts an interpreter and writes some forty files,
+/// about 0.4 s on native Windows, against tens of milliseconds to copy.
+///
+/// `ci-push` runs its helpers with `PYTHONDONTWRITEBYTECODE=1`, which stops
+/// them writing bytecode but not reading it: without it, every helper start
+/// recompiles thousands of lines, about 55 ms each on native Windows. The
+/// bytecode is hash-checked, so a module a test rewrites is recompiled by the
+/// interpreter that runs it, never run stale.
+///
+/// It lives beside the binary, keyed by the binary and every input, one
+/// subdirectory per set of `scheduled` environments (the one input that
+/// varies between tests of one build); a process that finds none builds one
+/// and renames it into place (a racing process's copy is discarded), and
+/// removes other keys' templates. `origin`'s URL in
+/// it names the build directory; [`Evidence::with_feature`] repoints it.
+fn repository_template(python: &Path, scheduled: &[&str]) -> PathBuf {
+    use std::hash::Hasher as _;
+    let mut files = ci_helpers();
+    files.push(("scripts/ci/gate-input-policy.json".to_owned(), GATE_INPUT_POLICY.to_owned()));
+    // The helpers' bytecode must never dirty the tree.
+    files.push((".gitignore".to_owned(), "__pycache__/\n".to_owned()));
+    files.push(("README.md".to_owned(), "base\n".to_owned()));
+    files.extend(crate::workspace::files(scheduled));
+    let exe = std::env::current_exe().unwrap();
+    let metadata = std::fs::metadata(&exe).unwrap();
+    let modified = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let mut key = biscuit_hash::XxHasher::new();
+    // Every variable-length field is length-prefixed, so no two different
+    // inputs feed the same byte stream.
+    let mut field = |bytes: &[u8]| {
+        key.write(&(bytes.len() as u64).to_le_bytes());
+        key.write(bytes);
+    };
+    field(exe.as_os_str().as_encoded_bytes());
+    field(&metadata.len().to_le_bytes());
+    field(&modified.as_nanos().to_le_bytes());
+    field(python.as_os_str().as_encoded_bytes());
+    // The environments table follows from `scheduled`, which names the
+    // template within the key.
+    for (relative, text) in files.iter().filter(|(relative, _)| relative != ".github/ci/environments.json") {
+        field(relative.as_bytes());
+        field(text.as_bytes());
+    }
+    let parent = exe.parent().unwrap().join("ci-push-repository-templates");
+    let keyed = parent.join(format!("{:016x}", key.finish()));
+    let template = keyed.join(scheduled.join("+"));
+    if template.is_dir() {
+        return template;
+    }
+    std::fs::create_dir_all(&keyed).unwrap();
+    let building = tempfile::tempdir_in(&keyed).unwrap();
+    let repo = building.path().join("repo");
+    let origin = building.path().join("origin.git");
+    let git = init(&repo);
+    for (relative, text) in &files {
+        write(&repo, relative, text);
+    }
+    commit_all(&git, "base");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    git2::Repository::init_opts(&origin, &options).unwrap();
+    git.remote("origin", origin.to_str().unwrap()).unwrap();
+    push(&git, &["refs/heads/main:refs/heads/main"]);
+    drop(git);
+    let compiled = Command::new(python)
+        .args([
+            "-c",
+            "import compileall, py_compile, sys\n\
+             sys.exit(0 if compileall.compile_dir(sys.argv[1], quiet=1, \
+             invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH) else 1)\n",
+        ])
+        .arg(repo.join("scripts").join("ci"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{} could not compile the helpers: {}",
+        python.display(),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let built = building.keep();
+    if std::fs::rename(&built, &template).is_err() {
+        assert!(template.is_dir(), "the repository template could not be put in place at {template:?}");
+        let _ = std::fs::remove_dir_all(&built);
+    }
+    // Another key is an earlier build's or sources'; an unfinished build is a
+    // racing process's.
+    for entry in std::fs::read_dir(&parent).unwrap().flatten() {
+        let name = entry.file_name();
+        if name.len() == 16 && name != keyed.file_name().unwrap() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    template
+}
+
+/// Copies the directory `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
 }
 
 /// What a fixture `_test <pkg>` does in the real-recipe runs.
@@ -297,25 +406,47 @@ pub struct Evidence {
     /// `main`'s commit, which is also `origin/main` until a test moves it.
     pub main: git2::Oid,
     behaviors: RefCell<Map<String, Value>>,
-    planner_plan: RefCell<Option<PathBuf>>,
     extra_path: RefCell<Vec<PathBuf>>,
-    planner_hang: RefCell<Option<PathBuf>>,
-    /// The recipe's self-test suites, once the harness is staged.
-    self_test_suites: RefCell<Vec<String>>,
     /// How many [`Evidence::helpers`] runs have started.
     helper_runs: std::cell::Cell<usize>,
 }
 
 impl Evidence {
-    /// `make_publishing_repo` with `work.txt` as the feature commit.
+    /// `make_publishing_repo` with a change to `alpha` as the feature
+    /// commit, which plans `alpha`'s cells.
     pub fn new() -> Self {
-        Self::with_feature("work.txt", "work")
+        Self::with_feature("pkg/alpha/src/lib.rs", "work")
     }
 
     /// `make_publishing_repo <file> <content>`: `main` holds the helpers, a
-    /// README, `pkg/alpha/src/lib.rs`, and the committed policy, and is on
-    /// `origin`; `feature` adds `file` and is checked out.
+    /// README, and the workspace, and is on `origin`; `feature` writes
+    /// `file` and is checked out.
     pub fn with_feature(file: &str, content: &str) -> Self {
+        Self::with_features(&[(file, content)], &[host_environment()])
+    }
+
+    /// A feature commit changing both members, which plans both.
+    pub fn two_packages() -> Self {
+        Self::with_features(
+            &[("pkg/alpha/src/lib.rs", "alpha lib"), ("pkg/beta/src/lib.rs", "beta lib")],
+            &[host_environment()],
+        )
+    }
+
+    /// [`Self::new`] with [`crate::workspace::other_environment`] scheduled
+    /// beside the host's, so its `alpha` cell executes where a prohibition
+    /// can bind it.
+    pub fn scheduling_other() -> Self {
+        let host = host_environment();
+        Self::with_features(
+            &[("pkg/alpha/src/lib.rs", "work")],
+            &[host, crate::workspace::other_environment(host)],
+        )
+    }
+
+    /// The feature commit writes each `(file, content)`; `scheduled` are the
+    /// environments the committed table plans for a pull request or a push.
+    pub fn with_features(changes: &[(&str, &str)], scheduled: &[&str]) -> Self {
         let root = tempfile::tempdir().expect("create the fixture root");
         let repo = root.path().join("repo");
         let origin = root.path().join("origin.git");
@@ -323,31 +454,22 @@ impl Evidence {
         for directory in [&home, &root.path().join("tmp")] {
             std::fs::create_dir_all(directory).unwrap();
         }
-        std::fs::write(root.path().join("gitconfig"), "").unwrap();
+        std::fs::write(root.path().join("gitconfig"), FIXTURE_GITCONFIG).unwrap();
 
-        let git = init(&repo);
-        copy_ci_helpers(&repo.join("scripts").join("ci"));
-        write(&repo, "scripts/ci/affected_scope.py", STUB_PLANNER);
-        // The helpers' bytecode must never dirty the tree.
-        write(&repo, ".gitignore", "__pycache__/\n");
-        write(&repo, "README.md", "base\n");
-        write(&repo, "pkg/alpha/src/lib.rs", "base lib\n");
-        write(
-            &repo,
-            ".github/ci/policy.json",
-            "{\"preflight_reason\": \"committed policy\"}\n",
-        );
-        let main = commit_all(&git, "base");
-        let mut options = git2::RepositoryInitOptions::new();
-        options.bare(true).initial_head("main");
-        git2::Repository::init_opts(&origin, &options).unwrap();
-        git.remote("origin", origin.to_str().unwrap()).unwrap();
-        push(&git, &["refs/heads/main:refs/heads/main"]);
+        let python = real_python();
+        let template = repository_template(&python, scheduled);
+        copy_tree(&template.join("repo"), &repo);
+        copy_tree(&template.join("origin.git"), &origin);
+        let git = git2::Repository::open(&repo).unwrap();
+        git.remote_set_url("origin", origin.to_str().unwrap()).unwrap();
+        let main = git.refname_to_id("refs/heads/main").unwrap();
         switch(&git, "feature", main);
-        write(&repo, file, &format!("{content}\n"));
+        for (file, content) in changes {
+            write(&repo, file, &format!("{content}\n"));
+        }
         commit_all(&git, "head");
 
-        Self::assemble(root, repo, origin, main)
+        Self::assemble(root, repo, origin, main, python)
     }
 
     /// A fixture for running the real recipe directly ([`Self::run_recipe`]):
@@ -362,21 +484,27 @@ impl Evidence {
         for directory in [&repo, &root.path().join("home"), &root.path().join("tmp")] {
             std::fs::create_dir_all(directory).unwrap();
         }
-        std::fs::write(root.path().join("gitconfig"), "").unwrap();
-        Self::assemble(root, repo, origin, git2::Oid::zero())
+        std::fs::write(root.path().join("gitconfig"), FIXTURE_GITCONFIG).unwrap();
+        Self::assemble(root, repo, origin, git2::Oid::zero(), real_python())
     }
 
-    fn assemble(root: TempDir, repo: PathBuf, origin: PathBuf, main: git2::Oid) -> Self {
-        let helpers = repo.join("scripts").join("ci");
-        let python = real_python(Some(helpers.as_path()).filter(|helpers| helpers.is_dir()));
+    fn assemble(root: TempDir, repo: PathBuf, origin: PathBuf, main: git2::Oid, python: PathBuf) -> Self {
         let environment = host_environment();
-        let tools = Fixture::new(&["just", "gh", "sniff"], json!({}));
+        let tools = Fixture::new(&["just", "gh", "sniff", "cargo"], json!({}));
         let mut behaviors = Map::new();
         behaviors.insert("just".into(), json!({ "exit": 0 }));
         behaviors.insert("gh".into(), json!({ "stdout": "[]" }));
         behaviors.insert(
             "sniff".into(),
             json!({ "stdout": sniff_os_json(environment) }),
+        );
+        behaviors.insert(
+            "cargo".into(),
+            crate::workspace::cargo_behavior(
+                &python,
+                &root.path().join("cargo-metadata"),
+                json!({ "stderr": "fixture cargo: unexpected subcommand\n", "exit": 99 }),
+            ),
         );
         let fixture = Evidence {
             evidence: root.path().join("evidence"),
@@ -390,10 +518,7 @@ impl Evidence {
             python,
             main,
             behaviors: RefCell::new(behaviors),
-            planner_plan: RefCell::new(None),
             extra_path: RefCell::new(Vec::new()),
-            planner_hang: RefCell::new(None),
-            self_test_suites: RefCell::new(Vec::new()),
             helper_runs: std::cell::Cell::new(0),
         };
         fixture.write_behaviors();
@@ -405,7 +530,11 @@ impl Evidence {
     /// checked out. With `remote_parent_behind`, the remote's `parent` still
     /// holds main's commit. Returns the fixture, parent, and child commits.
     pub fn stacked(remote_parent_behind: bool) -> (Self, git2::Oid, git2::Oid) {
-        let fixture = Self::new();
+        Self::stacked_in(Self::new(), remote_parent_behind)
+    }
+
+    /// [`Self::stacked`] from `fixture`'s `main`.
+    pub fn stacked_in(fixture: Self, remote_parent_behind: bool) -> (Self, git2::Oid, git2::Oid) {
         let git = fixture.git();
         switch(&git, "parent", fixture.main);
         write(&fixture.repo, "pkg/alpha/src/lib.rs", "parent lib\n");
@@ -499,29 +628,26 @@ impl Evidence {
             .configure(Value::Object(self.behaviors.borrow().clone()));
     }
 
-    /// The stub planner emits `plan` for every scope calculation, its base
-    /// and head rewritten. A plan whose cells this host runs is passed
-    /// through [`relabel`] first.
-    pub fn planner_plan(&self, plan: &str) {
-        let path = self.root().join("planner-plan.json");
-        std::fs::write(&path, plan).unwrap();
-        *self.planner_plan.borrow_mut() = Some(path);
-    }
-
     #[cfg(unix)]
-    /// Every scope calculation writes its pid to `pid_file` and waits to be
-    /// killed (the stub planner's `TEST_PLANNER_HANG`).
+    /// The planner's `cargo metadata` writes its pid to `pid_file` and waits
+    /// to be killed, so a test can interrupt the review while it plans.
     pub fn planner_hangs(&self, pid_file: &Path) {
-        *self.planner_hang.borrow_mut() = Some(pid_file.to_path_buf());
+        self.set_tool(
+            "cargo",
+            json!({
+                "dispatch": [{ "args": ["metadata"], "behavior": { "spawn_grandchild": pid_file, "hang": true } }],
+                "exit": 99,
+            }),
+        );
     }
 
-    /// A gate that stages one `alpha` L1 report (passing or failing) and the
-    /// plan the receipt is recorded against, as the shell suite's
+    /// A gate that stages one `alpha` L1 report (passing or failing) and
+    /// writes back the plan it was fed, as the shell suite's
     /// `make_staging_pre_push` / `make_failing_staging_pre_push` did.
-    pub fn staging_gate(&self, plan: &str, failing: bool, exit: u8) -> Value {
+    pub fn staging_gate(&self, failing: bool, exit: u8) -> Value {
         json!({
+            "copy_files": { "$BISCUIT_CI_PLAN_OUT": "$BISCUIT_CI_PLAN_IN" },
             "write_files": {
-                "$BISCUIT_CI_PLAN_OUT": plan,
                 "$BISCUIT_CI_REPORTS_OUT/L1/alpha.xml": junit("alpha", failing),
                 "$BISCUIT_CI_REPORTS_OUT/manifest.jsonl":
                     manifest_line("alpha", u8::from(failing), self.environment),
@@ -588,7 +714,9 @@ impl Evidence {
     }
 
     fn ci_push(&self, mode: Option<&str>, url: &str) -> Command {
+        seed_notes_authority(&self.home);
         let mut command = self.command(biscuit_test_harness::bin_exe!("ci-push"));
+        offline_authority(&mut command);
         command.args(["origin", url]).current_dir(&self.repo);
         if let Some(mode) = mode {
             command.env("RUSTY_BISCUIT_PRE_PUSH", mode);
@@ -649,13 +777,7 @@ impl Evidence {
             .env("BISCUIT_CI_EVIDENCE_DIR", &self.evidence)
             .env("BISCUIT_CI_CONSTRAINTS_DIR", &self.constraints)
             .env("BISCUIT_CI_TARGET_DIR", self.root().join("target"))
-            .env("TEST_PLANNER_LOG", self.planner_log_path());
-        if let Some(plan) = self.planner_plan.borrow().as_ref() {
-            command.env("TEST_PLANNER_PLAN", plan);
-        }
-        if let Some(pid_file) = self.planner_hang.borrow().as_ref() {
-            command.env("TEST_PLANNER_HANG", pid_file);
-        }
+            .env(RECIPE_PLANNER_LOG, self.recipe_planner_log_path());
         command
     }
 
@@ -703,36 +825,29 @@ impl Evidence {
         tool
     }
 
-    fn planner_log_path(&self) -> PathBuf {
-        self.root().join("planner.log")
+    fn recipe_planner_log_path(&self) -> PathBuf {
+        self.root().join("recipe-planner.log")
     }
 
-    /// Every line the stub planners logged, `root …` lines excluded.
-    pub fn planner_calls(&self) -> Vec<String> {
-        self.planner_log()
-            .lines()
-            .filter(|line| !line.starts_with("root "))
-            .map(str::to_owned)
+    /// The tree of each review's planning, in order: where the planner's
+    /// `cargo metadata` ran.
+    pub fn planner_roots(&self) -> Vec<PathBuf> {
+        self.tools
+            .invocations()
+            .iter()
+            .filter(|invocation| invocation["tool"] == "cargo" && invocation["argv"][0] == "metadata")
+            .map(|invocation| PathBuf::from(invocation["cwd"].as_str().unwrap()))
             .collect()
     }
 
-    pub fn planner_log(&self) -> String {
-        std::fs::read_to_string(self.planner_log_path()).unwrap_or_default()
-    }
-
-    /// The tree the first planner call lived in.
+    /// The tree the first review planned.
     pub fn planner_root(&self) -> PathBuf {
-        let log = self.planner_log();
-        let line = log
-            .lines()
-            .find_map(|line| line.strip_prefix("root "))
-            .unwrap_or_else(|| panic!("the stub planner never ran:\n{log}"));
-        PathBuf::from(line.split(" cwd ").next().unwrap())
+        self.planner_roots().into_iter().next().unwrap_or_else(|| panic!("the planner never ran"))
     }
 
-    /// Forgets one run's planner and stub logs, so the fixture can push again.
+    /// Forgets one run's stub logs, so the fixture can push again.
     pub fn reset_logs(&self) {
-        let _ = std::fs::remove_file(self.planner_log_path());
+        let _ = std::fs::remove_file(self.recipe_planner_log_path());
         self.tools.clear_log();
     }
 
@@ -769,11 +884,6 @@ impl Evidence {
         format!("refs/notes/ci-local/{}", self.environment)
     }
 
-    /// The scope receipt on `commit` in the checkout.
-    pub fn scope_receipt(&self, commit: git2::Oid) -> Option<Value> {
-        note(&self.repo, "refs/notes/ci-local/scope", commit)
-    }
-
     /// The validation note on `commit` in the checkout.
     pub fn local_validation(&self, commit: git2::Oid) -> Option<Value> {
         note(&self.repo, &self.validation_ref(), commit)
@@ -784,9 +894,13 @@ impl Evidence {
         note(&self.origin, &self.validation_ref(), commit)
     }
 
-    /// The scope receipt on `commit` as it sits on the bare remote.
-    pub fn remote_scope_receipt(&self, commit: git2::Oid) -> Option<Value> {
-        note(&self.origin, "refs/notes/ci-local/scope", commit)
+    /// The retired scope-note ref exists neither in the checkout nor on the
+    /// remote: a push publishes its selection through the evidence inbox.
+    #[track_caller]
+    pub fn assert_no_scope_note(&self) {
+        let retired = format!("refs/notes/ci-local/{}", "scope");
+        assert!(!self.local_has_ref(&retired), "{retired} was written locally");
+        assert!(!self.remote_has_ref(&retired), "{retired} reached the remote");
     }
 
     pub fn remote_has_ref(&self, name: &str) -> bool {
@@ -825,16 +939,14 @@ impl Evidence {
         );
     }
 
-    /// `schema.identity(schema.canonical(receipt["plan"]))`, from the
-    /// checkout's committed (real) `schema.py`.
-    pub fn plan_identity(&self, scope_receipt: &Value) -> String {
-        let file = self.root().join("scope-receipt-for-identity.json");
-        std::fs::write(&file, scope_receipt.to_string()).unwrap();
+    /// `schema.identity(schema.canonical(plan))` of the plan file `plan`,
+    /// from the checkout's committed (real) `schema.py`.
+    pub fn plan_identity(&self, plan: &Path) -> String {
         let output = self
             .python_command()
             .arg("-c")
-            .arg("import json, sys; sys.path.insert(0, sys.argv[2]); import schema; print(schema.identity(schema.canonical(json.load(open(sys.argv[1]))['plan'])))")
-            .arg(&file)
+            .arg("import json, sys; sys.path.insert(0, sys.argv[2]); import schema; print(schema.identity(schema.canonical(json.load(open(sys.argv[1])))))")
+            .arg(plan)
             .arg(self.repo.join("scripts").join("ci"))
             .output()
             .unwrap();
@@ -847,12 +959,12 @@ impl Evidence {
     }
 
     /// The `ci-local` harness (`stage_ci_local_harness`): the real recipe
-    /// imported by a harness justfile, the real `constraints.py`, no-op
-    /// self-test suites, and a planner that logs `ci-local …` and answers
-    /// only `--apply-to`, by running the real planner inside the stub's own
-    /// interpreter (so a projection costs one interpreter start, as the
-    /// recipe's real call does). `recipe` is the path of the repository's
-    /// `just/ci-local.just`, spelled by the calling test.
+    /// imported by a harness justfile, the real `constraints.py`, and a
+    /// planner launcher that logs `ci-local …` (to
+    /// [`RECIPE_PLANNER_LOG`]) and answers only `carried project --plan FILE`,
+    /// through a `ci-push-test-tool` copy installed as `ci-planner`.
+    /// `recipe` is the path of the repository's `just/ci-local.just`,
+    /// spelled by the calling test.
     pub fn stage_ci_local_harness(&self, recipe: &Path) {
         // Bash's directory leads: on Windows it is Git's `usr\bin`, whose
         // `env`, `cygpath`, and coreutils must win over any a `just` or `jq`
@@ -873,39 +985,24 @@ impl Evidence {
         let helpers = biscuit_test_harness::manifest_dir!().join("ci");
         let constraints = std::fs::read_to_string(helpers.join("constraints.py")).unwrap();
         write(&harness, "scripts/ci/constraints.py", &constraints);
-        // The recipe's self-test loop: no-op stubs, read from the recipe itself
-        // so a suite joining the loop cannot leave the harness behind.
-        let suites = text
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("for suite in ")
-                    .and_then(|rest| rest.strip_suffix("; do"))
-                    .filter(|list| list.starts_with("test_"))
-            })
-            .unwrap_or_else(|| panic!("no self-test suite list in {}", recipe.display()));
-        for suite in suites.split_whitespace() {
-            write(&harness, &format!("scripts/ci/{suite}"), "");
-        }
-        *self.self_test_suites.borrow_mut() = suites.split_whitespace().map(str::to_owned).collect();
-        // The real planner runs as `__main__` through `run_module`, which,
-        // unlike running the file, reads and keeps compiled bytecode beside it
-        // (the repository ignores `__pycache__/`): compiling its 6,000 lines
-        // costs about 0.15 s per push on native Windows.
-        let real_planner =
-            serde_json::to_string(helpers.to_str().unwrap()).unwrap();
+        // The recipe runs the planner through `scripts/ci/ci-planner.sh`; a
+        // test has no built `ci-planner`, so the stand-in logs the call,
+        // refuses anything but the projection of a fed plan, and projects
+        // with a `ci-push-test-tool` copy that links the planner library.
+        self.add_stub("ci-planner", json!({ "project_plan": true }));
+        let planner = self.tools.tool("ci-planner");
         write(
             &harness,
-            "scripts/ci/affected_scope.py",
+            "scripts/ci/ci-planner.sh",
             &format!(
-                "import os, runpy, sys\n\
-                 with open(os.environ[\"TEST_PLANNER_LOG\"], \"a\", encoding=\"utf-8\") as log:\n\
-                 \x20   log.write(\"ci-local \" + \" \".join(sys.argv[1:]) + \"\\n\")\n\
-                 if \"--apply-to\" not in sys.argv:\n\
-                 \x20   raise SystemExit(\"ci-local selected scope although the hook fed it a plan\")\n\
-                 sys.path.insert(0, {real_planner})\n\
-                 sys.dont_write_bytecode = False\n\
-                 runpy.run_module(\"affected_scope\", run_name=\"__main__\", alter_sys=True)\n"
+                "set -euo pipefail\n\
+                 printf 'ci-local %s\\n' \"$*\" >> \"${{{RECIPE_PLANNER_LOG}}}\"\n\
+                 if [[ $# -ne 4 || \"$1 $2 $3\" != \"carried project --plan\" ]]; then\n\
+                 \x20   echo 'ci-local selected scope although the hook fed it a plan' >&2\n\
+                 \x20   exit 1\n\
+                 fi\n\
+                 exec '{planner}' project --plan \"$4\"\n",
+                planner = planner.to_str().unwrap().replace('\\', "/"),
             ),
         );
     }
@@ -916,23 +1013,11 @@ impl Evidence {
     }
 
     /// A stub interpreter's behavior, for a `ci-push-test-tool` installed
-    /// with [`Self::add_stub`]: after `prefix`, each of the recipe's
-    /// self-test suites (no-ops in the harness) exits 0 without starting
-    /// Python, and anything else runs under the real Python; without
-    /// `prefix` it fails with 96, so a dropped prefix cannot pass unnoticed.
-    /// Call after [`Self::stage_ci_local_harness`].
+    /// with [`Self::add_stub`]: after `prefix` it runs the real Python;
+    /// without `prefix` it fails with 96, so a dropped prefix cannot pass
+    /// unnoticed.
     pub fn interpreter_stub(&self, prefix: &[&str]) -> Value {
-        let suites = self.self_test_suites.borrow();
-        assert!(!suites.is_empty(), "stage the ci-local harness first");
-        let mut dispatch: Vec<Value> = suites
-            .iter()
-            .map(|suite| {
-                let mut args: Vec<String> = prefix.iter().map(|arg| (*arg).to_owned()).collect();
-                args.push(format!("scripts/ci/{suite}"));
-                json!({ "args": args, "behavior": { "exit": 0 } })
-            })
-            .collect();
-        dispatch.push(json!({ "args": prefix, "behavior": { "delegate": { "program": self.python } } }));
+        let dispatch = vec![json!({ "args": prefix, "behavior": { "delegate": { "program": self.python } } })];
         json!({
             "dispatch": dispatch,
             "stderr": "fixture interpreter: the interpreter prefix is missing\n",
@@ -1135,6 +1220,31 @@ impl Evidence {
     /// staging variables, and with `interpreter` and its argument `prefix`
     /// handed over as `BISCUIT_CI_PYTHON` and its NUL-terminated prefix file.
     pub fn run_recipe(&self, plan: &str, interpreter: &Path, prefix: &[&str]) -> RecipeRun {
+        let (run, reports, plan_out) = self.start_recipe(plan, interpreter, prefix);
+        let mut reports = read_tree(&reports);
+        // The capture's build facts, which a hook-fed run always writes;
+        // their values are this host's toolchain, so only presence is
+        // compared (`test_ci_local.py` checks the fields).
+        assert!(reports.remove("build-facts.json").is_some(), "{}", run);
+        RecipeRun {
+            outcome: GateOutcome {
+                code: run.code,
+                reports,
+            },
+            plan_out: std::fs::read_to_string(&plan_out).ok(),
+            run,
+        }
+    }
+
+    /// As [`Self::run_recipe`], for a run the recipe refuses before any gate:
+    /// the run and the reports it staged.
+    pub fn run_refused_recipe(&self, plan: &str, interpreter: &Path) -> (Run, BTreeMap<String, String>) {
+        let (run, reports, _) = self.start_recipe(plan, interpreter, &[]);
+        (run, read_tree(&reports))
+    }
+
+    /// The recipe run and its reports and plan-out paths.
+    fn start_recipe(&self, plan: &str, interpreter: &Path, prefix: &[&str]) -> (Run, PathBuf, PathBuf) {
         use repo_deps::ci_push::python;
         let staging = self.root().join("recipe-staging");
         let reports = staging.join(REPORTS_DIRECTORY);
@@ -1155,41 +1265,49 @@ impl Evidence {
             .env("BISCUIT_CI_PLAN_IN", &plan_in)
             .env(python::PYTHON_VARIABLE, interpreter)
             .env(python::PYTHON_ARGS_FILE_VARIABLE, &prefix_file);
-        let run = run(command, b"");
-        RecipeRun {
-            outcome: GateOutcome {
-                code: run.code,
-                reports: read_tree(&reports),
-            },
-            plan_out: std::fs::read_to_string(&plan_out).ok(),
-            run,
-        }
+        (run(command, b""), reports, plan_out)
     }
 
-    /// The plan the checkout's planner resolves for `event` from `base` to
-    /// `head`, given the committed paths between them as the review gives
-    /// them; returns the plan file.
+    /// The plan the review resolves for `event` from `base` to `head` in the
+    /// clean checkout, written canonically; returns the plan file.
     pub fn planned(&self, event: &str, base: git2::Oid, head: git2::Oid) -> PathBuf {
-        let (plan, call) = self.planner_call(event, base, head);
-        self.helpers(&[call]);
+        let plan = self.root().join(format!("plan-{event}-{base}-{head}.json"));
+        let outcome = self.select(event, base, head);
+        std::fs::write(&plan, evidence_client::plan_contract::canonical_plan(&outcome.plan)).unwrap();
         plan
     }
 
-    /// The planner call [`Self::planned`] makes, and the plan file it writes.
-    fn planner_call(&self, event: &str, base: git2::Oid, head: git2::Oid) -> (PathBuf, HelperCall) {
-        let git = self.git();
-        let tree = |commit: git2::Oid| git.find_commit(commit).unwrap().tree().unwrap();
-        let diff = git
-            .diff_tree_to_tree(Some(&tree(base)), Some(&tree(head)), None)
-            .unwrap();
-        let plan = self.root().join(format!("plan-{event}-{base}-{head}.json"));
-        let mut args = vec!["--event".to_owned(), event.to_owned(), "--plan-out".to_owned(), path_text(&plan)];
-        args.extend(["--base", &base.to_string(), "--head", &head.to_string(), "--"].map(str::to_owned));
-        args.extend(
-            diff.deltas()
-                .filter_map(|delta| delta.new_file().path().map(path_text)),
-        );
-        (plan, HelperCall::new("affected_scope", args))
+    /// `ci_planner::select` of the request the review makes for `event`
+    /// from `base` to `head` (the committed paths between them, through an
+    /// arguments file), over the checkout, with the metadata the `cargo`
+    /// stub answers.
+    pub fn select(&self, event: &str, base: git2::Oid, head: git2::Oid) -> ci_planner::Outcome {
+        use ci_planner::request::{FsInputs, Request, Surface, parse_legacy_argv};
+        let oid = |commit: git2::Oid| gix::ObjectId::from_hex(commit.to_string().as_bytes()).unwrap();
+        let arguments = repo_deps::ci_push::git::Repository::discover(&self.repo)
+            .unwrap()
+            .changed_paths(oid(base), oid(head))
+            .unwrap()
+            .arguments_file();
+        let file = self.root().join(format!("arguments-{base}-{head}"));
+        std::fs::write(&file, arguments).unwrap();
+        let argv: Vec<String> = [
+            "--event", event, "--base", &base.to_string(), "--head", &head.to_string(), "--arguments-file",
+            &path_text(&file),
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let Request::Select(request) = parse_legacy_argv(&argv, Surface::Select, policy_today(), &FsInputs).unwrap().request else {
+            panic!("a selection request")
+        };
+        let root = biscuit_file::canonicalize_simplified(&self.repo).unwrap();
+        let tools = MetadataTools {
+            python: self.python.clone(),
+            script: crate::workspace::install_metadata(&self.root().join("planner-metadata")),
+            home: self.home.clone(),
+        };
+        ci_planner::select(&request, &ci_planner::host::FsWorkspace::new(&root), &tools)
+            .unwrap_or_else(|error| panic!("the planner could not plan {base}..{head}: {error}"))
     }
 
     /// `local_evidence.py verify --cells` of `plan` for `base`..`head` in the
@@ -1251,11 +1369,12 @@ impl Evidence {
 
     /// Records `outcome` as the validation evidence a hook push of `head`
     /// (reviewed against `base` for `event`) leaves, without a push: the
-    /// reports retained under the evidence root, then the evidence helpers
-    /// `ci-push` runs after its gates, with the arguments it gives them —
+    /// reports retained under the evidence root, then the Python recorder
     /// `local_evidence.py record-cells` over the checkout planner's plan and
-    /// `observation_notes.py publish-receipt` to `origin`.
-    /// `seeded_evidence_is_what_a_hook_push_records` pins the equivalence.
+    /// `observation_notes.py publish-receipt` to `origin`. `ci-push` records
+    /// the receipt in-process with the evidence client's recorder instead;
+    /// `seeded_evidence_is_what_a_hook_push_records` pins that both write the
+    /// same note for ordinary Cargo cells.
     pub fn record_evidence(&self, event: &str, base: git2::Oid, head: git2::Oid, outcome: &GateOutcome) {
         self.record_runs(&[(event, base, head, outcome)]);
     }
@@ -1273,12 +1392,11 @@ impl Evidence {
                 write(&reports, path, content);
                 write(&retained, path, content);
             }
-            let (plan, planner) = self.planner_call(event, base, head);
+            let plan = self.planned(event, base, head);
             let receipt = staging.join("receipt.json");
             let prior = staging.join("prior-receipt.json");
             std::fs::write(&prior, "").unwrap();
             let (plan, base, head) = (path_text(&plan), base.to_string(), head.to_string());
-            calls.push(planner);
             calls.push(
                 HelperCall::new(
                     "local_evidence",
@@ -1304,7 +1422,7 @@ impl Evidence {
             ));
         }
         let outputs = self.helpers(&calls);
-        for receipt in outputs.iter().skip(1).step_by(3) {
+        for receipt in outputs.iter().step_by(2) {
             assert!(!receipt.is_empty(), "record-cells printed no receipt");
         }
         self.reset_logs();
@@ -1337,17 +1455,66 @@ impl Evidence {
     /// `ci-local` ran the planner exactly once, for the projection.
     #[track_caller]
     pub fn assert_ci_local_never_selected(&self) {
-        let calls: Vec<String> = self
-            .planner_calls()
-            .into_iter()
-            .filter(|call| call.starts_with("ci-local "))
-            .collect();
+        let log = std::fs::read_to_string(self.recipe_planner_log_path()).unwrap_or_default();
+        let calls: Vec<&str> = log.lines().filter(|call| call.starts_with("ci-local ")).collect();
         assert!(
-            calls.len() == 1 && calls[0].starts_with("ci-local --apply-to "),
+            calls.len() == 1 && calls[0].starts_with("ci-local carried project --plan "),
             "expected ci-local's one planner call to be the projection: {calls:#?}"
         );
     }
 }
+
+/// The planner's tools for [`Evidence::select`]: `cargo metadata` from the
+/// script the `cargo` stub runs, everything else as the hook runs it.
+struct MetadataTools {
+    python: PathBuf,
+    script: [PathBuf; 2],
+    home: PathBuf,
+}
+
+impl ci_planner::host::Tools for MetadataTools {
+    fn cargo_metadata(&self, root: &Path) -> Result<ci_planner::host::Output, ci_planner::PlanError> {
+        let output = Command::new(&self.python)
+            .args(&self.script)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        Ok(ci_planner::host::Output {
+            status: output.status.code().unwrap_or(-1),
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
+    }
+
+    fn git_name_status(&self, root: &Path, base: &str, head: &str) -> Result<ci_planner::host::Output, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.git_name_status(root, base, head)
+    }
+
+    fn git(&self, root: &Path, args: &[&str], stdin: &[u8]) -> Result<ci_planner::host::Output, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.git(root, args, stdin)
+    }
+
+    fn run(&self, root: &Path, program: &str, args: &[String]) -> Result<ci_planner::host::Output, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.run(root, program, args)
+    }
+
+    /// The fixture environment `ci-push` runs in: only its home is set.
+    fn env(&self, name: &str) -> Option<String> {
+        matches!(name, "HOME" | "USERPROFILE").then(|| path_text(&self.home))
+    }
+}
+
+/// Today's UTC date, which the review judges approvals on.
+pub fn policy_today() -> evidence_client::plan_contract::PolicyDate {
+    use chrono::Datelike as _;
+    let today = chrono::Utc::now().date_naive();
+    evidence_client::plan_contract::PolicyDate::new(today.year() as u16, today.month() as u8, today.day() as u8)
+        .unwrap()
+}
+
+/// The variable the `ci-local` harness's planner logs its calls to.
+pub const RECIPE_PLANNER_LOG: &str = "CI_PUSH_RECIPE_PLANNER_LOG";
 
 /// The receipt projection the shell suite's assertions read: the cells of
 /// every observation no later observation retries (sorted by package and
@@ -1574,17 +1741,17 @@ fn init(path: &Path) -> git2::Repository {
 
 /// The real helpers `ci-push` calls (`local_evidence.py` and
 /// `observation_notes.py`) and every helper module they import, found by
-/// following their `import` statements. The rest of `scripts/ci` is never
-/// run from the checkout, and every committed file costs a fresh write, read,
-/// and object on Windows (about 15 ms each there).
-fn copy_ci_helpers(destination: &Path) {
+/// following their `import` statements, each as its checkout path and text.
+/// The rest of `scripts/ci` is never run from the checkout, and every
+/// committed file costs a fresh write, read, and object on Windows (about
+/// 15 ms each there).
+fn ci_helpers() -> Vec<(String, String)> {
     let helpers = biscuit_test_harness::manifest_dir!().join("ci");
-    std::fs::create_dir_all(destination).unwrap();
     let mut pending = vec!["local_evidence".to_owned(), "observation_notes".to_owned()];
     let mut copied = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     while let Some(module) = pending.pop() {
-        // The checkout's planner is the stub, written separately.
-        if module == "affected_scope" || !copied.insert(module.clone()) {
+        if !copied.insert(module.clone()) {
             continue;
         }
         let file = format!("{module}.py");
@@ -1602,8 +1769,9 @@ fn copy_ci_helpers(destination: &Path) {
                 }
             }
         }
-        std::fs::write(destination.join(&file), text).unwrap();
+        files.push((format!("scripts/ci/{file}"), text));
     }
+    files
 }
 
 pub fn write(root: &Path, relative: &str, content: &str) {
@@ -1652,4 +1820,51 @@ fn push(git: &git2::Repository, refspecs: &[&str]) {
         .unwrap()
         .push(refspecs, None)
         .unwrap();
+}
+
+
+pub(super) fn offline_authority(command: &mut Command) {
+    let proxy = offline_proxy();
+    command.env("HTTPS_PROXY", proxy)
+        .env("https_proxy", proxy).env("NO_PROXY", "").env("no_proxy", "")
+        .env_remove("GITHUB_ACTIONS");
+}
+
+/// An `HTTPS_PROXY` that fails every request at once: a live loopback
+/// listener that accepts and closes each connection. A closed port does not
+/// do it everywhere: WSL2's mirrored networking drops the SYN, so the
+/// authority read would wait out its 10 s timeout.
+fn offline_proxy() -> &'static str {
+    static PROXY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROXY.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the offline proxy");
+        let address = listener.local_addr().expect("offline proxy address");
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                drop(connection);
+            }
+        });
+        format!("http://{address}")
+    })
+}
+
+pub(super) fn seed_notes_authority(home: &Path) {
+    use evidence_client::git_inputs::ObjectId;
+    use evidence_client::migration::{Authority, AuthorityCache, MainAuthority, MainFileError, read_authority};
+    use evidence_client::RepositoryContext;
+
+    struct Main;
+    #[async_trait::async_trait]
+    impl MainAuthority for Main {
+        async fn main_commit(&self, _: &RepositoryContext) -> Result<ObjectId, MainFileError> {
+            Ok(ObjectId("a".repeat(40)))
+        }
+        async fn file(&self, _: &RepositoryContext, _: &ObjectId, _: &str) -> Result<Vec<u8>, MainFileError> {
+            Ok(br#"{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"hermetic notes fixture"}"#.to_vec())
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let cache = AuthorityCache::under(home);
+    let reading = runtime.block_on(read_authority(&Main, &RepositoryContext::rusty_biscuit(), Some(&cache)));
+    assert_eq!(reading.authority, Authority::Notes);
 }

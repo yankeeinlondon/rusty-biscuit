@@ -2,17 +2,25 @@
 """Tests for runner-loss attribution and the one-shot retry decision."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import tempfile
 import unittest
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
+import post_merge_report
+import runner_loss
 from runner_loss import (
     RATE_LIMIT_MAX_WAIT_SECONDS,
     SECONDARY_RATE_LIMIT_WAIT_SECONDS,
     classify,
     concerns,
+    decide,
+    fence,
     failed_step,
     failure_stage,
     interrupted_step,
@@ -20,6 +28,7 @@ from runner_loss import (
     parse_build_job_name,
     parse_job_name,
     rate_limit_delay,
+    retry_route,
     selected_packages,
     should_rerun,
     status_directory,
@@ -762,16 +771,12 @@ class JobNameCorpusTests(unittest.TestCase):
         )
 
     def test_static_named_matrix_jobs_render_a_suffix_and_stay_unclassified(self) -> None:
-        # The shipped literal-named matrix jobs. Neither owns a cell nor judges
-        # the run, so their true labels classify exactly as the automatic
+        # The shipped literal-named matrix job. It neither owns a cell nor
+        # judges the run, so its true label classifies exactly as the automatic
         # `preflight (windows-latest)` did, expanded or skipped.
         ci = jobs_in("ci.yml")
         expected = {
             "preflight": ({"os": "windows-latest"}, "Verify build prerequisites (windows-latest)"),
-            "certify-nightly": (
-                {"environment": "wsl2-ubuntu"},
-                "Publish nightly coverage evidence (wsl2-ubuntu)",
-            ),
         }
         named_matrix = {
             job
@@ -1234,6 +1239,310 @@ class RenamedJobNameTests(unittest.TestCase):
         }
         for step, stage in cases.items():
             self.assertEqual(stage, failure_stage(step), step)
+
+
+# ---------------------------------------------------------------------------
+# Retry routing through admission (Rule 10)
+# ---------------------------------------------------------------------------
+
+REPO = "yankeeinlondon/rusty-biscuit"
+RUN_ID = 900
+TRIGGER = "1" * 40
+ADMITTED = "2" * 40
+NEWER_TIP = "3" * 40
+ADMISSION_JOB_ID = 5001
+ADMISSION_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "run-records" / "admission-v1.json"
+
+
+def admission_job(mode_full: str | None = "skipped", **edits) -> dict:
+    """The exact attempt's `Admit CI request` job; `mode_full=None` drops the step."""
+    steps = [{"name": "Set up job", "status": "completed", "conclusion": "success"}]
+    if mode_full is not None:
+        steps.append({"name": "mode-full", "status": "completed", "conclusion": mode_full})
+    job = {
+        "id": ADMISSION_JOB_ID, "name": "Admit CI request", "run_attempt": 1,
+        "status": "completed", "conclusion": "success", "steps": steps,
+    }
+    job.update(edits)
+    return job
+
+
+def run_document(**edits) -> dict:
+    """GitHub's `/actions/runs/900/attempts/1` for the fixture's push."""
+    run = {
+        "id": RUN_ID, "run_attempt": 1, "path": ".github/workflows/ci.yml", "event": "push",
+        "head_sha": TRIGGER, "head_branch": "main",
+        "repository": {"id": 1131837348, "full_name": REPO},
+        "head_repository": {"id": 1131837348},
+    }
+    run.update(edits)
+    return run
+
+
+def zipped(members: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in members.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+class FakeGitHub:
+    """The admission reads `decide` makes, served from memory; anything else raises."""
+
+    def __init__(self, *, admission: str | None = None, listing: dict | None = None,
+                 run: dict | None = None, archive: bytes | None = None) -> None:
+        text = ADMISSION_FIXTURE.read_text(encoding="utf-8") if admission is None else admission
+        self.archive = zipped({"admission.json": text}) if archive is None else archive
+        self.listing = listing if listing is not None else {"total_count": 1, "artifacts": [
+            {"id": 77, "name": "ci-admission-1", "expired": False, "workflow_run": {"id": RUN_ID}},
+        ]}
+        self.run = run if run is not None else run_document()
+        self.paths: list[str] = []
+
+    def text(self, path: str) -> str:
+        self.paths.append(path)
+        if path == f"repos/{REPO}/actions/runs/{RUN_ID}/artifacts?name=ci-admission-1&per_page=100":
+            return json.dumps(self.listing)
+        if path == f"repos/{REPO}/actions/runs/{RUN_ID}/attempts/1":
+            return json.dumps(self.run)
+        raise RuntimeError(f"unexpected gh api {path}")
+
+    def bytes(self, path: str) -> bytes:
+        self.paths.append(path)
+        if path == f"repos/{REPO}/actions/artifacts/77/zip":
+            return self.archive
+        raise RuntimeError(f"unexpected gh api {path}")
+
+
+class Offline:
+    """Fetchers that fail the test if a route that needs no admission reads one."""
+
+    def text(self, path: str) -> str:
+        raise AssertionError(f"read {path}")
+
+    bytes = text
+
+
+def lost_run(*extra: dict) -> tuple[list[dict], dict]:
+    jobs = [LOST_WSL_JOB, GATE_JOB, *extra]
+    return jobs, classify(jobs, {LOST_WSL_JOB["id"]: LOST_ANNOTATION})
+
+
+def decision_for(event: str, jobs: list[dict], classification: dict, github, attempt: int = 1) -> dict:
+    return decide(
+        classification, repo=REPO, run_id=RUN_ID, attempt=attempt, event=event, jobs=jobs,
+        fetch_text=github.text, fetch_bytes=github.bytes,
+    )
+
+
+class ScopedRetryTests(unittest.TestCase):
+    def test_a_current_admitted_head_reruns_the_admission_job_not_the_trigger(self) -> None:
+        jobs, classification = lost_run(admission_job())
+        github = FakeGitHub()
+        decision = decision_for("push", jobs, classification, github)
+        self.assertTrue(decision["rerun"], decision["reason"])
+        self.assertEqual("admission", decision["route"])
+        self.assertEqual(ADMITTED, decision["admitted_head"])
+        self.assertNotEqual(TRIGGER, decision["admitted_head"])
+        self.assertEqual(f"repos/{REPO}/actions/jobs/{ADMISSION_JOB_ID}/rerun", decision["endpoint"])
+        self.assertEqual((decision["endpoint"], f"admitted head {ADMITTED} is still main's tip"),
+                         fence(decision, ADMITTED))
+        self.assertNotIn("rerun-failed-jobs", " ".join(github.paths))
+
+    def test_the_admission_attempt_comes_from_the_admission_job(self) -> None:
+        jobs, classification = lost_run(admission_job(run_attempt=2))
+        decision = decision_for("push", jobs, classification, FakeGitHub())
+        # The fake serves only attempt 1's artifact, so attempt 2's is absent.
+        self.assertFalse(decision["rerun"])
+        self.assertIn("ci-admission-2", decision["reason"])
+
+    def test_a_stale_head_before_the_post_declines(self) -> None:
+        jobs, classification = lost_run(admission_job())
+        decision = decision_for("push", jobs, classification, FakeGitHub())
+        endpoint, reason = fence(decision, NEWER_TIP)
+        self.assertIsNone(endpoint)
+        self.assertEqual(f"stale: admitted {ADMITTED} but main is now {NEWER_TIP}", reason)
+        # The trigger SHA is never a substitute for the admitted head.
+        self.assertIsNone(fence(decision, TRIGGER)[0])
+
+    def test_a_malformed_main_tip_is_an_error_not_a_decline(self) -> None:
+        jobs, classification = lost_run(admission_job())
+        decision = decision_for("push", jobs, classification, FakeGitHub())
+        with self.assertRaises(post_merge_report.AdmissionError):
+            fence(decision, "")
+
+    def test_no_trusted_admission_declines(self) -> None:
+        other_member = zipped({"admission.json": ADMISSION_FIXTURE.read_text(encoding="utf-8"), "x.json": "{}"})
+        for label, github, expected in (
+            ("artifact missing", FakeGitHub(listing={"total_count": 0, "artifacts": []}), "uploaded no"),
+            ("two artifacts", FakeGitHub(listing={"artifacts": [
+                {"id": 77, "name": "ci-admission-1", "expired": False, "workflow_run": {"id": RUN_ID}}] * 2}),
+             "lists 2"),
+            ("expired", FakeGitHub(listing={"artifacts": [
+                {"id": 77, "name": "ci-admission-1", "expired": True, "workflow_run": {"id": RUN_ID}}]}),
+             "expired"),
+            ("another run's artifact", FakeGitHub(listing={"artifacts": [
+                {"id": 77, "name": "ci-admission-1", "expired": False, "workflow_run": {"id": 901}}]}),
+             "not recorded"),
+            ("malformed document", FakeGitHub(admission='{"kind":"ci_admission"'), "admission.json"),
+            ("wrong version", FakeGitHub(admission=ADMISSION_FIXTURE.read_text(encoding="utf-8").replace(
+                '"schema_version":1', '"schema_version":2')), "/schema_version"),
+            ("extra member", FakeGitHub(archive=other_member), "x.json"),
+            ("not a zip", FakeGitHub(archive=b"not a zip"), "cannot be read"),
+            ("bound to another attempt", FakeGitHub(run=run_document(run_attempt=2)), "/run_attempt"),
+            ("bound to another run", FakeGitHub(run=run_document(id=901)), "/id"),
+            ("another trigger", FakeGitHub(run=run_document(head_sha=NEWER_TIP)), "/head_sha"),
+            ("fork", FakeGitHub(run=run_document(head_repository={"id": 7})), "fork"),
+        ):
+            with self.subTest(case=label):
+                jobs, classification = lost_run(admission_job())
+                decision = decision_for("push", jobs, classification, github)
+                self.assertFalse(decision["rerun"], decision)
+                self.assertIsNone(decision["endpoint"])
+                self.assertIsNone(decision["admitted_head"])
+                self.assertIn("no trusted admission", decision["reason"])
+                self.assertIn(expected, decision["reason"])
+                self.assertIn("next push or re-check", decision["reason"])
+                self.assertEqual((None, decision["reason"]), fence(decision, ADMITTED))
+
+    def test_an_unreachable_api_declines_instead_of_crashing(self) -> None:
+        class Down(FakeGitHub):
+            def text(self, path: str) -> str:
+                raise RuntimeError("gh api failed after 3 attempts: HTTP 502")
+
+        jobs, classification = lost_run(admission_job())
+        decision = decision_for("push", jobs, classification, Down())
+        self.assertFalse(decision["rerun"])
+        self.assertIn("HTTP 502", decision["reason"])
+
+    def test_a_push_without_an_admission_job_declines(self) -> None:
+        jobs, classification = lost_run()
+        decision = decision_for("push", jobs, classification, Offline())
+        self.assertFalse(decision["rerun"])
+        self.assertIn("no `Admit CI request` job", decision["reason"])
+
+    def test_a_push_whose_mode_full_ran_is_ambiguous(self) -> None:
+        jobs, classification = lost_run(admission_job("success"))
+        decision = decision_for("push", jobs, classification, Offline())
+        self.assertFalse(decision["rerun"])
+        self.assertIn("ambiguous", decision["reason"])
+
+    def test_a_recheck_dispatch_is_scoped(self) -> None:
+        admitted_at = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
+        admission = post_merge_report.build_admission(
+            repository=REPO, repository_id=1131837348, run_id=RUN_ID, attempt=1, event="workflow_dispatch",
+            mode="recheck", triggering_head=TRIGGER, admitted_head=ADMITTED, admitted_at=admitted_at,
+        )
+        github = FakeGitHub(admission=json.dumps(admission), run=run_document(event="workflow_dispatch"))
+        jobs, classification = lost_run(admission_job("skipped"))
+        decision = decision_for("workflow_dispatch", jobs, classification, github)
+        self.assertTrue(decision["rerun"], decision["reason"])
+        self.assertEqual(f"repos/{REPO}/actions/jobs/{ADMISSION_JOB_ID}/rerun", decision["endpoint"])
+
+
+class UnscopedRetryTests(unittest.TestCase):
+    def test_a_pull_request_reruns_its_failed_jobs(self) -> None:
+        jobs, classification = lost_run()
+        decision = decision_for("pull_request", jobs, classification, Offline())
+        self.assertTrue(decision["rerun"], decision["reason"])
+        self.assertEqual(f"repos/{REPO}/actions/runs/{RUN_ID}/rerun-failed-jobs", decision["endpoint"])
+        self.assertIsNone(decision["admitted_head"])
+
+    def test_a_positively_full_dispatch_reruns_its_failed_jobs(self) -> None:
+        jobs, classification = lost_run(admission_job("success"))
+        decision = decision_for("workflow_dispatch", jobs, classification, Offline())
+        self.assertTrue(decision["rerun"], decision["reason"])
+        self.assertEqual("failed-jobs", decision["route"])
+        self.assertEqual(f"repos/{REPO}/actions/runs/{RUN_ID}/rerun-failed-jobs", decision["endpoint"])
+        self.assertEqual(decision["endpoint"], fence(decision, NEWER_TIP)[0])
+
+    def test_a_dispatch_without_mode_evidence_is_never_taken_for_full(self) -> None:
+        two = [admission_job("success"), admission_job("success", id=5002)]
+        for label, extra, expected in (
+            ("no admission job", [], "no `Admit CI request` job"),
+            ("two admission jobs", two, "2 `Admit CI request` jobs"),
+            ("no mode-full step", [admission_job(None)], "no `mode-full` step"),
+            ("no steps", [admission_job(steps=None)], "reports no steps"),
+            ("mode-full failed", [admission_job("failure")], "concluded `failure`"),
+            ("mode-full without a conclusion", [admission_job(None, steps=[{"name": "mode-full"}])],
+             "no conclusion"),
+        ):
+            with self.subTest(case=label):
+                jobs, classification = lost_run(*extra)
+                decision = decision_for("workflow_dispatch", jobs, classification, Offline())
+                self.assertFalse(decision["rerun"], decision)
+                self.assertIsNone(decision["endpoint"])
+                self.assertIn(expected, decision["reason"])
+
+    def test_another_event_has_no_route(self) -> None:
+        jobs, classification = lost_run(admission_job())
+        decision = decision_for("schedule", jobs, classification, Offline())
+        self.assertFalse(decision["rerun"])
+        self.assertIn("`schedule` run has no automatic retry route", decision["reason"])
+
+    def test_a_real_failure_still_declines_before_any_route(self) -> None:
+        jobs = [LOST_WSL_JOB, REAL_FAILURE_JOB, admission_job()]
+        classification = classify(
+            jobs, {LOST_WSL_JOB["id"]: LOST_ANNOTATION, REAL_FAILURE_JOB["id"]: REAL_FAILURE_ANNOTATION}
+        )
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            with self.subTest(event=event):
+                decision = decision_for(event, jobs, classification, Offline())
+                self.assertFalse(decision["rerun"])
+                self.assertIsNone(decision["route"])
+                self.assertIn("other than a lost runner", decision["reason"])
+
+    def test_a_second_attempt_still_declines_before_any_route(self) -> None:
+        jobs, classification = lost_run(admission_job())
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                decision = decision_for(event, jobs, classification, Offline(), attempt=2)
+                self.assertFalse(decision["rerun"])
+                self.assertIn("human", decision["reason"])
+
+    def test_the_advisory_record_job_does_not_veto_a_retry(self) -> None:
+        for name in ("Record post-merge observations (advisory)", "post-merge-record"):
+            with self.subTest(name=name):
+                record = {"id": 9, "name": name, "status": "completed", "conclusion": "failure",
+                          "steps": [{"name": "Write the record", "conclusion": "failure"}]}
+                self.assertTrue(is_non_producer(name))
+                jobs, classification = lost_run(record, admission_job())
+                decision = decision_for("push", jobs, classification, FakeGitHub())
+                self.assertTrue(decision["rerun"], decision["reason"])
+
+    def test_retry_route_is_pure_over_the_job_listing(self) -> None:
+        self.assertEqual("admission", retry_route("push", [admission_job()])["route"])
+        self.assertEqual(ADMISSION_JOB_ID, retry_route("push", [admission_job()])["admission_job_id"])
+        self.assertIsNone(retry_route("push", [admission_job(id=None)])["route"])
+
+
+class FenceCliTests(unittest.TestCase):
+    def call(self, decision: dict, tip: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "decision.json"
+            path.write_text(json.dumps(decision), encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = runner_loss.main(["fence", "--decision", str(path), "--main-tip", tip])
+            return code, out.getvalue(), err.getvalue()
+
+    def scoped(self) -> dict:
+        jobs, classification = lost_run(admission_job())
+        return decision_for("push", jobs, classification, FakeGitHub())
+
+    def test_a_current_head_prints_the_endpoint(self) -> None:
+        self.assertEqual((0, f"repos/{REPO}/actions/jobs/{ADMISSION_JOB_ID}/rerun\n", ""),
+                         self.call(self.scoped(), ADMITTED))
+
+    def test_a_stale_head_exits_3(self) -> None:
+        self.assertEqual((3, "", f"stale: admitted {ADMITTED} but main is now {NEWER_TIP}\n"),
+                         self.call(self.scoped(), NEWER_TIP))
+
+    def test_a_malformed_tip_exits_1(self) -> None:
+        code, out, err = self.call(self.scoped(), "main")
+        self.assertEqual((1, ""), (code, out))
+        self.assertIn("--main-tip", err)
 
 
 if __name__ == "__main__":

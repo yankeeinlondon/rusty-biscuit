@@ -1,5 +1,8 @@
 //! L1 tests of the `ci-push` library, at its public API.
 
+mod activation;
+mod bucket;
+mod capture;
 mod constraints;
 mod documents;
 mod git;

@@ -122,7 +122,7 @@ backoff capped at 30 seconds, honoring a longer `Retry-After` up to 60 seconds.
 | `not_found` | 404 | no | Unknown repository or ID, or an object that is not currently available. |
 | `identity_conflict` | 409 | no | An existing ID (observation, location event, upload part, certificate, repository owner) is resubmitted with different content. |
 | `stale_snapshot` | 409 | no | A supplied snapshot belongs to an older store generation or is no longer current for a certificate. |
-| `snapshot_pruned` | 409 | no | Pruning has happened since the snapshot was captured. |
+| `snapshot_pruned` | 409 | no | Pruning has happened since the snapshot was captured, including while the request was being served. |
 | `cursor_expired` | 409 | no | The cursor is older than 24 hours, or a change-feed `after_sequence` lies before the stream's replay horizon (tombstones older than 30 days have been expired). Start from a fresh snapshot. |
 | `collection_pruned` | 410 | no | A collection export would be missing pruned members. |
 | `size_limit` | 413 | no | A bound in the limits table is exceeded. |
@@ -315,6 +315,15 @@ stateDiagram-v2
   `snapshot_pruned`; a collection that lost a member answers 410
   `collection_pruned`.
 
+A read never returns a page that a prune made incomplete. History and
+change-feed pages are checked again after their rows are read: if the epoch
+moved, or (for history and the location feed) a row the snapshot covered was
+deleted after it, even by a job that was already deleting when the snapshot
+was taken, the page answers 409 `snapshot_pruned` instead of a short page.
+Take a fresh snapshot and start again. For example, a history query whose
+snapshot covered three observations answers 409 if one of them is deleted
+while the query runs; it never answers 200 with two.
+
 Every batch is idempotent and the state is stored, so a run cut short at any
 point is finished by the next one. Bytes are made unreachable before they are
 deleted and rows are deleted last, so no row ever advertises bytes that are
@@ -327,7 +336,9 @@ database triggers refuse it, and there is no SQL endpoint.
 together with the older change events of the same pruned observation or
 location row, and moves the stream's _replay horizon_ up to the newest
 deleted tombstone (it never moves back). A change query resuming before the
-horizon answers 409 `cursor_expired`: start again from a fresh snapshot.
+horizon answers 409 `cursor_expired`: start again from a fresh snapshot. The
+same applies when the horizon passes the request's position while the page
+is being read.
 
 ### The daily run
 
@@ -335,7 +346,8 @@ The Worker's scheduled handler runs once a day and skips everything while the
 store is quiesced for a backup. In order, it:
 
 1. expires uploads left open for 24 hours, releases their reserved storage,
-   and removes old staging bytes;
+   and removes old staging bytes. Each run inspects at most 5,000 staged
+   objects (five listing pages); a larger backlog is finished by later runs;
 2. advances retention jobs;
 3. expires 30-day-old tombstones and advances both replay horizons;
 4. reports storage and operation usage against each free-tier allowance.

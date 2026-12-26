@@ -1,0 +1,7 @@
+#[cfg(test)]
+#[path = "declarations_grouping_tests.rs"]
+mod grouping_tests;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
