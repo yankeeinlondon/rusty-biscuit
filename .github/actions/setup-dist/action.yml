@@ -31,12 +31,24 @@ inputs:
 runs:
   using: composite
   steps:
+    # The scripts need Python 3.11 or later (`tomllib`), and the Ubuntu 22.04
+    # runners that match the build image's glibc have 3.10. Only the environment
+    # below uses this interpreter; the runner's own `python3` stays on PATH.
+    - name: Provide the Python the distribution scripts need
+      id: python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+        update-environment: false
+
     - name: Create the pinned Python environment
       shell: bash
+      env:
+        HOST_PYTHON: ${{ steps.python.outputs.python-path }}
       run: |
         set -euo pipefail
         venv="${RUNNER_TEMP}/distribution-venv"
-        python3 -m venv "${venv}"
+        "${HOST_PYTHON}" -m venv "${venv}"
         python="${venv}/bin/python"
         # A Windows venv puts its interpreter under Scripts/.
         [ -x "${python}" ] || python="${venv}/Scripts/python.exe"
