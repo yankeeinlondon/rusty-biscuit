@@ -1595,16 +1595,23 @@ process that composes a Markdown document and never validates a whole YAML
 document prepares no YAML kind at all.
 
 ```rust,ignore
-let profile = load_embedded_deferred(snapshot, md_owned_names(), &|_path| None)?;
+let profile = load_embedded_deferred(snapshot, md_owned_names(), &|_path| None, |_path| None)?;
 // In the host's test of its compiled bundle, and wherever it publishes,
 // lists, or reports on the bundle as a whole:
 assert!(profile.deferred_refusals().is_empty());
 ```
 
+The two functions let a host hand over what it prepared ahead of time, by
+bundle path: the first a trigger's payload, the second a `kind: yaml-schema`
+member's resolved `$schema`. A member served this way is not prepared again;
+`None` prepares it from its text. Claudine serves both from a file it
+generates and compiles in, so even a process that validates a whole YAML
+document prepares no kind.
+
 The host takes on one duty: `deferred_refusals()` must be empty for the bytes
 it compiled in. It holds every refusal `load_embedded` would have reported
-for the work put off, and is empty exactly when `load_embedded` loads the
-same snapshot. If a YAML kind does not prepare after all, the first lookup
+for the work put off, judged from each member's text even when the host serves it
+prepared, and is empty exactly when `load_embedded` loads the same snapshot. If a YAML kind does not prepare after all, the first lookup
 of the profile's kinds panics instead of serving a profile without it. An
 installed bundle has no such proof, so it is always loaded eagerly.
 

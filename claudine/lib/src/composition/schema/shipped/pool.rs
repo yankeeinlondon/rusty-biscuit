@@ -138,7 +138,7 @@ pub(super) fn restore_definitions(references: &[Digest], at: &str, pool: &PoolAc
 pub(super) struct PooledPayload {
     registered: Vec<RegisteredTriggerRecord<Vec<Digest>>>,
     globals: GlobalCatalogRecord,
-    kind_definitions: Vec<KindRecord>,
+    kind_definitions: Vec<KindRecord<Vec<Digest>>>,
     typed_definitions: IndexMap<Digest, Value>,
     json_schema_definitions: IndexMap<Digest, Value>,
 }
@@ -238,8 +238,18 @@ pub(super) fn pool(payload: ClaudinePayload) -> Result<PooledPayload, String> {
         .kind_definitions
         .into_iter()
         .map(|mut record| {
-            pool_json_schema(&mut record.json_schema, &mut json).map_err(|error| format!("`{}`: {error}", record.path))?;
-            Ok(record)
+            let at = |error: String| format!("`{}`: {error}", record.path);
+            pool_json_schema(&mut record.json_schema, &mut json).map_err(at)?;
+            let definitions = pool_definitions(&record.definitions, &mut typed).map_err(at)?;
+            Ok(KindRecord {
+                path: record.path,
+                kinds: record.kinds,
+                json_schema: record.json_schema,
+                simplified: record.simplified,
+                definitions,
+                imports: record.imports,
+                default_files: record.default_files,
+            })
         })
         .collect::<Result<_, String>>()?;
     Ok(PooledPayload {

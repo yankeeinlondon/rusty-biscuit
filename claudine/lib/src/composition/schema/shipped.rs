@@ -27,7 +27,7 @@
 //! | --- | --- | --- |
 //! | [`Registry::registered`] | [`registered_payload`], served to [`claudine_hosts`](super::bundle::claudine_hosts)'s profile | registration prepares the trigger's payload |
 //! | [`Registry::globals`] | [`claudine_globals`](super::globals::claudine_globals) | the namespace members prepared ([`prepare_namespace_catalog`]) |
-//! | [`Registry::kinds`] | [`formal_sequence_kind`] | the `yaml-schema` members prepared ([`prepare_kinds`]) |
+//! | [`Registry::kinds`] | [`formal_sequence_kind`], and [`registered_kind`], served to [`claudine_hosts`](super::bundle::claudine_hosts)'s profile | the `yaml-schema` members prepared ([`prepare_kinds`]) |
 //!
 //! Every record keeps its member's bundle path (`schemas/seq.yaml`) as its
 //! provenance. Regenerate with `just shipped-schemas` from the repository
@@ -36,8 +36,8 @@
 
 use std::sync::OnceLock;
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord};
@@ -48,9 +48,10 @@ use simplified_schema::shipped::{
     self as mechanism, Acceptance, AcceptedArtifact, ArtifactDescriptor, CanonicalDigestRecord, Digest, FreshLower,
     LowerArtifact, RecordError, Refusal, Section, SectionError, Sections,
 };
+use simplified_schema::resolve::{DefaultFiles, ResolvedSchema};
 use simplified_schema::simplified::DefinitionTable;
 use simplified_schema::triggers::assemble::ResolvedPayload;
-use simplified_schema::SchemaShape;
+use simplified_schema::{SchemaOrigin, SchemaRoot, SchemaShape};
 
 use super::globals::{CLAUDINE_GLOBALS, HOST_CATALOG_IDENTITY, globals_from_sources, prepare_namespace_catalog};
 use crate::composition::inventory::{self, MemberKind};
@@ -67,7 +68,7 @@ pub const OWNER: &str = "claudine";
 /// Claudine's preparation revision. Increment it whenever code changes what
 /// the shipped sources prepare to (a record's shape, or how the bundle or the
 /// host catalog is prepared), then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 12;
+pub const PREPARATION_REVISION: u32 = 13;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "claudine/lib/generated/shipped.json";
@@ -129,10 +130,11 @@ pub struct ClaudinePayload {
 }
 
 /// One prepared `kind: yaml-schema` member: what a document of its kinds is
-/// validated against.
+/// validated against, and the rest of what its text resolves to. `D` is how
+/// its definitions are held, as in [`RegisteredTriggerRecord`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KindRecord {
+#[serde(deny_unknown_fields, bound(deserialize = "D: Deserialize<'de>"))]
+pub struct KindRecord<D = DefinitionTable> {
     /// The member's bundle path (`schemas/formal-sequence-file.yaml`), its
     /// provenance.
     pub path: String,
@@ -142,6 +144,17 @@ pub struct KindRecord {
     /// its root `$defs` is the ordered list of its entries' digests in the
     /// `json_schema_definitions` pool.
     pub json_schema: serde_json::Value,
+    /// The parsed `$schema`.
+    pub simplified: SchemaRoot,
+    /// The named types `simplified` reaches by reference, in allocation
+    /// order.
+    pub definitions: D,
+    /// The bundle files its named-type imports read, sorted, spelled as
+    /// [`DefaultFileRecord::file`].
+    pub imports: Vec<String>,
+    /// The properties whose imported default each bundle file declares, by
+    /// that file (spelled as in `imports`).
+    pub default_files: BTreeMap<String, Vec<Vec<String>>>,
 }
 
 /// One trigger member's registered payload. `D` is how its definitions are
@@ -214,12 +227,53 @@ pub struct PreparedKind {
     /// [`KindRecord::kinds`].
     pub kinds: Vec<String>,
     /// [`KindRecord::json_schema`], shared by every validator built from it.
-    pub json_schema: std::sync::Arc<serde_json::Value>,
+    pub json_schema: Arc<serde_json::Value>,
+    simplified: SchemaRoot,
+    definitions: Arc<DefinitionTable>,
+    imports: Vec<PathBuf>,
+    default_files: DefaultFiles,
+}
+
+impl PreparedKind {
+    fn of(record: KindRecord) -> Self {
+        Self {
+            path: record.path,
+            kinds: record.kinds,
+            json_schema: Arc::new(record.json_schema),
+            simplified: record.simplified,
+            definitions: Arc::new(record.definitions),
+            imports: record.imports.iter().map(|file| native_path(file)).collect(),
+            default_files: record
+                .default_files
+                .into_iter()
+                .flat_map(|(file, properties)| properties.into_iter().map(move |property| (property, native_path(&file))))
+                .collect(),
+        }
+    }
+
+    /// What the member's text resolves to inside the inventory's bundle.
+    #[must_use]
+    pub fn resolved(&self) -> ResolvedSchema {
+        let location = native_path(&format!("<{}>/{}", inventory::BUNDLE_NAME, self.path));
+        ResolvedSchema {
+            simplified: Some(self.simplified.clone()),
+            definitions: Arc::clone(&self.definitions),
+            json_schema: (*self.json_schema).clone(),
+            origin: SchemaOrigin::referenced_file(location.clone()),
+            imports: self.imports.clone(),
+            examples: Vec::new(),
+            referenced_files: vec![location],
+            searched: Vec::new(),
+            advisories: Vec::new(),
+            default_files: self.default_files.clone(),
+            contested_defaults: Default::default(),
+        }
+    }
 }
 
 /// An accepted artifact's entries, one [`Section`] per payload member.
-/// `registered` depends on both pools and `kinds` on the JSON pool, each
-/// only once a record names an entry; a pool and `globals` depend on
+/// `registered` and `kinds` depend on both pools, each only once a record
+/// names an entry; a pool and `globals` depend on
 /// nothing, so every section caches its own result (or the refusal of the
 /// pool it needed) once.
 struct Prepared {
@@ -242,7 +296,9 @@ impl Prepared {
     }
 
     fn kinds(&self) -> Result<&Vec<PreparedKind>, &Refusal> {
-        self.kinds.get_with_dependencies(|acceptance, records| accept_kinds(acceptance, records, &|| self.json_schema_definitions()))
+        self.kinds.get_with_dependencies(|acceptance, records| {
+            accept_kinds(acceptance, records, &|| self.typed_definitions(), &|| self.json_schema_definitions())
+        })
     }
 
     fn typed_definitions(&self) -> Result<&TypedPool, &Refusal> {
@@ -389,6 +445,15 @@ pub fn registered_payload(path: &str) -> Option<ResolvedPayload> {
     registry().registered_payload(path)
 }
 
+/// The process registry's prepared `yaml-schema` member at bundle path
+/// `path`, which [`claudine_hosts`](super::bundle::claudine_hosts) serves to
+/// registration on the terms of [`registered_payload`]. The member's
+/// published text may carry `list-rendering`, which no part of a resolved
+/// `$schema` reflects.
+pub fn registered_kind(path: &str) -> Option<ResolvedSchema> {
+    registry().kinds().iter().find(|kind| kind.path == path).map(PreparedKind::resolved)
+}
+
 fn accept_sections(_: &Acceptance<'_>, sections: &mut Sections) -> Result<Prepared, RecordError> {
     Ok(Prepared {
         registered: sections.take("registered")?,
@@ -482,7 +547,8 @@ fn check_current_extension(catalog: &GlobalCatalog) -> Result<(), String> {
 
 fn accept_kinds(
     _: &Acceptance<'_>,
-    records: Vec<KindRecord>,
+    records: Vec<KindRecord<Vec<Digest>>>,
+    typed: &PoolAccess<'_, TypedPool>,
     json: &PoolAccess<'_, JsonPool>,
 ) -> Result<Vec<PreparedKind>, SectionError> {
     let expected: Vec<String> = inventory::members_of(MemberKind::YamlSchema).map(|member| member.bundle_path()).collect();
@@ -505,7 +571,16 @@ fn accept_kinds(
                 return Err(RecordError::new(format!("{at}/kinds"), "a kind definition claims at least one kind").into());
             }
             restore_json_schema(&mut record.json_schema, &format!("{at}/json_schema"), json)?;
-            Ok(PreparedKind { path: record.path, kinds: record.kinds, json_schema: std::sync::Arc::new(record.json_schema) })
+            let definitions = restore_definitions(&record.definitions, &format!("{at}/definitions"), typed)?;
+            Ok(PreparedKind::of(KindRecord {
+                path: record.path,
+                kinds: record.kinds,
+                json_schema: record.json_schema,
+                simplified: record.simplified,
+                definitions,
+                imports: record.imports,
+                default_files: record.default_files,
+            }))
         })
         .collect()
 }
@@ -516,8 +591,8 @@ fn accept_kinds(
 ///
 /// ## Errors
 ///
-/// A message naming the first member that does not prepare or claims no
-/// kind.
+/// A message naming the first member that does not prepare, claims no kind,
+/// or resolves to something the record does not hold.
 pub fn prepare_kinds() -> Result<Vec<KindRecord>, String> {
     use simplified_schema::yaml_documents::{RegisteredDefinition, RegisteredSource};
     let sources = inventory::bundle_sources();
@@ -536,13 +611,53 @@ pub fn prepare_kinds() -> Result<Vec<KindRecord>, String> {
                 )
             });
             let resolved = resolved.map_err(|error| format!("`{path}` does not prepare: {error}"))?;
-            let json_schema = resolved.json_schema.clone();
-            let source = RegisteredSource { host: crate::composition::registration::HOST_ID.to_string(), path: path.clone(), file: location };
+            let source = RegisteredSource { host: crate::composition::registration::HOST_ID.to_string(), path: path.clone(), file: location.clone() };
             let definition =
                 RegisteredDefinition::new(source, member.text, resolved, path.clone()).map_err(|error| format!("`{path}` claims no kind: {error}"))?;
-            Ok(KindRecord { kinds: definition.definition().kinds().to_vec(), path, json_schema })
+            let kinds = definition.definition().kinds().to_vec();
+            kind_record(path, &location, kinds, definition.definition().resolved())
         })
         .collect()
+}
+
+/// The record of the member at `path` (`location` in the bundle), which
+/// resolved to `resolved` and claims `kinds`. Refuses whatever
+/// [`PreparedKind::resolved`] could not restore.
+fn kind_record(path: String, location: &Path, kinds: Vec<String>, resolved: &ResolvedSchema) -> Result<KindRecord, String> {
+    let ResolvedSchema {
+        simplified,
+        definitions,
+        json_schema,
+        origin,
+        imports,
+        examples,
+        referenced_files,
+        searched,
+        advisories,
+        default_files,
+        contested_defaults,
+    } = resolved;
+    let Some(simplified) = simplified else { return Err(format!("`{path}` has no SimplifiedSchema form")) };
+    if *origin != SchemaOrigin::referenced_file(location) || referenced_files.as_slice() != [location] {
+        return Err(format!("`{path}` does not resolve as its own file"));
+    }
+    if !(examples.is_empty() && searched.is_empty() && advisories.is_empty() && contested_defaults.is_empty()) {
+        return Err(format!("`{path}` resolves with examples, searched locations, advisories, or contested defaults, which the artifact does not record"));
+    }
+    let portable = |file: &PathBuf| portable_path(file).ok_or_else(|| format!("`{path}` names a file that is not UTF-8"));
+    let mut by_file: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    for (property, file) in default_files {
+        by_file.entry(portable(file)?).or_default().push(property.clone());
+    }
+    Ok(KindRecord {
+        kinds,
+        json_schema: json_schema.clone(),
+        simplified: simplified.clone(),
+        definitions: (**definitions).clone(),
+        imports: imports.iter().map(portable).collect::<Result<_, _>>()?,
+        default_files: by_file,
+        path,
+    })
 }
 
 /// [`prepare_kinds`], once per process: the fallback when the shipped
@@ -554,7 +669,7 @@ fn kinds_from_sources() -> &'static [PreparedKind] {
         prepare_kinds()
             .unwrap_or_else(|error| panic!("Claudine's YAML kinds must prepare: {error}"))
             .into_iter()
-            .map(|record| PreparedKind { path: record.path, kinds: record.kinds, json_schema: std::sync::Arc::new(record.json_schema) })
+            .map(PreparedKind::of)
             .collect()
     })
 }

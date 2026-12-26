@@ -2066,12 +2066,10 @@ Darkmatter's docs tree. In process they are Claudine's registered host:
 verifies the compiled format 4 inventory with Darkmatter's
 `VerifiedSnapshot::from_embedded` and loads it with
 `registration::load_embedded_deferred` (`bundle::compiled_profile`: the YAML
-kinds are prepared at their first lookup, which a whole-YAML validation such
-as a `kind: sequence` root makes and a Markdown composition does not, and the
-declared-type check is not run per process;
-`RegistrationInventory::claudine_lists()`, so publish, setup, doctor's repair
-and `claudine registrations`, runs both through
-`bundle::verified_compiled_profile`, and
+kinds are served at their first lookup from the shipped artifact by
+`shipped::registered_kind`, prepared from text only when it is refused, and the
+declared-type check is not run per process; publishing does not verify the
+compiled inventory again either;
 `claudine_schemas_embedded.rs::the_compiled_profile_defers_nothing_that_refuses`
 proves the compiled inventory against the eager load), and `discover_schema_owner` passes it through
 `with_claudine_registration` before root trigger discovery, so registered
