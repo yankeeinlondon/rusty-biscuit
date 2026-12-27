@@ -26,6 +26,22 @@ checks a value that people copy, such as a topic or a cursor, with
 tmux runs in the background: no window opens. Where it is not installed, such as on
 Windows, the tests are skipped and say so.
 
+## The tests of the background service
+
+No automated test installs a service, because that would change the machine of whoever
+runs it. Three kinds of tests in `observed-mqtt/daemon/tests/l1` stand in for it, and need only
+`just test`:
+
+| File | What is real | What is not |
+| --- | --- | --- |
+| `service.rs` | The rules of `mqttd service`, and `mqttd` itself, which is started and stopped | The service manager |
+| `service_commands.rs` | The commands that systemd and launchd get | `systemctl` and `launchctl`, which are scripts |
+| `service_definitions.rs` | The unit, property list, and task, for all three systems on every system | Nothing is registered |
+
+On Windows, the task scheduler also reads a task and gives it back, without registering it.
+After a change to `observed-mqtt/daemon/src/service`, try `mqttd service install`, `status`,
+`stop`, `start`, and `uninstall` by hand on the system that you changed.
+
 ## The container tests
 
 They are in `observed-mqtt/daemon/tests/real`. Each test creates its own brokers, logins,

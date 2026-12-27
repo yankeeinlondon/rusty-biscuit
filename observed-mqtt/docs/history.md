@@ -141,7 +141,7 @@ stateDiagram-v2
 | `startup`, `subscribing` | Not connected yet, or no answer to the subscription yet |
 | `transport_outage` | The broker connection was lost |
 | `subscription_refused` | The broker refused the filter, or granted a lower QoS |
-| `disabled` | The profile was disconnected on request or removed from the configuration |
+| `disabled` | The profile was switched off, removed, or changed in the configuration |
 | `overload`, `storage_failure`, `oversize`, `malformed` | A message could not be stored |
 | `clock_changed` | The host's clock moved backwards, so times are ambiguous |
 
@@ -202,7 +202,6 @@ disk is so full that the gap itself cannot be saved yet.
 | `mqtt.storage.busy` | Another process owns the archive, or it is locked. Nothing was stored; try again |
 | `mqtt.storage.low_space` | Free some disk space, or prune and reclaim |
 | `mqtt.storage.failed` | Look at `problem` in the detail, below |
-| `mqtt.profile.origin_changed` | The profile ID has history from another broker. Give the new broker a new ID |
 | `mqtt.message.unavailable` | The message expired, never existed, or belongs to another profile |
 | `mqtt.query.timeout` | The query found nothing within two seconds. Ask for a narrower window or filter |
 

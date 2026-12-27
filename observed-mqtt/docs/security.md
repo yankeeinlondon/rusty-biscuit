@@ -19,13 +19,13 @@ checks which user the other one is.
 
 ## What it can do to a broker
 
-Nothing but subscribe, unless you [allow more](./control.md). Being able to
-connect to the service is not enough: a change also needs a control token whose
-grants allow exactly this action, profile, and topic. Everything else is refused
-with `mqtt.control.denied` and recorded.
+By itself, nothing but subscribe. But **every program of your own user** can ask it to
+[publish or to disconnect a broker](./control.md), without a further password. `mqttd`
+records each such request before it acts. It cannot tell your programs apart: the
+recorded `origin` is only what a program says of itself.
 
-Do not rely on that alone. Give the service its own login that may only read, or
-write only where a grant allows it. On Mosquitto, for example:
+The broker's own rules are what limits this. Give the service its own login that may
+only read, or write only below the topics you chose. On Mosquitto, for example:
 
 ```text
 user historian
@@ -39,22 +39,30 @@ topic read ratgdo/#
   share or commit it. Keep the `secrets` directory out of version control. One that
   [setup made](./configuration.md#where-setup-keeps-passwords) sees to that itself.
 - `mqttd check` warns when other users can read a password file.
-- To change a password, replace the file and restart the service.
-- A control token is as powerful as its grants. Keep its file private, give each
-  person or agent its own, and never put a token in a command line, an
-  environment variable, or the configuration of an AI host. Programs of the
-  same user can read each other's files, so tokens do not separate them.
+- To change a password, replace the file and run
+  [`mqttd reload`](./daemon.md#apply-an-edited-configuration).
 - A login over an unencrypted connection needs `allow_plaintext = true`,
   which [`plaintext_url`](./configuration.md#logins-without-encryption) limits to one
   address. Certificates are always checked, and no option turns that off.
-- Logs and errors never contain a password, a token, a topic, or a payload.
+- Logs and errors never contain a password, a topic, or a payload.
 
 ## Text from strangers
 
 Whoever can publish to your broker chooses topics and payloads. The programs treat
 both as data: `mqtt` prints control characters as visible text, and CSV exports
 protect spreadsheets from formulas. An AI agent that reads them can still be
-misled. See [What an agent can do](./mcp.md#what-an-agent-can-do).
+misled. The [MCP tools](./mcp.md#what-an-agent-can-do) only read, unless you start
+`mqtt-mcp` with `--allow-control`. Then the host shows you [a
+form](./mcp.md#let-an-agent-ask-for-changes) for each change, with the text of the agent in
+quotes and control characters made visible. This keeps an agent from acting unnoticed, but
+it is not a lock: a host can approve by itself, and an agent that may
+also run commands as your user can run `mqtt publish` like any other program.
+
+## The background service
+
+[`mqttd service`](./daemon.md#run-it-in-the-background) runs `mqttd` as your own user and
+without more rights. What it registers with the system holds paths and never a password.
+It changes or removes only a service that it recognizes as its own work.
 
 ## The container
 

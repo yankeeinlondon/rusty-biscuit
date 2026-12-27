@@ -15,9 +15,9 @@ flowchart LR
     B[MQTT brokers] --> D
 ```
 
-`mqtt-mcp` only reads, unless you
-[allow an agent to change something](#let-an-agent-change-something). It does not
-contact a broker, open the archive, write files, or listen on a network port. The
+`mqtt-mcp` only reads, unless you [let the agent ask for
+changes](#let-an-agent-ask-for-changes). It does not contact a broker, open the archive,
+write files, or listen on a network port. The
 host starts it for a session and ends it afterward, while
 [`mqttd`](./daemon.md) goes on collecting.
 
@@ -44,7 +44,7 @@ and its list of arguments.
   uses the `MQTT_RUNTIME_DIR` environment variable, and then
   [the standard place](./configuration.md#where-things-are).
 - If the host cannot find `mqtt-mcp`, give the whole path of the program, too.
-- Reading needs no password or token. The daemon accepts only programs that its
+- No password is needed. The daemon accepts only programs that its
   own user runs.
 
 If `mqttd` runs in a container, start `mqtt-mcp` inside the same one:
@@ -110,6 +110,76 @@ For example, to ask for the last 15 minutes of one sensor, an agent calls
 - **Files.** No tool writes one. To save a topic to a file, use
   [`mqtt export`](./cli.md#export-a-topic).
 
+## Let an agent ask for changes
+
+An agent can also publish a message, delete a retained one, or connect and disconnect a
+broker, if you allow it and approve every single change. Add one argument:
+
+```json
+{ "command": "mqtt-mcp", "args": ["--allow-control"] }
+```
+
+| Tool | What it does | Required arguments |
+| --- | --- | --- |
+| `mqtt_publish` | Sends a message | `profile`, `topic`, and `payload` or `payload_b64` |
+| `mqtt_clear_retained` | Deletes the message that the broker keeps for a topic | `profile`, `topic`, `confirm_topic` |
+| `mqtt_connect` | Starts collecting from a broker | `profile` |
+| `mqtt_disconnect` | Stops collecting from a broker, also after a restart | `profile` |
+
+For each call, your host shows you a form before anything is sent:
+
+```text
+An agent asks to send a message through the broker profile "venice". Devices can act on
+it. Quoted text comes from the agent.
+
+Topic: "home/lamp/set"
+QoS: 0, nothing confirms it
+Retained: no
+Payload: 2 bytes of text
+"on"
+```
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant M as mqtt-mcp
+    participant H as You, in the host
+    participant D as mqttd
+    A->>M: mqtt_publish
+    M->>M: Check the arguments
+    M->>H: Form
+    alt You approve within 2 minutes
+        H->>M: Yes
+        M->>D: The change, once
+        D-->>A: Receipt
+    else Anything else
+        M-->>A: mqtt.mcp.approval_failed
+    end
+```
+
+- **Look at the topic.** It is always shown whole. A long payload is cut after 256 bytes
+  and says so. A payload that is not text is shown as base64.
+- **Approval is for one call.** The next one asks again.
+- **The host must be able to show forms**, which MCP calls *form elicitation*. In a host
+  that cannot, the four tools are not listed and every call of one is refused. Sessions
+  with protocol version `2026-07-28` or later have no such forms, so they only read.
+- **Trust your host.** `mqtt-mcp` cannot tell whether a person answered. A host that
+  approves by itself defeats this. The broker's own rules are the limit that holds: see
+  [Who may do it](./control.md#who-may-do-it).
+
+There is never a tool that reloads the configuration, edits it, or manages the service.
+
+When a change was not approved, nothing was sent. The error `mqtt.mcp.approval_failed`
+has one of these `problem`s:
+
+| `problem` | Meaning |
+| --- | --- |
+| `unsupported` | The host cannot show a form. Use [the `mqtt` command](./control.md#use-it) |
+| `declined`, `closed` | You said no, or closed the form. The agent should not ask again by itself |
+| `timeout` | Nobody answered within 2 minutes |
+| `malformed`, `host_failed` | The host answered with something else than yes or no, or could not ask |
+| `canceled`, `disconnected` | The call was withdrawn, or the host went away, before you approved |
+
 ## Read a result
 
 The structured content of a result is exactly what `mqtt … --output json`
@@ -140,47 +210,12 @@ command, with a stable `code`:
 | `mqtt.request.invalid`, `mqtt.topic.invalid`, `mqtt.filter.invalid`, `mqtt.limit.exceeded` | An argument is wrong. `detail.field` names it, such as `args.limit`. `mqtt.limit.exceeded` without a field means that too many watches are running |
 | `mqtt.cursor.expired` | Messages have expired since the first page. Start again without `cursor` |
 | `mqtt.watch.uncovered` | The daemon does not subscribe to all of this filter |
+| `mqtt.mcp.approval_failed` | [The user did not approve the change](#let-an-agent-ask-for-changes). Do not repeat it |
 
 `retryable` says whether the same call can succeed later.
 [Running mqttd](./daemon.md#who-can-reach-it) and
 [The history archive](./history.md#errors) explain the other codes. Only a tool
 that does not exist, or a broken message, is an error of the protocol itself.
-
-## Let an agent change something
-
-Without this section, an agent can only read. To let it publish, create a token
-and a grant [as for a person](./control.md#allow-it), with a `principal` of its
-own. Then add both options to the arguments that the host starts `mqtt-mcp` with:
-
-```text
---allow-control --control-token-file /home/alex/mqtt/secrets/agent-control
-```
-
-Neither works without the other, and the file is named by its whole path. In the
-container, it is a path inside it, such as `/run/secrets/agent-control`.
-
-`mqtt-mcp` asks the daemon once, when it starts, what the token allows, and adds
-only those tools:
-
-| Tool | Does | Required arguments |
-| --- | --- | --- |
-| `mqtt_publish` | Sends one message | `profile`, `topic`, and one of `payload` and `payload_b64` |
-| `mqtt_clear_retained` | Deletes the message that the broker keeps for one topic | `profile`, `topic`, `confirm_topic` |
-| `mqtt_connect`, `mqtt_disconnect` | Connects or disconnects a profile | `profile` |
-
-They are marked as tools that change something, and all but `mqtt_connect` as
-destructive, so that a host can ask you before each call. Keep that question on.
-The model is told to name the exact profile, topic, QoS, retain setting, and
-payload before it acts, and to look at the device or the receipt instead of
-repeating a call whose outcome is unclear. Like every instruction to a model, that
-is not a guarantee. The grant is: the daemon checks every call against it.
-
-- To look up a request, an agent calls `mqtt_status` with its `request_id`.
-- If the tools are missing, `mqttd` was not running when the session began, or it
-  does not accept the token. The log of `mqtt-mcp` says which. Restart the host's
-  session after you correct it.
-
-[Changing a broker](./control.md#what-became-of-it) explains the outcomes and errors.
 
 ## What an agent can do
 
@@ -188,13 +223,19 @@ Anyone who can publish to your broker chooses topics and payloads, and could put
 instructions for a model in them. `mqtt-mcp` returns that text unchanged but only
 as data, tells the model not to trust it, and never acts on it. That is a
 warning and not a guarantee. Be careful with a session that combines these tools
-with others that can change something.
+with others that can change something, and read each form before you approve it.
+
+Without `--allow-control`:
 
 | An agent can | An agent cannot |
 | --- | --- |
-| Read every message of every profile the daemon collects | Publish, delete a retained message, connect, or disconnect, unless you [allowed it](#let-an-agent-change-something). Otherwise there are no such tools, and the daemon refuses such requests |
+| Read every message of every profile the daemon collects | Publish, delete a retained message, connect, or disconnect. Reload the configuration, with or without the option |
 | Wait for new messages | Subscribe to a topic the daemon does not collect |
-| Learn profile names, filters, and connection errors | See broker addresses, passwords, control tokens, or the configuration |
+| Learn profile names, filters, and connection errors | See broker addresses, passwords, or the configuration |
+| Look up what became of a change that you made, with `mqtt_status` and its `request_id` | Make that change |
+
+This covers the tools only. If the host also lets the agent run commands as your user,
+it can run [`mqtt publish`](./control.md) like any other program of yours.
 
 To keep some brokers away from an agent, run a second `mqttd` for them, as a
 different user or in a different container.

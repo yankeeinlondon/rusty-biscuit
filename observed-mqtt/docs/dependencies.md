@@ -6,11 +6,11 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 
 | Package | Links |
 | --- | --- |
-| `observed-mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, subtle (compares control tokens in constant time), rustls (checks certificate and key files). Changing the configuration: toml_edit (keeps comments and order), zeroize (clears passwords from memory), `biscuit-file` (one spelling for each path), and on Unix `rustix` (reaches files through a directory that was checked). The client of a running `mqttd`: tokio (its `process` feature runs `mqttd` to try out a broker), `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the standard places of the configuration and directories), and on Windows `windows` (access lists) |
-| `observed-mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
-| `observed-mqtt-daemon` | `observed-mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, uuid |
+| `observed-mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, rustls (checks certificate and key files). Changing the configuration: toml_edit (keeps comments and order), zeroize (clears passwords from memory), `biscuit-file` (one spelling for each path), and on Unix `rustix` (reaches files through a directory that was checked). The client of a running `mqttd`: tokio (its `process` feature runs `mqttd` to try out a broker), `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the standard places of the configuration and directories), and on Windows `windows` (access lists) |
+| `observed-mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), rumqttc-core-next and tokio-rustls (open the connection that a trial of a broker watches), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
+| `observed-mqtt-daemon` | `observed-mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, serde_json, uuid, zeroize (clears the password of a trial). The background service: plist (the macOS launch agent), roxmltree (reads the Windows task), `sniff` (who this user is), and on Windows `windows` (the task scheduler) |
 | `observed-mqtt-cli` | `observed-mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json, unicode-width. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
-| `observed-mqtt-mcp` | `observed-mqtt` without `engine`, clap, rmcp (the protocol, server side only), tokio, tokio-util (ends waiting calls when the host goes away), serde, serde_json, uuid, tracing, tracing-subscriber (writes the log to standard error) |
+| `observed-mqtt-mcp` | `observed-mqtt` without `engine`, clap, rmcp (the protocol, server side only, with its `elicitation` feature for the forms), base64 (shows a payload that is not text), tokio, tokio-util (ends waiting calls when the host goes away), serde, serde_json, uuid, tracing, tracing-subscriber (writes the log to standard error) |
 
 `just deps-check`, which `just lint` runs, enforces the split: a front end must
 not link the engine, and the daemon must not link a terminal, GUI, or MCP
@@ -27,6 +27,10 @@ The default build of `observed-mqtt` links rustls to check files, not to connect
 
 `observed-mqtt/lib` also builds a small program, `observed-mqtt-fake-helper`. It stands in for
 `mqttd` in the library's tests and is never installed.
+
+`observed-mqtt/daemon` builds a second one, `mqttd-service`, which `just install` puts beside
+`mqttd`. The Windows task scheduler starts it, because it would open a console window for
+`mqttd`. On other systems it only says that it is not needed.
 
 ## Two MQTT clients
 
@@ -50,11 +54,13 @@ otherwise. It never installs one, because that is the host program's choice.
 
 An upgrade of the clients must keep these in step:
 
+- `rumqttc-core-next` must be the exact version that both clients use, because a
+  connection opened with its types is handed to them.
 - `async-tungstenite` must be the version the clients use, or a refused
   WebSocket is no longer recognized. A test covers this.
 - The clients write whole packets, payloads included, to the `log` crate under
   the target `rumqttc` when a packet is invalid. A program that prints logs must
-  silence that target. `mqttd` prints only the targets `observed_mqtt` and `mqttd`, and
+  silence that target. `mqttd` prints only targets that begin with `observed_mqtt`, and
   leaves out the `tracing-log` feature of tracing-subscriber, which would collect
   the `log` crate's messages.
 

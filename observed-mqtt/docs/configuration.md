@@ -4,7 +4,8 @@
 connect to, and which topics to subscribe to. This page shows a small working
 file, how to check it, and then every key.
 
-Once the file is ready, see [Running mqttd](./daemon.md).
+Once the file is ready, see [Running mqttd](./daemon.md). A running `mqttd` uses an
+edited file after [`mqttd reload`](./daemon.md#apply-an-edited-configuration).
 
 ## A minimal configuration
 
@@ -51,8 +52,8 @@ needs a `data_dir` and a `runtime_dir` of its own.
 mqttd check
 ```
 
-The command reads the file and every password, certificate, key, and control token
-file it names. A certificate file must hold valid PEM, and a client key must belong
+The command reads the file and every password, certificate, and key file it
+names. A certificate file must hold valid PEM, and a client key must belong
 to its certificate. The command creates nothing and contacts no broker.
 
 | Exit code | Meaning |
@@ -102,6 +103,11 @@ not in the directory you run the command from. With `/etc/mqtt/config.toml`,
 
 ## Profiles
 
+The `id` is the name of the broker's history. When a broker moves to another address,
+change `url` and keep the `id`: the history goes on, with a gap for the time in
+between. It also goes on when you remove a profile and add the same `id` again later.
+Give a different broker a different `id`, or the two histories mix.
+
 A file has 0 to 16 profiles. To have none, for example before you add the first
 broker, write `profiles = []`. A file that does not mention `profiles` at all is
 refused, because that is more likely a mistake.
@@ -109,7 +115,7 @@ refused, because that is more likely a mistake.
 | Key | Required | Rule |
 | --- | --- | --- |
 | `id` | yes | Your name for the broker. 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `_`, or `-`. Unique |
-| `enabled` | no | `false` keeps the profile and its history without connecting to the broker. Default `true`. **Planned:** `mqttd` accepts the key but still connects |
+| `enabled` | no | `false` keeps the profile and its history without connecting to the broker. Default `true`. [`mqtt disconnect` and `mqtt connect`](./control.md#use-it) change it |
 | `url` | yes | See [Broker URLs](#broker-urls) |
 | `protocol` | yes | `"3.1.1"` or `"5"`, in quotes |
 | `client_id` | yes | The MQTT client ID, 1 to 128 bytes. Unique, and not used by any other program on that broker: a broker disconnects the older of two clients that share an ID |
@@ -221,19 +227,12 @@ message_bytes = 1048576
 `limits.queue_bytes` must hold one largest message: `limits.message_bytes` plus
 65,535 bytes of topic and 32 KiB of properties.
 
-## Broker control
+## A `[control]` table
 
-Without this section, or with `enabled = false`, nobody can publish or change a
-connection:
-
-```toml
-[control]
-enabled = false
-```
-
-With `enabled = true` you need 1 to 64 `[[control.grants]]`, each of which allows
-one token holder some actions for one profile.
-[Changing a broker](./control.md#allow-it) has an example and every key.
+There is none. A file that has one is refused with `unknown field`. Older versions
+used it for tokens that allowed a program to publish. Remove it and the token files:
+[every program of your own user](./control.md#who-may-do-it) may ask for a change
+now, and the broker decides what the login may write.
 
 ## Handle errors in Rust
 

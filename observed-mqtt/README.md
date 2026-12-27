@@ -5,8 +5,8 @@ keeps a local history, so you can find out what a device reported overnight
 and whether anything was listening at the time.
 
 You run the service, `mqttd`, directly or in a container, and query it with the
-`mqtt` command, from an AI agent, or from Rust. It only listens, unless you
-[allow it to publish](./docs/control.md).
+`mqtt` command, from an AI agent, or from Rust. By itself it only listens. You can
+also [publish through it](./docs/control.md).
 
 | Package | Provides | Purpose |
 | --- | --- | --- |
@@ -39,6 +39,12 @@ Collect from the configured brokers until you press Ctrl-C:
 mqttd run
 ```
 
+Or have your system run it in the background, now and at every login:
+
+```sh
+mqttd service install
+```
+
 From another terminal, ask whether every broker is being collected:
 
 ```sh
@@ -53,7 +59,8 @@ mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h
 ```
 
 To let an AI agent ask the same questions, give its host the command
-`mqtt-mcp`; see [MCP tools](./docs/mcp.md).
+`mqtt-mcp`; see [MCP tools](./docs/mcp.md). It only reads, unless you let it ask you to
+approve changes.
 
 To keep collecting while nobody is logged in, run it
 [in a container](./docs/deployment.md).
@@ -71,16 +78,16 @@ assert!(filter.matches(&TopicName::new("zigbee2mqtt/kitchen")?));
 
 - [Configuration](./docs/configuration.md): every key, its limits, and how
   errors are reported
-- [Running mqttd](./docs/daemon.md): starting, stopping, health checks, logs, and
-  querying the service from Rust
+- [Running mqttd](./docs/daemon.md): starting, stopping, the background service, health
+  checks, applying an edited configuration, logs, and querying the service from Rust
 - [Running it in a container](./docs/deployment.md): setup, backup and restore,
   new versions, and measured performance
 - [The mqtt command](./docs/cli.md): every question it answers, output formats,
   scripts, and exports
 - [MCP tools](./docs/mcp.md): connecting an AI agent, the tools it gets, and why
   what they return must not be trusted
-- [Changing a broker](./docs/control.md): letting someone publish, delete a retained
-  message, or disconnect, and finding out what became of it
+- [Changing a broker](./docs/control.md): publishing, deleting a retained
+  message, or disconnecting, and finding out what became of it
 - [Collecting from brokers](./docs/collection.md): embedding the collector,
   telling whether it works, what is lost when something fails, and waiting for messages
 - [The history archive](./docs/history.md): storing and reading messages, telling

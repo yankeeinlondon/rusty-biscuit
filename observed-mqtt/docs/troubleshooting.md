@@ -42,15 +42,16 @@ If that is empty too, give the user read access on the broker, such as
 
 ## `mqttd health` says `not ready`
 
-It names each profile and the reason. `mqtt connections` shows the same with every
+`no broker is enabled` means that there is nothing to collect: connect or add a broker.
+Otherwise it names each profile and the reason. `mqtt connections` shows the same with every
 filter.
 
 | State | Meaning | What to do |
 | --- | --- | --- |
 | `backoff` | There is no connection | Look up the `problem` in [When a broker cannot be reached](./collection.md#when-a-broker-cannot-be-reached) |
-| `degraded` | Connected, but the broker refused a filter or granted a lower QoS | Allow the filter on the broker, or remove it from the configuration. The other filters work meanwhile |
+| `degraded` | Connected, but the broker refused a filter or granted a lower QoS | Allow the filter on the broker, or remove it from the configuration and [reload](./daemon.md#apply-an-edited-configuration). The other filters work meanwhile |
 | `connecting`, `subscribing` | A normal start | Wait a few seconds |
-| `stopped` | Someone disconnected it on request | [`mqtt connect`](./control.md#use-it), or restart `mqttd` |
+| `disabled` | Someone disconnected it, or the configuration says `enabled = false` | [`mqtt connect`](./control.md#use-it) |
 
 If a profile keeps returning to `backoff` with the `problem` `oversize`, the
 broker sends it a message over a size limit, often a retained one.
@@ -107,9 +108,27 @@ An `oversize` gap names the topic of a message that was larger than
 
 | Error | What to do |
 | --- | --- |
-| `mqtt.daemon.unavailable` | Start `mqttd`, or correct `--runtime-dir` |
+| `mqtt.daemon.unavailable` | `mqttd service status` says whether [the background service](./daemon.md#run-it-in-the-background) runs. Start it, or `mqttd run`, or correct `--runtime-dir` |
 | `mqtt.path.unsafe` | You are another user than the service. Run `mqtt` as the same user, and do not open the directory to others |
 | `mqtt.daemon.incompatible` | The programs come from different versions. Install one version |
+
+## The background service does not start
+
+`mqttd service start` says why. [The table of
+problems](./daemon.md#run-it-in-the-background) says what to do about each one. For
+`no_answer`, look at the log that the message names, or see the error directly:
+
+```sh
+mqttd service stop
+mqttd run
+```
+
+## An agent cannot publish
+
+| What you see | What to do |
+| --- | --- |
+| The agent has no tool for it | Start `mqtt-mcp` with [`--allow-control`](./mcp.md#let-an-agent-ask-for-changes). If it is there already, the host cannot show forms |
+| `mqtt.mcp.approval_failed` | Nothing was sent. The `problem` says whether someone declined or nobody was asked |
 
 ## A change to the configuration is refused
 
@@ -120,6 +139,16 @@ An `oversize` gap names the topic of a message that was larger than
 
 [Changing the file](./configuration.md#change-the-file-from-rust) explains both.
 
+## An edit of the configuration has no effect
+
+`mqttd` uses an edited file only after [`mqttd reload`](./daemon.md#apply-an-edited-configuration).
+If that fails, nothing of the edit is in use, and the message says why.
+
+## `unknown field` for `control`
+
+The table [`[control]`](./configuration.md#a-control-table) does not exist any more.
+Remove it.
+
 ## The container does not start
 
 `docker logs mqtt-history` says why.
@@ -129,4 +158,3 @@ An `oversize` gap names the topic of a message that was larger than
 | `password_file: cannot be read` | The files in `secrets` must belong to the ID 10001 |
 | `/data: can be used by other users` | The volume was created by something else. Use a new, empty one, or give it to 10001 with mode 700 |
 | `mqtt.storage.busy` | Another container uses the same volume |
-| `mqtt.profile.origin_changed` | A profile's `url` changed. Give the new broker a new `id`. The old history stays readable |

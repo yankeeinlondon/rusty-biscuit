@@ -75,9 +75,8 @@ docker exec mqtt-history mqtt export --profile venice zigbee2mqtt/kitchen --to /
 There is no need for `--runtime-dir`, because the image sets `MQTT_RUNTIME_DIR`.
 Without a terminal the output has no color; add `-t` to `docker exec` to get it.
 
-Reading needs no password. To let someone publish, put a control token in `secrets`
-like a password, name it `/run/secrets/…` in the configuration, and read
-[Changing a broker](./control.md).
+These commands need no password, and neither does [`mqtt publish`](./control.md). What
+it can reach is decided by the broker's rules for the login.
 
 To connect an AI agent, see [MCP history for AI agents](./mcp.md#connect-a-host).
 
@@ -95,6 +94,29 @@ the collector:
 
 ```text
 restrict,command="docker exec -i mqtt-history mqtt-mcp --runtime-dir /run/mqtt" ssh-ed25519 AAAA… agent
+```
+
+## Change the configuration
+
+The container sees `config.toml` and `secrets` read-only. `mqtt disconnect` and
+`mqtt connect`, which write the file, are therefore refused there. Edit it on the
+host, and have the service apply it:
+
+```sh
+docker exec mqtt-history mqttd check --config /etc/mqtt/config.toml
+docker exec mqtt-history mqttd reload
+```
+
+To switch a broker off, set `enabled = false` in its profile. The history and the
+other brokers are not affected.
+
+Compose mounts this one file, and not its directory. Many editors save by replacing
+the file, and the container then still sees the old one: `reload` reports that every
+broker is `unchanged`. Restart the container in that case, or write into the existing
+file:
+
+```sh
+cp config.new.toml config.toml
 ```
 
 ## Is it healthy?

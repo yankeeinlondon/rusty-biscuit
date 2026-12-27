@@ -370,6 +370,11 @@ no longer watches files, so its user docs no longer describe fseventsd.
   keep-alives, so a connection dropped between subnets goes unnoticed. The
   clone is already synced: run the tests in it with the command of the entry
   above plus `-o ServerAliveInterval=10`.
+  The hang can also come **before** the sync: check `git log -1` in the clone first. If
+  it is an older commit, take the hash from the banner (`as <hash>`), send
+  `git bundle create` of `<base>..<ref to that hash>` with `scp`, and in the clone
+  `git fetch` the bundle and `git checkout -f --detach FETCH_HEAD`. Look at the clone's
+  `git diff` before that.
 - **A Unix socket forgets its peer.** `peer_cred()` fails on macOS once the
   other end has hung up, while Linux still answers. Check it on a connection
   that is open at both ends.

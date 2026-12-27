@@ -1,3 +1,3 @@
 # Publish, clear, connect, disconnect
 
-::file ../../control.md exclude="!prelude" exclude="## Allow it" exclude="## Take it away again" exclude="## From Rust" interpolate=false
+::file ../../control.md exclude="!prelude" exclude="## From Rust" interpolate=false

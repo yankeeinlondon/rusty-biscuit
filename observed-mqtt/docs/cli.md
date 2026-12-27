@@ -6,10 +6,10 @@ devices went quiet, and whether anything was listening at the time. This page
 shows how to find the daemon, what each command answers, how to read a result,
 and how to use one in a script.
 
-`mqtt` never starts a daemon, contacts a broker, changes a configuration, or opens
-the archive itself. These commands only read. Four others, `publish`,
-`clear-retained`, `connect`, and `disconnect`, ask the daemon to change something
-and need a permission. They have [a page of their own](./control.md).
+`mqtt` never starts a daemon, contacts a broker, or opens the archive itself. These
+commands only read. Four others, `publish`, `clear-retained`, `connect`, and
+`disconnect`, ask the daemon to change something. They have
+[a page of their own](./control.md).
 
 ## Find the daemon
 
@@ -133,7 +133,7 @@ worked or not, and nothing on standard error:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "request_id": "6f0c0a55-3c39-4f3c-9d52-5a3f3a0c7f0e",
   "ok": true,
   "data": {
@@ -148,7 +148,7 @@ A failure has `error` in place of `data`:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "request_id": "6f0c0a55-3c39-4f3c-9d52-5a3f3a0c7f0e",
   "ok": false,
   "error": {
@@ -183,7 +183,7 @@ script can then tell it from an answer:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "request_id": "6f0c0a55-3c39-4f3c-9d52-5a3f3a0c7f0e",
   "ok": false,
   "error": {

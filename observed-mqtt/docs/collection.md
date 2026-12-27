@@ -75,9 +75,10 @@ stateDiagram-v2
     ready --> backoff: connection lost
     degraded --> backoff: connection lost
     backoff --> connecting: after a delay
-    ready --> stopping: shutdown, or disconnect on request
-    stopping --> stopped
-    stopped --> connecting: connect on request
+    ready --> stopping: shutdown, or a changed configuration
+    stopping --> stopped: shutdown
+    stopping --> disabled: switched off
+    disabled --> starting: switched on
 ```
 
 A `degraded` profile still collects what was accepted. Here the broker refused
@@ -104,8 +105,20 @@ A `degraded` profile still collects what was accepted. Here the broker refused
 }
 ```
 
-A profile that someone [disconnected on request](./control.md#use-it) is `stopped`
-until someone connects it again or the collector restarts.
+A profile with `enabled = false` is `disabled`. [`mqtt disconnect`](./control.md#use-it)
+sets that and `mqtt connect` takes it back. It does not count when the collector is
+asked whether it is ready. If no profile is enabled, the collector is *idle*, which is
+not ready either:
+
+```json
+{ "ready": false, "idle": true, "profiles_ready": 0 }
+```
+
+If the broker refuses the login, `mqtt status` and `mqtt connections` name the
+command that changes it, `mqtt connect --edit NAME`. **Planned:** `mqtt` does not have
+`--edit` yet. Until it does, edit the
+[configuration](./configuration.md#profiles) and run
+[`mqttd reload`](./daemon.md#apply-an-edited-configuration).
 
 `generation` counts the profile's connections. Every stored message carries the
 generation it arrived on.
