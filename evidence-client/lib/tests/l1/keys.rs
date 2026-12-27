@@ -78,24 +78,29 @@ fn the_filter_digest_is_sha256_of_the_exact_filter_bytes() {
 }
 
 #[test]
-fn input_descriptors_take_their_three_forms() {
+fn input_descriptors_take_their_forms() {
     let identity = sha('a');
     assert_eq!(InputDescriptor::Identity(identity.clone()).segments().expect("identity"), [identity]);
     assert_eq!(InputDescriptor::Tree(ObjectId(TREE.into())).segments().expect("tree"), [format!("tree-{TREE}")]);
     assert_eq!(
-        InputDescriptor::narrowed("abc", ObjectId(TREE.into())).segments().expect("narrowed"),
+        InputDescriptor::narrowed(&crate::common::test_input("abc"), ObjectId(TREE.into())).segments().expect("narrowed"),
         [
             "narrowed".to_owned(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
             format!("tree-{TREE}"),
         ],
     );
+    assert_eq!(
+        InputDescriptor::narrowed(&crate::common::test_code("abc"), ObjectId(TREE.into())).segments().expect("narrowed")[0],
+        "narrowed-test-code",
+        "the same expression of another kind is another key"
+    );
     for invalid in [
         InputDescriptor::Identity("tree-abcdef12".into()),
         InputDescriptor::Identity("ABCDEF12".into()),
         InputDescriptor::Identity("abc".into()),
         InputDescriptor::Tree(ObjectId("main".into())),
-        InputDescriptor::Narrowed { filter_digest: "abc".into(), tree: ObjectId(TREE.into()) },
+        InputDescriptor::Narrowed { kind: evidence_client::contracts::FilterKind::TestInput, filter_digest: "abc".into(), tree: ObjectId(TREE.into()) },
     ] {
         assert!(invalid.segments().is_err(), "{invalid:?}");
     }
@@ -106,7 +111,7 @@ fn keys_follow_the_object_layout() {
     let keys = keys();
     let cell = cell();
     let identity = InputDescriptor::Identity(sha('a'));
-    let narrowed = InputDescriptor::narrowed("abc", ObjectId(TREE.into()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input("abc"), ObjectId(TREE.into()));
     let branch = Scope::Branch { digest: sha('b') };
     let revision = sha('c');
     let (a, b, c, f) = (sha('a'), sha('b'), sha('c'), filter_digest("abc"));
@@ -228,7 +233,8 @@ fn parsed_keys_round_trip_and_anything_else_is_refused() {
     let inputs = [
         InputDescriptor::Identity(sha('a')),
         InputDescriptor::Tree(ObjectId(TREE.into())),
-        InputDescriptor::narrowed("abc", ObjectId(TREE.into())),
+        InputDescriptor::narrowed(&crate::common::test_input("abc"), ObjectId(TREE.into())),
+        InputDescriptor::narrowed(&crate::common::test_code("abc"), ObjectId(TREE.into())),
     ];
     for scope in &scopes {
         for input in &inputs {
@@ -280,9 +286,20 @@ fn parsed_keys_round_trip_and_anything_else_is_refused() {
     let digest = filter_digest("abc");
     assert_eq!(
         InputDescriptor::from_segments(&["narrowed", digest.as_str(), tree.as_str()]),
-        Some(InputDescriptor::narrowed("abc", ObjectId(TREE.into())))
+        Some(InputDescriptor::narrowed(&crate::common::test_input("abc"), ObjectId(TREE.into())))
     );
-    for refused in [&[][..], &["tree-abc"], &["ABCDEF12"], &["narrowed", "abc", tree.as_str()], &[a.as_str(), a.as_str()]] {
+    for refused in [
+        &[][..],
+        &["tree-abc"],
+        &["ABCDEF12"],
+        &["narrowed", "abc", tree.as_str()],
+        &["narrowed-test-code", "abc", tree.as_str()],
+        &["narrowed-test-input", digest.as_str(), tree.as_str()],
+        &["narrowed-", digest.as_str(), tree.as_str()],
+        &["narrowed-test-code", digest.as_str()],
+        &[a.as_str(), a.as_str()],
+    ] {
         assert_eq!(InputDescriptor::from_segments(refused), None, "{refused:?}");
+        assert_eq!(InputDescriptor::parse(&refused.join("/")), None, "{refused:?}");
     }
 }

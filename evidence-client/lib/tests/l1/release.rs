@@ -534,14 +534,17 @@ fn narrowed_evidence_never_stands_in_for_a_full_tier_cell() {
         let index = world.keys.cell_index(&Scope::Main, &cell, &tree()).expect("index").0;
         objects.remove(&index);
     });
-    let narrowed = InputDescriptor::narrowed("alpha::reads_docs", ObjectId(TREE.into()));
-    let index = world.keys.cell_index(&Scope::Main, &cell, &narrowed).expect("narrowed index");
-    world.store.insert(&index.0, b"{}".to_vec());
+    let indexes = [crate::common::test_input("alpha::reads_docs"), crate::common::test_code("alpha::reads_docs")].map(|filter| {
+        let narrowed = InputDescriptor::narrowed(&filter, ObjectId(TREE.into()));
+        let index = world.keys.cell_index(&Scope::Main, &cell, &narrowed).expect("narrowed index");
+        world.store.insert(&index.0, b"{}".to_vec());
+        index.0
+    });
 
     let report = readiness(&world, &request(vec![alpha()], plan(l1_everywhere("alpha"))));
     assert_eq!(state(&report, &cell), ReleaseCellState::Missing);
     assert_eq!(report.verdict, Verdict::NotReady);
-    assert!(world.store.calls().iter().all(|(_, key)| key != &index.0), "a full cell never probes a narrowed key");
+    assert!(world.store.calls().iter().all(|(_, key)| !indexes.contains(key)), "a full cell never probes a narrowed key");
 }
 
 #[test]

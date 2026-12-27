@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Object, Problem, child_pointer, index_pointer};
-use crate::keys::CellKey;
+use crate::keys::{CellKey, InputDescriptor};
 
 use super::attachment::{Attachment, BlobRef, ReferenceKind, merge_attachments, order_problems};
 use super::attempt_proof::{AttemptProof, OriginalContext, Selection};
@@ -28,7 +28,7 @@ use super::document::{
     positive, problem, sha256, string,
 };
 use super::original::{
-    COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, ENVIRONMENTS, GATES, is_git_sha, is_identity,
+    COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, ENVIRONMENTS, GATES,
     is_sha256,
 };
 use super::parse::{Observation, ParsedCollection};
@@ -693,21 +693,18 @@ impl CellRecord {
     fn input_problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let inputs = self.header.inputs.as_str();
-        let exact_tree = inputs.strip_prefix("tree-").filter(|tree| is_git_sha(tree));
-        let narrowed = inputs
-            .strip_prefix("narrowed/")
-            .and_then(|rest| rest.split_once("/tree-"))
-            .filter(|(digest, tree)| is_sha256(digest) && is_git_sha(tree));
-        let identity = is_identity(inputs).then_some(inputs);
-        if exact_tree.is_none() && narrowed.is_none() && identity.is_none() {
+        let Some(descriptor) = InputDescriptor::parse(inputs) else {
             problems.push(problem(
                 "invalid-field",
                 "/inputs",
-                "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
+                crate::keys::DESCRIPTOR_SHAPES,
             ));
             return problems;
-        }
-        let tree = exact_tree.or(narrowed.map(|(_, tree)| tree));
+        };
+        let tree = match &descriptor {
+            InputDescriptor::Identity(_) => None,
+            InputDescriptor::Tree(tree) | InputDescriptor::Narrowed { tree, .. } => Some(tree.0.as_str()),
+        };
         let cell = &self.header.cell;
         for (index, group) in self.groups.iter().enumerate() {
             let at = index_pointer("/groups", index);
@@ -737,15 +734,14 @@ impl CellRecord {
                 // Presence, not `test_filter()`: a filter that is not valid
                 // Unicode still narrows the cell, and keys nothing here.
                 let filtered = observation.cell().contains("test_filter");
-                let filter = observation.test_filter();
-                let bound = match (identity, narrowed) {
-                    (Some(identity), _) => {
-                        !filtered && observation.gate_input_identity() == Some(identity)
+                let bound = match &descriptor {
+                    InputDescriptor::Identity(identity) => {
+                        !filtered && observation.gate_input_identity() == Some(identity.as_str())
                     }
-                    (_, Some((digest, _))) => filter.is_some_and(|filter| {
-                        biscuit_hash::sha256_hash_bytes(filter.as_bytes()) == digest
-                    }),
-                    _ => !filtered,
+                    InputDescriptor::Narrowed { tree, .. } => observation
+                        .test_filter()
+                        .is_some_and(|filter| InputDescriptor::narrowed(&filter, tree.clone()) == descriptor),
+                    InputDescriptor::Tree(_) => !filtered,
                 };
                 if !bound {
                     problems.push(problem(
@@ -760,10 +756,10 @@ impl CellRecord {
             let at = index_pointer("/command_groups", index);
             for observation in group.observations() {
                 let body = observation.body();
-                let keyed = match (identity, narrowed, exact_tree) {
-                    (Some(identity), _, _) => body.gate_input_identity == identity,
-                    (_, None, Some(tree)) => body.tree == tree,
-                    _ => false,
+                let keyed = match &descriptor {
+                    InputDescriptor::Identity(identity) => body.gate_input_identity == *identity,
+                    InputDescriptor::Tree(tree) => body.tree == tree.0,
+                    InputDescriptor::Narrowed { .. } => false,
                 };
                 if body.package != cell.package
                     || body.gate != cell.gate
@@ -1369,15 +1365,9 @@ impl Document for CellRecord {
     }
 }
 
-/// Whether `inputs` is an input-key descriptor: a gate-input identity,
-/// `tree-{tree}`, or `narrowed/{filter-digest}/tree-{tree}`.
+/// Whether `inputs` spells an [`InputDescriptor`].
 pub(crate) fn is_input_descriptor(inputs: &str) -> bool {
-    let tree = |rest: &str| rest.strip_prefix("tree-").is_some_and(is_git_sha);
-    let narrowed = inputs
-        .strip_prefix("narrowed/")
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(digest, rest)| is_sha256(digest) && tree(rest));
-    is_identity(inputs) || tree(inputs) || narrowed
+    InputDescriptor::parse(inputs).is_some()
 }
 
 fn scope_is_valid(scope: &str) -> bool {

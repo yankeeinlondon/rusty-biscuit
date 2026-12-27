@@ -78,6 +78,9 @@ pub struct Package {
     /// `None` when the declaration cannot be read, so nothing can be said to
     /// be disabled in CI.
     pub ci: Option<CiFeatures>,
+    /// `[package.metadata.ci.tests] source-inputs`: other packages' files the
+    /// package's tests read. `None` when the declaration cannot be read.
+    pub source_inputs: Option<Vec<String>>,
     /// Why the target list may be incomplete.
     pub problems: Vec<String>,
 }
@@ -337,6 +340,8 @@ impl Reader<'_, '_> {
         Ok(Package {
             directory: self.directory.to_owned(),
             ci: ci_features(table),
+            source_inputs: ci_tests(table)
+                .and_then(|tests| tests.and_then(|tests| tests.get("source-inputs")).map_or(Some(Vec::new()), strings)),
             name,
             edition,
             features,
@@ -557,14 +562,21 @@ impl Reader<'_, '_> {
     }
 }
 
-fn ci_features(package: &Table) -> Option<CiFeatures> {
+/// `[package.metadata.ci.tests]`: the outer `None` when something on the way
+/// is not a table, the inner one when it is absent.
+fn ci_tests(package: &Table) -> Option<Option<&Table>> {
     let mut table = package;
     for key in ["metadata", "ci", "tests"] {
         table = match table.get(key) {
             Some(value) => value.as_table()?,
-            None => return Some(CiFeatures::default()),
+            None => return Some(None),
         };
     }
+    Some(Some(table))
+}
+
+fn ci_features(package: &Table) -> Option<CiFeatures> {
+    let Some(table) = ci_tests(package)? else { return Some(CiFeatures::default()) };
     let list = |key: &str| table.get(key).map_or(Some(Vec::new()), strings);
     let mut features = list("features")?;
     features.extend(list("local-features")?);

@@ -127,6 +127,7 @@ fn begin_request(dirs: &Dirs, head: &str, cells: Vec<CellKey>) -> BeginRequest {
     BeginRequest {
         plan: plan_bytes(head),
         cells,
+        native_environment: None,
         mode: ExecutionMode::Native,
         checkout: dirs.path("checkout"),
         isolation: Isolation::DisposableCheckout,
@@ -332,7 +333,7 @@ fn begin_binds_each_cells_own_filter_and_names_only_a_mismatched_cell() {
 
     let (session, written) = begin_with(&[(&beta, NARROWED)]);
     assert!(session.reusable(), "{:?}", session.document().smoke);
-    assert_eq!((session.document().filter(&alpha), session.document().filter(&beta)), (None, Some(NARROWED)));
+    assert_eq!((session.document().filter(&alpha), session.document().filter(&beta)), (None, Some(&crate::common::test_input(NARROWED))));
     assert!(written.get("filter").is_none(), "differing selections are bound per cell");
     assert_eq!(written["cells"][1]["filter"], NARROWED);
     assert!(written["cells"][0].get("filter").is_none(), "alpha runs its whole tier");
@@ -356,6 +357,131 @@ fn begin_binds_each_cells_own_filter_and_names_only_a_mismatched_cell() {
     let written: Value = serde_json::from_slice(&std::fs::read(dirs.path("staging").join(capture::SESSION_FILE)).expect("file")).expect("json");
     assert_eq!(written["filter"], NARROWED);
     assert!(written["cells"][0].get("filter").is_none());
+}
+
+/// A run states only its filter; the plan says why its cell was narrowed.
+#[test]
+fn begin_takes_a_filters_kind_from_the_planned_cell() {
+    let beta = cell("beta", ENVIRONMENT, "L1");
+    let begin_at = |edit: fn(&mut Value)| {
+        let dirs = Dirs::new();
+        let mut request = begin_request(&dirs, HEAD, vec![beta.clone()]);
+        let mut plan: Value = serde_json::from_slice(&request.plan).expect("plan");
+        edit(&mut plan["cells"][2]);
+        request.plan = serde_json::to_vec(&plan).expect("plan");
+        request.filters.insert(beta.clone(), NARROWED.into());
+        let session = capture::begin(&request, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let written: Value = serde_json::from_slice(&std::fs::read(dirs.path("staging").join(capture::SESSION_FILE)).expect("file")).expect("json");
+        (session, written)
+    };
+
+    let (session, written) = begin_at(|cell| cell["filter_kind"] = json!("test-code"));
+    assert!(session.reusable(), "{:?}", session.document().smoke);
+    assert_eq!(session.document().filter(&beta), Some(&crate::common::test_code(NARROWED)));
+    assert_eq!((&written["filter"], &written["filter_kind"]), (&json!(NARROWED), &json!("test-code")));
+
+    let (session, written) = begin_at(|cell| cell["filter_kind"] = json!("test-input"));
+    assert_eq!(session.document().filter(&beta), Some(&crate::common::test_input(NARROWED)));
+    assert!(written.get("filter_kind").is_none(), "spelled as before there was a second kind: {written}");
+
+    let (session, _) = begin_at(|cell| drop(cell.as_object_mut().expect("a cell").remove("test_filter")));
+    assert_eq!(codes(&session), [SmokeCode::FilterMismatch], "the plan narrows nothing");
+}
+
+struct Mac;
+
+impl HostFacts for Mac {
+    fn platform(&self) -> Result<HostPlatform, EvidenceError> {
+        HostPlatform::new("macos", false, "arm64")
+    }
+}
+
+/// The v11 plan with alpha's ubuntu L1 narrowed to a changed file's readers
+/// and no L1 of its own on macOS.
+fn linux_reader_plan(plan: &mut Value) {
+    narrowed_alpha(plan);
+    for list in ["cells", "reporting_requirements"] {
+        plan[list]
+            .as_array_mut()
+            .expect("rows")
+            .retain(|row| !(row["package"] == "alpha" && row["environment"] == "macos-latest" && row["gate"] == "L1"));
+    }
+}
+
+/// A macOS host runs the readers planned on Linux: the run is bound as what
+/// it was, a macOS run, recorded in the host's store under macOS, and read
+/// back satisfies the Linux cell.
+#[test]
+fn a_macos_run_of_a_linux_test_input_cell_is_recorded_and_satisfies_it() {
+    let dirs = Dirs::new();
+    let (planned, ran) = (cell("alpha", ENVIRONMENT, "L1"), cell("alpha", "macos-latest", "L1"));
+    let mut begin = begin_request(&dirs, HEAD, vec![planned.clone()]);
+    begin.plan = serde_json::to_vec(&crate::execution::v11_plan_document(linux_reader_plan)).expect("plan");
+    begin.native_environment = Some("macos-latest".into());
+    begin.filters.insert(planned.clone(), READER.into());
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Mac).expect("begun");
+    assert!(session.reusable(), "{:?}", session.document().smoke);
+    assert_eq!(session.document().cells, std::slice::from_ref(&ran));
+
+    let report = report_bytes("alpha");
+    dirs.write_run("alpha-L1.xml", &report);
+    dirs.write_run("alpha-L1.expected.json", br#"{"tests":["alpha::works"]}"#);
+    let observed = observation(&Observed { filter: Some(READER), ..Observed::new("alpha", "pass", &report) });
+    let collection = json!({"schema_version": 3, "environment": "macos-latest", "head": HEAD, "tree": TREE, "observations": [observed]});
+    let mut request = finish_request(&dirs, &session, Some(collection.to_string().into_bytes()));
+    request.build.target = "aarch64-apple-darwin".into();
+    let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+
+    let record = only_record(&finished);
+    assert_eq!(finished.bundle.manifest().targets[0].cell, ran, "stored as the run it was");
+    let decide = |edit: fn(&mut Value)| {
+        crate::execution::decide_v11_with(edit, crate::execution::record_candidates(&record), &RunFiles(dirs.path("run")))
+    };
+    let result = decide(linux_reader_plan);
+    assert_eq!(decided(&result, "alpha").state, CellState::Accepted, "{:?}", decided(&result, "alpha").reasons);
+    let whole = decide(|_| {});
+    assert_ne!(decided(&whole, "alpha").state, CellState::Accepted, "it proves nothing of the whole tier");
+}
+
+#[test]
+fn a_run_elsewhere_binds_only_a_cell_it_can_satisfy() {
+    let begin_from = |native: &str, target: CellKey, edit: fn(&mut Value)| {
+        let dirs = Dirs::new();
+        let mut request = begin_request(&dirs, HEAD, vec![target.clone()]);
+        let mut plan: Value = serde_json::from_slice(&request.plan).expect("plan");
+        edit(&mut plan["cells"]);
+        request.plan = serde_json::to_vec(&plan).expect("plan");
+        request.native_environment = Some(native.into());
+        request.filters.insert(target, NARROWED.into());
+        let begun = capture::begin(&request, &Scripted::new(&[clean()]), &Mac);
+        assert_eq!(dirs.path("staging").exists(), begun.is_ok(), "a refusal writes nothing");
+        begun
+    };
+    let beta = cell("beta", ENVIRONMENT, "L1");
+    assert!(begin_from("macos-latest", beta.clone(), |_| {}).is_ok(), "the control");
+    for (why, native, target, edit, says) in [
+        ("changed test code", "macos-latest", beta.clone(), (|cells| cells[2]["filter_kind"] = json!("test-code")) as fn(&mut Value), "test-input"),
+        ("a whole tier", "macos-latest", cell("alpha", ENVIRONMENT, "L1"), |_| {}, "test-input"),
+        (
+            "maintenance checks",
+            "macos-latest",
+            beta.clone(),
+            |cells| cells[2]["companions"] = json!([{"name": "sweep", "maintenance": {"cases": ["one"], "inputs": ["scripts/sweep.sh"]}}]),
+            "maintenance",
+        ),
+        (
+            "a cell of its own",
+            "macos-latest",
+            beta.clone(),
+            |cells| cells.as_array_mut().expect("cells").push(json!({"package": "beta", "environment": "macos-latest", "gate": "L1", "reusable": true})),
+            "the plan has beta/macos-latest/L1 itself",
+        ),
+        ("no such cell", "macos-latest", cell("gamma", ENVIRONMENT, "L1"), |_| {}, "is not a cell of the plan"),
+    ] {
+        let error = begin_from(native, target, edit).expect_err(why).to_string();
+        assert!(error.contains(says), "{why}: {error}");
+    }
 }
 
 #[test]
@@ -644,7 +770,7 @@ fn proved_filters(finished: &Finished) -> BTreeMap<String, Option<String>> {
         .values()
         .map(|proof| {
             let Selection::Tests { filter, .. } = &proof.coverage.selection else { panic!("a test selection") };
-            (proof.binding.cell.package.clone(), filter.clone())
+            (proof.binding.cell.package.clone(), filter.clone().map(|filter| filter.expression))
         })
         .collect()
 }
@@ -1112,6 +1238,25 @@ fn the_session_reader_refuses_absent_null_wrong_type_and_empty_load_bearing_fiel
         changed[field] = value.clone();
         assert!(load(&changed).is_err(), "{field} = {value}");
     }
+    // A kind says why a filter selects what it does, at either level; the
+    // kind every earlier session meant is left out.
+    for (filter, kind, valid_kind) in [
+        (Some(NARROWED), json!("test-code"), true),
+        (Some(NARROWED), json!("test-input"), true),
+        (Some(NARROWED), json!("Test-Code"), false),
+        (Some(NARROWED), json!(""), false),
+        (Some(NARROWED), json!(null), false),
+        (Some(NARROWED), json!(1), false),
+        (None, json!("test-code"), false),
+    ] {
+        let mut changed = valid.clone();
+        if let Some(filter) = filter {
+            changed["filter"] = json!(filter);
+        }
+        changed["filter_kind"] = kind.clone();
+        let loaded = load(&changed);
+        assert_eq!(loaded.is_ok(), valid_kind, "filter {filter:?}, kind {kind}: {loaded:?}");
+    }
     // A per-cell filter is one form of one selection: never null or empty,
     // never beside a top-level one, and never a shared filter spelled per
     // cell, so a session has one canonical spelling.
@@ -1463,7 +1608,7 @@ fn chain_of(store: &crate::common::memory::MemoryStore, head: &str, predecessor:
         &ObjectId(head.into()),
         &ObjectId(TREE.into()),
         predecessor,
-        filter,
+        filter.map(crate::common::test_input).as_ref(),
     ))
 }
 

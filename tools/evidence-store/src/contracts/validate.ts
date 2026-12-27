@@ -27,7 +27,9 @@ import {
   COMPLETIONS,
   ENVIRONMENTS,
   FAILURE_DETAIL_LIMIT,
+  FILTER_KINDS,
   GATES,
+  TEST_GATES,
   LEGACY_RECEIPT_SCHEMA_VERSION,
   OUTCOMES,
   PRODUCER_KINDS,
@@ -63,6 +65,7 @@ const RECEIPT_CELL_FIELDS: Fields = [
   ["failure_detail_truncated", false],
   ["build", false],
   ["test_filter", false],
+  ["filter_kind", false],
 ];
 const RECEIPT_BUILD_FIELDS: Fields = [
   ["key", true],
@@ -372,13 +375,23 @@ export function receiptCellProblems(entry: JsonValue | undefined, environment: J
   const label = `receipt cell ${pkg}/${pythonStr(environment)}/${gate}`;
   if (Object.hasOwn(entry, "test_filter")) {
     const filter = entry["test_filter"];
-    if (typeof filter !== "string" || PYTHON_SPACE.test(filter) || gate !== "L1") {
+    const testCode = memberOf(entry, "filter_kind") === "test-code";
+    const gates: readonly string[] = testCode ? TEST_GATES : ["L1"];
+    if (typeof filter !== "string" || PYTHON_SPACE.test(filter) || !gates.includes(gate)) {
+      const name = testCode ? "test-code test_filter" : "test_filter";
+      const tiers = testCode ? "L1, L2 or browser" : "L1";
       problems.push(
         problem(
           at("test_filter"),
-          `malformed-receipt: ${label} carries a test_filter, which only a non-empty L1 narrowing may be`,
+          `malformed-receipt: ${label} carries a ${name}, which only a non-empty ${tiers} narrowing may be`,
         ),
       );
+    }
+  }
+  if (Object.hasOwn(entry, "filter_kind")) {
+    problems.push(...member(`${label} filter_kind`, entry["filter_kind"], FILTER_KINDS, "malformed-receipt", at("filter_kind")));
+    if (!Object.hasOwn(entry, "test_filter")) {
+      problems.push(problem(at("filter_kind"), `malformed-receipt: ${label} carries filter_kind and no test_filter`));
     }
   }
   problems.push(...member(`${label} gate`, gate, GATES, "unknown-gate", at("gate")));
@@ -710,8 +723,9 @@ export function validateObservation(
 // --- Collection -------------------------------------------------------------
 
 function cellKey(cell: JsonObject): string {
-  // `cell.get("test_filter", "")`: a cell without a filter is the unfiltered cell.
-  return JSON.stringify([cell["package"], cell["gate"], memberOf(cell, "test_filter") ?? ""]);
+  // A cell without a filter is the unfiltered cell; a filter without a kind is a `test-input` one.
+  const kind = Object.hasOwn(cell, "test_filter") ? (memberOf(cell, "filter_kind") ?? "test-input") : null;
+  return JSON.stringify([cell["package"], cell["gate"], memberOf(cell, "test_filter") ?? "", kind]);
 }
 
 /**

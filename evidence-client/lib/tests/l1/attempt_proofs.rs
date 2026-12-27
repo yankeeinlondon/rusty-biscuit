@@ -531,6 +531,27 @@ const FIELD_CASES: &[Case] = &[
     ("filter-set", &[Set("$P/coverage/selection/filter", r#""test(/one/)""#)], &[]),
     ("filter-empty", &[Set("$P/coverage/selection/filter", r#""""#)], &[("invalid-field", "$P/coverage/selection/filter")]),
     ("filter-null", &[Set("$P/coverage/selection/filter", "null")], &[("null-field", "$P/coverage/selection/filter")]),
+    (
+        "filter-kind-test-code",
+        &[Set("$P/coverage/selection/filter", r#""test(/one/)""#), Set("$P/coverage/selection/filter_kind", r#""test-code""#)],
+        &[],
+    ),
+    ("filter-kind-alone", &[Set("$P/coverage/selection/filter_kind", r#""test-code""#)], &[("invalid-field", "$P/coverage/selection/filter_kind")]),
+    (
+        "filter-kind-unknown",
+        &[Set("$P/coverage/selection/filter", r#""test(/one/)""#), Set("$P/coverage/selection/filter_kind", r#""Test-Code""#)],
+        &[("invalid-field", "$P/coverage/selection/filter_kind")],
+    ),
+    (
+        "filter-kind-null",
+        &[Set("$P/coverage/selection/filter", r#""test(/one/)""#), Set("$P/coverage/selection/filter_kind", "null")],
+        &[("null-field", "$P/coverage/selection/filter_kind")],
+    ),
+    (
+        "filter-kind-number",
+        &[Set("$P/coverage/selection/filter", r#""test(/one/)""#), Set("$P/coverage/selection/filter_kind", "1")],
+        &[("invalid-field", "$P/coverage/selection/filter_kind")],
+    ),
     ("listing-empty", &[Set("$P/coverage/selection/listing", r#""""#)], &[("invalid-field", "$P/coverage/selection/listing")]),
     ("listing-unknown", &[Set("$P/coverage/selection/listing", r#""nope""#)], &[("invalid-field", "$P/coverage/selection/listing")]),
     (

@@ -16,7 +16,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use evidence_client::canonical::{Json, Object, canonical, load_strict};
 use evidence_client::contracts::{
     AdapterOptions, ArchiveProof, ArchiveVerdict, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, ExecutionMode,
-    HostReportReader, MEMBER_LIMIT, ProofCell, Tools, adapt_receipt_with, validate_collection,
+    HostReportReader, MEMBER_LIMIT, ProofCell, TestFilter, Tools, adapt_receipt_with, validate_collection,
 };
 use evidence_client::git_inputs::{GixObjects, ObjectId};
 use evidence_client::hosted::with_identity;
@@ -948,7 +948,7 @@ async fn carried_chain(
     head: &ObjectId,
     tree: &ObjectId,
     predecessor: &str,
-    filter: Option<&str>,
+    filter: Option<&TestFilter>,
 ) -> Option<recording::RetryChain> {
     let found = match store() {
         Ok(store) => recording::recorded_retry_chain(&store, context, scope, cell, head, tree, predecessor, filter).await,
@@ -996,7 +996,7 @@ async fn stage_rig(
     args: &PublishReceiptArgs,
     inputs: &RigInputs<'_>,
     stage: &RigStage<'_>,
-    filter: Option<&str>,
+    filter: Option<&TestFilter>,
     retry: Option<&recording::RetryChain>,
 ) -> Result<RigStaged, Declined> {
     let (package, gate, environment) = (inputs.package, "L1", args.environment.as_str());
@@ -1145,7 +1145,7 @@ async fn stage_rig(
                 }
                 if let Some(filter) = filter {
                     let mut cell = body.get("cell").and_then(Json::as_object).cloned().unwrap_or_default();
-                    cell.insert("test_filter", Json::string(filter));
+                    filter.write(&mut cell);
                     body.insert("cell", Json::Object(cell));
                 }
                 with_identity(&body)
@@ -1324,6 +1324,7 @@ mod tests {
         let request = BeginRequest {
             plan: plan.to_string().into_bytes(),
             cells: vec![cell.clone()],
+            native_environment: None,
             mode: ExecutionMode::Archive,
             checkout: temp.join("checkout"),
             isolation: Isolation::DisposableCheckout,

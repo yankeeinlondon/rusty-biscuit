@@ -1,11 +1,15 @@
 //! Committed-input identity: which Git tree entries and recipes a gate reads,
 //! hashed from committed objects rather than checkout bytes.
 //!
-//! A port of `scripts/ci/local_evidence.py::{gate_global_inputs,
-//! planner_gate_of, just_sources_at_ref, just_gate_inputs,
-//! gate_input_identity, cell_input_paths}` that produces the same identity
-//! strings. The shared tables come from `scripts/ci/gate-input-policy.json`
-//! ([`policy`]). See `evidence-client/docs/input-identity.md`.
+//! This is the only implementation of the identity: the planner writes what
+//! it refines into a plan, evidence readers recompute it, and the Git-note
+//! scripts ask for it through `ci-planner notes-helper`. The shared tables
+//! come from `scripts/ci/gate-input-policy.json` ([`policy`]). See
+//! `evidence-client/docs/input-identity.md`.
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 mod gix_backend;
 mod identity;
@@ -20,15 +24,18 @@ use async_trait::async_trait;
 use crate::error::EvidenceError;
 
 pub use gix_backend::GixObjects;
+#[cfg(feature = "test-fixtures")]
+pub use identity::v1 as identity_v1;
 pub use identity::{
-    InputIdentity, LS_TREE_BATCH, PackageClosure, Unproved, cell_input_paths, gate_input_identity,
-    just_gate_inputs, just_sources_at,
+    CellInputs, InputIdentity, PackageClosure, Unproved, cell_inputs, gate_input_identity, path_identity,
+    refined_inputs,
 };
-pub use just::{JustRecipe, just_recipe_closure, parse_just_recipes};
 pub use ls_tree::{Listing, ls_tree, quote_path};
 pub use objects::{CommitFields, LooseObject, ObjectKind, parse_commit, parse_loose, parse_tree};
+#[cfg(feature = "test-fixtures")]
+pub use policy::install_for_replay;
 pub use policy::{
-    GateInputPolicy, POLICY_JSON, POLICY_SCHEMA_VERSION, gate_global_inputs, planner_gate_of, policy, policy_digest,
+    GateInputPolicy, IDENTITY_ALGORITHM, POLICY_JSON, POLICY_SCHEMA_VERSION, gate_global_inputs, planner_gate_of, policy, policy_digest,
 };
 
 /// A 40-hex SHA-1 object ID, lowercase.
@@ -121,6 +128,19 @@ impl RawTreeEntry {
 
     pub fn is_tree(&self) -> bool {
         self.canonical_mode() == S_IFDIR
+    }
+}
+
+/// Finish a read whose [`GitObjects`] answers synchronously, as
+/// [`GixObjects`] does, in a caller that runs no async runtime.
+///
+/// # Panics
+///
+/// When the reader has to wait for something.
+pub fn read_now<T>(read: impl Future<Output = T>) -> T {
+    match pin!(read).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("read_now was given a reader that waits"),
     }
 }
 

@@ -76,10 +76,22 @@ pub struct RouteIndex {
     targets: Vec<IndexedTarget>,
     /// Sorted routes by file.
     routes: BTreeMap<String, Vec<Route>>,
-    /// Each package's directory and its own first problem.
-    packages: BTreeMap<String, (String, Option<String>)>,
-    workspace_problem: Option<String>,
+    /// Files some target embeds without following them as source.
+    pub(super) embedded: BTreeSet<String>,
+    /// Files a route names that the commit does not have.
+    pub(super) absent: BTreeSet<String>,
+    pub(super) packages: BTreeMap<String, Member>,
+    pub(super) workspace_problem: Option<String>,
     missing: BTreeSet<ObjectId>,
+}
+
+/// What the index keeps of a workspace member's manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Member {
+    pub(super) directory: String,
+    /// The manifest's first problem.
+    pub(super) problem: Option<String>,
+    pub(super) source_inputs: Option<Vec<String>>,
 }
 
 type FactsCache = Mutex<HashMap<ObjectId, Arc<FileFacts>>>;
@@ -138,7 +150,11 @@ impl RouteIndex {
         for package in workspace.packages.values() {
             index.packages.insert(
                 package.name.clone(),
-                (package.directory.clone(), package.problems.first().cloned()),
+                Member {
+                    directory: package.directory.clone(),
+                    problem: package.problems.first().cloned(),
+                    source_inputs: package.source_inputs.clone(),
+                },
             );
             for target in &package.targets {
                 let visit = Visit {
@@ -171,6 +187,9 @@ impl RouteIndex {
                 let id = tree.file(&visit.path).filter(|file| file.kind == FileKind::File).map(|file| &file.id);
                 let Some(facts) = id.and_then(|id| facts.get(id)) else {
                     routes.entry(visit.path.clone()).or_default().insert(visit.route());
+                    if tree.file(&visit.path).is_none() {
+                        index.absent.insert(visit.path.clone());
+                    }
                     let reason = match id {
                         Some(_) => "the repository does not have this file's contents",
                         None if tree.crosses_symlink(&visit.path) => "a symlink",
@@ -197,6 +216,7 @@ impl RouteIndex {
                     };
                     match found {
                         Found::Data(path, route) => {
+                            index.embedded.insert(path.clone());
                             routes.entry(path).or_default().insert(route);
                         }
                         Found::Source(child) if passes_through(&step, &child.path) => {
@@ -310,7 +330,7 @@ impl RouteIndex {
         }
         match self.packages.get(package) {
             None => Some(format!("`{package}` is not a workspace member")),
-            Some((_, Some(problem))) => Some(problem.clone()),
+            Some(Member { problem: Some(problem), .. }) => Some(problem.clone()),
             Some(_) => self
                 .targets
                 .iter()
@@ -333,15 +353,19 @@ impl RouteIndex {
             return Classification::Shipped;
         }
         if let Some(reason) = self.incomplete_reason(package) {
-            let reachable = self.packages.get(package).is_none_or(|(directory, _)| {
-                directory.is_empty() || path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/'))
-            });
+            let reachable =
+                self.packages.get(package).is_none_or(|member| is_under(path, &member.directory));
             if reachable || !routes.is_empty() {
                 return Classification::Unknown(reason);
             }
         }
         if own.is_empty() { Classification::NotCompiled } else { Classification::TestOnly }
     }
+}
+
+/// Whether `path` is strictly inside `directory` (`""` is the root).
+pub(super) fn is_under(path: &str, directory: &str) -> bool {
+    directory.is_empty() || path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/'))
 }
 
 impl Visit {

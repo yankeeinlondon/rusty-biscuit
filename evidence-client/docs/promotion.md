@@ -17,7 +17,9 @@ Some background terms (see [Storage](storage.md) for the store itself):
 - An **input key** is the `{inputs}` part of a cell's key: the cell's
   gate-input identity (a hash of the committed files the cell's tests read),
   `tree-<tree>` for a cell with no declared inputs, or
-  `narrowed/<filter-digest>/tree-<tree>` for a narrowed test run. Two
+  `narrowed/<filter-digest>/tree-<tree>` for a run of only the tests that
+  read a changed file (`narrowed-test-code/…` for a run of only the tests
+  that use changed test code). Two
   commits with the same input key tested the same inputs. See
   [Input identity](input-identity.md).
 - The **forge** is GitHub, reached through the `Forge` trait, which tells
@@ -136,8 +138,13 @@ For each requested cell, promotion computes the same input keys a reader at
 identity when the plan declares the package's inputs (for a cell carrying a
 registered maintenance check, its maintenance identity over the check's
 declared inputs instead; see [qualification.md](qualification.md)), and the
-exact tree. A narrowed key is probed in all four environments, as a reader
-probes it.
+exact tree. A narrowed key is probed where a reader probes it: a `narrowed/`
+key in all four environments, a `narrowed-test-code/` key only in the cell's
+own.
+
+A narrowed record stays narrowed. When *H*'s plan asks for a whole tier,
+promotion never probes a narrowed key, so a pull request that ran only two
+tests of `sniff`'s L1 leaves `main`'s whole L1 cell `missing`, and it runs.
 
 Each key is read in every covered same-repository pull request's
 `prs/<number>/` and in its source branch's `branches/<digest>/`. The branch

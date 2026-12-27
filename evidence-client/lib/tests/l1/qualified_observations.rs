@@ -433,7 +433,7 @@ fn narrowed_proof_qualifies_only_on_the_exact_tree() {
     assert_eq!(cell_observations.qualified.len(), 1, "{cell_observations:?}");
     let qualified = find(cell_observations, &id(&head));
     assert!(qualified.narrowed && qualified.exact_tree, "{qualified:?}");
-    assert_eq!(qualified.test_filter.as_deref(), Some(FILTER));
+    assert_eq!(qualified.test_filter, Some(crate::common::test_input(FILTER)));
     assert_eq!(qualified.origin, "local");
     assert!(
         resolution.rejections.iter().any(|rejection| rejection.message.starts_with("gate-inputs-changed:")),

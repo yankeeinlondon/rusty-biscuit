@@ -11,9 +11,11 @@ mod cfg;
 mod facts;
 mod index;
 mod manifest;
+mod refine;
 mod tokens;
 mod tree;
 
 pub use index::{Classification, Incomplete, IndexedTarget, Route, RouteIndex};
 pub use manifest::{CiFeatures, Dependency, DependencyKind, Package, Target, TargetKind, Workspace};
+pub use refine::Refinement;
 pub use tree::{FileKind, GitTreeView, TreeFile, TreeRead, join, parent};

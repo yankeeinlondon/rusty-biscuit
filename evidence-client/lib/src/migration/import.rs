@@ -16,7 +16,7 @@ use crate::canonical::{Json, load_strict};
 use crate::contracts::{
     Attachment, CellIndex, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
     JournalWrite, MEMBER_LIMIT, MigrationJournal, NoteRef, Observation, ParsedCollection, PendingEntry,
-    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_receipt,
+    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_receipt, TestFilter,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
@@ -445,7 +445,7 @@ async fn legacy(
 
 /// `(environment, package, gate, test filter)`: the results that order one
 /// another.
-type Lane = (String, String, String, Option<String>);
+type Lane = (String, String, String, Option<TestFilter>);
 
 /// One observation the selection orders.
 struct Node {
@@ -511,7 +511,7 @@ fn observed(doc: &Doc, observation: &Observation, disposition: &str, justificati
         id: observation.id().to_owned(),
         package: Some(observation.package().to_owned()),
         gate: Some(observation.gate().to_owned()),
-        test_filter: observation.test_filter().map(str::to_owned),
+        test_filter: observation.test_filter(),
         outcome: Some(observation.outcome().to_owned()),
         ..whole(&doc.source, doc.generation, disposition, justification)
     }
@@ -612,7 +612,7 @@ impl Planner<'_> {
                         doc.source.environment.clone(),
                         observation.package().to_owned(),
                         observation.gate().to_owned(),
-                        observation.test_filter().map(str::to_owned),
+                        observation.test_filter(),
                     ),
                     pass: observation.outcome() == "pass",
                     prior_disposition: None,
@@ -923,8 +923,8 @@ impl Planner<'_> {
         }
         let key = (doc.source.commit.clone(), package.clone(), gate.clone());
         if !self.identities.contains_key(&key) {
-            let proved = match self.request.plan.input_paths(package, gate) {
-                Some(paths) => match gate_input_identity(self.sources.git, &doc.source.commit, &paths, Some(gate)).await? {
+            let proved = match self.request.plan.cell_inputs(package, gate) {
+                Some(inputs) => match gate_input_identity(self.sources.git, &doc.source.commit, &inputs).await? {
                     InputIdentity::Proved(identity) => Some(identity),
                     InputIdentity::Unproved(_) => None,
                 },

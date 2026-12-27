@@ -11,7 +11,7 @@
 
 use crate::canonical::python::{head as prefix, repr_list};
 use crate::contracts::{
-    ArchiveVerdict, AttemptProof, CompanionActivity, ExecutionMode, Selection, SupplementalRef,
+    ArchiveVerdict, AttemptProof, CompanionActivity, ExecutionMode, Selection, SupplementalRef, spell,
 };
 
 use crate::recording::observe::{BROWSER, COMMAND_PROFILE, LINT_FLAGS, required_tools, rust_release, tool_mismatch};
@@ -281,11 +281,10 @@ pub(crate) fn test_refusal(
         return Some(format!("execution-filter: {label} records a command selection for a test cell"));
     };
     if filter != &planned.test_filter {
-        let spell = |filter: &Option<String>| filter.as_deref().map_or_else(|| "the whole tier".to_owned(), |filter| format!("{filter:?}"));
         return Some(format!(
             "execution-filter: {label} selected {}, and the plan's cell selects {}",
-            spell(filter),
-            spell(&planned.test_filter)
+            spell(filter.as_ref()),
+            spell(planned.test_filter.as_ref())
         ));
     }
     let missing: Vec<&str> = planned

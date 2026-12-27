@@ -30,7 +30,8 @@ use super::document::{
     array, count, git_object, header, nested, one_of, positive, problem, sha256,
     sorted_strings, string, string_array,
 };
-use super::original::{ENVIRONMENTS, GATES, OUTCOMES};
+use super::original::{ENVIRONMENTS, FILTER_KINDS, GATES, OUTCOMES};
+use super::test_filter::{FilterKind, TestFilter};
 
 /// The `kind` of an attempt proof.
 pub const ATTEMPT_PROOF_KIND: &str = "attempt_proof";
@@ -274,7 +275,7 @@ pub enum Selection {
     /// A test attempt. `listing` names the coverage reference holding the
     /// expected test listing.
     Tests {
-        filter: Option<String>,
+        filter: Option<TestFilter>,
         listing: String,
     },
     /// A command attempt: the exact, non-empty argv and the target kinds of
@@ -445,7 +446,7 @@ impl AttemptProof {
         }
         match &coverage.selection {
             Selection::Tests { filter, listing } => {
-                if filter.as_deref() == Some("") {
+                if filter.as_ref().is_some_and(|filter| filter.expression.is_empty()) {
                     push(&["coverage", "selection", "filter"], "must be a non-empty string");
                 }
                 if !names.contains(&listing.as_str()) {
@@ -714,13 +715,26 @@ fn read_selection(value: &Json, pointer: &str) -> Result<Selection, Vec<Problem>
         let kind = fields.required("kind", one_of(&["tests", "command"]))?;
         if kind == "tests" {
             let filter = fields.optional("filter", string);
+            let kind = fields.optional("filter_kind", one_of(FILTER_KINDS));
             let listing = fields.required("listing", string);
+            let filter = match (filter?, kind?) {
+                // A proof written before the kind existed ran a test-input cell.
+                (Some(filter), kind) => {
+                    let kind = kind.and_then(|kind| FilterKind::parse(&kind)).unwrap_or(FilterKind::TestInput);
+                    Some(TestFilter::new(kind, filter))
+                }
+                (None, None) => None,
+                (None, Some(_)) => {
+                    fields.problem("filter_kind", "invalid-field", "is present only beside a filter");
+                    return None;
+                }
+            };
             return Some(Selection::Tests {
-                filter: filter?,
+                filter,
                 listing: listing?,
             });
         }
-        for name in ["listing", "filter"] {
+        for name in ["listing", "filter", "filter_kind"] {
             // Read only to locate the refusal: a command has no test listing.
             if fields.optional(name, |_, _| Ok(()))?.is_some() {
                 fields.problem(name, "invalid-field", "is not part of a command selection: a command carries no test listing");
@@ -892,7 +906,10 @@ fn coverage_json(coverage: &CoverageProof) -> Json {
         Selection::Tests { filter, listing } => {
             selection.insert("kind", "tests").insert("listing", Json::string(listing));
             if let Some(filter) = filter {
-                selection.insert("filter", Json::string(filter));
+                selection.insert("filter", Json::string(&filter.expression));
+                if let Some(kind) = filter.written_kind() {
+                    selection.insert("filter_kind", kind);
+                }
             }
         }
         Selection::Command { argv, target_kinds } => {

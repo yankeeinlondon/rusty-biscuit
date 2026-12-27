@@ -214,7 +214,7 @@ impl Document for MainPointer {
             problems.push(problem(
                 "invalid-field",
                 "/inputs",
-                "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
+                crate::keys::DESCRIPTOR_SHAPES,
             ));
         }
         problems.extend(revision_problems(&self.revision, &self.sha256, self.bytes));

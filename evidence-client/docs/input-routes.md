@@ -14,10 +14,10 @@ Both read *committed* Git objects. They never look at a checkout, run Cargo or
 `just`, or evaluate anything, so an old commit can be read as easily as the
 current one, on any operating system.
 
-Nothing uses the answers yet. **Planned** callers are the
-[gate-input identity](input-identity.md), which decides whether two commits
-tested the same thing, and the CI planner, which decides what a pull request
-must run. Until they land, both keep their current rules.
+The [gate-input identity](input-identity.md) uses both to decide whether two
+commits tested the same thing, and the CI planner writes what the identity
+leaves out into its plan. **Planned:** the planner will also use routes to
+decide what a pull request must run.
 
 ## Which targets compile a file
 
@@ -126,6 +126,23 @@ just route-index HEAD HEAD~1  # two commits, as a comparison reads them
 
 It prints the number of packages, targets, files, and routes, the targets CI
 never compiles, every incomplete target with its reasons, and the time taken.
+
+### What a package can ignore
+
+`refine(package, input_paths)` turns the answers into two lists: files of
+other packages this one can ignore, and files outside `input_paths` it
+compiles. It returns nothing at all when a manifest leaves the workspace in
+doubt.
+
+```rust,ignore
+let refinement = index.refine("beta", &["alpha".into(), "beta".into()]);
+// Some(Refinement { exclusions: ["alpha/tests/l1/main.rs"], additions: [] })
+```
+
+A dependency whose *own tests* cannot be followed can still be refined,
+because no other package builds those tests. One whose shipped code cannot be
+followed is never refined. [The package's
+code](input-identity.md#the-packages-code) lists the exact conditions.
 
 ## What a recipe runs
 

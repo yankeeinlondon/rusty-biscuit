@@ -7,7 +7,7 @@ use crate::canonical::{Json, Object};
 
 use super::fields::{BLOCKING_EVIDENCE_FIELDS, BLOCKING_KINDS, BLOCKING_REFERENCE_FIELDS, BUILD_GATES};
 use super::support::{
-    array, contains, eq, hex, is, is_bool, is_in, is_true, nonblank_str, object, r, str_list, text, truthy, type_name,
+    Narrowable, array, contains, eq, hex, is, is_bool, is_in, is_test_code, is_true, nonblank_str, object, r, str_list, text, truthy, type_name,
 };
 
 /// `schema._cell_backends`.
@@ -224,7 +224,8 @@ pub(super) fn cell_consistency(label: &str, entry: &Object) -> Vec<String> {
         if let Some(evidence) = located {
             let differs = ["package", "environment", "gate", "origin", "test_filter"]
                 .iter()
-                .any(|field| !eq(evidence.get(field), entry.get(field)));
+                .any(|field| !eq(evidence.get(field), entry.get(field)))
+                || is_test_code(evidence) != is_test_code(entry);
             if differs {
                 problems.push(format!(
                     "malformed-receipt: {label} known failure evidence names a different cell or filter"
@@ -257,10 +258,12 @@ pub(super) fn cell_consistency(label: &str, entry: &Object) -> Vec<String> {
                 "malformed-receipt: {label} carries an empty test_filter, which would narrow the tier to nothing"
             ));
         }
-        if !is(entry.get("gate"), "L1") || (!is_in(execution, &["execute", "reuse"]) && !known_failure) {
+        let narrowable = Narrowable::of(entry);
+        if !is_in(entry.get("gate"), narrowable.gates) || (!is_in(execution, &["execute", "reuse"]) && !known_failure) {
             problems.push(format!(
-                "malformed-receipt: {label} carries a test_filter, which only an L1 cell that runs or reuses a \
-                 selection has to narrow"
+                "malformed-receipt: {label} carries a {}, which only {} cell that runs or reuses a selection has to \
+                 narrow",
+                narrowable.name, narrowable.phrase
             ));
         }
     }

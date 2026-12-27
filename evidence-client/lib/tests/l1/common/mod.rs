@@ -329,3 +329,13 @@ impl GitObjects for Commits {
         Ok(Some(false))
     }
 }
+
+/// A filter to the tests that read a changed file.
+pub fn test_input(expression: &str) -> evidence_client::contracts::TestFilter {
+    evidence_client::contracts::TestFilter::new(evidence_client::contracts::FilterKind::TestInput, expression)
+}
+
+/// A filter to the tests that compile a changed file.
+pub fn test_code(expression: &str) -> evidence_client::contracts::TestFilter {
+    evidence_client::contracts::TestFilter::new(evidence_client::contracts::FilterKind::TestCode, expression)
+}

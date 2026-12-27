@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use evidence_client::anchors::{EnvironmentPolicy, RunFacts, certification_document};
 use evidence_client::canonical::{Json, canonical, load_strict};
 use evidence_client::contracts::{ReportReadFailure, ReportReader};
-use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId, RawTreeEntry};
+use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId, RawTreeEntry, install_for_replay};
 use evidence_client::migration::{ImportMode, ImportRequest, ImportSources, NoArtifacts, import_notes};
 use evidence_client::pending::PendingStore;
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
@@ -119,6 +119,7 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Vec<u8> {
 }
 
 fn rebuild(fixture: &Fixture) -> Repository {
+    install_for_replay(crate::input_identity::POLICY_V1);
     let scratch = tempfile::tempdir().expect("temp dir");
     let path = shared_repository(fixture).join("repo");
     Repository { scratch: scratch.path().to_path_buf(), _scratch: scratch, path }

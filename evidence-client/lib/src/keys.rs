@@ -5,6 +5,7 @@
 //! an ambiguous byte to a key. The layout is in
 //! `evidence-client/docs/input-identity.md`.
 
+use crate::contracts::{FilterKind, TestFilter};
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::storage::ObjectKey;
@@ -180,14 +181,16 @@ pub enum InputDescriptor {
     Identity(String),
     /// No declared input closure: exact-tree reuse only, `tree-<tree>`.
     Tree(ObjectId),
-    /// A narrowed test-input cell, `narrowed/<filter-digest>/tree-<tree>`.
-    Narrowed { filter_digest: String, tree: ObjectId },
+    /// A narrowed cell: `narrowed/<filter-digest>/tree-<tree>` for a
+    /// `test-input` filter, `narrowed-test-code/…` for a `test-code` one.
+    Narrowed { kind: FilterKind, filter_digest: String, tree: ObjectId },
 }
 
 impl InputDescriptor {
-    /// A narrowed descriptor for `filter`, digesting it with [`filter_digest`].
-    pub fn narrowed(filter: &str, tree: ObjectId) -> Self {
-        Self::Narrowed { filter_digest: filter_digest(filter), tree }
+    /// A narrowed descriptor for `filter`, digesting its expression with
+    /// [`filter_digest`].
+    pub fn narrowed(filter: &TestFilter, tree: ObjectId) -> Self {
+        Self::Narrowed { kind: filter.kind, filter_digest: filter_digest(&filter.expression), tree }
     }
 
     /// The descriptor's key segments, encoded.
@@ -204,15 +207,20 @@ impl InputDescriptor {
                 Ok(vec![identity.clone()])
             }
             Self::Tree(tree) => Ok(vec![tree_segment(tree)?]),
-            Self::Narrowed { filter_digest, tree } => {
+            Self::Narrowed { kind, filter_digest, tree } => {
                 require_hex(filter_digest, 64..=64, "filter digest")?;
-                Ok(vec!["narrowed".to_owned(), filter_digest.clone(), tree_segment(tree)?])
+                Ok(vec![narrowed_prefix(*kind).to_owned(), filter_digest.clone(), tree_segment(tree)?])
             }
         }
     }
 }
 
 impl InputDescriptor {
+    /// The descriptor a record header, index, or bundle spells as `text`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::from_segments(&text.split('/').collect::<Vec<_>>())
+    }
+
     /// The descriptor whose (encoded) key segments are `segments`; `None`
     /// for anything [`Self::segments`] cannot have produced.
     pub fn from_segments(segments: &[&str]) -> Option<Self> {
@@ -227,14 +235,30 @@ impl InputDescriptor {
                 Some(tree) => Some(Self::Tree(tree)),
                 None => require_hex(only, 8..=64, "identity").is_ok().then(|| Self::Identity((*only).to_owned())),
             },
-            ["narrowed", digest, last] => {
+            [prefix, digest, last] => {
+                let kind = [FilterKind::TestInput, FilterKind::TestCode]
+                    .into_iter()
+                    .find(|kind| narrowed_prefix(*kind) == *prefix)?;
                 require_hex(digest, 64..=64, "filter digest").ok()?;
-                Some(Self::Narrowed { filter_digest: (*digest).to_owned(), tree: tree(last)? })
+                Some(Self::Narrowed { kind, filter_digest: (*digest).to_owned(), tree: tree(last)? })
             }
             _ => None,
         }
     }
 }
+
+/// The first key segment of a narrowed descriptor. `test-input` keeps the
+/// bare word every stored record of it uses.
+fn narrowed_prefix(kind: FilterKind) -> &'static str {
+    match kind {
+        FilterKind::TestInput => "narrowed",
+        FilterKind::TestCode => "narrowed-test-code",
+    }
+}
+
+/// How a problem names every accepted descriptor shape.
+pub(crate) const DESCRIPTOR_SHAPES: &str =
+    "must be a gate-input identity, tree-{tree}, or narrowed[-test-code]/{filter-digest}/tree-{tree}";
 
 /// Where a cell index or revision key puts its record: scope, cell, and
 /// input key.

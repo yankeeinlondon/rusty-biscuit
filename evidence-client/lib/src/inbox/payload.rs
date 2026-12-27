@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::canonical::{Json, Object, Problem, load_strict};
 use crate::contracts::{
     AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, Document, MEMBER_LIMIT, Observation,
-    ProofCell, ProofSubject, Selection, subject_problems,
+    ProofCell, ProofSubject, Selection, subject_problems, TestFilter,
 };
 use crate::error::EvidenceError;
 use crate::keys::{CellKey, InputDescriptor};
@@ -68,7 +68,7 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
             let cell = CellKey {
                 package: observation.package().to_owned(), environment: manifest.environment.clone(), gate: observation.gate().to_owned(),
             };
-            let candidates = bind_cells(manifest, &cell, observation.test_filter(), observation.gate_input_identity(), &mut bound)?;
+            let candidates = bind_cells(manifest, &cell, observation.test_filter().as_ref(), observation.gate_input_identity(), &mut bound)?;
             let naked_filter = observation.cell().contains("test_filter") && observation.test_filter().is_none();
             if naked_filter || !safe_metadata(observation, &manifest.environment) {
                 return Err(invalid(format!("{path}: observation metadata contains a private or malformed field")));
@@ -133,12 +133,12 @@ fn selection_claim(
 }
 
 fn bind_cells<'a>(
-    manifest: &'a InboxManifest, cell: &CellKey, filter: Option<&str>, identity: Option<&str>, bound: &mut BTreeSet<usize>,
+    manifest: &'a InboxManifest, cell: &CellKey, filter: Option<&TestFilter>, identity: Option<&str>, bound: &mut BTreeSet<usize>,
 ) -> Result<Vec<&'a InboxCell>, EvidenceError> {
     let narrowed = filter.map(|filter| InputDescriptor::narrowed(filter, manifest.source.tree.clone()));
     let mut candidates = Vec::new();
     for (index, candidate) in manifest.cells.iter().enumerate().filter(|(_, candidate)| &candidate.cell == cell) {
-        let inputs = InputDescriptor::from_segments(&candidate.inputs.split('/').collect::<Vec<_>>());
+        let inputs = InputDescriptor::parse(&candidate.inputs);
         let matches = match (&inputs, &narrowed) {
             (Some(InputDescriptor::Identity(digest)), None) => identity == Some(digest.as_str()),
             (Some(InputDescriptor::Tree(_)), None) => true,
@@ -511,7 +511,7 @@ fn public_proof(proof: &AttemptProof) -> bool {
         .chain(execution.tools.others.iter().flat_map(|tool| [&tool.name, &tool.version]));
     let selection: Vec<&String> = match &coverage.selection {
         Selection::Tests { filter, listing } => {
-            if filter.as_deref().is_some_and(|filter| !public_filter(filter)) {
+            if filter.as_ref().is_some_and(|filter| !public_filter(&filter.expression)) {
                 return false;
             }
             // A companion-only cell's listing keeps its stage path.

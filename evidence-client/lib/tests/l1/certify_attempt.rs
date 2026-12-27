@@ -693,16 +693,22 @@ fn a_retained_slice_counts_on_a_rerun_and_a_rerun_audit_never_falls_back() {
 
 #[test]
 fn a_narrowed_proof_never_satisfies_a_whole_cell() {
-    let mut narrowed = executed("alpha", LINUX, "L1");
-    narrowed["test_filter"] = json!("test(docs)");
-    let plan = plan(HEAD, vec![narrowed], Vec::new(), vec![full_row(LINUX, &[("alpha", "L1")])]);
-    for disposition in ["proven-narrowed", "proven"] {
-        let mut scenario = Scenario::new(&plan);
-        scenario.slice(&[("alpha", LINUX, "L1", disposition)]);
-        scenario.status("alpha", "L1", LINUX, "success", None, 20);
-        let report = scenario.certify(&world(), &[LINUX]);
-        assert_eq!(kinds(&report), [(LINUX, OutcomeKind::Blocked)], "{disposition}");
-        assert!(reasons(&report, LINUX).contains("cannot satisfy a whole-cell requirement"), "{disposition}: {}", reasons(&report, LINUX));
+    for (gate, kind) in [("L1", None), ("L1", Some("test-code")), ("L2", Some("test-code")), ("browser", Some("test-code"))] {
+        let mut narrowed = executed("alpha", LINUX, gate);
+        narrowed["test_filter"] = json!("test(docs)");
+        if let Some(kind) = kind {
+            narrowed["filter_kind"] = json!(kind);
+        }
+        let plan = plan(HEAD, vec![narrowed], Vec::new(), vec![full_row(LINUX, &[("alpha", gate)])]);
+        for disposition in ["proven-narrowed", "proven"] {
+            let mut scenario = Scenario::new(&plan);
+            scenario.slice(&[("alpha", LINUX, gate, disposition)]);
+            scenario.status("alpha", gate, LINUX, "success", None, 20);
+            let report = scenario.certify(&world(), &[LINUX]);
+            let why = reasons(&report, LINUX);
+            assert_eq!(kinds(&report), [(LINUX, OutcomeKind::Blocked)], "{gate} {kind:?} {disposition}");
+            assert!(why.contains("cannot satisfy a whole-cell requirement"), "{gate} {kind:?} {disposition}: {why}");
+        }
     }
 }
 

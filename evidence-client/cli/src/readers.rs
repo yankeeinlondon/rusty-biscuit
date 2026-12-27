@@ -144,7 +144,7 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
     let plan = Plan::from_bytes(&plan_bytes, &args.plan.display().to_string())?;
     if args.advisory.is_some() && !plan.generation().reports() {
         return Err(EvidenceError::InvalidInput(format!(
-            "{}: --advisory needs a version 11 (or historical 9) plan, which states its reporting requirements; this is version {}",
+            "{}: --advisory needs a plan generation that states its reporting requirements (9, 11, 13, or 15); this is version {}",
             args.plan.display(),
             plan.generation().number()
         )));

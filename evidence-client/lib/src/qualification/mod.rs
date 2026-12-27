@@ -21,9 +21,8 @@ mod resolve;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::canonical::python::repr_string;
-use crate::canonical::{Json, JsonString, Object};
-use crate::contracts::{CommandGroup, ExecutionMode};
+use crate::canonical::{Json, Object};
+use crate::contracts::{CommandGroup, ExecutionMode, spell};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
@@ -968,7 +967,7 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
                 format!(
                     "narrowed-mismatch: {label} is narrowed to {}, and evidence of another \
                      selection does not stand in for it",
-                    repr_string(&JsonString::from(wanted.as_str()))
+                    spell(Some(wanted))
                 ),
                 CellState::Rejected,
             );

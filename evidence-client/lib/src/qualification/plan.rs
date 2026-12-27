@@ -7,10 +7,12 @@
 //!
 //! | Field | Rule |
 //! | --- | --- |
-//! | `schema_version` | the integer 7, 8, 9, 10, 11, 12, or 13 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `schema_version` | an integer from 7 to 15 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `head` | absent or a string: the commit the plan was resolved for |
 //! | `packages` | absent (no closures) or a list of objects |
 //! | `packages[].package` | string |
 //! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
+//! | `packages[].input_exclusions`, `input_additions` | both absent, or both lists of strings; one alone is invalid |
 //! | `cells[].package` | string |
 //! | `cells[].environment` | one of the four environments |
 //! | `cells[].gate` | one of the five gates |
@@ -28,9 +30,9 @@
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
 //!
-//! Versions 11, 13, and historical 9 also carry the reporting arrays
+//! Versions 11, 13, 15, and historical 9 also carry the reporting arrays
 //! ([`PlanGeneration::reports`]), read by [`reporting`] and exposed through
-//! [`Plan::reporting`]; a version 7, 8, 10, or 12 plan carrying any of them, or a
+//! [`Plan::reporting`]; any other version carrying one of them, or a
 //! `packages[].reporting_only`, is refused. Such a generation's reporting
 //! facts are [`ReportingFacts::Unknown`], never an empty selection.
 
@@ -39,9 +41,10 @@ use std::collections::BTreeSet;
 use crate::canonical::{
     Json, Object, Problem, canonical, child_pointer, identity, index_pointer,
 };
-use crate::contracts::{ENVIRONMENTS, GATES};
+use crate::contracts::{ENVIRONMENTS, FILTER_KINDS, FilterKind, GATES, TestFilter};
 use crate::error::EvidenceError;
-use crate::git_inputs::{PackageClosure, cell_input_paths};
+use crate::git_inputs::routes::Refinement;
+use crate::git_inputs::{CellInputs, ObjectId, PackageClosure, cell_inputs};
 use crate::keys::CellKey;
 
 pub mod environment;
@@ -80,7 +83,7 @@ pub struct PlannedCell {
     pub cell: CellKey,
     /// The narrowed test filter; `None` for a full-tier cell (absent or
     /// empty in the plan).
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     pub backends: Vec<String>,
     pub build: Option<String>,
     /// The planner's verdict on whether evidence may ever stand in for the
@@ -116,8 +119,9 @@ pub struct PlannedBuild {
 /// Versions 7, 8, and 9 are stored history: they also carry the retired
 /// `archive_guard` scan scope, which no reader here interprets. Versions 10
 /// and 11 are 8 and 9 without it, and 12 and 13 are 10 and 11 with the
-/// maintenance shapes, which this reader reads whatever the generation
-/// (`validate_resolved_plan` refuses them before 12).
+/// maintenance shapes, and 14 and 15 are 12 and 13 with the change-aware
+/// members. This reader reads those whatever the generation
+/// (`validate_resolved_plan` refuses them in an earlier one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanGeneration {
     /// Historical: read for stored plans and hosted recovery.
@@ -130,13 +134,25 @@ pub enum PlanGeneration {
     V10,
     /// Version 10 plus the reporting arrays.
     V11,
-    /// What the planner writes: version 10 plus the maintenance shapes.
+    /// What the planner wrote before version 14: version 10 plus the
+    /// maintenance shapes. Still written on request.
     V12,
     /// Version 12 plus the reporting arrays.
     V13,
+    /// What the planner writes: version 12 plus the change-aware members.
+    V14,
+    /// Version 14 plus the reporting arrays.
+    V15,
 }
 
 impl PlannedCell {
+    /// Whether another environment's exact-tree run can prove the cell: a
+    /// `test-input` filter selects tests that only read a changed file. A
+    /// maintenance result proves only the environment that ran it.
+    pub fn crosses_environments(&self) -> bool {
+        self.test_filter.as_ref().is_some_and(|filter| filter.kind == FilterKind::TestInput) && !self.maintenance_bearing()
+    }
+
     /// Whether any companion is a maintenance attachment, whose result binds
     /// the cell to [`super::maintenance_gate_identity`].
     pub fn maintenance_bearing(&self) -> bool {
@@ -156,34 +172,46 @@ impl PlanGeneration {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => crate::contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
-            Self::V10 => crate::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION,
-            Self::V11 => crate::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
-            Self::V12 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
-            Self::V13 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V10 => crate::contracts::EARLIER_PLAN_SCHEMA_VERSION,
+            Self::V11 => crate::contracts::EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V12 => crate::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION,
+            Self::V13 => crate::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V14 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
+            Self::V15 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
         }
     }
 
-    /// Whether the generation carries the reporting arrays (version 11 or
-    /// 13, or historical 9), and with them the decided lint/check acceptance,
+    /// Whether the generation carries the reporting arrays (version 11, 13,
+    /// or 15, or historical 9), and with them the decided lint/check acceptance,
     /// command observations, and stated fresh-output guards.
     pub fn reports(self) -> bool {
-        matches!(self, Self::V9 | Self::V11 | Self::V13)
+        matches!(self, Self::V9 | Self::V11 | Self::V13 | Self::V15)
     }
 
     fn of(number: u64) -> Option<Self> {
-        [Self::V7, Self::V8, Self::V9, Self::V10, Self::V11, Self::V12, Self::V13]
-            .into_iter()
-            .find(|generation| u64::from(generation.number()) == number)
+        [
+            Self::V7,
+            Self::V8,
+            Self::V9,
+            Self::V10,
+            Self::V11,
+            Self::V12,
+            Self::V13,
+            Self::V14,
+            Self::V15,
+        ]
+        .into_iter()
+        .find(|generation| u64::from(generation.number()) == number)
     }
 }
 
 /// What a plan says about pre-reuse requirements and fresh-output guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportingFacts<'a> {
-    /// A version 7, 8, 10, or 12 plan states neither. A consumer runs every guard its
+    /// A generation without the reporting arrays states neither. A consumer runs every guard its
     /// plan could need and reports no requirement as satisfied or absent.
     Unknown { generation: PlanGeneration },
-    /// A version 11 (or historical 9) plan's statement; each list may be empty.
+    /// A reporting plan's statement; each list may be empty.
     Known(&'a Reporting),
 }
 
@@ -191,6 +219,7 @@ pub enum ReportingFacts<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     generation: PlanGeneration,
+    head: Option<ObjectId>,
     packages: Vec<PackageClosure>,
     cells: Vec<PlannedCell>,
     builds: Vec<PlannedBuild>,
@@ -263,6 +292,38 @@ impl Plan {
         self.cells.iter().find(|planned| &planned.cell == key)
     }
 
+    /// The planned cell a run of `key`'s package and gate on `key`'s
+    /// environment can satisfy: that cell itself, or, when the plan has none
+    /// there, the `test-input` cell of another environment, which any
+    /// environment's exact-tree run can prove.
+    pub fn satisfied_by(&self, key: &CellKey) -> Option<&PlannedCell> {
+        self.cell(key).or_else(|| {
+            self.cells.iter().find(|planned| {
+                planned.cell.package == key.package
+                    && planned.cell.gate == key.gate
+                    && planned.crosses_environments()
+            })
+        })
+    }
+
+    /// The filter a nextest run of `key`'s package and gate applied on its
+    /// environment: the plan's own cell there decides, unless it runs no
+    /// Cargo tests. Without one, the run can only have been another
+    /// environment's `test-input` cell, and a record that left the filter
+    /// out would claim the whole tier.
+    pub fn test_filter_here(&self, key: &CellKey) -> Option<&TestFilter> {
+        match self.cell(key).filter(|planned| !planned.companions_only) {
+            Some(own) => own.test_filter.as_ref(),
+            None => self
+                .cells
+                .iter()
+                .filter(|planned| planned.cell.package == key.package && planned.cell.gate == key.gate)
+                .filter(|planned| planned.cell.environment != key.environment)
+                .filter_map(|planned| planned.test_filter.as_ref())
+                .find(|filter| filter.kind == FilterKind::TestInput),
+        }
+    }
+
     /// `local_evidence._planned_features`: the features of the build the
     /// cell names, or `""`. A reporting plan's requirement features take
     /// precedence, because a reused cell's build record is pruned.
@@ -331,9 +392,10 @@ impl Plan {
         plan
     }
 
-    /// `local_evidence.cell_input_paths`: `None` means exact tree only.
-    pub fn input_paths(&self, package: &str, gate: &str) -> Option<Vec<String>> {
-        cell_input_paths(&self.packages, package, gate)
+    /// What the identity of a cell of `package` under `gate` covers; `None`
+    /// means exact tree only.
+    pub fn cell_inputs(&self, package: &str, gate: &str) -> Option<CellInputs> {
+        cell_inputs(&self.packages, package, gate, self.head.as_ref())
     }
 }
 
@@ -370,6 +432,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
             None
         }
     };
+    let head = optional_string(root, "", "head", problems).ok()?.map(ObjectId);
     let cells = cells?;
     let mut seen = BTreeSet::new();
     for (index, planned) in cells.iter().enumerate() {
@@ -401,6 +464,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
     };
     Some(Plan {
         generation,
+        head,
         packages,
         cells,
         builds,
@@ -411,7 +475,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
 }
 
 fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
-    let readable = "7, 8, 9, 10, 11, 12, or 13";
+    let readable = "7 to 15";
     let detail = match root.get("schema_version") {
         None => format!("is required; this reader reads versions {readable}"),
         Some(value) => match value.as_u64() {
@@ -419,7 +483,7 @@ fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGen
                 Some(generation) => return Some(generation),
                 None => format!("is {number}; this reader reads versions {readable}"),
             },
-            None => format!("must be the integer {readable}"),
+            None => format!("must be an integer from {readable}"),
         },
     };
     problem(problems, "/schema_version", &detail);
@@ -556,9 +620,25 @@ fn read_package(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> 
         None => Some(None),
         Some(value) => strings(value, &child_pointer(pointer, "input_paths"), problems).map(Some),
     };
+    let stated = ["input_exclusions", "input_additions"].map(|name| object.contains(name));
+    let refinement = match stated {
+        [false, false] => Some(None),
+        [true, true] => {
+            let exclusions = string_list(object, pointer, "input_exclusions", problems);
+            let additions = string_list(object, pointer, "input_additions", problems);
+            exclusions
+                .zip(additions)
+                .map(|(exclusions, additions)| Some(Refinement { exclusions, additions }))
+        }
+        _ => {
+            problem(problems, pointer, "input_exclusions and input_additions are written together");
+            None
+        }
+    };
     Some(PackageClosure {
         package: package?,
         input_paths: input_paths?,
+        refinement: refinement?,
     })
 }
 
@@ -587,7 +667,7 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
             None
         }
     };
-    let test_filter = optional_string(object, pointer, "test_filter", problems);
+    let test_filter = read_filter(object, pointer, problems);
     let build = optional_string(object, pointer, "build", problems);
     let backends = string_list(object, pointer, "backends", problems);
     let target_kinds = string_list(object, pointer, "target_kinds", problems);
@@ -611,7 +691,7 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
             environment: environment?,
             gate: gate?,
         },
-        test_filter: test_filter.ok()?.filter(|filter| !filter.is_empty()),
+        test_filter: test_filter?,
         backends: backends?,
         build: build.ok()?,
         reusable: reusable?,
@@ -623,6 +703,20 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         requirement_features: None,
         reporting_only: false,
     })
+}
+
+/// A cell's or coverage row's `test_filter` and `filter_kind`. The outer
+/// `None` means a problem was recorded.
+fn read_filter(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<Option<TestFilter>> {
+    let expression = optional_string(object, pointer, "test_filter", problems);
+    let kind = optional_string(object, pointer, "filter_kind", problems).ok()?;
+    // Absent in every generation before 14, which knew only one kind.
+    let kind = kind.map_or(Some(FilterKind::TestInput), |kind| FilterKind::parse(&kind));
+    let Some(kind) = kind else {
+        problem(problems, &child_pointer(pointer, "filter_kind"), &format!("must be one of {}", FILTER_KINDS.join(", ")));
+        return None;
+    };
+    Some(expression.ok()?.filter(|filter| !filter.is_empty()).map(|filter| TestFilter::new(kind, filter)))
 }
 
 fn read_companion(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedCompanion> {

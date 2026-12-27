@@ -1,4 +1,4 @@
-//! The reporting rules of versions 11 and 13 (and historical 9) of `schema.py`:
+//! The reporting rules of versions 11, 13, and 15 (and historical 9) of `schema.py`:
 //! `_reporting_only_dispatch`, `_reporting`, `_reporting_coverage`,
 //! `_cell_against_requirement`, `reporting_mode`, and
 //! `plan_generation_problem`, ported.
@@ -14,7 +14,7 @@ use super::fields::{
     TARGET_KINDS,
 };
 use super::support::{
-    PyDict, array, contains, eq, is, is_true, is_version, member, nonblank_str, nonempty_str, object, py_iter,
+    Narrowable, PyDict, array, contains, eq, is, is_true, is_version, member, nonblank_str, nonempty_str, object, py_iter,
     r, rs, shape, st, str_list, strings, text,
 };
 use super::{READABLE_PLAN_SCHEMA_VERSIONS, is_reporting_generation, reporting_partner};
@@ -509,9 +509,11 @@ fn reporting_coverage(label: &str, entry: &Object, package: Option<&Object>, rec
         problems.extend(sorted_strings(&format!("{label} dependents"), coverage.get("dependents")));
     }
     if coverage.contains("test_filter") {
-        if gate != "L1" {
+        let narrowable = Narrowable::of(coverage);
+        if !narrowable.gates.contains(&gate) {
             problems.push(format!(
-                "malformed-receipt: {label} carries a test_filter, which only an L1 row narrows"
+                "malformed-receipt: {label} carries a {}, which only {} row narrows",
+                narrowable.name, narrowable.phrase
             ));
         }
         if !nonblank_str(coverage.get("test_filter")) {
@@ -568,7 +570,7 @@ fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>)
     if is(cell.get("gate"), "check") {
         differs("dependents", Some(cell.get("dependents").unwrap_or(&empty)), coverage.get("dependents"));
     }
-    for name in ["profile", "backends", "test_filter"] {
+    for name in ["profile", "backends", "test_filter", "filter_kind", "selectors"] {
         if cell.contains(name) || (executing && coverage.contains(name)) {
             differs(name, cell.get(name), coverage.get(name));
         }

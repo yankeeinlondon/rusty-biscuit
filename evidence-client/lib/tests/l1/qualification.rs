@@ -42,7 +42,9 @@ use crate::common::{Commits, Corpus, FrozenRepository, ready};
 const ZERO: &str = "0000000000000000000000000000000000000000";
 const ENVIRONMENTS: [&str; 4] = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"];
 
+/// The frozen corpus, read under the policy it was recorded with.
 fn corpus() -> Corpus {
+    evidence_client::git_inputs::install_for_replay(crate::input_identity::POLICY_V1);
     Corpus::new(
         biscuit_test_harness::manifest_dir!()
             .parent()
@@ -1539,16 +1541,16 @@ fn robustness_closures_and_narrowing_read_as_documented() {
         edit(&mut plan);
         Plan::from_value(&lossless(&plan), "plan.json").expect("valid")
     };
-    assert!(read(|_| {}).input_paths("alpha", "L1").is_some());
+    assert!(read(|_| {}).cell_inputs("alpha", "L1").is_some());
     let absent = read(|plan| drop(plan["packages"][0].as_object_mut().unwrap().remove("input_paths")));
-    assert_eq!(absent.input_paths("alpha", "L1"), None, "an absent closure is exact tree only");
+    assert_eq!(absent.cell_inputs("alpha", "L1"), None, "an absent closure is exact tree only");
     let empty = read(|plan| plan["packages"][0]["input_paths"] = serde_json::json!([]));
-    assert_eq!(empty.input_paths("alpha", "L1"), None, "an empty closure is exact tree only");
+    assert_eq!(empty.cell_inputs("alpha", "L1"), None, "an empty closure is exact tree only");
     let no_packages = read(|plan| drop(plan.as_object_mut().unwrap().remove("packages")));
-    assert_eq!(no_packages.input_paths("alpha", "L1"), None);
+    assert_eq!(no_packages.cell_inputs("alpha", "L1"), None);
     assert_eq!(read(|_| {}).cells()[0].test_filter, None, "an empty filter is not narrowed");
     let narrowed = read(|plan| plan["cells"][0]["test_filter"] = "test(x)".into());
-    assert_eq!(narrowed.cells()[0].test_filter.as_deref(), Some("test(x)"));
+    assert_eq!(narrowed.cells()[0].test_filter, Some(crate::common::test_input("test(x)")));
     // Fields qualification does not read are ignored, whatever they hold.
     read(|plan| plan["cells"][0]["selection_reason"] = Value::Null);
 }

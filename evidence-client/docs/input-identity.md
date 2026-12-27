@@ -21,95 +21,138 @@ with the same identity for a cell are interchangeable for that cell.
 
 ```mermaid
 flowchart LR
-    plan[Plan: the package's input paths] --> paths
-    policy[gate-input-policy.json] --> paths[All input paths]
-    paths --> lstree[Tree entries at the commit]
-    policy --> recipes[Just recipes the gate runs]
+    plan[Plan: the package's input paths] --> refine[Leave out files only<br/>other packages' tests compile]
+    routes[Which targets compile<br/>each file at the commit] --> refine
+    refine --> lstree[Tree entries at the commit]
+    policy[gate-input-policy.json] --> lstree
+    policy --> recipes[What the gate's Just recipes run]
     lstree --> digest{{SHA-256}}
     recipes --> digest
     digest --> identity[Identity, or Unproved]
 ```
 
-The Rust code is a port of `scripts/ci/local_evidence.py`, and it must produce
-the identical string for the identical commit; the `l1` suite replays every
-identity the Python computed in the frozen qualification corpus
-(`evidence-client/tests/fixtures/qualification/`) and fails on any difference.
+The Rust code is the only implementation. Python callers that work with Git
+notes ask it through `ci-planner notes-helper`
+([protocol](../../ci-planner/docs/overview.md#ask-for-a-gate-input-identity)),
+so a note and a bucket record of the same run always carry the same identity.
 
 ## What the identity covers
 
-A cell's input paths are its package's declared build closure (from the
-resolved plan's `input_paths`: the package, its dependencies, and their
-dev-dependencies) followed by the gate's **global inputs**:
+A cell reads three kinds of input: its package's code, a few files the whole
+repository shares, and the recipes that run it.
 
-```rust,ignore
-use evidence_client::git_inputs::{cell_input_paths, PackageClosure};
+### The package's code
 
-let packages = [PackageClosure {
-    package: "alpha".into(),
-    input_paths: Some(vec!["pkg/alpha".into()]),
-}];
-let paths = cell_input_paths(&packages, "alpha", "L1").expect("declared closure");
-// ["pkg/alpha", ".cargo", ".config/nextest.toml", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml"]
-```
+The resolved plan lists a package's **input paths**: its own directory and
+the directory of every workspace package it is built from, dev-dependencies
+included. Whole directories are too much, though. When `biscuit-file` is
+built for `sniff`, Cargo never compiles `biscuit-file`'s own tests, so
+editing one of them cannot change a `sniff` result.
 
-The identity hashes, for those paths:
+The identity therefore *refines* the input paths, using the index of
+[which targets compile a file](input-routes.md):
 
-1. **Tree entries.** Exactly the lines `git ls-tree -r --full-tree <commit> --
-   <paths>` prints: `<mode> <type> <object id>\t<path>`. A directory path
-   lists everything under it; a file path lists itself; a path that does not
-   exist contributes nothing. Modes, symlinks (`120000 blob`), and submodules
-   (`160000 commit`) are part of the line, so making a script executable
-   changes the identity. Paths Git would quote (non-ASCII, tabs, quotes,
-   backslashes) appear quoted, as Git prints them: `"dir/\303\251.txt"`.
-2. **Just recipes**, when a gate is named (see below).
+| Change | Counts for a cell of `sniff`? | Counts for a cell of `biscuit-file`? |
+| --- | --- | --- |
+| `biscuit-file/lib/src/lib.rs` | yes, it is compiled in | yes |
+| `biscuit-file/lib/tests/l1/main.rs` | no | yes |
+| a test file `biscuit-file` starts to include from shipped code | yes, from that commit on | yes |
+| an image `biscuit-file` embeds with `include_bytes!` | yes | yes |
+| a manifest, a build script, a data file next to the code | yes | yes |
 
-The text hashed is the sorted, de-duplicated tree lines, then the Just
-entries in their own order, joined with newlines:
+A file is left out only when all of this holds:
+
+- it is a `.rs` file in another package's directory;
+- every route to it is a test route, and its owner does compile it;
+- nothing embeds it, and this package neither compiles it nor lists it in
+  `source-inputs` of its `[package.metadata.ci.tests]`;
+- the index knows every way the owner's shipped code is compiled, and every
+  way this package's own code is.
+
+In any doubt the file stays in. `darkmatter`, for example, has tests that
+include files by a computed path, so its cells keep every file of its
+dependencies; packages built on `darkmatter` still ignore `darkmatter`'s own
+tests. `just route-index` lists the packages this applies to. Keeping a file
+can repeat a run; leaving out a file that matters could skip one. A package's own directory is never reduced.
+
+The refinement also works the other way: a file *outside* every input path
+that the package compiles, for example through `#[path = "…"]`, is added.
+
+### Files every package shares
+
+The gate's **global inputs** come from [the shared policy
+file](#the-shared-policy-file): the lockfile, the toolchain, `clippy.toml` for
+lint, the nextest configuration for tests, and so on.
+
+### The recipes
+
+What CI runs is defined by Just recipes, so the identity includes what the
+gate's recipes execute; see [Just recipes](#just-recipes).
+
+### The hashed text
 
 ```text
+gate-input/v2
 100644 blob 3b18e512dba79e4c8300dd08aeb37f8e728b8dad	Cargo.toml
 100644 blob 564b12f45becba5fb2f70e270af067c1f13b3aab	pkg/alpha/src/lib.rs
-justfile: set shell := ["bash", "-c"]
-_test: _test package:
-_test: just _helper {{package}}
+just refined
+…one line per thing the recipes run
 ```
+
+- The first line names the algorithm, so a digest made by an older algorithm
+  can never equal one made by this one.
+- Then come the lines `git ls-tree -r --full-tree <commit> -- <paths>` prints
+  for the refined paths, sorted and without duplicates. A line holds the mode,
+  type, object ID, and path, so making a script executable changes the
+  identity. Paths Git would quote appear quoted: `"dir/\303\251.txt"`.
+- Last come the recipe lines, under `just refined` or `just whole`.
 
 ```rust,ignore
 use evidence_client::git_inputs::{gate_input_identity, GixObjects, InputIdentity};
 
 let git = GixObjects::open(repository_root)?;
-match gate_input_identity(&git, &commit, &paths, Some("L1")).await? {
+let inputs = plan.cell_inputs("alpha", "L1").expect("the plan declares input paths");
+match gate_input_identity(&git, &commit, &inputs).await? {
     InputIdentity::Proved(identity) => { /* 64 hex digits */ }
     InputIdentity::Unproved(why) => { /* equivalence unproved: run the cell */ }
 }
 ```
 
-The Rust reads Git objects itself instead of running `git`, so it follows
-Git's pathspec rules for plain paths: `./a`, `a//b`, and `a/../b` normalize,
-`dir/` matches only a directory or submodule, and a path that leaves the
-repository is refused. It does not interpret pathspec magic: a path starting
-with `:` is refused and contributes nothing. One output quirk of the Python is
-kept on purpose: it strips whitespace around each `git ls-tree` output, so
-the last line of every batch of 64 paths loses a trailing space in its path.
+Input paths are plain paths, never Git pathspecs. `./a`, `a//b`, and `a/../b`
+normalize, `dir/` matches only a directory or submodule, and a path that
+leaves the repository contributes nothing.
+
+### The plan's copy of the refinement
+
+A plan of version 14 or 15 also states the refinement it found at its head,
+as `input_exclusions` and `input_additions` on each package. The identity
+never relies on it: it is recomputed at every commit from committed objects.
+At the plan's own head the two are compared, and a difference means the plan
+does not describe that commit, so the cell is unproved.
+
+The refinement affects identities only. Build keys, dependency discovery, and
+the native libraries a cell needs still use the full `input_paths`.
 
 ## The shared policy file
 
-`scripts/ci/gate-input-policy.json` holds the tables both sides read:
+`scripts/ci/gate-input-policy.json` holds the tables that differ by gate:
 
-| Key | Python name | Meaning |
-| --- | --- | --- |
-| `global_paths_all_gates` | `GLOBAL_PATHS_ALL_GATES` | files every gate reads |
-| `global_prefixes_all_gates` | `GLOBAL_PREFIXES_ALL_GATES` | directories every gate reads (trailing `/`) |
-| `global_paths_by_gate` | `GLOBAL_PATHS_BY_GATE` | files one planner gate reads (`lint`, `check`, `test`) |
-| `ci_recipes_all_gates` | `CI_RECIPES_ALL_GATES` | Just recipes every gate's CI run starts from |
-| `ci_recipes_by_gate` | `CI_RECIPES_BY_GATE` | Just recipes one planner gate's CI run starts from |
-| `orchestration_paths`, `orchestration_prefixes` | `ORCHESTRATION_PATHS`, `ORCHESTRATION_PREFIXES` | files that decide what CI runs but not what a gate produces |
-| `lockfile_path` | `LOCKFILE_PATH` | `Cargo.lock` |
+| Key | Meaning |
+| --- | --- |
+| `schema_version` | the shape of this file; readers accept only 2 |
+| `identity_algorithm` | the rules a digest is computed by; readers accept only 2 |
+| `global_paths_all_gates` | files every gate reads |
+| `global_prefixes_all_gates` | directories every gate reads (trailing `/`) |
+| `global_paths_by_gate` | files one planner gate reads (`lint`, `check`, `test`) |
+| `ci_recipes_all_gates` | Just recipes every gate's CI run starts from |
+| `ci_recipes_by_gate` | Just recipes one planner gate's CI run starts from |
+| `orchestration_paths`, `orchestration_prefixes` | files that decide what CI runs but not what a gate produces |
+| `lockfile_path` | `Cargo.lock` |
 
-The Python names are the constants the retired Python planner loaded the
-tables into. `scripts/ci/local_evidence.py` still loads the file, and the
-Rust client embeds it at compile time. Edit the JSON, never a copy in code. The cell gates `L1`, `L2`, and `browser` all
-read the planner's `test` tables.
+The Rust client embeds the file at compile time.
+`scripts/ci/local_evidence.py` loads it only for the global-path tables, and
+refuses any other version. Edit the JSON, never a copy in code. The cell gates
+`L1`, `L2`, and `browser` all read the planner's `test` tables.
 
 A gate's global inputs are the all-gate paths, its own gate's paths, the
 all-gate prefixes without their `/`, and the lockfile, minus every
@@ -122,44 +165,59 @@ Because a decision is only reproducible against the policy it used,
 `git_inputs::policy_digest()` returns the SHA-256 of the exact file bytes, for
 the verifier to record.
 
+### Changing the rules
+
+Any change to how the digest is computed needs a new `identity_algorithm`.
+All earlier evidence then stops matching by identity and is reusable only on
+the exact tree it was recorded on, so the first run after such a change
+executes everything it selects. Importing old Git notes follows the same
+rule: a digest recorded under an older algorithm is never a lookup key.
+
+Algorithm 1 hashed whole dependency directories and compared recipes as text.
+It survives only behind the `test-fixtures` feature, where the tests replay
+the identities frozen under it (`evidence-client/tests/fixtures/`).
+
 ## Just recipes
 
-The root `justfile` and the `just/` modules hold thousands of lines, most of
+The root `justfile` and the files it imports hold thousands of lines, most of
 which CI never runs. Hashing whole files would make an edit to a planning
-recipe invalidate every published cell, so Just files enter by recipe:
+recipe invalidate every published cell. Instead, the identity starts from the
+recipes the policy names for the gate and collects everything that decides
+what they run: the recipes they reach, the variables those lines read, every
+exported variable, and every setting.
 
-- The files read are `justfile` and every `just/<name>.just` directly in
-  `just/` (not deeper), at the commit, in path order. Recipes from all of them
-  form one table; a name defined twice keeps its last definition, so the root
-  `justfile` wins.
-- Every line outside a recipe (settings, `import`, variables) is an input for
-  every gate, written as `<file>: <line>`.
-- The recipes reachable from the gate's entry recipes, through header
-  dependencies (`_helper name: _dep`) and `just <name>` calls at command
-  position, are inputs, written as `<recipe>: <line>` in recipe-name order.
-  Comments and blank lines are dropped; the order of a recipe's own lines is
-  kept.
+| Edit | Changes a test cell? |
+| --- | --- |
+| the body of `_test`, or an attribute that changes how it runs | yes |
+| a variable `_test` reads | yes |
+| a recipe CI never starts, such as `pre-push` | no |
+| a variable nothing reached reads | no |
+| a comment between recipes, a `group` or `doc` attribute | no |
 
-So editing `pre-push` changes no identity, while editing `_dep` above changes
-every test-gate identity but not the lint one.
+When a recipe calls `just` in a way that cannot be read from the text, the
+identity covers every Just file whole. [What a recipe
+runs](input-routes.md#what-a-recipe-runs) has the full rules.
 
 ## When there is no identity
 
 Two situations produce no comparable identity, and the reader falls back to
 the exact tree:
 
-- **No declared closure.** `cell_input_paths` returns `None` when the plan
+- **No declared closure.** `Plan::cell_inputs` returns `None` when the plan
   does not list the package or declares no (or an empty) `input_paths`. Such a
   cell's records are keyed `tree-<tree>` and reuse only on the same tree.
-- **Narrowed test-input cells** (an L1 run with a test filter) are keyed
-  `narrowed/<filter-digest>/tree-<tree>`: same filter, same tree, any host.
+- **Narrowed cells** (a run of only some tests) are keyed by their filter and
+  tree: `narrowed/<filter-digest>/tree-<tree>` when the tests read a changed
+  file (`test-input`, satisfied from any host), and
+  `narrowed-test-code/<filter-digest>/tree-<tree>` when they use changed test
+  code (`test-code`, satisfied only in the cell's own environment).
 
 A third situation leaves a cell **unproved**: an object the identity must read
-(the commit, a tree on the way to an input, or a Just-file blob) is missing,
-for example in a shallow clone, or a Just file is not UTF-8. The result is
-`InputIdentity::Unproved`, never an identity computed from what happened to
-be available and never an error that reads like a mismatch. The cell simply
-runs.
+(the commit, a tree or source file, or a Just file) is missing, for example in
+a shallow clone, or the plan states another refinement than its head has. The
+result is `InputIdentity::Unproved`, never an identity computed from what
+happened to be available and never an error that reads like a mismatch. The
+cell simply runs.
 
 ## Reading Git objects
 
@@ -194,17 +252,18 @@ as is; every variable part (package, environment, gate, release tag) is a
 | `../main` | `%2E%2E%2Fmain` |
 | `é` | `%C3%A9` |
 
-The `{inputs}` part is one of three descriptors (`keys::InputDescriptor`):
+The `{inputs}` part takes one of three forms (`keys::InputDescriptor`):
 
 | Descriptor | Segments | When |
 | --- | --- | --- |
 | `Identity` | `<gate-input identity>` | the cell has a declared closure |
 | `Tree` | `tree-<tree>` | no declared closure: exact tree only |
-| `Narrowed` | `narrowed/<filter-digest>/tree-<tree>` | a narrowed test-input cell |
+| `Narrowed`, kind `TestInput` | `narrowed/<filter-digest>/tree-<tree>` | a cell narrowed to the tests that read a changed file |
+| `Narrowed`, kind `TestCode` | `narrowed-test-code/<filter-digest>/tree-<tree>` | a cell narrowed to the tests that use changed test code |
 
 The filter digest (`keys::filter_digest`) is the SHA-256 of the exact filter
 text, with no normalization. Identities, digests, and object IDs must be
-lowercase hex, which keeps the three forms from ever colliding.
+lowercase hex, which keeps the forms from ever colliding.
 
 `keys::Keys` builds every key. The scope part is `main`, `prs/<number>`, or
 `branches/<branch-digest>`:

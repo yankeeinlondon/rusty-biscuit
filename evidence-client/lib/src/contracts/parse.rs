@@ -4,6 +4,7 @@
 use crate::canonical::{Json, Object, Problem, canonical, identity, load_strict};
 
 use super::original::{collection_problems, validate_receipt};
+use super::test_filter::TestFilter;
 
 /// A valid version-3 collection with its identities.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,11 +174,13 @@ impl Observation {
             .unwrap_or_default()
     }
 
+    /// The narrowing filter with its kind.
+    ///
     /// `None` when absent, and also for a filter that is not valid Unicode
     /// (a lone surrogate escape the validator accepts): presence is
     /// `cell().contains("test_filter")`, and such a filter still narrows.
-    pub fn test_filter(&self) -> Option<&str> {
-        self.cell_text("test_filter")
+    pub fn test_filter(&self) -> Option<TestFilter> {
+        TestFilter::of(self.cell())
     }
 
     /// `None` also for the historical non-string identities the validator

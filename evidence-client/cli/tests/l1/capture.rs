@@ -48,6 +48,39 @@ fn begin_prints_the_session_and_its_preflight_before_launch() {
     assert!(staging.join("session.json").is_file());
 }
 
+/// A run off its cell's environment is bound under the environment it names,
+/// and a name that is none of the four never reaches the library.
+#[test]
+fn a_native_environment_reaches_the_session_or_is_a_usage_error() {
+    let host = Host::new();
+    let selector = serde_json::json!({"binary_id": "alpha::l1", "match": "exact", "test": "reads"});
+    let filter = "(binary_id(=alpha::l1) & test(=reads))";
+    let path = host.path("plan.json");
+    let document = serde_json::json!({
+        "schema_version": 10,
+        "head": host.head,
+        "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true,
+                   "test_filter": filter, "selectors": [selector]}],
+    });
+    std::fs::write(&path, document.to_string()).expect("plan");
+    let (plan, repo, staging) = (path.display().to_string(), host.repo().display().to_string(), host.path("staging"));
+    let staged = staging.display().to_string();
+    let begin = |environment: &str| {
+        let mut args = begin_args(&plan, &repo, &staged, "alpha/ubuntu-latest/L1");
+        args.extend(["--filter", filter, "--native-environment", environment]);
+        host.run(&args)
+    };
+
+    let unknown = begin("macos");
+    assert_eq!(unknown.status.code(), Some(2), "{}", stderr(&unknown));
+    assert!(!staging.exists());
+
+    let bound = begin("macos-latest");
+    assert_eq!(bound.status.code(), Some(0), "{}", stderr(&bound));
+    let printed: serde_json::Value = serde_json::from_slice(&bound.stdout).expect("one JSON document");
+    assert_eq!(printed["cells"], serde_json::json!(["alpha/macos-latest/L1"]));
+}
+
 #[test]
 fn usage_errors_exit_2_before_anything_is_written() {
     let host = Host::new();

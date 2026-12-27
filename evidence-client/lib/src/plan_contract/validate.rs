@@ -23,7 +23,7 @@ use super::cells::{cell_backends, cell_consistency};
 use super::fields::{
     AREA_FIELDS, CELL_FIELDS, CELL_STATES, CHANGE_CLASSES, COVERAGE_ANCHOR_FIELDS, COVERAGE_SOURCE_FIELDS,
     DEPENDENT_SEAM_FIELDS, ENVIRONMENTS, EVENTS, EXECUTION_PATHS, EXECUTIONS, GATES, HISTORICAL_PLAN_FIELDS,
-    ORIGINS, PACKAGE_FIELDS, REPORTING_PLAN_FIELDS, RESOLVED_PLAN_FIELDS, TARGET_KINDS,
+    ORIGINS, PACKAGE_FIELDS, REFINED_PLAN_FIELDS, REPORTING_PLAN_FIELDS, RESOLVED_PLAN_FIELDS, TARGET_KINDS,
 };
 use super::inventory::{change_inventory, rows, skip_policy};
 use super::release::{release_comparison, release_scope};
@@ -33,9 +33,8 @@ use super::support::{
     r, sha, shape, st, str_list, strings, text, truthy,
 };
 use super::{
-    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, MAINTENANCE_PLAN_SCHEMA_VERSIONS,
-    PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, PolicyDate,
-    READABLE_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation, reporting_partner,
+    EARLIER_PLAN_SCHEMA_VERSION, HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, MAINTENANCE_PLAN_SCHEMA_VERSIONS,
+    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, REFINED_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation, reporting_partner,
 };
 
 /// Every reason `document` is not a valid resolved plan, or an empty list.
@@ -69,7 +68,8 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
     let generation = readable.iter().copied().find(|known| is_version(version, *known));
     let reporting_generation = generation.is_some_and(is_reporting_generation)
         || (historical && is_version(version, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION));
-    let partner = reporting_partner(generation.unwrap_or(PREDECESSOR_PLAN_SCHEMA_VERSION));
+    let refined_generation = generation.is_some_and(|generation| REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation));
+    let partner = reporting_partner(generation.unwrap_or(EARLIER_PLAN_SCHEMA_VERSION));
     let stored = historical && HISTORICAL_PLAN_SCHEMA_VERSIONS.iter().any(|known| is_version(version, *known));
     if let Some(root) = root
         && version.is_some()
@@ -89,11 +89,16 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
         }
     }
     if let (Some(root), Some(generation)) = (root, generation)
-        && !MAINTENANCE_PLAN_SCHEMA_VERSIONS.contains(&generation)
     {
         // Named before the field check, for the same reason: an older
-        // generation carrying a maintenance shape is a mislabeled newer plan.
-        let carried = super::maintenance::generation_problems(root, generation);
+        // generation carrying a newer member is a mislabeled newer plan.
+        let mut carried = Vec::new();
+        if !MAINTENANCE_PLAN_SCHEMA_VERSIONS.contains(&generation) {
+            carried.extend(super::maintenance::generation_problems(root, generation));
+        }
+        if !refined_generation {
+            carried.extend(super::refined::generation_problems(root, generation));
+        }
         if !carried.is_empty() {
             return carried;
         }
@@ -102,6 +107,9 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
     let mut fields: Vec<(&'static str, bool)> = RESOLVED_PLAN_FIELDS.to_vec();
     if reporting_generation {
         fields.extend(REPORTING_PLAN_FIELDS);
+    }
+    if refined_generation {
+        fields.extend(REFINED_PLAN_FIELDS);
     }
     if stored {
         fields.extend(HISTORICAL_PLAN_FIELDS);
@@ -288,6 +296,9 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
         problems.extend(reporting_only_dispatch(document, &packages));
         problems.extend(reporting(document, &packages));
     }
+    if refined_generation {
+        problems.extend(super::refined::refined(document, &packages));
+    }
     problems
 }
 
@@ -467,8 +478,8 @@ fn cell_record(entry: &Object, packages: &PyDict<'_>, version: Option<&Json>, st
     }
     if stored && entry.contains("blocking_evidence") {
         problems.push(format!(
-            "malformed-receipt: {label} carries blocking_evidence, which only versions \
-             {PREDECESSOR_PLAN_SCHEMA_VERSION} and {PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION} define"
+            "malformed-receipt: {label} carries blocking_evidence, which no version \
+             before {EARLIER_PLAN_SCHEMA_VERSION} defines"
         ));
     }
     problems.extend(cell_consistency(&label, entry));

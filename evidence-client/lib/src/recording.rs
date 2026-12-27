@@ -217,7 +217,12 @@ pub(crate) async fn record_carrying(
 
     let mut descriptors = BTreeMap::new();
     for cell in by_cell.keys() {
-        let Some(planned) = request.plan.cell(cell) else {
+        // A run on an environment the plan has no cell for is evidence only
+        // of the narrowed cell it was asked to satisfy.
+        let satisfied = request.plan.satisfied_by(cell).filter(|planned| {
+            planned.cell == *cell || by_cell[cell].iter().all(|observation| observation.test_filter() == planned.test_filter)
+        });
+        let Some(planned) = satisfied else {
             return Err(EvidenceError::InvalidInput(format!(
                 "the collection observes {}/{}/{}, which is not a cell of the plan",
                 cell.package, cell.environment, cell.gate

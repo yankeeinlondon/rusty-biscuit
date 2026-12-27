@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::canonical::python::head as prefix;
 use crate::contracts::{AttemptProof, CommandGroup, CommandObservation, SupplementalRef, command_artifact_problems};
 use crate::error::EvidenceError;
-use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::git_inputs::{CellInputs, GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::CellKey;
 
 use super::CellState;
@@ -173,7 +173,7 @@ pub async fn resolve_command_proofs(
                 continue;
             }
         } else if body.tree != head_tree.0 {
-            let Some(paths) = plan.input_paths(&cell.package, &cell.gate) else {
+            let Some(inputs) = plan.cell_inputs(&cell.package, &cell.gate) else {
                 reasons.push(format!(
                     "gate-inputs-changed: {label} command observation {id12} ran on {commit9}, \
                      and the plan declares no build closure for it, so equivalence with this \
@@ -181,8 +181,8 @@ pub async fn resolve_command_proofs(
                 ));
                 continue;
             };
-            let before = identity_at(git, &mut identities, ObjectId(body.head.clone()), &paths, &cell.gate).await?;
-            let after = identity_at(git, &mut identities, head.clone(), &paths, &cell.gate).await?;
+            let before = identity_at(git, &mut identities, ObjectId(body.head.clone()), &inputs).await?;
+            let after = identity_at(git, &mut identities, head.clone(), &inputs).await?;
             match (before, after) {
                 (InputIdentity::Proved(before), InputIdentity::Proved(after)) if before == after => {}
                 (InputIdentity::Proved(_), InputIdentity::Proved(_)) => {
@@ -306,13 +306,12 @@ async fn identity_at(
     git: &dyn GitObjects,
     identities: &mut HashMap<ObjectId, InputIdentity>,
     commit: ObjectId,
-    paths: &[String],
-    gate: &str,
+    inputs: &CellInputs,
 ) -> Result<InputIdentity, EvidenceError> {
     if let Some(known) = identities.get(&commit) {
         return Ok(known.clone());
     }
-    let computed = gate_input_identity(git, &commit, paths, Some(gate)).await?;
+    let computed = gate_input_identity(git, &commit, inputs).await?;
     identities.insert(commit, computed.clone());
     Ok(computed)
 }

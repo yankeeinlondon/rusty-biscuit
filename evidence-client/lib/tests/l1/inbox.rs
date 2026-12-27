@@ -940,7 +940,7 @@ fn acknowledged_inbox_race_uses_the_durable_revision_and_keeps_narrowed_reuse_sc
     item["cell"]["test_filter"] = json!(filter);
     fixture.replace_collection(item);
     let head = fixture.manifest.source.head.clone();
-    fixture.manifest.cells[0].inputs = evidence_client::keys::InputDescriptor::narrowed(filter, fixture.manifest.source.tree.clone())
+    fixture.manifest.cells[0].inputs = evidence_client::keys::InputDescriptor::narrowed(&crate::common::test_input(filter), fixture.manifest.source.tree.clone())
         .segments().unwrap().join("/");
     let request = decision_request(head.clone(), Some(filter));
     let wrong = decision_request(head.clone(), Some("test(=another)"));
@@ -2641,11 +2641,11 @@ mod maintenance {
 
         let checkout = Clean(head.clone(), tree.clone());
         let begin = BeginRequest {
-            plan: plan_bytes, cells: vec![cell.clone()], mode: evidence_client::contracts::ExecutionMode::Native,
+            plan: plan_bytes, native_environment: None, cells: vec![cell.clone()], mode: evidence_client::contracts::ExecutionMode::Native,
             checkout: temp.path().join("checkout"), isolation: Isolation::DisposableCheckout, predecessors: Vec::new(),
             // As the hook does: each cell's planned filter, from the plan
             // the gates ran.
-            filters: plan.cell(&cell).unwrap().test_filter.clone().map(|filter| (cell.clone(), filter)).into_iter().collect(),
+            filters: plan.cell(&cell).unwrap().test_filter.clone().map(|filter| (cell.clone(), filter.expression)).into_iter().collect(),
             features: None, outputs: vec!["target".into()], staging: temp.path().join("staging"),
         };
         std::fs::create_dir_all(&begin.checkout).unwrap();

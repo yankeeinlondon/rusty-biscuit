@@ -108,7 +108,16 @@ To work with a valid collection, use `contracts::parse_collection(bytes,
 max_bytes)`. It loads, validates, and returns a `ParsedCollection` whose
 `observations()` carry their IDs, canonical bytes, and typed accessors:
 `package`, `gate`, `outcome`, `completion`, `retry_of`, `producer_kind`,
-`proof`, `test_filter`, and `reports()`.
+`proof`, `test_filter`, and `reports()`. `test_filter` returns a
+`TestFilter`: the filter's text and its `FilterKind`, `TestInput` or
+`TestCode`. The two always travel together, so no reader can compare a
+filter and forget why it was applied. An observation without a `filter_kind`
+reads as `TestInput`:
+
+```json
+{"package": "sniff", "gate": "L1", "test_filter": "test(=docs::examples)", "...": "..."}
+{"package": "sniff", "gate": "L2", "test_filter": "test(=level2_help)", "filter_kind": "test-code", "...": "..."}
+```
 
 The port keeps the Python's accidents, because the corpus records them:
 
@@ -242,8 +251,10 @@ A record also checks that its contents are bound to its header:
 - an identity `inputs` value needs a matching `gate_input_identity` and no
   test filter;
 - `tree-<sha>` needs the group's tree to be that tree;
-- `narrowed/<digest>/tree-<sha>` needs, in addition, an observation filter
-  whose SHA-256 is the digest.
+- `narrowed/<digest>/tree-<sha>` needs, in addition, an observation filter of
+  kind `test-input` whose SHA-256 is the digest;
+- `narrowed-test-code/<digest>/tree-<sha>` needs the same with a filter of
+  kind `test-code`.
 
 A record that would pass 262,144 bytes is an error (`document-too-large`). It
 is never split.
@@ -352,8 +363,10 @@ These rules apply to every key and proof:
   }
   ```
 - **Coverage.** A test observation's `selection` is `kind: tests`, with the
-  name of the reference holding the expected test listing and an optional
-  `filter`. A command observation's is `kind: command`, with the exact `argv`
+  name of the reference holding the expected test listing and, for a run of
+  only some tests, their `filter`. A `filter_kind` of `test-code` beside it
+  says they were selected because they use changed test code; without one the kind is
+  `test-input`, the tests that read a changed file. A command observation's is `kind: command`, with the exact `argv`
   and the invocation's `target_kinds`; it never carries a test listing.
   `backends` and `companions` are required lists, and an empty list asserts
   that none was exercised. Each companion is `{name, outcome, references}`,
@@ -468,7 +481,7 @@ binds no cells and records the durably published selection instead. See
 ## ci-evidence-advisory
 
 The advisory document (`kind: "ci-evidence-advisory"`, `schema_version: 1`)
-says what one evaluation found for every requirement of a version-11 or version-13 (or historical version-9) plan.
+says what one evaluation found for every requirement of a reporting plan (version 11, 13, or 15, or historical version 9).
 `evidence-client verify --advisory FILE` writes it, and
 `qualification::Advisory::from_bytes` reads it back. It is built only from
 the validated result, and every reason is a code, so no error text, path,
@@ -513,5 +526,5 @@ problem is reported at its JSON pointer with the code `invalid-advisory`.
 | `outcomes[].reason` | `null` for `passed`; otherwise a code of lowercase letters, digits, and hyphens |
 
 Refs, keys, and ETags are refused unless they are plain spellings, so the
-writer refuses a result that would carry anything else. A version 10 or 12
-plan, or a historical version 7 or 8 one, states no requirements, so it has no advisory.
+writer refuses a result that would carry anything else. A version 10, 12, or
+14 plan, or a historical version 7 or 8 one, states no requirements, so it has no advisory.

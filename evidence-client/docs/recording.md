@@ -416,6 +416,7 @@ let session = capture::begin(&BeginRequest {
     checkout: snapshot_dir,           // absolute top level of the checkout the run reads
     isolation: Isolation::PrivateSnapshot,
     predecessors: Vec::new(),         // observation IDs this attempt retries
+    native_environment: None,         // where the run executes, when not the cells' environment
     filters: BTreeMap::new(),         // each narrowed cell's test filter; absent: the whole tier
     features: None,                   // Cargo feature arguments overriding the plan's
     outputs: vec!["target".into()],   // where ignored build output is expected
@@ -443,6 +444,36 @@ filters: BTreeMap::from([(beta_l1, "test(=reads_the_fixture)".to_owned())]),
 Binding `alpha_l1` to that filter as well, or leaving `beta_l1` out, makes
 the run smoke with `filter-mismatch` naming that cell, and its proof states
 what ran, so the verifier refuses it with `execution-filter`.
+
+The caller gives only the filter's text. Why the tests were selected (the
+filter's kind) is read from the plan, so a producer cannot record the wrong
+reason.
+
+#### Running another environment's cell
+
+A result is recorded under the environment it ran on. Usually that is the
+cell's own. The exception is a Linux cell narrowed to the tests that read a
+changed file: any host may run it
+([why](../../docs/cicd/test-inputs.md#when-a-local-run-stands-in-for-ci)). A
+macOS host that does so names the planned cell and says where it is:
+
+```rust,ignore
+cells: vec![alpha_l1_on_ubuntu],                  // the planned cell the result may satisfy
+native_environment: Some("macos-latest".into()),  // --native-environment macos-latest
+```
+
+The session and the record then say `alpha/macos-latest/L1` with the filter,
+which is what happened. A later lookup for `alpha/ubuntu-latest/L1` finds that
+record, because a `test-input` filter is looked up in all four environments.
+
+`begin` refuses the request, and writes nothing, when the result could satisfy
+nothing or would be mistaken for something else:
+
+| The planned cell | Why it is refused |
+| --- | --- |
+| is a whole tier, or narrowed to changed test code | only its own environment can prove it |
+| also carries maintenance checks | those prove only the environment they ran in |
+| has a counterpart: the plan already has this package and gate on the named environment | that cell decides what a run here is; bind it instead |
 
 `begin` writes nothing until the request is valid. It refuses (as
 `InvalidInput`, exit 2 on the command line) a cell the plan does not hold,
@@ -619,8 +650,8 @@ any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
 completed with every after check passing and every observation proved, so
 an attempt with any `finished.unproved` line is never reported reusable. Its
-staged record carries no proof for that observation, which a version-11 or
-version-13 plan leaves unproved (`execution-unproved`): a run whose listing step failed
+staged record carries no proof for that observation, which a reporting
+plan (version 11, 13, or 15) leaves unproved (`execution-unproved`): a run whose listing step failed
 never earns reuse, however its checkout was isolated.
 
 ### Observing the execution

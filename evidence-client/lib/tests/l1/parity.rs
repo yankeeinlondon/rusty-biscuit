@@ -20,7 +20,7 @@ const KINDS: &[(&str, usize)] = &[
     ("collection", 9),
     ("loader", 35),
     ("receipt-adapter", 6),
-    ("validator", 205),
+    ("validator", 214),
 ];
 
 /// Cases whose Python answer the port departs from on purpose.

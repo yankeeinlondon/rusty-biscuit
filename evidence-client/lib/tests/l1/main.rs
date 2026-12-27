@@ -31,6 +31,7 @@ mod hosted;
 mod inbox;
 mod inbox_git;
 
+mod input_boundaries;
 mod input_identity;
 mod input_manifests;
 mod input_routes;

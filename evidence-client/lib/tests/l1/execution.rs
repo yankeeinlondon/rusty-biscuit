@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use evidence_client::canonical::{Json, canonical, load_strict};
 use evidence_client::contracts::{
     ArchiveProof, ArchiveVerdict, AttemptProof, CellRecord, CompanionActivity, ExecutionMode, Isolation,
-    Observation, Selection, SupplementalRef, ToolVersion,
+    FilterKind, Observation, Selection, SupplementalRef, TestFilter, ToolVersion,
 };
 use evidence_client::git_inputs::ObjectId;
+use evidence_client::keys::InputDescriptor;
 use evidence_client::recording::observe;
 use evidence_client::qualification::{
     Availability, Candidate, CandidateDocument, CommandCandidates, Plan, ProofFile, Retained,
@@ -122,12 +123,12 @@ pub(crate) fn collection(environment: &str, outcome: &str, filter: Option<&str>)
 
 /// [`collection`] whose observation records exercising `backends`.
 fn collection_with(environment: &str, outcome: &str, filter: Option<&str>, backends: &[&str]) -> Value {
-    collection_of("alpha", "L1", environment, outcome, filter, backends)
+    collection_of("alpha", "L1", environment, outcome, filter.map(crate::common::test_input).as_ref(), backends)
 }
 
 /// One `package` `gate` observation on `environment`, otherwise as
 /// [`collection_with`].
-fn collection_of(package: &str, gate: &str, environment: &str, outcome: &str, filter: Option<&str>, backends: &[&str]) -> Value {
+fn collection_of(package: &str, gate: &str, environment: &str, outcome: &str, filter: Option<&TestFilter>, backends: &[&str]) -> Value {
     let passed = outcome == "pass";
     let mut cell = json!({
         "backends": backends, "completion": "complete",
@@ -139,7 +140,10 @@ fn collection_of(package: &str, gate: &str, environment: &str, outcome: &str, fi
         cell["failed_tests"] = json!(["alpha::tests::broken"]);
     }
     if let Some(filter) = filter {
-        cell["test_filter"] = json!(filter);
+        cell["test_filter"] = json!(filter.expression);
+        if filter.kind == FilterKind::TestCode {
+            cell["filter_kind"] = json!("test-code");
+        }
     }
     let mut observation = json!({
         "base": "a".repeat(40),
@@ -216,6 +220,10 @@ fn proof_for(document: &Value, environment: &str, edit: impl FnOnce(&mut Attempt
     proof
 }
 
+fn filter_of(cell: &Value, expression: &str) -> TestFilter {
+    if cell["filter_kind"] == "test-code" { crate::common::test_code(expression) } else { crate::common::test_input(expression) }
+}
+
 /// `document` as the single group of a version-1 record, so the shared proof
 /// builder can bind to it.
 fn record_of(document: &Value, environment: &str) -> CellRecord {
@@ -223,6 +231,7 @@ fn record_of(document: &Value, environment: &str) -> CellRecord {
     let bytes = canonical(&lossless(document)).into_bytes();
     let id = document["observations"][0]["observation_id"].as_str().expect("id");
     let group = CollectionGroup::from_original(&bytes, &[id]).expect("a group");
+    let tree = document["tree"].as_str().expect("tree").to_owned();
     let header = CellRecordHeader {
         repository_id: RepositoryContext::rusty_biscuit().repository_id,
         scope: "main".to_owned(),
@@ -232,11 +241,11 @@ fn record_of(document: &Value, environment: &str) -> CellRecord {
             gate: document["observations"][0]["cell"]["gate"].as_str().expect("gate").to_owned(),
         },
         inputs: match document["observations"][0]["cell"]["test_filter"].as_str() {
-            Some(filter) => evidence_client::keys::InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()))
+            Some(filter) => InputDescriptor::narrowed(&filter_of(&document["observations"][0]["cell"], filter), ObjectId(tree))
                 .segments()
                 .expect("segments")
                 .join("/"),
-            None => format!("tree-{TREE}"),
+            None => format!("tree-{tree}"),
         },
     };
     let report = evidence_client::contracts::Attachment {
@@ -298,7 +307,7 @@ fn each_execution_mismatch_is_refused_with_its_own_reason() {
         (
             "ubuntu-latest",
             "execution-filter",
-            Box::new(|proof| proof.coverage.selection = Selection::Tests { filter: Some("test(=one)".into()), listing: LISTING_NAME.into() }),
+            Box::new(|proof| proof.coverage.selection = Selection::Tests { filter: Some(crate::common::test_input("test(=one)")), listing: LISTING_NAME.into() }),
         ),
         (
             "ubuntu-latest",
@@ -477,7 +486,7 @@ fn an_exact_narrowed_pass_from_another_environment_must_satisfy_its_own_contract
     let narrowed = json!([{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true, "test_filter": filter}]);
     let document = collection("windows-latest", "pass", Some(filter));
     let narrowed_selection = |proof: &mut AttemptProof| {
-        proof.coverage.selection = Selection::Tests { filter: Some(filter.into()), listing: LISTING_NAME.into() };
+        proof.coverage.selection = Selection::Tests { filter: Some(crate::common::test_input(filter)), listing: LISTING_NAME.into() };
     };
     let proof = proof_for(&document, "windows-latest", narrowed_selection);
     let result = decide(plan(narrowed.clone(), |_| {}), vec![candidate_with(&document, "windows-latest", Some(proof))], &Bytes);
@@ -490,6 +499,170 @@ fn an_exact_narrowed_pass_from_another_environment_must_satisfy_its_own_contract
     let result = decide(plan(narrowed, |_| {}), vec![candidate_with(&document, "windows-latest", Some(proof))], &Bytes);
     let reasons = reasons(&result, &cell("macos-latest", "L1"));
     assert!(reasons.iter().any(|reason| reason.starts_with("execution-platform: ")), "checked against windows-latest: {reasons:?}");
+}
+
+/// One attempt: what it ran, and where and on which tree it ran it.
+#[derive(Clone)]
+struct Attempt {
+    package: &'static str,
+    environment: &'static str,
+    gate: &'static str,
+    filter: Option<TestFilter>,
+    commit: &'static str,
+}
+
+/// A commit whose tree is not [`TREE`], in the history of [`HEAD`].
+const EARLIER: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const EARLIER_TREE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+impl Attempt {
+    /// The attempt as the plan cell that asks for exactly it.
+    fn planned(&self) -> Value {
+        let mut row = json!({"package": self.package, "environment": self.environment, "gate": self.gate, "reusable": true});
+        if let Some(filter) = &self.filter {
+            row["test_filter"] = json!(filter.expression);
+            row["filter_kind"] = json!(filter.kind.as_str());
+        }
+        row
+    }
+
+    /// A passing, otherwise qualifying record of the attempt.
+    fn passed(&self) -> Candidate {
+        let mut document = collection_of(self.package, self.gate, self.environment, "pass", self.filter.as_ref(), &[]);
+        if self.commit == EARLIER {
+            document["head"] = json!(EARLIER);
+            document["tree"] = json!(EARLIER_TREE);
+        }
+        let proof = proof_for(&document, self.environment, |proof| {
+            proof.coverage.selection = Selection::Tests { filter: self.filter.clone(), listing: LISTING_NAME.into() };
+            if self.gate == "browser" {
+                proof.execution.tools.others =
+                    vec![ToolVersion { name: observe::BROWSER.into(), version: "Google Chrome 131.0.6778.85".into() }];
+            }
+        });
+        Candidate { commit: ObjectId(self.commit.to_owned()), ..candidate_with(&document, self.environment, Some(proof)) }
+    }
+
+    /// Whether this attempt's pass satisfies the cell `wanted` asks for.
+    fn satisfies(&self, wanted: &Attempt) -> bool {
+        let git = Commits(BTreeMap::from([
+            (HEAD.to_owned(), (TREE.to_owned(), vec![EARLIER.to_owned()])),
+            (EARLIER.to_owned(), (EARLIER_TREE.to_owned(), Vec::new())),
+        ]));
+        let request = VerificationRequest::every_cell(
+            RepositoryContext::rusty_biscuit(),
+            Scope::Main,
+            ObjectId(HEAD.to_owned()),
+            plan(json!([wanted.planned()]), |_| {}),
+        )
+        .expect("request");
+        let result = ready(decide_with(&request, &[self.passed()], &CommandCandidates::default(), &git, &Bytes)).expect("decides");
+        let accepted = result.decisions[0].state == CellState::Accepted;
+        assert_eq!(accepted, result.accepted_evidence.len() == 1, "{result:?}");
+        accepted
+    }
+}
+
+/// A narrowed cell takes only its own result. Each row changes one thing
+/// about a pass that satisfies it.
+#[test]
+fn a_narrowed_pass_satisfies_only_the_same_tests_for_the_same_reason() {
+    use crate::common::{test_code, test_input};
+    const FILTER: &str = "(binary_id(=alpha::l1) & test(=one))";
+    let asked = |filter: TestFilter| Attempt { package: "alpha", environment: "ubuntu-latest", gate: "L1", filter: Some(filter), commit: HEAD };
+    for (kind, other, crosses) in [(test_code as fn(&str) -> TestFilter, test_input as fn(&str) -> TestFilter, false), (test_input, test_code, true)] {
+        let wanted = asked(kind(FILTER));
+        let name = kind(FILTER).kind.as_str();
+        assert!(wanted.satisfies(&wanted), "{name}: the control");
+        let refused = [
+            ("another package", Attempt { package: "beta", ..wanted.clone() }),
+            // Changed-input tests exist only in L1, so no such record can be
+            // written for another tier; the test-code pass stands for both.
+            ("another tier", Attempt { gate: "L2", filter: Some(test_code(FILTER)), ..wanted.clone() }),
+            ("another tree", Attempt { commit: EARLIER, ..wanted.clone() }),
+            ("other tests", asked(kind("(binary_id(=alpha::l1) & test(=two))"))),
+            ("the same tests for the other reason", asked(other(FILTER))),
+            // A whole tier is another selection: a planner reuses it before
+            // it narrows, never in place of the narrowed result.
+            ("the whole tier", Attempt { filter: None, ..wanted.clone() }),
+        ];
+        for (why, attempt) in refused {
+            assert!(!attempt.satisfies(&wanted), "{name}: {why}");
+        }
+        for environment in ["macos-latest", "windows-latest", "wsl2-ubuntu"] {
+            let attempt = Attempt { environment, ..wanted.clone() };
+            assert_eq!(attempt.satisfies(&wanted), crosses, "{name} from {environment}");
+        }
+    }
+}
+
+#[test]
+fn a_test_code_pass_proves_its_own_tier_on_each_environment() {
+    for gate in ["L1", "L2", "browser"] {
+        for environment in ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"] {
+            let filter = Some(crate::common::test_code("(binary_id(=alpha::l1))"));
+            let attempt = Attempt { package: "alpha", environment, gate, filter, commit: HEAD };
+            assert!(attempt.satisfies(&attempt), "{gate} on {environment}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_cell_takes_a_whole_pass_and_no_narrowed_one() {
+    let whole = Attempt { package: "alpha", environment: "ubuntu-latest", gate: "L1", filter: None, commit: HEAD };
+    assert!(whole.satisfies(&whole));
+    for filter in [crate::common::test_code("(binary_id(=alpha::l1))"), crate::common::test_input("(binary_id(=alpha::l1))")] {
+        let narrowed = Attempt { filter: Some(filter.clone()), ..whole.clone() };
+        assert!(!narrowed.satisfies(&whole), "{filter}");
+    }
+}
+
+/// A check is satisfied by its environment's whole L1, which compiled every
+/// target the check compiles; selected tests compiled some of them.
+#[test]
+fn a_narrowed_l1_stands_in_for_no_check() {
+    let check = cell("ubuntu-latest", "check");
+    for filter in [crate::common::test_code("(binary_id(=alpha::l1))"), crate::common::test_input("(binary_id(=alpha::l1))")] {
+        let attempt = Attempt { package: "alpha", environment: "ubuntu-latest", gate: "L1", filter: Some(filter.clone()), commit: HEAD };
+        for narrowed_plan in [false, true] {
+            let result = decide_v11_with(
+                |plan| {
+                    for list in ["cells", "reporting_requirements"] {
+                        for row in plan[list].as_array_mut().expect("rows") {
+                            if narrowed_plan && row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "L1" {
+                                let owner = if list == "cells" { row } else { &mut row["coverage"] };
+                                owner["test_filter"] = json!(filter.expression);
+                            }
+                        }
+                    }
+                },
+                vec![attempt.passed()],
+                &Bytes,
+            );
+            assert_ne!(state(&result, &check), CellState::Accepted, "{filter}, narrowed plan {narrowed_plan}: {result:?}");
+        }
+    }
+}
+
+/// WSL2 runs a relocated archive. A native build there answers another
+/// question, whichever cell its result was meant for.
+#[test]
+fn a_native_wsl2_run_proves_no_narrowed_cell() {
+    for (filter, planned) in [
+        (crate::common::test_code("(binary_id(=alpha::l1))"), "wsl2-ubuntu"),
+        (crate::common::test_input("(binary_id(=alpha::l1))"), "ubuntu-latest"),
+    ] {
+        let ran = Attempt { package: "alpha", environment: "wsl2-ubuntu", gate: "L1", filter: Some(filter.clone()), commit: HEAD };
+        let wanted = Attempt { environment: planned, ..ran.clone() };
+        assert!(ran.satisfies(&wanted), "{filter}: a verified archive");
+        let mut candidate = ran.passed();
+        for proof in candidate.proofs.values_mut() {
+            proof.execution.mode = ExecutionMode::Native;
+            proof.execution.archive = None;
+        }
+        let result = decide(plan(json!([wanted.planned()]), |_| {}), vec![candidate], &Bytes);
+        assert_ne!(result.decisions[0].state, CellState::Accepted, "{filter}: {result:?}");
+    }
 }
 
 #[test]

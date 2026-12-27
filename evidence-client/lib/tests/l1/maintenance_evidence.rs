@@ -395,7 +395,7 @@ fn lookups_key_maintenance_cells_by_their_shared_identity() {
     assert_eq!(descriptors, vec![InputDescriptor::Identity(expected), InputDescriptor::Tree(tree.clone())]);
     let narrowed = plan.cell(&key(MACOS, "L1")).expect("planned").clone();
     let descriptors = ready(input_descriptors(&history.repo, &plan, &narrowed, &base, &tree)).expect("reads");
-    assert_eq!(descriptors, vec![InputDescriptor::narrowed(FILTER, tree)]);
+    assert_eq!(descriptors, vec![InputDescriptor::narrowed(&crate::common::test_input(FILTER), tree)]);
 }
 
 // --- The recorder -------------------------------------------------------------

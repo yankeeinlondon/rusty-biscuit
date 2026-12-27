@@ -112,7 +112,7 @@ pub fn runner_tool(name: &str) -> Option<&'static RunnerTool> {
 pub fn required_tools(plan: &Plan, cell: &CellKey, environment: &str) -> Vec<String> {
     let node_pnpm = plan.execution_contract(environment).is_ok_and(|contract| contract.node_pnpm);
     let mut names: BTreeSet<String> = plan
-        .requirement(cell)
+        .requirement(plan.satisfied_by(cell).map_or(cell, |planned| &planned.cell))
         .map(|row| row.coverage.runner_tools.as_slice())
         .unwrap_or_default()
         .iter()
