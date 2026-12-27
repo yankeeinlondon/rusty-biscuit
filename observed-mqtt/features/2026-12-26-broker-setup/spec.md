@@ -9,7 +9,7 @@ reviewed: false
 clarified: false
 implemented: false
 ready: false
-needs-rulings: true
+needs-rulings: false
 ---
 
 # Set up brokers once
@@ -43,6 +43,8 @@ Collect in the background, and start again at login? [Y/n]
 | D4 | AI agents are meant to use the MCP server, which gets the user's explicit permission for every dangerous call | The decision belongs to the user at the time of the call |
 | D5 | `mqtt` offers to install `mqttd` as a user service | Collection survives a closed terminal and a restart |
 | D6 | Configured brokers are chosen with the `ChooseMany` component of `biscuit-tui` | One consistent picker across the monorepo |
+| D7 | Control grants are removed completely, including their topic limits | Nothing uses them after D3 and D4. Topic limits belong in the broker, which can enforce them |
+| D8 | `#`, every topic, is the suggested subscription | A newcomer does not know the topics yet, and `mqtt topics` then shows them |
 
 ## 2. Current behavior that constrains the design
 
@@ -133,7 +135,9 @@ flowchart TD
   unencrypted connection. Show the reason and offer a `ca_file`. There is no
   option to skip verification.
 - **Topics.** One or more filters, checked by the existing `TopicFilter`. QoS
-  defaults to 1. See ruling R2 for the default filter.
+  defaults to 1. The answer is filled in with `#`, which covers everything except
+  `$SYS` topics. A busy broker fills the history faster that way; the limits of 30
+  days and 10 GiB still apply. Without a terminal, `--filter` is required.
 - **Protocol.** Try MQTT 5, then 3.1.1 when the broker refuses the version or
   hangs up. Save what worked.
 - **Client ID.** Generated as `observed-mqtt-<name>-<8 random characters>` and
@@ -298,28 +302,3 @@ the README, and the `use-mqtt` and `observed-mqtt` skills with the code.
 OS keychains, client certificates in the questions (they remain available in the
 file), brokers found automatically on the network, system-wide services, and
 managing a containerized `mqttd` from the host.
-
-## 12. Open rulings
-
-### R1. Remove control grants completely?
-
-D3 removes tokens from `mqtt`, and D4 replaces them in MCP with a question to the
-user. Nothing would use grants anymore, but they can also restrict topics, such
-as "publish only below `testing/`".
-
-1. **Remove them (recommended, and assumed above).** One rule to explain. Topic
-   limits belong in the broker, which can enforce them. Cost: working, tested code
-   is deleted.
-2. Keep `topic_prefix` limits per broker, without tokens: `publish = ["testing/"]`.
-   Guards against mistakes. Cost: one more setting, which any program of the user
-   can change.
-
-### R2. Which topics are suggested?
-
-The user must subscribe to something, and may not know the topics yet.
-
-1. **Suggest `#`, everything (recommended).** The answer is one keypress and
-   `mqtt topics` then shows what exists. `#` excludes `$SYS` topics. Cost: a busy
-   broker fills the history faster; the 30-day and 10 GiB limits still apply.
-2. Require an answer. History holds only what was chosen. Cost: a newcomer is
-   stopped at a question they cannot answer.
