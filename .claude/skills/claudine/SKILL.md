@@ -2855,6 +2855,10 @@ The lifecycle artifact publishes active catalog codes and detail names.
 See `claudine/docs/topics/error-architecture.md` and
 `darkmatter/docs/errors/user-events.md` for transport and selector migration.
 
+**Give each failure a specific code.** Before adding or changing an error, read
+[Errors Are for Document Authors](../darkmatter/errors.md#errors-are-for-document-authors)
+in the `darkmatter` skill; it governs Claudine's errors too.
+
 **The template writes the message.** Every classified code's title,
 explanation, and remedy come from its Markdown template under
 `darkmatter/user-events/<code…>/event.md`; Claudine's producers send typed

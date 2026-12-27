@@ -3,11 +3,10 @@
 Part of the `os` skill; [SKILL.md](SKILL.md) is the index.
 
 Load before pushing work whose OS coverage you want to reuse or restrict. The
-reuse rule and execution-ban store are in the repo root `CLAUDE.md` ("Evidence
-Reuse and Execution Constraints"); the full contract (receipts, push modes,
-what the hook reviews, `scope-only`, `--no-verify`) is the `rust-devops`
-skill's [ci-cd.md](../rust-devops/ci-cd.md). Read it before choosing a push
-mode. This page covers only what differs per OS.
+full contract (receipts, push modes, what the hook reviews, `scope-only`,
+`--no-verify`) is the `rust-devops` skill's
+[ci-cd.md](../rust-devops/ci-cd.md). Read it before choosing a push mode. This
+page covers what differs per OS, and [execution bans](#execution-bans).
 
 ## Evidence counts for the environment it ran in
 

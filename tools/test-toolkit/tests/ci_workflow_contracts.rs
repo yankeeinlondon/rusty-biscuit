@@ -9002,7 +9002,6 @@ fn the_ci_documentation_states_the_implemented_behavior() {
         ("docs/topics/ci-cd.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
         ("docs/topics/ci-cd.md", "ACCEPTED GAP"),
         ("docs/topics/ci-cd.md", "compile_coverage_from"),
-        ("CLAUDE.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
         ("CLAUDE.md", "Area groups, package identifies"),
         (".claude/skills/rust-devops/ci-cd.md", "ACCEPTED GAP"),
         (".claude/skills/os/ci-evidence.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
