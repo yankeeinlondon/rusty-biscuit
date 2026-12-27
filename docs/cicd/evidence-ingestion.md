@@ -510,7 +510,7 @@ flowchart LR
     Reread --> Retain[Keep a moved or unavailable ref]
 ```
 
-For a dry run on a development host, start with `just ci-local --plan`.
+For a dry run on a development host, start with `just test-evidence`.
 Eligible inbox submissions can qualify before protected ingestion writes
 them into R2. If proof expired or is unreachable, the cell is scheduled.
 Under `r2` the preview also follows the

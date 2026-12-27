@@ -83,7 +83,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   entries precede user entries, so `bash`, `env`, `mktemp`, and `python3`
   resolve to Cygwin. A `#!/usr/bin/env bash` recipe then makes `/tmp/…` or
   `/cygdrive/…` temp paths that native Python cannot open (`FileNotFoundError`
-  from `just ci-local --plan` or the pre-push hook), and with Cygwin merely
+  from `just test-evidence` or the pre-push hook), and with Cygwin merely
   present its `git` children can segfault (exit 139). Use a process-scoped
   `PATH` that drops every `cygwin` entry and prepends
   `C:\Program Files\Git\usr\bin` and the real Python directory.

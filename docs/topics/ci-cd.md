@@ -62,7 +62,7 @@ or `--skip-worktree` makes it unclean too), never the working tree — applies
 published evidence to it, prints it, and refuses on a recorded execution constraint scoped to that
 update's remote branch (either name when the refspec renames) and remote only when a cell in the
 prohibited environment would still execute; reused or absent cells satisfy it.
-`just ci-local --plan` is the working-tree preview of that review; the two differ exactly when
+`just test-evidence` is the working-tree preview of that review; the two differ exactly when
 the checkout is dirty.
 
 After a successful review and before any gate, the hook submits HEAD's **pristine selection**: the
@@ -183,9 +183,9 @@ git push                      # no open pull request: scope only, no gates
 RUSTY_BISCUIT_PRE_PUSH=strict git push   # gates on regardless
 ```
 
-`just ci-local --plan --verbose` prints the plan's change inventory before the cell list, from the same field
+`just test-evidence --verbose` prints the plan's change inventory before the cell list, from the same field
 `ci-reporting` renders, so the terminal and the GitHub report cannot disagree about what changed.
-When the plan schedules no cell, `--plan` states that no package test is required, and `--verbose`
+When the plan schedules no cell, `just test-evidence` states that no package test is required, and `--verbose`
 also names the changed documents. That is an **affirmative scheduling decision**, not a warning, a failure, an accepted
 gap, or a fabricated passing result.
 
@@ -259,12 +259,12 @@ constraint store — `<home>/.rusty-biscuit/ci-constraints/<repository>/` beside
 directory, unless `BISCUIT_CI_CONSTRAINTS_DIR` overrides it — carries an environment, an optional
 gate, a reason, an owner, an expiry, and optionally a repository and branch. The hook derives
 `<repository>` from the remote being pushed to and `just ci-local` from `origin`; an unknown
-repository reads the store root, recursively, so every record binds. `just ci-local --plan` and
+repository reads the store root, recursively, so every record binds. `just test-evidence` and
 the pre-push hook enforce them; **CI never reads them**, so a constraint can only stop a push and
 can never make CI silently skip required coverage. An expired record is announced and ignored; a
 malformed one blocks, because an instruction that cannot be read is not one that can be ignored.
 
-`just ci-local --plan` shows which checks your change needs before you push. Each row is a package
+`just test-evidence` shows which checks your change needs before you push. Each row is a package
 and each column is a type of check:
 
 ```text
@@ -277,6 +277,18 @@ darkmatter    ● Linux  ● Linux  ✓ Linux  ✓ macOS  ○ Linux  ○ macOS  
 `●` will run, `✓` reuses a saved result, `○` is an accepted gap that does not run, `✗` is blocked by
 a recorded constraint, and `–` means the package does not need that check. The lines under the
 table count each symbol and name the operating systems that are tested only after the merge.
+
+It covers the packages your branch changed. On a checkout of `main` nothing differs, so ask for
+packages by name or for all of them; that also plans Windows and WSL2:
+
+```bash
+just test-evidence                  # what this branch changed
+just test-evidence claudine-cli     # one package, or an area such as `claudine`
+just test-evidence --all            # every package
+```
+
+Saved results are looked up only for a branch's changes, so with a name or `--all` no check shows as
+reused.
 
 Add `--verbose` for every cell with its execution, origin, state, and reason, the changed files, and
 the evidence that was rejected. Both forms exit non-zero when a prohibited cell has no qualifying
@@ -309,7 +321,7 @@ or cannot be read it runs no verifier and says why, for example:
 ci-local: evidence credit is withheld (the activation decision is refused (runtime-not-capable)); the preview reuses no evidence.
 ```
 
-A run without `--plan` that does not hand off to the hook is smoke: it reuses and records nothing,
+A `just ci-local` run that does not hand off to the hook is smoke: it reuses and records nothing,
 so it reads no decision.
 
 Parallel test workers default to `max(1, logical_cores - 2)` locally. CI uses
@@ -959,7 +971,7 @@ follows the answer the same way:
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
 | `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 13` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
-| `just ci-local --plan` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
+| `just test-evidence` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
 | `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
 | `scripts/ci/seed.py` | `evidence_client.py activation`, once per pass | the plan generation; when refused, no cell is credited |
@@ -2491,7 +2503,7 @@ Before adding a new workflow, check:
 ## Reuse evidence from a development host
 
 CI reads the evidence authority at canonical main. For an R2 preview, run
-`just ci-local --plan` on your committed branch. A completed pre-push run
+`just test-evidence` on your committed branch. A completed pre-push run
 stages its report and submits eligible proof to the public Git inbox.
 Another runner can reuse verified proof before the protected ingestion job
 acknowledges it. When a report expires or cannot be retrieved, CI executes

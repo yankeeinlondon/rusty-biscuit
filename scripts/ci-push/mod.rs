@@ -366,7 +366,7 @@ pub enum BlockReason {
 
 impl BlockReason {
     /// What to do about a constraint refusal.
-    pub const CONSTRAINT_ADVICE: &'static str = "Review the resolved plan with 'just ci-local --plan'. Reuse qualifying evidence for that environment, or remove the constraint file once the restriction no longer applies — never work around it by pushing with --no-verify.";
+    pub const CONSTRAINT_ADVICE: &'static str = "Review the resolved plan with 'just test-evidence'. Reuse qualifying evidence for that environment, or remove the constraint file once the restriction no longer applies — never work around it by pushing with --no-verify.";
 
     fn exit_code(&self) -> u8 {
         match self {

@@ -647,7 +647,7 @@ fn apply_binds_a_verification_to_its_selection_and_context() {
 /// moved to head `2…2`, and a decision for head `1…1` accepting its
 /// `darkmatter/ubuntu-latest/L1` cell with passing evidence. The accepted-cell
 /// projection of that decision carries no head, so the compatibility overlay
-/// reuses the cell; the bound overlay `just ci-local --plan` and the scope job
+/// reuses the cell; the bound overlay `just test-evidence` and the scope job
 /// call refuses the decision and writes nothing.
 #[test]
 fn apply_refuses_a_passing_decision_for_another_head() {

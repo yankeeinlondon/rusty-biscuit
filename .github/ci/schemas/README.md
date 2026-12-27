@@ -6,7 +6,7 @@ is also their validator.
 
 | Document | Version | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 12 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
+| Resolved plan | 12 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just test-evidence`, the pre-push hook |
 | Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Coverage certification | 2 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
@@ -749,7 +749,7 @@ unchanged.
 ## Rejection vocabulary
 
 Every refusal to accept evidence names one code from `schema.REJECTIONS`, so the
-planner, the verifier, and `just ci-local --plan` describe the same refusal the
+planner, the verifier, and `just test-evidence` describe the same refusal the
 same way. Adding a code is a contract change.
 
 ### Build rejections

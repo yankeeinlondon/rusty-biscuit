@@ -345,7 +345,7 @@ COMPLETIONS = ("complete", "interrupted", "partial")
 OUTCOMES = ("pass", "fail")
 
 #: Why a receipt, or one of its cells, was not accepted. Shared by the verifier,
-#: the planner, and `just ci-local --plan` so a rejection reads the same
+#: the planner, and `just test-evidence` so a rejection reads the same
 #: everywhere. Adding a code is a contract change.
 REJECTIONS = (
     "missing-receipt",
@@ -562,7 +562,7 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     "rows": False,
     #: Why each rejected receipt cell was refused, one coded reason per entry.
     #: Optional because a plan resolved with no evidence at all has nothing to
-    #: report; `just ci-local --plan` renders it when present (AC7).
+    #: report; `just test-evidence` renders it when present (AC7).
     "evidence_rejections": False,
     "policy_gaps": True,
     "prohibited_cells": True,

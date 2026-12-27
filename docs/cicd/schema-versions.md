@@ -456,7 +456,7 @@ key in-process with `biscuit_hash::planned_build_key`, the function
 A hand-written JSON file in the constraint store
 (`<home>/.rusty-biscuit/ci-constraints/<repository>/`, or
 `BISCUIT_CI_CONSTRAINTS_DIR`) that bans executing one environment's cells.
-`just ci-local --plan` (through `constraints.py`) and the pre-push hook
+`just test-evidence` (through `constraints.py`) and the pre-push hook
 (through `ci-push`) read it; CI never does. The record carries no version
 field and has never had one: there is only one generation, and both readers
 ship in the same tree.

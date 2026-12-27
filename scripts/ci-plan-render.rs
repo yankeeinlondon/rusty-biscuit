@@ -1,6 +1,6 @@
 //! Render a resolved CI plan for a human about to trigger a workflow.
 //!
-//! `just ci-local --plan` writes the canonical plan JSON — the machine
+//! `just test-evidence` writes the canonical plan JSON — the machine
 //! interface — and the `ci-plan` binary hands it here to be read; `ci-push`
 //! calls the same entry in-process. Every question the pre-trigger review of
 //! `2026-09-11-cicd-cleanup` section 4 asks is a column of one table: which

@@ -414,7 +414,7 @@ creates an execution constraint; never infer a blanket WSL prohibition.
 
 A separately explicit execution ban is recorded in a constraint store, not
 remembered: each record names an environment, an optional gate, a reason, an
-owner, an expiry, and optionally a repository and branch. `just ci-local --plan`
+owner, an expiry, and optionally a repository and branch. `just test-evidence`
 and the pre-push hook read it; **CI never does**, so a constraint can only stop
 a push and can never make CI silently skip required coverage. The hook reviews
 every branch update the push carries first — each revision's committed
@@ -440,9 +440,10 @@ so every repository's records bind. Only the hook and `just ci-local` resolve
 that default (`scripts/ci/constraints.py directory`); the planner takes the
 store as an explicit `--constraints` argument, which CI never passes.
 
-`just ci-local --plan` is the developer's working-tree preview of that review:
-it resolves the plan, prints every cell with its execution, origin, state,
-evidence, and governance, and exits non-zero when a prohibited cell has no
+`just test-evidence` is the developer's working-tree preview of that review:
+it resolves the plan, prints a table of the checks each package needs
+(`--verbose` adds every cell with its execution, origin, state, evidence, and
+governance), and exits non-zero when a prohibited cell has no
 qualifying evidence. It runs no gate and starts no build. It and the hook's
 review differ exactly when the checkout is dirty.
 
@@ -499,8 +500,8 @@ See [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md).
 `lint` and `check` are single-environment gates hosted on `ubuntu-latest`, so
 a plan that does not carry Linux lints and checks nowhere; every event plans
 Linux today. Without `--event` (a developer's
-`just ci-local --plan --all`, or a smoke run) every environment is planned;
-`just ci-local --plan` over a diff plans `pull_request`, as the hook does.
+`just test-evidence --all`, or a smoke run) every environment is planned;
+`just test-evidence` over a diff plans `pull_request`, as the hook does.
 
 `cargo_toolchain` and `archive_only` are distinct questions that happen to
 share an answer today. `archive_only` says *how* a cell executes;

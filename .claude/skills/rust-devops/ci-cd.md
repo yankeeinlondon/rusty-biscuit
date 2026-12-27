@@ -699,10 +699,10 @@ deprecated alias of `scope-only`. A receipt's
 inventing one. `just ci-evidence` (`evidence-client inspect`, through
 `scripts/ci/evidence_client.py exec`) lists the store by branch and subject,
 pending bundles included, without changing its SHA-keyed layout. Every
-non-Rust launcher (`ci-local --plan`, the planner's inherited blockers) asks
+non-Rust launcher (`just test-evidence`, the planner's inherited blockers) asks
 `evidence_client.py authority` first: `notes` keeps the Python path, `r2`
 calls `evidence-client`, `paused` reuses nothing and only records locally;
-under `r2`, `ci-local --plan` then reads `evidence_client.py activation` for
+under `r2`, `just test-evidence` then reads `evidence_client.py activation` for
 its generation and credit, as the hook does.
 `cross-check.sh` (once per run), `seed.py`, and `release_path.py admit` ask
 `evidence_client.py activation` (the release path the trusted client's
@@ -1651,7 +1651,7 @@ Missing qualifying passing evidence schedules required coverage, including WSL.
 
 The planner takes a verified **per-cell** result set (`--accepted-cells`),
 either while selecting or, on the `notes` paths of `ci.yml` and
-`just ci-local --plan`, applied afterwards to the plan already in hand
+`just test-evidence`, applied afterwards to the plan already in hand
 (`ci-planner apply`). Under `r2` both of those overlays are bound instead:
 `apply --verification <decision> --context <own context> --scope <scope>`
 takes `evidence-client verify --output json`'s whole decision and refuses one
@@ -1799,7 +1799,7 @@ name; the checked-out branch and `origin` are never substituted. Deletions,
 tags, and other non-branch refs trigger no run and are skipped by name; the
 first failing update blocks the push before any note is published. HEAD's
 pristine selection, the plan before evidence and local bans, is what it
-submits, so the two cannot disagree. `just ci-local --plan` is the
+submits, so the two cannot disagree. `just test-evidence` is the
 working-tree preview; a committed change masked by an unstaged revert is
 absent there and present in the hook's review, which is why the preview is
 not the decision.

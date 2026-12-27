@@ -63,7 +63,8 @@
 # them. Only a proof-staging run's stage reaches the hook's recorder; every
 # other run's results are local feedback.
 #
-# `--plan` is the developer's WORKING-TREE preview of the pre-trigger review
+# `just test-evidence` (this recipe's `--plan`) is the developer's
+# WORKING-TREE preview of the pre-trigger review
 # (spec section 4). It resolves the canonical plan — every `{package,
 # environment, gate}` cell with its execution, origin, and state — for the
 # files that differ from the base ref in the checkout, prints it as one row per
@@ -169,8 +170,8 @@
 #   just ci-local --base <ref>          diff against another ref (or CI_LOCAL_BASE)
 #   just ci-local --all                 every workspace package
 #   just ci-local --dry-run             print the scope and gates, run nothing
-#   just ci-local --plan                table of the checks each package needs, run nothing
-#   just ci-local --plan --verbose      also every changed path, cell, reason, and rejection
+#   just test-evidence                  table of the checks each package needs, run nothing
+#   just test-evidence --verbose        also every changed path, cell, reason, and rejection
 #   just ci-local --plan-out <path>     also write the canonical plan JSON
 #   just ci-local --plan-in <path>      run the gates a resolved plan leaves executing
 #   just ci-local --constraints <dir>   read execution constraints from another store
@@ -232,7 +233,7 @@ ci-local *args="":
         shift
     done
     if (( verbose_plan == 1 && show_plan == 0 )); then
-        echo "ci-local: --verbose applies to --plan only." >&2
+        echo "ci-local: --verbose applies to just test-evidence only." >&2
         exit 2
     fi
     if (( show_plan == 1 )); then
@@ -476,7 +477,12 @@ ci-local *args="":
         done
         changed_count=$(( ${#path_args[@]} - separator - 1 ))
         if (( changed_count == 0 )); then
-            echo "ci-local: no changes relative to ${base} (${merge_base:0:9}); nothing to gate."
+            if (( show_plan == 1 )); then
+                echo "Nothing differs from ${base} (${merge_base:0:9}), so no package needs a check."
+                echo "For every package on every operating system: just test-evidence --all"
+            else
+                echo "ci-local: no changes relative to ${base} (${merge_base:0:9}); nothing to gate."
+            fi
             exit 0
         fi
         # The revision pair is part of the plan: a receipt records the head it
@@ -651,8 +657,13 @@ ci-local *args="":
         # states a cell's planned disposition, never a test result. `jq`
         # rather than `ci-plan`, because this view may not depend on a binary
         # that `--plan` is not allowed to build.
+        # Named packages narrow the rows; otherwise every planned package has one.
         echo
-        jq -r '
+        listed=""
+        if (( ${#selectors[@]} > 0 )); then
+            listed="${packages}"
+        fi
+        jq -r --arg listed "${listed}" '
             def os: {"ubuntu-latest": "Linux", "macos-latest": "macOS",
                      "windows-latest": "Windows", "wsl2-ubuntu": "WSL2"}[.] // .;
             def rank: . as $name | ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"] | index($name) // 4;
@@ -664,7 +675,8 @@ ci-local *args="":
                 else "○" end;
             def pad($width): . + (" " * ($width - length) // "");
             ["lint", "check", "L1", "L2", "browser"] as $order
-            | .cells as $cells
+            | ($listed | split("\n")) as $names
+            | [.cells[] | select(($names | length) == 0 or (.package as $name | $names | index($name)))] as $cells
             | if ($cells | length) == 0 then
                 "No package test is required: the resolved plan schedules no package cell."
               else
@@ -690,6 +702,9 @@ ci-local *args="":
               ((.deferred_environments // []) | select(length > 0)
                | "Not in this plan (tested after the merge): \(map(.name | os) | join(", "))")
         ' "${plan_view}"
+        if [[ -z "${merge_base}" && -z "${plan_in}" ]]; then
+            echo "Saved results are looked up only for a branch's changes, not for --all or named packages."
+        fi
 
         # The detailed surface is `ci-plan`, a TerminalRenderable Table/Prose
         # renderer. It is a `local-tools` bin rather than something `--plan`
@@ -698,7 +713,7 @@ ci-local *args="":
         echo
         plan_bin="${BISCUIT_CI_PLAN_BIN:-target/release/ci-plan}"
         if (( verbose_plan == 0 )); then
-            echo "Every cell, its reason, and the changed files: just ci-local --plan --verbose"
+            echo "Every cell, its reason, and the changed files: just test-evidence --verbose"
         elif [[ -x "${plan_bin}" ]] && "${plan_bin}" "${plan_view}"; then
             :
         else
@@ -1391,3 +1406,11 @@ test-ci-local-only:
         python3 "scripts/ci/${suite}" || failed=1
     done
     exit "${failed}"
+
+# show, as a table, which checks each package needs and which already have a saved passing result
+#
+# Runs no check. `--all` or package names list those packages instead of the
+# ones this branch changed; `--verbose` adds every reason and the changed files.
+# Usage: just test-evidence [--all | <package>...] [--verbose] [--base <ref>]
+test-evidence *args:
+    @just ci-local --plan {{ args }}

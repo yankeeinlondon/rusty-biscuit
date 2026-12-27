@@ -63,7 +63,7 @@
   scripts/ci/evidence_client.py activation`) is the one decision combining
   the authority with `main`'s verified client pin into `legacy`, `refused`,
   or `active`; only `active` plans resolved-plan 9 and writes attempt proofs.
-  Every caller (scope job, hook, `cross-check`, `ci-seed`, `ci-local --plan`,
+  Every caller (scope job, hook, `cross-check`, `ci-seed`, `just test-evidence`,
   release) reads it, so a branch cannot activate itself.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
   `check` cell exists where `example` or `bench` targets are declared, and on
@@ -134,7 +134,7 @@
 ### Estimating CI duration
 
 Estimate from the scope, never from a general impression. Count the cells
-`just ci-local --plan` marks `execute ci` for the environments the event runs
+`just test-evidence` marks `●` (will run) for the environments the event runs
 (a pull request runs Linux, and macOS unless reused), then read the band.
 Measured on first-attempt, successful `ci.yml` pull-request runs,
 2026-09-18 → 2026-09-28 (n=24), start to finish:
@@ -165,7 +165,7 @@ those figures no longer apply. Refresh the figures with `gh run list
   avoid duplicate passing tests does not establish an environment ban.
 - Only a separately explicit execution ban belongs in
   `<home>/.rusty-biscuit/ci-constraints/<repository>/`, overridden by
-  `BISCUIT_CI_CONSTRAINTS_DIR`. Review `just ci-local --plan` before pushing.
+  `BISCUIT_CI_CONSTRAINTS_DIR`. Review `just test-evidence` before pushing.
   The hook enforces those bans; CI does not read the store and cannot silently
   skip required coverage because of a local constraint.
 - Evidence counts only for the environment it ran in. Once the activation is

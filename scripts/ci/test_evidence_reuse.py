@@ -3450,7 +3450,7 @@ class PartialRecoveryTests(ObservationFixture):
 
     def overlaid(self, **kwargs) -> dict[str, tuple[str, str]]:
         """The verifier's decision overlaid by the real `ci-planner apply`,
-        exactly as `just ci-local --plan` overlays it."""
+        exactly as `just test-evidence` overlays it."""
         accepted, rejections = self.verify(report_probe=lambda report, observation: True, **kwargs)
         accepted_file = self.root / "accepted.json"
         rejected_file = self.root / "rejections.json"

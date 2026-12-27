@@ -1191,7 +1191,7 @@ class L1ThreadForwardingTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Frozen contracts for `just ci-local --plan` (fixes/2026-09-11-cicd-cleanup)
+# Frozen contracts for `just test-evidence` (fixes/2026-09-11-cicd-cleanup)
 #
 # The worker-limit, explicit-override, and non-focusing-L2 contracts this fix
 # must PRESERVE are already covered above by CiLocalTests, ThreadPolicyTests,
@@ -1418,8 +1418,9 @@ class PlanSurfaceTests(unittest.TestCase):
         records: Mapping[str, dict] | None = None,
         document: dict | None = None,
         verbose: bool = False,
+        selectors: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess:
-        """Run `just ci-local --all --plan` in a temp root with a relocated home.
+        """Run `just test-evidence --all` (or `selectors`) in a temp root with a relocated home.
 
         `records` maps a store-relative path to a record written under the
         relocated home's default store; `origin` becomes the root's `origin`
@@ -1463,13 +1464,24 @@ class PlanSurfaceTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 path.chmod(0o755)
+            if selectors:
+                # Names are resolved against `cargo metadata`, which builds nothing.
+                fixture_git(root, "init", "-q")
+                names = [package["package"] for package in document["packages"]]
+                metadata = {"workspace_members": names,
+                            "packages": [{"id": name, "name": name, "manifest_path": f"{root.resolve().as_posix()}/{name}/Cargo.toml"}
+                                         for name in names]}
+                (bin_dir / "cargo").write_text(
+                    "#!/usr/bin/env python3\nimport sys\n"
+                    "assert sys.argv[1] == 'metadata', sys.argv\n"
+                    f"print({json.dumps(metadata)!r})\n", encoding="utf-8")
             environment = clean_policy_environment()
             relocate_home(environment, home)
             install_planner(root, environment, self.STUB_PLANNER)
             environment["PATH"] = str(bin_dir) + os.pathsep + environment.get("PATH", "")
             environment.pop("BISCUIT_CI_PLAN_OUT", None)
             environment.pop("BISCUIT_CI_PLAN_IN", None)
-            command = [JUST, "--justfile", str(root / "justfile"), "ci-local", "--all", "--plan"]
+            command = [JUST, "--justfile", str(root / "justfile"), "test-evidence", *(selectors or ("--all",))]
             if verbose:
                 command.append("--verbose")
             if capture is not None:
@@ -1494,9 +1506,8 @@ class PlanSurfaceTests(unittest.TestCase):
         result = self.run_plan()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
-    def test_plan_is_a_table_of_packages_by_gate(self) -> None:
-        # A gate no package needs has no column, and one a package does not
-        # need is a dash; the deferred environments are named, not implied.
+    def two_package_plan(self) -> dict:
+        """`alpha` with every gate's disposition, and `beta` with lint alone."""
         document = self.guard_plan("absent")
         beta = {**document["cells"][-1], "package": "beta"}
         document["cells"].append(beta)
@@ -1504,7 +1515,12 @@ class PlanSurfaceTests(unittest.TestCase):
         document["areas"][0]["packages"].append("beta")
         document["source_packages"].append("beta")
         document["job_estimate"] = len(document["cells"])
-        result = self.run_plan(document=plan_fixtures.finalize_plan(document))
+        return plan_fixtures.finalize_plan(document)
+
+    def test_plan_is_a_table_of_packages_by_gate(self) -> None:
+        # A gate no package needs has no column, and one a package does not
+        # need is a dash; the deferred environments are named, not implied.
+        result = self.run_plan(document=self.two_package_plan())
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
         header = next(line for line in lines if line.startswith("Package"))
@@ -1521,6 +1537,14 @@ class PlanSurfaceTests(unittest.TestCase):
         for count in ("● will run: 3", "✓ saved result reused: 2", "○ accepted gap, not run: 1"):
             self.assertIn(count, lines)
         self.assertNotIn("alpha/src/lib.rs", result.stdout, "the changed files belong to --verbose")
+
+    def test_named_packages_are_the_only_rows(self) -> None:
+        result = self.run_plan(document=self.two_package_plan(), selectors=("beta",))
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"(?m)^beta +● Linux$")
+        self.assertNotRegex(result.stdout, r"(?m)^alpha ")
+        self.assertIn("● will run: 1", result.stdout.splitlines())
+        self.assertIn("Saved results are looked up only for a branch's changes", result.stdout)
 
     def test_plan_marks_a_blocked_cell_in_the_table(self) -> None:
         result = self.run_plan(prohibited_is_covered=False)
@@ -1704,7 +1728,7 @@ class PlanSurfaceTests(unittest.TestCase):
 
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
 class PlanPreviewEvidenceTests(unittest.TestCase):
-    """`just ci-local --plan` over a diff: which verifier previews reuse.
+    """`just test-evidence` over a diff: which verifier previews reuse.
 
     The verifier follows the evidence authority. The planner and the Python
     verifier are stubs that log their calls; `evidence_client.py` is the real
@@ -1806,8 +1830,9 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
     }
 
     def preview(self, authority: str | None, verify_exit: str = "",
-                activation: str = "legacy", transplant: str = "") -> tuple[subprocess.CompletedProcess, list]:
-        """`ci-local --plan` with `authority` (`None`: no storage configured).
+                activation: str = "legacy", transplant: str = "",
+                arguments: tuple[str, ...] = ()) -> tuple[subprocess.CompletedProcess, list]:
+        """`just test-evidence` with `authority` (`None`: no storage configured).
 
         `activation` names one of [`DECISIONS`], or is the client's raw answer.
         `transplant` (`head` or `selection`) makes the client's decision claim
@@ -1841,8 +1866,11 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             base = fixture_git(root, "rev-parse", "HEAD")
             (root / "lib.rs").write_text("pub fn a() { let _ = 1; }\n", encoding="utf-8")
             fixture_git(root, "commit", "-q", "-am", "head")
+            # The harness's own files (the call log) are not changes.
+            (root / ".git" / "info" / "exclude").write_text("*\n", encoding="utf-8")
 
             log = root / "calls.jsonl"
+            log.touch()
             environment = clean_policy_environment()
             relocate_home(environment, root / "home")
             for key in ("BISCUIT_CI_SCOPE_OUT", "BISCUIT_CI_PLAN_OUT", "BISCUIT_CI_PLAN_IN",
@@ -1863,7 +1891,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 environment["EVIDENCE_R2_READ_BUCKET"] = "fixture"
             written = root / "written-plan.json"
             result = subprocess.run(
-                [JUST, "--justfile", str(root / "justfile"), "ci-local", "--plan", "--plan-out", str(written)],
+                [JUST, "--justfile", str(root / "justfile"), "test-evidence", *arguments, "--plan-out", str(written)],
                 cwd=root, env=environment, capture_output=True, text=True, timeout=60,
             )
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
@@ -1925,6 +1953,12 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 self.assertEqual([], [c for c in calls if c[0] == "local_evidence" or c[1:2] == ["verify"]])
                 self.assertFalse(self.overlaid(calls), calls)
                 self.assertEqual([False], self.planned_generations(calls))
+
+    def test_a_checkout_with_no_changes_points_at_all(self) -> None:
+        result, _ = self.preview(None, arguments=("--base", "HEAD"))
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Nothing differs from HEAD", result.stdout)
+        self.assertIn("just test-evidence --all", result.stdout)
 
     def test_paused_previews_no_reuse_and_says_so(self) -> None:
         result, calls = self.preview("paused")

@@ -991,7 +991,7 @@ failures. CI verifies exact identity or unchanged gate inputs on an older head,
 combines receipts across environments, and omits only proven passing cells.
 Lint and check always remain CI-origin. Failures remain available for diagnosis
 but are rejected for reuse and rerun; other environments continue running.
-Incomplete or rejected evidence leaves its cells scheduled. `just ci-local --plan` shows execution, evidence, and
+Incomplete or rejected evidence leaves its cells scheduled. `just test-evidence` shows execution, evidence, and
 persistent constraints before any gates run; the hook enforces those
 constraints against each pushed branch's committed trigger plan.
 

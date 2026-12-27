@@ -154,7 +154,7 @@ reused.
   `BISCUIT_CI_CONSTRAINTS_DIR` overrides that location.
 - The store's `<home>` is Python's `Path.home()`, which is `USERPROFILE` on
   native Windows. A test that relocates it sets both `HOME` and `USERPROFILE`.
-- If `just ci-local --plan` still schedules a banned cell, explain the gap
+- If `just test-evidence` still schedules a banned cell, explain the gap
   before pushing; automatic jobs are not exempt.
 
 ## Post-merge anchors

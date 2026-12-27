@@ -3,7 +3,7 @@
 
 An instruction such as "WSL was already run; do not run it again" outlived the
 session that gave it in PR #76: a later push from a fresh terminal scheduled WSL
-anyway. A constraint recorded here survives that, and `just ci-local --plan` and
+anyway. A constraint recorded here survives that, and `just test-evidence` and
 the pre-push hook (`ci-push`, which reads this store with a Rust port of this
 module) consult it before anything can trigger a workflow.
 
@@ -605,7 +605,7 @@ def main() -> None:
         print(f"  - {constraint.describe()}", file=sys.stderr)
     print("", file=sys.stderr)
     print(
-        "Review the resolved plan with 'just ci-local --plan'. Reuse qualifying "
+        "Review the resolved plan with 'just test-evidence'. Reuse qualifying "
         "evidence for that environment, or remove the constraint file once the "
         "restriction no longer applies — never work around it by pushing with "
         "--no-verify.",

@@ -169,7 +169,7 @@ caller names no pin; otherwise `refused` with the reason
 `client-unavailable`. Whether main's pin enabled the new generations is then
 unknown, so the work runs, earns no credit, and records nothing.
 
-| State | Pre-push hook, `just cross-check`, `just ci-seed`, `just ci-local --plan`, hosted CI |
+| State | Pre-push hook, `just cross-check`, `just ci-seed`, `just test-evidence`, hosted CI |
 | --- | --- |
 | `legacy` | Plan generation 12 (the default) and version-1 records: no new flag is passed. |
 | `active` | `--plan-generation 13` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
