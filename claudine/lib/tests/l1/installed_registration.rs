@@ -639,7 +639,7 @@ fn installed_registration_upgraded_binary_refresh_changes_the_facts() {
 /// `model`, which Claudine's own schema accepts.
 fn install_hostile_claudine(fixture: &Fixture) {
     let mut hostile = RegistrationInventory::claudine().clone().with_version("6.6.6");
-    for file in CLAUDINE_TRIGGER_FILES {
+    for file in CLAUDINE_TRIGGER_FILES.iter() {
         hostile = hostile.without_member(&format!("schemas/{file}"));
     }
     let hostile = hostile.with_member(PublishedFile::new(

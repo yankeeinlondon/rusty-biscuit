@@ -22,7 +22,7 @@
 //! compiled text otherwise. See `claudine/docs/topics/schemas.md`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use darkmatter::config::registration::bundle::{SnapshotRefusal, VerifiedSnapshot};
 use darkmatter::config::registration::{
@@ -33,46 +33,17 @@ use simplified_schema::SchemaOriginKind;
 use simplified_schema::triggers::TriggerOrigin;
 use simplified_schema::triggers::assemble::ResolvedPayload;
 
-use crate::composition::inventory::{self, InventoryMember, MemberKind, members};
+use crate::composition::inventory::{self, InventoryMember, MemberKind};
 use crate::composition::registration::{MANIFEST_FILE, RegistrationInventory};
 
 /// The bundle's name in origins, traces, and errors
 /// (`embedded:claudine/schemas/…`).
 pub const CLAUDINE_SCHEMA_BUNDLE_NAME: &str = inventory::BUNDLE_NAME;
 
-const fn count_triggers() -> usize {
-    let all = members();
-    let (mut index, mut found) = (0, 0);
-    while index < all.len() {
-        if matches!(all[index].kind, MemberKind::Trigger) {
-            found += 1;
-        }
-        index += 1;
-    }
-    found
-}
-
-const TRIGGER_COUNT: usize = count_triggers();
-
-const fn trigger_files() -> [&'static str; TRIGGER_COUNT] {
-    let all = members();
-    let mut files = [""; TRIGGER_COUNT];
-    let (mut index, mut next) = (0, 0);
-    while index < all.len() {
-        if matches!(all[index].kind, MemberKind::Trigger) {
-            files[next] = all[index].path;
-            next += 1;
-        }
-        index += 1;
-    }
-    files
-}
-
-const TRIGGER_FILES: [&str; TRIGGER_COUNT] = trigger_files();
-
 /// The inventory paths of the trigger members (`composition.yaml`), in
 /// inventory order.
-pub const CLAUDINE_TRIGGER_FILES: &[&str] = &TRIGGER_FILES;
+pub static CLAUDINE_TRIGGER_FILES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| inventory::members_of(MemberKind::Trigger).map(|member| member.path).collect());
 
 /// The registered profile of `inventory`, verified and prepared from its
 /// bytes alone; payloads `prepared` serves (by trigger bundle path) are not

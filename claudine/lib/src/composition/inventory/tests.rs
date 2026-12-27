@@ -188,3 +188,28 @@ fn a_missing_or_empty_root_is_refused() {
     assert_refused_at(dir.path(), "", "holds no member");
     assert_refused_at(&dir.path().join("absent"), "", "cannot be read");
 }
+
+#[test]
+fn the_embedded_table_reads_names_empty_texts_and_blank_lines_and_refuses_a_mismatch() {
+    let table = "schema-trigger 5 a.yaml a-name\nschema 0 b.yaml\nyaml-schema 3 nested/c.yaml\n\nx\n\ny\nend";
+    let members = super::parse(table).unwrap_or_default();
+    let read: Vec<_> = members.iter().map(|member| (member.path, member.text, member.kind, member.name)).collect();
+    assert_eq!(
+        read,
+        [
+            ("a.yaml", "x\n\ny\n", MemberKind::Trigger, Some("a-name")),
+            ("b.yaml", "", MemberKind::Library, None),
+            ("nested/c.yaml", "end", MemberKind::YamlSchema, None),
+        ]
+    );
+    for broken in [
+        "schema 4 a.yaml\n\nabc",
+        "schema 2 a.yaml\n\nabc",
+        "document 3 a.yaml\n\nabc",
+        "schema x a.yaml\n\nabc",
+        "schema 3\n\nabc",
+        "schema 3 a.yaml",
+    ] {
+        assert!(super::parse(broken).is_none(), "{broken:?} is refused");
+    }
+}

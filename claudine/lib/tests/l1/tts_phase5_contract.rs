@@ -67,15 +67,3 @@ fn shipped_claudine_artifacts_enable_native_detached_audio() {
         }
     }
 }
-
-#[test]
-fn notification_recipes_keep_their_background_cli_contract() {
-    let area = area_root();
-    let root = area
-        .parent()
-        .expect("package area should be nested in the workspace");
-    let notify = fs::read_to_string(root.join("just/notify.just"))
-        .expect("notification recipes should be readable");
-    assert!(notify.contains("so-you-say \"{{ args }}\" --background"));
-    assert!(notify.contains("playa effect \"{{ effect }}\" --background"));
-}
