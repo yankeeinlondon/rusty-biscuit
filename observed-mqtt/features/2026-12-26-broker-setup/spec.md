@@ -72,6 +72,7 @@ Collect in the background, and start again at login? [Y/n]
 | D6 | Configured brokers are chosen with the [ChooseMany](biscuit-tui/lib/src/components/choose_many.rs) component of `biscuit-tui` | One consistent picker across the monorepo |
 | D7 | Control grants are removed completely, including their topic limits | The broker can enforce topic limits for all clients |
 | D8 | `#`, all topics whose names do not start with `$`, is the suggested subscription | A newcomer does not know the topics yet, and `mqtt topics` then shows them |
+| D9 | The address of a broker can be edited, and its history continues | Addresses change on home networks. The name is the identity |
 
 ## 2. Current behavior that constrains the design
 
@@ -90,7 +91,8 @@ Collect in the background, and start again at login? [Y/n]
   Windows uses roaming application data for configuration and local application
   data for history and the service endpoint. See [configuration](observed-mqtt/docs/configuration.md).
 - This feature supersedes the token policy and startup-only configuration in
-  `2026-12-24-mqtt-package-area`. Keep its private local connection, single
+  `2026-12-24-mqtt-package-area`, and its rule that a profile name keeps one
+  address for good. Keep its private local connection, single
   archive writer, bounded queues and record of missing messages.
 
 ## 3. Commands
@@ -101,7 +103,7 @@ Collect in the background, and start again at login? [Y/n]
 | `mqtt connect --add` | Add a broker, with questions for whatever the options leave open |
 | `mqtt connect --profile venice` | Turn one broker on, or retry it now |
 | `mqtt disconnect --profile venice` | Turn one broker off |
-| `mqtt connect --edit venice` | Edit subscriptions and login in place. A blank password keeps it for the same username |
+| `mqtt connect --edit venice` | Edit address, subscriptions and login in place. A blank password keeps it for the same username |
 | `mqtt connect --remove venice` | Ask, then remove the broker and its setup-managed password if unshared. Its history stays |
 
 **The picker** shows each name, address and live state. Check profiles according
@@ -134,7 +136,7 @@ mqtt connect --remove venice --yes
 ```
 
 - Choose exactly one of `--add`, `--edit NAME`, `--remove NAME` and `--profile NAME`
-  when bypassing the picker. Only add accepts `--name` and `--address`. Repeated
+  when bypassing the picker. Only add accepts `--name`. Add and edit accept `--address`. Repeated
   filters replace the list. Edits preserve omitted settings, existing quality of
   service for retained filters, client ID and enabled state. Require an explicit
   change for scripted edits.
@@ -237,12 +239,21 @@ flowchart TD
   If authentication later fails, `mqtt status` and `mqtt connections` suggest
   `mqtt connect --edit NAME`. Do not claim collection until ready.
 
-**Why the address is fixed after setup.** The [archive](observed-mqtt/lib/src/store/runs.rs)
-in `observed-mqtt` permanently pairs each profile name with its canonical URL,
-even after removal. Use a new name for another address. Reject conflicting
-reuse with `mqtt.profile.origin_changed` before applying any change. With the
-service stopped only startup can check archived names. Explain how to remove
-the conflicting entry and add it under another name. The CLI never opens SQLite.
+**The name identifies the broker, not its address.** An address changes when a
+router assigns a new IP or a broker moves to another machine. The history then
+continues under the same name, with a gap for the time in between.
+
+- `mqtt connect --edit venice --address NEW` tries the new address like a new
+  broker, with the saved login if there is one. Plaintext consent does not carry
+  over to another address and is asked for again.
+- History also continues when the address is changed by hand in `config.toml`,
+  and when a name is removed and later added again.
+- The questions advise a new name for a *different* broker, because its messages
+  would otherwise mix with the old ones. Nothing enforces this.
+- Remove the check that refuses a changed address today, its error
+  `mqtt.profile.origin_changed`, and the `origin` column of the
+  [archive](observed-mqtt/lib/src/store/runs.rs) in `observed-mqtt`. Only that
+  check uses them.
 
 ### Who makes the trial connection
 
@@ -367,7 +378,7 @@ configuration unchanged. Report a previously saved edit as pending.
 ### Applying a snapshot
 
 1. Serialize reloads and session changes. Read one coherent snapshot under
-   the edit lock. Validate all profiles, archive identities and referenced
+   the edit lock. Validate all profiles and referenced
    files before stopping anything. For changed `data_dir`, `runtime_dir`,
    `storage` or `limits`, report `restart_required` and apply **none** of
    the snapshot. On invalid input return the typed failure and keep collecting
@@ -519,7 +530,7 @@ the workspace dependency list for crate changes. Update the `observed-mqtt` and
 | A9 | Without approval, no MCP call changes anything: declined, closed, timed out, or unsupported | L1 for each case |
 | A10 | The service definition is correct and `install` is repeatable | L1 on the generated definition per system; a manual run on each, since tests must not alter the user's services |
 | A11 | No prompts or password leaks from incomplete scripts, helper failure or cancellation | CLI process tests for exit codes, stdin, output schemas and helper timeout |
-| A12 | Empty, disabled, removed and re-added profiles preserve readiness and archive identity rules | Restart and reload tests including old history and reuse at another URL |
+| A12 | Empty, disabled, removed and re-added profiles preserve the readiness rules. A changed address keeps the history under the name | Restart and reload tests, including old history after an edited address and after adding a name again |
 | A13 | Invalid changes and restart-only settings leave every live session intact | Test stale files, mismatched services, read-only settings and password rotation at an unchanged path |
 | A14 | No publish or acknowledgment crosses a replaced connection | Interrupt reload during ingestion, watch and publish. Verify gaps, receipt lookup and duplicate rejection |
 | A15 | Approval covers one call only | Test concurrent forms, binary previews, malformed responses, direct hidden calls and one approved request |
