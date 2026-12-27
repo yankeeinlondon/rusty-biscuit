@@ -91,7 +91,7 @@ decisions-for-review:
     A record of tests that read a changed file looks exactly as it did before, so stored evidence keeps its names and nothing has to be migrated. Records of changed test code carry `filter_kind` and are stored under a new prefix, `narrowed-test-code/`. Writing the kind always would be more uniform but would orphan existing narrowed evidence.
   - |-
     **A whole-tier pass does not satisfy a narrowed cell.**
-    This is today's rule, kept. The plan's refusal list reads "a full pass satisfies a full request", which this meets. The planner looks for a reusable whole-tier result before it narrows, so little is lost. Allowing it later means changing the lookup in both the Rust and the Python resolver.
+    This is today's rule, kept. The plan's refusal list reads "a full pass satisfies a full request", which this meets. Selection narrows before evidence is applied, so a reusable whole-tier result does not prevent narrowing and does not satisfy the resulting filtered cell. Allowing it later means changing the lookup in both the Rust and the Python resolver.
   - |-
     **A narrowed L2 cell must prove only the terminal programs its selected tests asked for.**
     The plan names the programs a whole L2 tier needs, and it cannot know which of them two selected tests use. The run fails if a selected test asked for a program and did not get it; a program no selected test asked for is not demanded. The alternative is to have the planner work out the programs per test, which no data supports today.
@@ -119,14 +119,13 @@ decisions-for-review:
     Redoing it is a small change in `selection/changes.rs`.
   - |-
     **When a file moves from one package into another and the first one ships it, the first package is now selected too.**
-    Ordinary selection looks only at the new name. A pull request that is eligible for narrowing also classifies the old name, as the specification asks. The same classification selects a second package that compiles a changed file through `#[path]`, which ordinary selection never did. Pushes keep the old behavior, so such a second package is not selected again on Windows after the merge.
-    Alternative: apply the classification to every event, which changes ordinary selection for pushes and was outside this phase.
+    The initial implementation classified the old name only on eligible pull requests. The repair now classifies both names and compiled consumers on every incremental event, including pushes and dispatches. A second package that compiles the file through `#[path]` receives ordinary work after merge too. Verified on 2026-12-27 through the public planner's `compiled_inputs` event and rename tests.
   - |-
     **A tier runs whole when a test binary's only known tests in it are conditional or ignored.**
     The plan would name the binary. But a filter that matches nothing on some operating system fails its cell, and only a test that always runs can rule that out. The cost is an occasional whole tier.
   - |-
-    **A tier other than L1 is considered for a whole binary only when a test or a module there is named for it.**
-    The search does not see tests a macro writes. A `level2_` test that only a macro names, outside a module named `level2_…`, is therefore missed on the pull request, and found by the full run after the merge. Scanning for the word anywhere would have pulled browser tests into most `darkmatter` edits.
+    **A whole binary keeps every declared tier that its visible or macro-generated tests may occupy.**
+    The initial implementation missed a tier named only through a macro. The repair reads the binary's compiled files for possible generated tests and widens uncertain membership before dispatch. Verified on 2026-12-27 by `test_code::a_test_a_macro_writes_keeps_every_tier_it_may_be_in` and its external-macro, included-file, and negative controls.
   - |-
     **The restored packages after a merge get no compile check of their dependents.**
     A push without the pull request's proof plans every package in full and attributes no dependents to any of them, so the restored cells are exactly the ones that push would plan for the package. Including dependents would have added 24 lint cells when `biscuit-hash` is restored.
@@ -152,15 +151,14 @@ decisions-for-review:
     **Git notes carry lints and no compile checks.**
     The hook also runs compile checks, but this phase is about lints, and a package's passing tests already cover its check. Under the Cloudflare R2 store both are still recorded.
   - |-
-    **A push that had no test to run records no lint.**
-    When every test was already proved, the hook publishes no receipt, and the lint travels with the receipt. CI then runs that lint. The alternative is to publish a note holding only lints, which changes when the hook publishes anything. Recommendation: leave it until it is seen to cost time.
+    **A push that has no test to run still records its lint.**
+    The initial implementation required a test receipt. The repair makes command publication independent: notes can hold lint records without test observations, R2 can submit a command-only bundle, and paused authority retains it locally. Verified on 2026-12-27 by `ci_push::tests::capture::a_lint_is_recorded_without_any_test`, including passing and failing commands under all three authorities.
   - |-
     **When the lints would make a note too large, they are left out and the test results are still published.**
     The alternative is to refuse the whole note, which would lose the test results as well.
   - |-
-    **After a merge, Linux lints a package again only if a Mac or Windows lint stood in for it.**
-    The specification's table says the push runs Linux lint for both the accepted and the refused package. For the refused one, the pull request already ran the lint on Linux for the identical code, so repeating it answers nothing. A push without that pull request's passing run lints both.
-    If the table is meant literally, every package whose Mac lint was refused would have to be added to the same list, in `plan_reduced_packages` in `scripts/ci/reuse_validation.py`.
+    **After a merge, Linux lint is restored for credited packages and for packages refused native credit.**
+    The initial implementation restored only credited packages. The repair follows the specification's acceptance table: the receipt's `reduced_packages` restores credited packages' full Linux work, and its separate `lint_packages` restores only Linux lint for refused packages that executed Clippy. Verified on 2026-12-27 by `lint_credit::the_push_that_merges_a_credited_or_refused_lint_runs_it_on_linux` and the receipt-writer tests in `test_reuse_validation.py`.
   - |-
     **The list of packages to lint again is completed when the pull request's receipt is written, not in the plan.**
     The plan's own list must match what the plan narrowed, and it is written before anyone knows which lint will be used. Adding the packages to the receipt keeps that rule.
@@ -1483,8 +1481,8 @@ Afterwards two Rust test files changed: `tests/l1/inputs.rs` in `ci-planner` and
 
 ### Not done, and known limits
 
-- Tree Hugger does not list tests a macro writes, so they are not selected by name. The full run after the merge covers them.
-- A function named only inside an attribute string (`#[serde(default = "helper")]`) is probably not seen as a use. This was noticed, not tested.
+- Tree Hugger does not list tests a macro writes by name. Since the repair, binary widening preserves every tier they may occupy before merge; a later full suite also runs them. Verified on 2026-12-27 by the planner's macro-widening tests.
+- A function named inside an attribute string (`#[serde(default = "helper")]`) now makes the search explicitly uncertain and widens its binary, including when another test calls it directly. Verified on 2026-12-27 by `test_code::a_helper_an_attribute_names_runs_its_binary` and Tree Hugger's snapshot tests.
 - `actionlint` is not installed here. The scope step passed `bash -n` and `shellcheck` before the summary section was added, and runs for real in `WorkflowScopeStepTests`.
 
 ## Phase 5
@@ -1573,7 +1571,7 @@ This phase records lints on Windows and writes new files in the hook, so `just c
 ### Not done, and known limits
 
 - No real Mac lint has been credited by a hosted run yet. That needs a push, which this phase does not make. The hook test covers the path from a push to a satisfied plan with real notes and the real planner.
-- A push whose every test was already proved records no lint (see the decisions above).
+- A push whose every test was already proved still records its lint after the repair (see the corrected decision above, verified 2026-12-27).
 - WSL2 supplies no lint, by the plan.
 
 ## Phase 6
@@ -1769,3 +1767,13 @@ Complete L1 suites through `just cross-check`, tests passed:
 - To finish once there is room: `just cross-check biscuit-icon-cli --os wsl` and `just cross-check claudine --os wsl`.
 - `os-failing` is not set on the specification: no test fails on any system because of this code.
 - The first start of all three runs was wasted: `--no-fail-fast` must not be given to `cross-check`, which already passes it.
+
+## Review verification correction — 2026-12-27
+
+The decision titled “A whole-tier pass does not satisfy a narrowed cell” incorrectly said that the planner looks for a reusable whole-tier result before narrowing. Selection actually narrows first and applies evidence afterward. A public `ci_planner::select` probe over the existing `Change` fixture supplied a passing, unfiltered Linux L1 acceptance and still returned the exact `cases::three` filter with `execution: execute`. The probe ran through `just test-slice 'test(/^test_code::review_probe_full_pass/)'`; its output is in `target/review-1/probes-full-pass.log`. Reading `selection/scope.rs` and `selection/cells.rs::cell_evidence` confirms that order and the exact-filter requirement. The inaccurate sentence above is corrected in place. This corrects the implementation record and is not a review finding.
+
+## Review 2 verification corrections — 2026-12-27
+
+Several decisions and known-limit entries still described behavior from before the first review's repair. They have been corrected in place: compiled consumers and rename owners now count on push and dispatch events; binary widening preserves possible macro-generated tiers; attribute-string references cause explicit uncertainty; lint publication no longer needs a test receipt; and post-merge restoration includes refused native lint. The old statements about losing those obligations are no longer true.
+
+Verification used the current public planner tests (`just test` in `ci-planner`, 1,000 passed), command capture/publication tests (`just _test repo-deps`, 1,321 passed), evidence qualification tests (`just test` in `evidence-client`, 1,516 passed), and snapshot analysis tests (`just test` in `tree-hugger`, 7,543 passed, with 11 unchanged CLI tests slow). The selected test names are given in the corrected entries. Logs are under `target/review-2/`. Historical measurements and the earlier phases' execution records remain as recorded; these corrections state the behavior verified after repair.

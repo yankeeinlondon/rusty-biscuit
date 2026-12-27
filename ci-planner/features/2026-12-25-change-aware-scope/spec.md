@@ -8,7 +8,7 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.3-astra
 reviewed-on: 2026-12-25
-review-iterations: 0
+review-iterations: 2
 implemented: true
 related:
     - 2026-11-06-rust-ci-planner
@@ -34,7 +34,9 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # Change-aware CI scope
