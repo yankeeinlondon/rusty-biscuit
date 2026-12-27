@@ -50,7 +50,7 @@ LEGEND = {
     BLOCKED: "blocked on this machine",
     UNNEEDED: "not needed on this system",
 }
-STYLES = {PASSED: "32", PENDING: "2", FAILED: "31", GAP: "33", BLOCKED: "31", UNNEEDED: "2"}
+STYLES = {PASSED: "32", PENDING: "2", FAILED: "31", GAP: "33", BLOCKED: "31", UNNEEDED: "2;90"}
 HEADING, DIM = "1", "2"
 
 #: The runs an estimate looks back over, and how many of them it uses.
