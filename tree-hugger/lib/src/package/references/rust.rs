@@ -18,6 +18,7 @@ mod members;
 pub(crate) mod modules;
 pub(crate) mod placement;
 pub(crate) mod reads;
+mod text_uses;
 pub(crate) mod workspace;
 
 use std::cell::RefCell;
@@ -32,7 +33,7 @@ use super::config::ConfigLimit;
 use super::inventory::PackageInventory;
 use super::resolver::{
     ImplClause, ListedTest, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
-    TestPlacementFact, UnresolvedContext, UseSite,
+    TestPlacementFact, TextUseSite, UnresolvedContext, UseSite,
 };
 use crate::package::manifest::{CargoManifest, RustEdition};
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
@@ -281,6 +282,7 @@ pub(crate) struct RustResolver {
     /// overlay.
     hashes: Vec<String>,
     memo: Mutex<lookup::Memo>,
+    text_uses: OnceLock<text_uses::TextUses>,
 }
 
 /// The facts of one source; empty when it does not parse.
@@ -354,6 +356,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         sites: Mutex::new(HashMap::new()),
         hashes: cx.files.iter().map(|input| input.source.hash().to_string()).collect(),
         memo: Mutex::new(HashMap::new()),
+        text_uses: OnceLock::new(),
     };
     if !resolver.graph.incomplete {
         resolver.index_members();
@@ -1017,6 +1020,10 @@ impl PackageResolver for RustResolver {
 
     fn may_be_rewritten(&self, site: &UseSite<'_>, byte: u32) -> bool {
         self.rust_may_be_rewritten(site, byte)
+    }
+
+    fn text_use(&self, declaration: &super::ReferenceSeed) -> Option<TextUseSite> {
+        self.rust_text_use(declaration)
     }
 
     fn list_tests(&self, site: &UseSite<'_>) -> Vec<ListedTest> {

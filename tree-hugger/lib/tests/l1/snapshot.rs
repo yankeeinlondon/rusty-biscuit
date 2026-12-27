@@ -324,6 +324,218 @@ fn a_helper_with_callers_no_name_shows_is_uncertain() {
     assert_eq!(helper_change("#[track_caller]\nfn between() { helper(1); }\n#[test]\nfn far() { between(); }\n").uncertainties, []);
 }
 
+/// A changed declaration `wanted` of `tests/it.rs`, which the ordinary test
+/// `plain` uses too, beside `extra` files. `§` marks the edit, and `@` the
+/// line of the attribute or format string a report must name; neither is
+/// part of the source.
+#[track_caller]
+fn assert_text_use(label: &str, wanted: &str, source: &str, extra: &[(&str, &str)]) {
+    let all = [&[("tests/it.rs", source)], extra].concat();
+    let marked: Vec<(&str, u32)> = all
+        .iter()
+        .flat_map(|(path, text)| text.lines().zip(1..).filter(|(line, _)| line.contains('@')).map(move |(_, at)| (*path, at)))
+        .collect();
+    let side = |edit: &str| {
+        all.iter().fold(one_binary(""), |view, (path, text)| view.with(path, &text.replace('@', "").replace('§', edit)))
+    };
+    let report = run(&side("1"), &side("2"));
+    let change = declaration(&report, wanted);
+    let found: Vec<(&str, u32)> = change
+        .uncertainties
+        .iter()
+        .map(|uncertainty| match uncertainty {
+            Uncertainty::TextUse { path, line, .. } => (path.as_str(), *line),
+            other => panic!("{label}: {other:?}"),
+        })
+        .collect();
+    assert_eq!(found, marked, "{label}: {change:#?}");
+    assert!(lines(&change.tests).contains(&"test:it plain".to_string()), "{label}: the direct caller is still named: {change:#?}");
+}
+
+/// `helper`, and a test that calls it by name.
+const HELPER: &str = "fn helper(_: u32) -> u32 { § }\n#[test]\nfn plain() { helper(1); }\n";
+
+#[test]
+fn a_helper_an_attribute_names_is_uncertain() {
+    for (label, rest) in [
+        ("a default", "struct S { #[serde(default = \"helper\")]@ n: u32 }\n"),
+        ("deserialize_with", "struct S { #[serde(deserialize_with = \"helper\")]@ n: u32 }\n"),
+        ("serialize_with", "struct S { #[serde(serialize_with = \"helper\")]@ n: u32 }\n"),
+        ("skip_serializing_if", "struct S { #[serde(skip_serializing_if = \"helper\")]@ n: u32 }\n"),
+        ("the line of the name", "struct S {\n    #[serde(\n        rename = \"n\",\n        default = \"helper\", // @\n    )]\n    n: u32,\n}\n"),
+        ("a path in a raw string", "struct S { #[serde(default = r#\"crate::helper\"#)]@ n: u32 }\n"),
+        ("on a variant", "enum E { #[serde(deserialize_with = \"helper\")]@ A }\n"),
+        ("in a struct inside a test", "#[test]\nfn far() {\n    struct S { #[serde(default = \"helper\")]@ n: u32 }\n}\n"),
+        ("in the arguments of a macro", "#[test]\nfn far() {\n    wrap! { struct S { #[serde(default = \"helper\")]@ n: u32 } }\n}\n"),
+        ("in cfg_attr", "struct S { #[cfg_attr(unix, derive(Debug), serde(default = \"helper\"))]@ n: u32 }\n"),
+        ("in a nested cfg_attr", "struct S { #[cfg_attr(unix, cfg_attr(test, arg(value_parser = helper)))]@ n: u32 }\n"),
+        ("an expression", "struct S { #[arg(long, default_value_t = helper(1))]@ n: u32 }\n"),
+        ("a function without a call", "struct S { #[arg(value_parser = helper)]@ n: u32 }\n"),
+        ("an option written as a call", "struct S { #[arg(value_parser(helper))]@ n: u32 }\n"),
+        ("the value of a key that holds text as a string", "struct S { #[arg(help = helper(1))]@ n: u32 }\n"),
+        ("a case", "#[rstest]\n#[case(helper(1))]@\nfn far(#[case] n: u32) {}\n"),
+        ("a described case", "#[rstest]\n#[case::test(helper(1))]@\nfn far(#[case] n: u32) {}\n"),
+        ("values of a parameter", "#[rstest]\nfn far(#[values(1, helper(1))]@ n: u32) {}\n"),
+        ("test_case", "#[test_case(helper(1); \"named\")]@\nfn far(n: u32) {}\n"),
+        ("an error's argument", "#[derive(Error)]\nenum E { #[error(\"{}\", helper(1))]@ A }\n"),
+        ("a recorded field", "#[instrument(skip(n), fields(id = helper(1)))]@\nfn far(n: u32) {}\n"),
+        ("code in the string of an unknown macro", "struct S { #[builder(default = \"helper(1) + 1\")]@ n: u32 }\n"),
+        ("an unknown macro", "#[made::up(using = \"helper\")]@\nstruct S;\n"),
+        ("the first of several", "struct S { #[serde(default = \"helper\")]@ n: u32,\n#[serde(default = \"helper\")] m: u32 }\n"),
+    ] {
+        assert_text_use(label, "helper", &format!("{HELPER}{rest}"), &[]);
+    }
+}
+
+#[test]
+fn text_in_an_attribute_that_names_no_code_leaves_the_search_exact() {
+    for rest in [
+        "struct S { #[serde(rename = \"helper\", alias = \"helper\")] n: u32 }\n",
+        "struct S { #[serde(rename(serialize = \"helper\", deserialize = \"helper\"))] n: u32 }\n",
+        "#[serde(tag = \"helper\", content = \"helper\", rename_all = \"helper\", expecting = \"helper\")]\nenum E { A }\n",
+        "#[doc = \"helper\"]\n#[doc(alias = \"helper\")]\nstruct S;\n",
+        "/// Calls [`helper`], as in `#[serde(default = \"helper\")]`.\nstruct S;\n",
+        "enum E { #[error(\"helper failed: {0}\")] A(u32) }\n",
+        "enum E { #[strum(serialize = \"helper\", to_string = \"helper\")] A }\n",
+        "#[cfg(feature = \"helper\")]\nstruct S;\n",
+        "#[cfg_attr(helper, serde(rename = \"helper\"))]\nstruct S;\n",
+        "#[allow(helper)]\n#[deprecated(note = \"helper\")]\nstruct S;\n",
+        "#[test]\n#[should_panic(expected = \"helper\")]\nfn other() {}\n",
+        "#[test]\n#[ignore = \"helper\"]\nfn other() {}\n",
+        "#[tokio::test(flavor = \"helper\")]\nasync fn other() {}\n",
+        "#[serial(helper)]\nfn other() {}\n",
+        "#[instrument(name = \"helper\", target = \"helper\")]\nfn other() {}\n",
+        "struct S { #[arg(long, name = \"helper\", value_name = \"helper\", conflicts_with = \"helper\", env = \"helper\", help = \"helper\")] n: u32 }\n",
+        "#[command(helper, about = \"helper\")]\nstruct S;\n",
+        "#[rstest]\n#[case(\"helper\")]\nfn other(#[case] n: &str) {}\n",
+        "#[made::up(text = \"calls helper twice\", helper = 1)]\nstruct S;\n",
+        "#[made::up(helper::other, \"helper\")]\nstruct S;\n",
+        "#[test]\nfn other() { println!(\"{helper}\"); }\n",
+    ] {
+        assert_text_use(rest, "helper", &format!("{HELPER}{rest}"), &[]);
+    }
+    assert_text_use("a module path", "helper", HELPER, &[("src/lib.rs", "#[path = \"helper.rs\"]\nmod other;\n"), ("src/helper.rs", "")]);
+}
+
+#[test]
+fn an_attribute_names_a_helper_by_its_module_its_type_or_an_alias() {
+    let codec = "mod codec { pub fn serialize(_: u32) { §; } }\n#[test]\nfn plain() { codec::serialize(1); }\n";
+    let with = "struct S { #[serde(with = \"codec\")]@ n: u32 }\n";
+    for (label, wanted, source) in [
+        ("its module", "codec::serialize", format!("{codec}{with}")),
+        ("its module, in a path", "codec::serialize", format!("{codec}struct S {{ #[serde(with = \"crate::codec\")]@ n: u32 }}\n")),
+        ("its module, under an alias", "codec::serialize", format!("{codec}use codec as wire;\nstruct S {{ #[serde(with = \"wire\")]@ n: u32 }}\n")),
+        ("a module that re-exports it", "codec::serialize", format!("{codec}mod outer {{ pub use super::codec::serialize; }}\nstruct S {{ #[serde(with = \"outer\")]@ n: u32 }}\n")),
+        ("a module that re-exports all of its module", "codec::serialize", format!("{codec}mod outer {{ pub use super::codec::*; }}\nstruct S {{ #[serde(with = \"outer\")]@ n: u32 }}\n")),
+        ("a module as an identifier", "codec::serialize", format!("{codec}#[made::up(with = codec)]@\nstruct S;\n")),
+        ("its type", "T::serialize", "struct T;\nimpl T { fn serialize(_: u32) { §; } }\n#[test]\nfn plain() { T::serialize(1); }\nstruct S { #[serde(with = \"T\")]@ n: u32 }\n".into()),
+        ("an alias of its type", "T::serialize", "struct T;\ntype Alias = T;\nimpl T { fn serialize(_: u32) { §; } }\n#[test]\nfn plain() { T::serialize(1); }\nstruct S { #[serde(with = \"Alias\")]@ n: u32 }\n".into()),
+        ("an associated function", "T::made", "struct T;\nimpl T { fn made() -> u32 { § } }\n#[test]\nfn plain() { T::made(); }\nstruct S { #[serde(default = \"T::made\")]@ n: u32 }\n".into()),
+        ("an associated function of Self", "T::made", "#[made::up(default = \"Self::made\")]@\nstruct T;\nimpl T { fn made() -> u32 { § } }\n#[test]\nfn plain() { T::made(); }\n".into()),
+        ("an alias", "helper", format!("{HELPER}use helper as other;\nstruct S {{ #[serde(default = \"other\")]@ n: u32 }}\n")),
+        ("another module, which names no such key", "codec::serialize", format!("{codec}struct S {{ #[serde(default = \"codec\")] n: u32 }}\n")),
+        ("an unrelated module", "codec::serialize", format!("{codec}struct S {{ #[serde(with = \"other\")] n: u32 }}\n")),
+    ] {
+        assert_text_use(label, wanted, &source, &[]);
+    }
+    for key in ["from", "into", "remote", "try_from"] {
+        let source = format!("struct Wire([u32; §]);\n#[test]\nfn plain() {{ let _: Wire; }}\n#[serde({key} = \"Wire\")]@\nstruct S;\n");
+        assert_text_use(key, "Wire", &source, &[]);
+    }
+    for (label, wanted, source) in [
+        ("a type before the last segment", "Mode", "#[allow(a§)]\nstruct Mode;\n#[test]\nfn plain() { let _: Mode; }\nstruct S { #[arg(default_value_t = Mode::Fast)]@ n: Mode }\n"),
+        ("a field of a named type", "Wire::n", "struct Wire { n: [u32; §] }\n#[test]\nfn plain() { let _ = Wire { n: [0; 1] }; }\n#[serde(from = \"Wire\")]@\nstruct S;\n"),
+        ("a variant of a named type", "Wire::A", "enum Wire { A = § }\n#[test]\nfn plain() { let _ = Wire::A; }\n#[serde(from = \"Wire\")]@\nstruct S;\n"),
+        ("a type held by a field of a named type", "Inner", "struct Inner([u32; §]);\nstruct Wire { n: Inner }\n#[test]\nfn plain() { let _: Inner; }\n#[serde(from = \"Wire\")]@\nstruct S;\n"),
+    ] {
+        assert_text_use(label, wanted, source, &[]);
+    }
+}
+
+#[test]
+fn an_attribute_in_another_file_names_a_helper() {
+    let user = "struct S { #[serde(with = \"crate::codec\", default = \"crate::codec::made\")]@ n: u32 }\n";
+    let root = "mod codec;\nmod user;\n#[test]\nfn plain() { codec::made(); }\n";
+    for path in ["tests/it/codec.rs", "tests/it/codec/mod.rs"] {
+        let manifest = format!("{MANIFEST}[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n");
+        let files = |edit: &str| {
+            View::new(&[("Cargo.toml", &manifest), ("tests/it/main.rs", root), ("tests/it/user.rs", &user.replace('@', ""))])
+                .with(path, &format!("pub fn made() -> u32 {{ {edit} }}\n"))
+        };
+        let report = run(&files("1"), &files("2"));
+        let change = declaration(&report, "made");
+        let expected = Uncertainty::TextUse { name: "made".into(), path: "tests/it/user.rs".into(), line: 1 };
+        assert_eq!((lines(&change.tests), change.uncertainties.as_slice()), (vec!["test:it plain".into()], [expected].as_slice()), "{path}");
+    }
+    let moved = "#[path = \"it/other.rs\"]\nmod codec;\nstruct S { #[serde(with = \"codec\")]@ n: u32 }\n#[test]\nfn plain() { codec::serialize(); }\n";
+    let base = one_binary(&moved.replace('@', "")).with("tests/it/other.rs", "pub fn serialize() { 1; }\n");
+    let report = run(&base, &base.clone().with("tests/it/other.rs", "pub fn serialize() { 2; }\n"));
+    assert!(matches!(declaration(&report, "serialize").uncertainties.as_slice(), [Uncertainty::TextUse { line: 3, .. }]), "{report:#?}");
+}
+
+#[test]
+fn a_helper_reached_through_one_an_attribute_names_is_uncertain() {
+    let source = "fn inner() -> u32 { § }\nfn outer() -> u32 { inner() }\n#[test]\nfn plain() { inner(); }\n\
+                  struct S { #[serde(default = \"outer\")]@ n: u32 }\n";
+    assert_text_use("through a caller", "inner", source, &[]);
+    let report = run(&one_binary(&source.replace(['@'], "").replace('§', "1")), &one_binary(&source.replace(['@'], "").replace('§', "2")));
+    let [uncertainty] = declaration(&report, "inner").uncertainties.as_slice() else { panic!("{report:#?}") };
+    assert_eq!(uncertainty.to_string(), "the attribute or format string at tests/it.rs:5 may use `outer`");
+}
+
+#[test]
+fn a_removed_or_renamed_helper_an_attribute_still_names_is_uncertain() {
+    let rest = "struct S { #[serde(default = \"helper\")] n: u32 }\n";
+    let base = one_binary(&format!("fn helper() -> u32 {{ 1 }}\n#[test]\nfn plain() {{ helper(); }}\n{rest}"));
+    for (label, head) in [
+        ("removed", format!("#[test]\nfn plain() {{ helper(); }}\n{rest}")),
+        ("renamed", format!("fn fresh() -> u32 {{ 1 }}\n#[test]\nfn plain() {{ helper(); }}\n{rest}")),
+    ] {
+        let report = run(&base, &one_binary(&head));
+        let found = &declaration(&report, "helper").uncertainties;
+        assert!(found.iter().any(|one| matches!(one, Uncertainty::TextUse { name, .. } if name == "helper")), "{label}: {report:#?}");
+    }
+}
+
+#[test]
+fn a_use_in_another_form_is_followed_or_uncertain() {
+    let source = |rest: &str| format!("mod tools {{ pub fn helper(_: u32) -> u32 {{ § }} }}\n#[test]\nfn plain() {{ tools::helper(1); }}\n{rest}");
+    // Whether `far` is found, and whether the search claims to be complete.
+    for (label, expected, rest) in [
+        ("a glob import", (true, true), "mod far { use super::tools::*; #[test]\nfn far() { helper(1); } }\n"),
+        ("a re-export", (true, true), "mod outer { pub use super::tools::helper; }\n#[test]\nfn far() { outer::helper(1); }\n"),
+        ("an alias", (true, true), "use tools::helper as other;\n#[test]\nfn far() { other(1); }\n"),
+        ("a function pointer", (true, true), "#[test]\nfn far() { let _: Vec<u32> = [1].into_iter().map(tools::helper).collect(); }\n"),
+        ("a table of functions", (true, false), "const TABLE: &[fn(u32) -> u32] = &[tools::helper];\n#[test]\nfn far() { TABLE[0](1); }\n"),
+        ("an attribute in the arguments of a macro", (true, false), "#[test]\nfn far() { wrap! { struct S { #[arg(default_value_t = tools::helper(1))] n: u32 } } }\n"),
+        ("the body of a macro", (true, false), "macro_rules! call { () => { tools::helper(1) } }\n#[test]\nfn far() { call!(); }\n"),
+        ("a trait used without its name", (false, false), "struct G;\nimpl Drop for G { fn drop(&mut self) { tools::helper(1); } }\n#[test]\nfn far() { let _g = G; }\n"),
+        ("a fixture taken by its name", (false, false), "#[fixture]\nfn made() -> u32 { tools::helper(1) }\n#[rstest]\nfn far(made: u32) {}\n"),
+    ] {
+        let source = source(rest);
+        let report = run(&one_binary(&source.replace('§', "1")), &one_binary(&source.replace('§', "2")));
+        let change = declaration(&report, "tools::helper");
+        let far = lines(&change.tests).iter().any(|line| line.contains("far"));
+        assert_eq!((far, change.uncertainties.is_empty()), expected, "{label}: {change:#?}");
+    }
+}
+
+#[test]
+fn a_constant_a_format_string_captures_is_uncertain() {
+    let source = |kind: &str, rest: &str| format!("{kind} LIMIT: usize = §;\n#[test]\nfn plain() {{ let _ = LIMIT; }}\n{rest}");
+    for (kind, rest) in [
+        ("const", "#[test]\nfn far() { println!(\"{LIMIT}\"); }@\n"),
+        ("static", "#[test]\nfn far() { println!(\"{LIMIT:?}\"); }@\n"),
+        ("const", "#[test]\nfn far() { println!(\"{:>LIMIT$}\", 1); }@\n"),
+        ("const", "#[test]\nfn far() { assert!(true, r#\"{:.LIMIT$}\"#, 1.0); }@\n"),
+        ("const", "enum E { #[error(\"over {LIMIT}\")]@ A }\n"),
+        ("const", "#[test]\nfn far() { println!(\"{{LIMIT}} LIMIT\"); let _ = \"{LIMIT}\"; }\n"),
+        ("const", "#[test]\nfn far() { println!(\"{limit}\"); }\n"),
+    ] {
+        assert_text_use(rest, "LIMIT", &source(kind, rest), &[]);
+    }
+}
+
 #[test]
 fn an_item_macro_elsewhere_does_not_unplace_a_placed_test() {
     let source = "#[test]\nfn one() { assert!(true); }\n";

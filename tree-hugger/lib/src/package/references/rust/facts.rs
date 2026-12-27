@@ -231,6 +231,10 @@ pub(super) struct FileFacts {
     pub impl_clauses: Vec<ImplClause>,
     pub block_items: Vec<BlockItem>,
     pub no_std: bool,
+    /// Names written in attributes and format strings.
+    pub text_uses: Vec<super::text_uses::TextUse>,
+    /// Every `type Alias = Aliased;`, as (last segment of Aliased, Alias).
+    pub type_aliases: Vec<(String, String)>,
     /// A type parameter binds throughout the item that declares it.
     type_parameters: HashMap<String, Vec<(u32, u32)>>,
 }
@@ -738,7 +742,7 @@ fn struct_namespaces(body: Option<Node<'_>>) -> u8 {
     if body.is_some_and(|body| body.kind() == "field_declaration_list") { TYPE } else { TYPE | VALUE }
 }
 
-/// Block bindings and type parameters.
+/// Block bindings, type parameters, type aliases and names written in text.
 fn body_facts(
     root: Node<'_>,
     source: &str,
@@ -747,6 +751,10 @@ fn body_facts(
 ) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
+        super::text_uses::record(node, source, &mut facts.text_uses);
+        if node.kind() == "type_item" {
+            facts.type_aliases.extend(super::text_uses::type_alias(node, source));
+        }
         if let Some(scopes) = macro_scopes.as_deref_mut() {
             match node.kind() {
                 "token_tree" => scopes.record(node, source),

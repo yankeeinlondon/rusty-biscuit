@@ -19,14 +19,14 @@ use crate::package::references::resolver::{ListedTest, TestPlacementFact, UseSit
 
 /// Attributes the language and its tools define on a function; any other
 /// path is an attribute macro.
-const BUILT_IN: &[&str] = &[
+pub(super) const BUILT_IN: &[&str] = &[
     "allow", "automatically_derived", "cold", "coverage", "deny", "deprecated", "doc", "expect", "export_name", "forbid",
     "inline", "instruction_set", "link_section", "must_use", "naked", "no_mangle", "optimize", "should_panic",
     "target_feature", "track_caller", "unsafe", "warn",
 ];
 
 /// Namespaces of tool attributes, which no macro can define.
-const TOOLS: &[&str] = &["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
+pub(super) const TOOLS: &[&str] = &["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
 
 /// What the attributes of one item say.
 #[derive(Debug, Clone, Default)]

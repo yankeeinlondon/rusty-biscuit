@@ -162,7 +162,7 @@ pub struct SnapshotLimit {
 }
 
 /// Why the tests found for a change may not be all of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Uncertainty {
     NameOnly,
     UnexpandedHelper,
@@ -172,11 +172,25 @@ pub enum Uncertainty {
     UncertainCaller,
     FileFallback,
     UnplacedTest,
+    /// An attribute (`#[serde(default = "helper")]`) or a format string
+    /// (`"{LIMIT}"`) may use the declaration or a helper on the way. The
+    /// search reads no names there, so it follows none.
+    TextUse {
+        /// The declaration's own name; the text may write an alias of it, or
+        /// the module around it.
+        name: String,
+        /// The first such place, by path and line.
+        path: String,
+        line: u32,
+    },
 }
 
 impl fmt::Display for Uncertainty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::TextUse { name, path, line } => {
+                return write!(f, "the attribute or format string at {path}:{line} may use `{name}`");
+            }
             Self::NameOnly => "a test was matched by name alone",
             Self::UnexpandedHelper => "a helper at the search depth was not followed further",
             Self::UnfollowedNameOnlyHelper => "a helper matched by name alone was not followed",
@@ -309,7 +323,7 @@ pub fn analyze(request: SnapshotRequest<'_>) -> Result<SnapshotReport, SnapshotE
     for (at, reached) in seeded.into_iter().zip(&found.seeds) {
         let change = &mut changes[at].1;
         change.tests = in_order(sides.reached(&reached.tests, &listed));
-        change.uncertainties = uncertainties(reached, &change.tests);
+        change.uncertainties = sides.uncertainties(reached, &change.tests);
     }
 
     let mut limits = BTreeSet::new();
@@ -415,22 +429,6 @@ fn removed_id(change: &SymbolChange) -> Option<SymbolId> {
     (change.kind == ChangeKind::Removed).then(|| change.base.as_ref().map(|base| base.id.clone())).flatten()
 }
 
-fn uncertainties(reached: &SeedTests, tests: &[SnapshotTest]) -> Vec<Uncertainty> {
-    [
-        (Uncertainty::NameOnly, reached.tests.iter().any(|test| test.tier == Some(Tier::NameOnly))),
-        (Uncertainty::UnexpandedHelper, reached.unexpanded_helpers > 0),
-        (Uncertainty::UnfollowedNameOnlyHelper, reached.name_only_helper_sites_unfollowed > 0),
-        (Uncertainty::OwnerlessUse, reached.ownerless_sites_without_tests > 0),
-        (Uncertainty::UnresolvedPlacement, reached.unresolved_placement_sites > 0),
-        (Uncertainty::UncertainCaller, reached.callers_uncertain),
-        (Uncertainty::FileFallback, reached.file_fallback_sites > 0),
-        (Uncertainty::UnplacedTest, tests.iter().any(|test| test.unplaced.is_some())),
-    ]
-    .into_iter()
-    .filter_map(|(uncertainty, holds)| holds.then_some(uncertainty))
-    .collect()
-}
-
 fn in_order(mut tests: Vec<SnapshotTest>) -> Vec<SnapshotTest> {
     tests.sort_by_cached_key(|test| {
         (
@@ -447,6 +445,27 @@ fn in_order(mut tests: Vec<SnapshotTest>) -> Vec<SnapshotTest> {
 }
 
 impl Sides<'_> {
+    fn uncertainties(&self, reached: &SeedTests, tests: &[SnapshotTest]) -> Vec<Uncertainty> {
+        [
+            (Uncertainty::NameOnly, reached.tests.iter().any(|test| test.tier == Some(Tier::NameOnly))),
+            (Uncertainty::UnexpandedHelper, reached.unexpanded_helpers > 0),
+            (Uncertainty::UnfollowedNameOnlyHelper, reached.name_only_helper_sites_unfollowed > 0),
+            (Uncertainty::OwnerlessUse, reached.ownerless_sites_without_tests > 0),
+            (Uncertainty::UnresolvedPlacement, reached.unresolved_placement_sites > 0),
+            (Uncertainty::UncertainCaller, reached.callers_uncertain),
+            (Uncertainty::FileFallback, reached.file_fallback_sites > 0),
+            (Uncertainty::UnplacedTest, tests.iter().any(|test| test.unplaced.is_some())),
+        ]
+        .into_iter()
+        .filter_map(|(uncertainty, holds)| holds.then_some(uncertainty))
+        .chain(reached.text_use.as_ref().map(|site| Uncertainty::TextUse {
+            name: site.name.clone(),
+            path: self.path(&site.path),
+            line: site.line,
+        }))
+        .collect()
+    }
+
     fn path(&self, placed: &Path) -> String {
         self.head.repository_path(placed).unwrap_or_else(|| placed.display().to_string())
     }

@@ -52,6 +52,9 @@ pub(crate) struct SeedTests {
     /// The declarations the walk went through, the change included, that are
     /// not tests themselves.
     pub helpers: Vec<SeedKey>,
+    /// Where an attribute or a format string may use the change or one of
+    /// `helpers`; set by a search that lists tests, not by this walk.
+    pub text_use: Option<super::resolver::TextUseSite>,
 }
 
 /// Where a walk state's declaration is placed.
@@ -662,6 +665,7 @@ fn finish(walk: Walk) -> SeedTests {
         callers_uncertain: false,
         file_fallback_sites: walk.fallbacks.len(),
         helpers: helpers.into_iter().collect(),
+        text_use: None,
     }
 }
 

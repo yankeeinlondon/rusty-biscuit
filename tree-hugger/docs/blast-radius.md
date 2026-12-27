@@ -2079,14 +2079,66 @@ hold:
   [not a recognized test marker](#what-counts-as-a-test).
 
 `uncertainties` holds reasons such as `NameOnly` (a test matched by name
-alone) and `UnexpandedHelper` (the search stopped at the requested depth). Two
-of them cover uses that no name leads to:
+alone) and `UnexpandedHelper` (the search stopped at the requested depth). Three
+of them cover uses that the search for names cannot follow:
 
 - `FileFallback`: the change is used outside every declaration, for example in
   a macro that may write tests. Every recognized test of that file is
   selected, but the ones the macro writes are not in the list.
 - `UncertainCaller`: a declaration on the way may be used without its name (a
   `Drop` implementation) or be rewritten by an attribute macro (a fixture).
+- `TextUse`: an attribute or a format string may use the declaration, or a
+  helper that uses it. The reason gives that declaration's name and the first
+  place, by path and line.
+
+`TextUse` is needed because the search follows names written in code, and a
+macro can use a function that is named only in text. Here `default_count` has one
+caller the search can see, `direct`. The other test calls it through `serde`:
+
+```rust
+fn default_count() -> u32 { 3 }
+
+#[derive(serde::Deserialize)]
+struct Config {
+    #[serde(default = "default_count")]   // TextUse: this line
+    count: u32,
+}
+
+#[test]
+fn direct() { assert_eq!(default_count(), 3); }
+
+#[test]
+fn through_serde() { assert_eq!(toml::from_str::<Config>("").unwrap().count, 3); }
+```
+
+A change to `default_count` lists `direct` and reports a `TextUse`, so you know to
+run more than `direct`. These forms are read, in every file of the package:
+
+| Written | What it may use |
+| --- | --- |
+| a key whose value is code in a string: `default = "helper"`, `from = "Wire"`, `default = "Config::made"` | the last name of the path. A type is also matched before the last name, and a change to one of a type's fields or variants counts as a change to the type |
+| `with = "codec"` | also every function of the module or type `codec` |
+| names outside strings: `default_value_t = helper(1)`, `#[case(helper(1))]`, `value_parser = parse` | the same names |
+| a name inside a format string in a macro call: `"{LIMIT}"`, `"{:>LIMIT$}"` | a constant or a static |
+
+A name also matches through a `use … as` rename, a re-export, a type alias, and
+`cfg_attr`. Text that names no code is left out: comments, `doc`, `cfg`, lints,
+`derive`, `serde`'s `rename` and `tag`, `clap`'s names and help text, a string
+without a key such as `#[case("main")]`, and prose of several words. The arguments
+of an attribute macro that Tree Hugger does not know are read in full.
+
+A match compares names and proves nothing, so an unrelated declaration of the
+same name gives a `TextUse` too. Some uses still go unreported:
+
+- a name that a macro puts together from pieces, as `paste!` does with
+  `[<make_ $kind>]`;
+- a function an attribute macro calls by a convention of its own, without its
+  name in the attribute;
+- a name built inside a string without a key, such as `#[case("helper")]` when the
+  test looks the function up by that text.
+
+`hug blast-radius` does not report attribute or format-string uses, in text or in
+JSON. Only `analyze` does.
 
 Each test also says how certain its name is:
 

@@ -452,6 +452,9 @@ fn references(
                     let id = SymbolId(id.clone());
                     used_implicitly(&current, path, &id) || may_be_rewritten(&current, path, &id)
                 });
+            if list {
+                tests.text_use = text_use(&current, seed, &tests.helpers);
+            }
         }
         let base_coverage = base.as_ref().map(|base| crate::blast_radius::TestSearchCoverage {
             limited_files: base.damaged.clone(),
@@ -647,6 +650,30 @@ fn used_implicitly(side: &Side<'_>, path: &std::path::Path, id: &SymbolId) -> bo
 /// for the declaration `id` of `path`.
 fn may_be_rewritten(side: &Side<'_>, path: &std::path::Path, id: &SymbolId) -> bool {
     at_name(side, path, id, |resolver, site, byte| resolver.may_be_rewritten(site, byte))
+}
+
+/// The first [`PackageResolver::text_use`](resolver::PackageResolver::text_use)
+/// of the changed declaration `seed`, unless it is a test, or of a helper.
+fn text_use(side: &Side<'_>, seed: &ReferenceSeed, helpers: &[test_walk::SeedKey]) -> Option<resolver::TextUseSite> {
+    let resolver = side.resolver(seed.language)?;
+    let record = |path: &std::path::Path, id: &str| {
+        side.model(path).and_then(|(_, index)| index.symbols.iter().find(|record| record.id.0 == id))
+    };
+    let changed_test =
+        seed.id.as_ref().and_then(|id| record(&seed.file, &id.0)).is_some_and(|record| record.visibility.is_runnable_test);
+    let through = helpers.iter().filter_map(|(path, id)| Some((path, record(path, id)?))).filter_map(|(path, record)| {
+        resolver.text_use(&ReferenceSeed {
+            file: path.clone(),
+            language: seed.language,
+            id: Some(record.id.clone()),
+            name: record.identity.name.clone(),
+            qualified_name: record.identity.qualified_name.clone(),
+            kind: record.kind,
+            scope: record.scope,
+            container_name: record.identity.container_name.clone(),
+        })
+    });
+    (!changed_test).then(|| resolver.text_use(seed)).flatten().into_iter().chain(through).min()
 }
 
 /// What `ask` says of the declaration `id` of `path`, asked at the start of

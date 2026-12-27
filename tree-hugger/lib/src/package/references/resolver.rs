@@ -319,6 +319,15 @@ pub(crate) struct ImplClause {
     pub self_type: Option<(Vec<String>, TextSpan)>,
 }
 
+/// See [`PackageResolver::text_use`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TextUseSite {
+    pub path: PathBuf,
+    pub line: u32,
+    /// The declaration that may be used.
+    pub name: String,
+}
+
 /// A package resolver for one language family and side.
 pub(crate) trait PackageResolver: Send + Sync {
     /// The Rust resolver behind this one, for the cross-package layer
@@ -455,6 +464,14 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// may turn it into a test, or into something used under another name.
     fn may_be_rewritten(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
         false
+    }
+
+    /// The first place in the package, by path and line, where an attribute or
+    /// a format string may use `declaration`: text that is no occurrence, so
+    /// no search finds it. Matched by name, also for a declaration the
+    /// package no longer has.
+    fn text_use(&self, _declaration: &super::ReferenceSeed) -> Option<TextUseSite> {
+        None
     }
 
     /// Every placement of every runnable test declared in `site`.
