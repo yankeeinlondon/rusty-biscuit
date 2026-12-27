@@ -1,5 +1,6 @@
 ---
 kind: plan
+phase: 4
 total-phases: 6
 created: 2026-12-27
 status: planned
@@ -11,6 +12,25 @@ spec: 2026-12-26-test-once/spec.md
 Each phase leaves the branch passing, and is built and tested locally. Nothing
 reaches `main` until Phase 6, because a merge before then still tests nearly
 every package on Windows and WSL2.
+
+## Approval
+
+The author approved all of Phases 4 to 6 in advance on 2026-12-27. Do each step
+when it is ready, without asking again, and report it afterward. This covers:
+
+- committing, and pushing `feat/fuzz-infra-release`;
+- adding the bucket's keys and settings to GitHub, and installing the writer key
+  on the machines that push;
+- writing lists and results to the bucket, `main`'s first list included;
+- running tests and lints on the Linux, Windows, and WSL2 build machines;
+- opening the pull request, changing the authority from `notes` to `r2`, and
+  merging once `ci-gate` passes;
+- after the merge, fixing forward, or setting the authority back to `notes` or
+  `paused` if the merge starts more than the expected lists.
+
+Approval does not replace a check. A failing test or `ci-gate` is fixed, never
+bypassed, and each phase's proof must pass before the next phase starts. It covers
+this plan only: publishing a release still needs the author.
 
 ## The design in four rules
 
@@ -33,7 +53,7 @@ every package on Windows and WSL2.
 
 ## Phase 1: the same list for every system
 
-*Owner: `ci-planner`.*
+_Owner: `ci-planner`._
 
 - Plan all four systems on every pull request comparison, whatever the event.
   The event decides only which open entries a run starts.
@@ -56,7 +76,7 @@ gives `claudine-gen` the same one test on all four.
 
 ## Phase 2: Cloudflare accepts and answers quickly
 
-*Owner: `evidence-client`.*
+_Owner: `evidence-client`._
 
 - Record a normal Mac push: store results that are not on the list, and never
   let them close an entry. Test with a captured real push.
@@ -74,7 +94,7 @@ stored, then read back in under 5 seconds.
 
 ## Phase 3: the push computes, runs, and stores the list
 
-*Owner: `scripts/ci-push`, `just/ci-local.just`.*
+_Owner: `scripts/ci-push`, `just/ci-local.just`._
 
 - The hook computes the list once, stores it, runs this system's open entries
   (now with lint and compile checks), and stores each result.
@@ -91,7 +111,7 @@ push of the same commit runs nothing.
 
 ## Phase 4: GitHub reads the list and computes nothing
 
-*Owner: `.github/workflows/ci.yml` and its helpers.*
+_Owner: `.github/workflows/ci.yml` and its helpers._
 
 - A pull request reads the list for its head commit and starts the open Linux
   and macOS entries. No list fails at once, naming the command that makes one.
@@ -118,7 +138,9 @@ against stored lists for every row of the spec's "Done when".
 
 **Proof:** the full local suites of every changed package on all four systems.
 
-## Phase 6: switch on (each step needs the author's OK)
+## Phase 6: switch on
+
+Pre-approved: see [Approval](#approval).
 
 1. Add the bucket's read key to GitHub, and complete the writer settings in the
    `evidence-operator` environment.
@@ -127,18 +149,18 @@ against stored lists for every row of the spec's "Done when".
    `notes` to `r2`. The authority is read from `main`, so the first pull
    request still runs under the old rules; the merge is the first run under
    the new ones.
-4. Watch that merge. It must start only #170's list and this fix's own.
+4. Merge it once `ci-gate` passes, and watch that merge. It must start only #170's list and this fix's own.
 
 ## What #170 would have cost
 
 Counted from its real plan: 22 packages, 8 with a compile check, 5 with
 terminal tests, 1 with browser tests.
 
-| | What ran | Under this plan |
-| --- | --- | --- |
-| Windows after the merge | 76 packages | 22 packages: 22 unit suites, 22 lints, 8 compile checks |
-| WSL2 after the merge | 73 packages built | 22 unit suites |
-| Linux after the merge | builds for WSL2 only | the same, for 22 packages |
+|                         | What ran             | Under this plan                                         |
+| ----------------------- | -------------------- | ------------------------------------------------------- |
+| Windows after the merge | 76 packages          | 22 packages: 22 unit suites, 22 lints, 8 compile checks |
+| WSL2 after the merge    | 73 packages built    | 22 unit suites                                          |
+| Linux after the merge   | builds for WSL2 only | the same, for 22 packages                               |
 
 ## Risks
 

@@ -105,7 +105,7 @@ Before Cloudflare can be used:
   fix. Until a release exists, CI should build the client from the checkout, as
   it already does for the planner.
 - `.github/ci/evidence-authority.json` on `main` must change from `notes` to
-  `r2`, which needs the author's approval at the time.
+  `r2`. The author approved this in advance on 2026-12-27.
 
 ## Done when
 
