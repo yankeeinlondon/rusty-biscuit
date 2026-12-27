@@ -3,7 +3,7 @@ kind: plan
 total-phases: 7
 created: 2026-12-26
 status: planned
-phase: 4
+phase: 6
 agent: claude/opus
 yolo: 'true'
 source_files_during_phase_1:
@@ -182,6 +182,8 @@ packages:
     - ci-planner-cli
     - repo-deps
     - test-toolkit
+    - tree-hugger
+    - '@rusty-biscuit/evidence-store'
 source_files_during_phase_3:
     - .gitattributes
     - .github/ci/schemas/contract.json
@@ -334,6 +336,191 @@ docs_updated_during_phase_3:
     - tools/evidence-store/docs/contract-inventory.md
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
+    - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_4:
+    - .github/workflows/ci.yml
+    - Cargo.lock
+    - Cargo.toml
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/lib/Cargo.toml
+    - ci-planner/lib/build.rs
+    - ci-planner/lib/src/adapter.rs
+    - ci-planner/lib/src/adapter/checkout.rs
+    - ci-planner/lib/src/adapter/resolve.rs
+    - ci-planner/lib/src/apply.rs
+    - ci-planner/lib/src/context.rs
+    - ci-planner/lib/src/context/framing.rs
+    - ci-planner/lib/src/decisions.rs
+    - ci-planner/lib/src/host.rs
+    - ci-planner/lib/src/projection.rs
+    - ci-planner/lib/src/projection/outcome.rs
+    - ci-planner/lib/src/request.rs
+    - ci-planner/lib/src/selection.rs
+    - ci-planner/lib/src/selection/anchors.rs
+    - ci-planner/lib/src/selection/cells.rs
+    - ci-planner/lib/src/selection/changes.rs
+    - ci-planner/lib/src/selection/readers.rs
+    - ci-planner/lib/src/selection/schedule.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/src/selection/test_code.rs
+    - ci-planner/lib/tests/l1/context.rs
+    - ci-planner/lib/tests/l1/inputs.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/projection.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - evidence-client/lib/src/git_inputs/identity.rs
+    - evidence-client/lib/src/git_inputs/mod.rs
+    - evidence-client/lib/src/git_inputs/routes.rs
+    - evidence-client/lib/src/git_inputs/routes/facts.rs
+    - evidence-client/lib/src/git_inputs/routes/index.rs
+    - evidence-client/lib/src/git_inputs/routes/refine.rs
+    - evidence-client/lib/src/git_inputs/routes/tree.rs
+    - evidence-client/lib/src/plan_contract/selectors.rs
+    - evidence-client/lib/tests/l1/input_routes.rs
+    - just/ci-local.just
+    - scripts/ci-push/integration/evidence_fixture.rs
+    - scripts/ci-push/integration/parity.rs
+    - scripts/ci-push/planner.rs
+    - scripts/ci-push/review.rs
+    - scripts/ci-push/tests/orchestration.rs
+    - scripts/ci/reuse_validation.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_reuse_validation.py
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/repository.rs
+    - tree-hugger/lib/src/blast_radius/snapshot.rs
+    - tree-hugger/lib/src/blast_radius/tests_report.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/rust/listing.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/test_walk.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/snapshot.rs
+docs_updated_during_phase_4:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - CLAUDE.md
+    - ci-planner/docs/dependencies.md
+    - ci-planner/docs/operations.md
+    - ci-planner/docs/overview.md
+    - ci-planner/docs/plan-reuse.md
+    - docs/cicd/schema-versions.md
+    - docs/cicd/test-inputs.md
+    - docs/dependencies.md
+    - docs/topics/ci-cd.md
+    - evidence-client/docs/anchors.md
+    - evidence-client/docs/input-routes.md
+    - tree-hugger/docs/blast-radius.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/rust-devops/ci-cd.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+source_files_during_phase_5:
+    - .github/ci/schemas/contract.json
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/lib/src/apply.rs
+    - ci-planner/lib/src/decisions.rs
+    - ci-planner/lib/src/host.rs
+    - ci-planner/lib/src/notes.rs
+    - ci-planner/lib/src/notes/command.rs
+    - ci-planner/lib/src/selection.rs
+    - ci-planner/lib/src/selection/cells.rs
+    - ci-planner/lib/src/selection/portability.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/tests/l1/lint_credit.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/maintenance.rs
+    - ci-planner/lib/tests/l1/notes.rs
+    - ci-planner/lib/tests/l1/portability.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - evidence-client/lib/src/contracts.rs
+    - evidence-client/lib/src/contracts/cell_record.rs
+    - evidence-client/lib/src/contracts/command.rs
+    - evidence-client/lib/src/contracts/command_record.rs
+    - evidence-client/lib/src/git_inputs/routes.rs
+    - evidence-client/lib/src/git_inputs/routes/cfg.rs
+    - evidence-client/lib/src/git_inputs/routes/index.rs
+    - evidence-client/lib/src/git_inputs/routes/predicate.rs
+    - evidence-client/lib/src/migration/export.rs
+    - evidence-client/lib/src/migration/import.rs
+    - evidence-client/lib/src/plan_contract/fields.rs
+    - evidence-client/lib/src/plan_contract/refined.rs
+    - evidence-client/lib/src/plan_contract/reporting.rs
+    - evidence-client/lib/src/qualification/commands.rs
+    - evidence-client/lib/src/qualification/decision.rs
+    - evidence-client/lib/src/qualification/execution.rs
+    - evidence-client/lib/src/qualification/lookup.rs
+    - evidence-client/lib/src/qualification/maintenance.rs
+    - evidence-client/lib/src/qualification/mod.rs
+    - evidence-client/lib/src/qualification/plan.rs
+    - evidence-client/lib/src/qualification/plan/environment.rs
+    - evidence-client/lib/src/recording.rs
+    - evidence-client/lib/src/recording/capture.rs
+    - evidence-client/lib/src/recording/observe.rs
+    - evidence-client/lib/tests/l1/capture.rs
+    - evidence-client/lib/tests/l1/command_records.rs
+    - evidence-client/lib/tests/l1/execution.rs
+    - evidence-client/lib/tests/l1/inbox.rs
+    - evidence-client/lib/tests/l1/lint_credit.rs
+    - evidence-client/lib/tests/l1/main.rs
+    - evidence-client/lib/tests/l1/maintenance_evidence.rs
+    - evidence-client/lib/tests/l1/migration.rs
+    - evidence-client/lib/tests/l1/qualification.rs
+    - just/ci-local.just
+    - scripts/ci-push/capture.rs
+    - scripts/ci-push/evidence.rs
+    - scripts/ci-push/mod.rs
+    - scripts/ci-push/tests/capture.rs
+    - scripts/ci-push/tests/orchestration.rs
+    - scripts/ci-rollup-tests.rs
+    - scripts/ci-rollup.rs
+    - scripts/ci/completion.py
+    - scripts/ci/evidence_cutover.py
+    - scripts/ci/fixtures/command-record/macos-lint.json
+    - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+    - scripts/ci/local_evidence.py
+    - scripts/ci/observation_notes.py
+    - scripts/ci/reuse_validation.py
+    - scripts/ci/schema.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_completion.py
+    - scripts/ci/test_evidence_reuse.py
+    - scripts/ci/test_resolved_plan.py
+    - scripts/ci/test_reuse_validation.py
+    - scripts/ci/test_schema.py
+    - tools/evidence-store/cli/inventory.ts
+    - tools/evidence-store/tests/node/inventory.test.ts
+docs_updated_during_phase_5:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - CLAUDE.md
+    - ci-planner/docs/overview.md
+    - docs/cicd/evidence.md
+    - docs/cicd/schema-versions.md
+    - docs/topics/ci-cd.md
+    - evidence-client/docs/contracts.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/input-routes.md
+    - evidence-client/docs/input-validation.md
+    - evidence-client/docs/overview.md
+    - evidence-client/docs/qualification.md
+    - evidence-client/docs/recording.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/os/ci-evidence.md
     - .claude/skills/rust-devops/ci-cd.md
 ---
 
@@ -616,37 +803,37 @@ The planner still writes only today's Linux L1 `test-input` filters. This phase 
 
 #### Wave 1
 
-- [ ] **Snapshot analysis**
+- [x] **Snapshot analysis**
     - Implement rule 21 in `tree-hugger/lib/src/blast_radius/snapshot.rs`. Order all output by path and position. Test that an untracked file, an ignore rule and a changed checkout leave the report unchanged, and that thread count does too.
-- [ ] **Planner snapshots**
+- [x] **Planner snapshots**
     - Implement rule 20 and the dependency and digest changes of rules 21 and 22. Add a test that changing one Tree Hugger query changes the digest.
-- [ ] **Receipt writer and reader**
+- [x] **Receipt writer and reader**
     - Implement the version-2 receipt in `reuse_validation.py`, its workflow steps and `test_reuse_validation.py`. Version 1 grants no Linux omission.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Change classification**
+- [x] **Change classification**
     - Add `ci-planner/lib/src/selection/changes.rs`, mapping the change inventory and both route indexes to per-package classes. Feed `scope.rs` so test-only files leave `source_ids` and `reverse_dependents`. Source paths in the ordinary branch are unchanged.
-- [ ] **Test selection**
+- [x] **Test selection**
     - Add `ci-planner/lib/src/selection/test_code.rs` for the outcome table, tier assignment, selector building and the limit of rule 19.
-- [ ] **Restoration scope**
+- [x] **Restoration scope**
     - Add the option, the restored group in `scope.rs`, `schedule.rs` and `anchors.rs`, and `validate_resolved_plan` checks that Linux is never both proven and restored.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Cell merging**
+- [x] **Cell merging**
     - Extend `cells.rs::merge_narrowed_reader` and the evidence filter rules. Fill `reductions` and `reduced_packages` before evidence is applied.
-- [ ] **Enable narrowing**
+- [x] **Enable narrowing**
     - Connect the new selection for generation 14 and later. Print each package's outcome and reason in the scope summary and `just ci-local --plan`.
 
 #### Wave 4 (needs wave 3)
 
-- [ ] **Boundary fixtures**
+- [x] **Boundary fixtures**
     - Temporary-repository tests for: mixed file, new target, deleted test, cross-package rename, removed binary, disabled `prompt-tests` target, helper used by several tests, one unresolved change beside a successful search, each widening condition, time limit, over-long expression, `ci:all-os`, partial path list, and a Linux `test-input` with macOS `test-code` in one package.
     - One cell carrying a helper selection, a document reader and a maintenance check retains all three.
-- [ ] **Restoration tests**
+- [x] **Restoration tests**
     - Identical tree with nonempty, empty, absent, old, edited and wrong-attempt receipts; a dropped browser tier is restored in full; restored packages reach schedule, build, dispatch and coverage audit; `paused` credits nothing; `r2` recomputes from anchors and never inherits a partial pass.
-- [ ] **Phase documents**
+- [x] **Phase documents**
     - Update `ci-planner/docs/{overview,plan-reuse,operations,dependencies}.md`, `docs/cicd/{test-inputs,evidence,schema-versions}.md`, `docs/dependencies.md`, `tree-hugger/docs/blast-radius.md`, the `tree-hugger` and `rust-devops` skills, and the CI sections of `CLAUDE.md`. `docs/cicd/test-inputs.md` gets a Mermaid flow and one worked example per outcome.
 
 ### Validation checkpoint
@@ -671,32 +858,32 @@ The planner still writes only today's Linux L1 `test-input` filters. This phase 
 
 #### Wave 1
 
-- [ ] **Argument comparison**
+- [x] **Argument comparison**
     - Extend `qualification/commands.rs::invocation_mismatch` with typed refusals, and test one changed flag, feature, target kind, profile, toolchain, wrapper setting and incomplete run at a time.
-- [ ] **Portability analysis**
+- [x] **Portability analysis**
     - Implement the comparison and its reasons over fixture packages: portable; Linux-only `cfg`; target-specific dependency; portable package with a non-portable dependency; build script; custom `cfg`.
-- [ ] **Receipt version 3**
+- [x] **Receipt version 3**
     - Update `schema.py`, `contracts/original.rs`, `observation_notes.py`, their fixtures and version constants.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Linux credit**
+- [x] **Linux credit**
     - Connect command proofs under `notes` through the hook, receipt, helper and scope job. Under `r2` use the activation decision and existing verified path; under `paused` grant nothing.
-- [ ] **Native capture**
+- [x] **Native capture**
     - Record a Mac or Windows lint pass with Phase 3's native-environment binding in `scripts/ci-push/{mod,evidence}.rs`, `capture.rs` and `recording.rs`. Schedule no lint cell for that environment.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Native credit**
+- [x] **Native credit**
     - Join eligibility and record in Rust qualification and `cells.rs`, set `supplied_by`, and render it in `ci-rollup.rs` and `just ci-local --plan`.
-- [ ] **Post-merge lint**
+- [x] **Post-merge lint**
     - Extend the receipt list and test that an identical-tree push schedules Linux lint for a credited portable package and for a refused one.
 
 #### Wave 4 (needs wave 3)
 
-- [ ] **Portable count**
+- [x] **Portable count**
     - Print the count and reasons with a developer recipe, `just lint-portability`, and record them in the log. A rough planning script found 15 of 86; differences from it need no correction.
-- [ ] **Phase documents**
+- [x] **Phase documents**
     - Correct the hosted-only statements in `evidence-client/docs/qualification.md` and `docs/cicd/evidence.md`, and the command record description in `docs/cicd/schema-versions.md`. Update `evidence-client/docs/recording.md`, the `os` and `rust-devops` skills, and add the lint exception to `CLAUDE.md`'s evidence rule.
 
 ### Validation checkpoint

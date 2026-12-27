@@ -107,18 +107,82 @@ decisions-for-review:
   - |-
     **The run report lists at most ten selected tests per cell and then a count.**
     GitHub limits the size of a report, and a filter may hold hundreds of names. The full list is in the plan file. The number is `LISTED_SELECTORS` in `scripts/ci-rollup.rs`.
+  - |-
+    **An edit to test code is searched even in a package whose tests hide some files, as long as the hidden files cannot be Rust.**
+    The plan said a package with any unreadable target is planned in the ordinary way. Read literally, `darkmatter` and `darkmatter-cli` would never narrow, because one of their test files embeds YAML through a macro, although the plan's own checkpoint needs `darkmatter` to narrow. A doubt is now charged only to the target that has it, and only for a file whose path the written text could name. Where a test binary might use the changed file, that whole binary runs. A doubt in shipped code still makes the package ordinary, so `claudine`, `ci-planner`, `playa`, `renderable`, `schematic-gen`, and `git-wt-cli` never narrow today.
+    Alternatives: the literal rule (simpler, but it removes most of the benefit for the largest packages), or trusting generated code (helps the six packages above, but nothing shows what the generated file compiles).
+    Reversing it means replacing `RouteIndex::file_use` with `classify` at its one call. Stored input identities are unaffected, because they still use `classify`.
+  - |-
+    **When it is unknown what a changed file's own package compiles, only packages with a known route to the file are widened with it.**
+    The plan says to widen every possible consumer. Six packages include generated code that could in principle name any file, so one edit in `claudine` would have run all of them in full. Ordinary selection has never done that, so nothing that ran before is lost.
+    Alternative: widen all of them, at the cost of about five extra whole packages for each such change.
+    Redoing it is a small change in `selection/changes.rs`.
+  - |-
+    **When a file moves from one package into another and the first one ships it, the first package is now selected too.**
+    Ordinary selection looks only at the new name. A pull request that is eligible for narrowing also classifies the old name, as the specification asks. The same classification selects a second package that compiles a changed file through `#[path]`, which ordinary selection never did. Pushes keep the old behavior, so such a second package is not selected again on Windows after the merge.
+    Alternative: apply the classification to every event, which changes ordinary selection for pushes and was outside this phase.
+  - |-
+    **A tier runs whole when a test binary's only known tests in it are conditional or ignored.**
+    The plan would name the binary. But a filter that matches nothing on some operating system fails its cell, and only a test that always runs can rule that out. The cost is an occasional whole tier.
+  - |-
+    **A tier other than L1 is considered for a whole binary only when a test or a module there is named for it.**
+    The search does not see tests a macro writes. A `level2_` test that only a macro names, outside a module named `level2_…`, is therefore missed on the pull request, and found by the full run after the merge. Scanning for the word anywhere would have pulled browser tests into most `darkmatter` edits.
+  - |-
+    **The restored packages after a merge get no compile check of their dependents.**
+    A push without the pull request's proof plans every package in full and attributes no dependents to any of them, so the restored cells are exactly the ones that push would plan for the package. Including dependents would have added 24 lint cells when `biscuit-hash` is restored.
+  - |-
+    **The planner reads both commits through the evidence client's Git reader, not through `sniff`.**
+    The plan named `sniff`'s snapshot type and a trait of our own. The index of what compiles what already needs the evidence client's reader, so a second reader would have fetched the same files twice. `sniff` still supplies uncommitted changes and their line endings. For the same reason `sniff`'s reader is not part of the planner's version digest.
+  - |-
+    **The planner's debug build now optimizes the Rust code search.**
+    Local commands and the pre-push hook run the debug build, and searching `darkmatter` took 25 seconds in it. Three settings in the root manifest bring that to 10 seconds, and match the test profile so both share one build.
+    Reversing it is deleting those lines.
+  - |-
+    **Two unused commands still know only the old run receipt.**
+    `evidence-client reuse check` and `reuse record` read and write version 1, which nothing produces any more. No workflow calls them. They were left in place, and their page now says so, because removing them was outside this phase. Recommendation: remove them.
+  - |-
+    **A failed lint on a developer's machine is recorded too, not only a passing one.**
+    The plan asks for passes only. The specification says a failure must stay authoritative, and with passes alone an older pass would still be used after a newer lint failed. A failed lint now stops the older pass, and CI runs its own lint.
+    Going back means keeping only passes in `lint_records` in `scripts/ci-push/evidence.rs`.
+  - |-
+    **The Git note got a new version, and the receipt inside it did not.**
+    The plan calls this "receipt version 3" with a list that is always there. The note already has its own version number, 3, and the receipt inside is 2. The list belongs to the note, so the note becomes version 4, and only when it holds a lint. All other notes stay readable by older checkouts.
+    Alternative: always write version 4, which would make every new note unreadable to a branch without this change.
+  - |-
+    **Git notes carry lints and no compile checks.**
+    The hook also runs compile checks, but this phase is about lints, and a package's passing tests already cover its check. Under the Cloudflare R2 store both are still recorded.
+  - |-
+    **A push that had no test to run records no lint.**
+    When every test was already proved, the hook publishes no receipt, and the lint travels with the receipt. CI then runs that lint. The alternative is to publish a note holding only lints, which changes when the hook publishes anything. Recommendation: leave it until it is seen to cost time.
+  - |-
+    **When the lints would make a note too large, they are left out and the test results are still published.**
+    The alternative is to refuse the whole note, which would lose the test results as well.
+  - |-
+    **After a merge, Linux lints a package again only if a Mac or Windows lint stood in for it.**
+    The specification's table says the push runs Linux lint for both the accepted and the refused package. For the refused one, the pull request already ran the lint on Linux for the identical code, so repeating it answers nothing. A push without that pull request's passing run lints both.
+    If the table is meant literally, every package whose Mac lint was refused would have to be added to the same list, in `plan_reduced_packages` in `scripts/ci/reuse_validation.py`.
+  - |-
+    **The list of packages to lint again is completed when the pull request's receipt is written, not in the plan.**
+    The plan's own list must match what the plan narrowed, and it is written before anyone knows which lint will be used. Adding the packages to the receipt keeps that rule.
+  - |-
+    **Few packages qualify: 10 of 86 for a Mac and 9 of 86 for Windows, not about 15.**
+    `biscuit-file` alone holds back 25 packages, because it asks `cfg!(target_os = "macos")` once in its code. Moving that question into a small package of its own, or asking it when the program runs, would free the packages that have no other difference. It was not done here, because it changes `biscuit-file`.
+  - |-
+    **A generated-code macro of this repository also disqualifies a package, like a build script.**
+    The plan lists build scripts only. A macro can produce different code on each system for the same reason. The cost is a few packages that would be safe in practice.
+  - |-
+    **A package whose CI lint needs an extra tool that the local command does not run is never credited.**
+    Today that is `zed-extension`. Its CI lint does more than the local one, so the local result proves less.
 message-to-agent: |-
-  Phase 3 made every consumer accept a filtered cell. The planner still writes only Linux L1 `test-input` filters. What Phase 4 can build on:
-  - Emit a `test-code` cell by setting `selectors`, `filter_kind: "test-code"`, and `test_filter` (from `selector_filter`) on any L1, L2, or browser cell of any environment. Validators, recipes, hosted jobs, `ci-local`, completion, evidence, and the report need no further change. Dispatch rows carry only `{package, gate, environment, runner}`, so a long filter cannot exceed a row budget; the job reads the filter from the plan through `cell_contract.py`.
-  - An `exact` or `family` selector must name a test that runs on that environment. One that is `#[ignore]`d or compiled out there fails its cell (`completion-selector-unmatched`). Select the whole binary when that is possible.
-  - A selector must also belong to the cell's tier: the filter is intersected with the tier's own, so an L1 name in a browser cell matches nothing and fails.
-  - Keep `backends` on a narrowed L2 cell as a whole one has it; an executing L2 cell without a backend is refused.
-  - Fill `reductions` with useful `reasons`: the run report ("Work narrowed for this change") prints them, and it is the only place an omitted tier is named. Today it prints "not recorded" for a filtered cell without an entry.
-  - `filter_kind` absent means `test-input` everywhere. Compare `narrowing_of(cell)` in `ci-planner`, or `TestFilter` in `evidence-client`, never the filter text alone.
-  - A host's own cell decides what its run was, and a host runs another environment's `test-input` cell only when it has no cell of its own for that package and tier.
-  - To try a hand-built plan: `just ci-local --plan-in <plan> --test-only --l2`. The plan must pass `schema.validate_resolved_plan`. `NarrowedRecipeTests` in `scripts/ci/test_completion.py` runs a small crate through all three tiers.
-  - Run the Python suite `test_cross_check.py` in the foreground. As a shell background job it ignores Ctrl-C, and `test_an_interrupted_leg_records_nothing_and_keeps_earlier_proof` fails.
-  - For later phases: `--native-environment` refuses every cell but a `test-input` one, so native lint (Phase 5) has to extend `ran_as` in `recording/capture.rs`.
+  Phase 5 made a recorded local lint count for the Linux lint. What Phases 6 and 7 should know:
+
+  - The rules are in one place, `decide_lint` in `evidence-client/lib/src/qualification/mod.rs`. Python asks it through `ci-planner notes-helper` with a `{"command":"lint",…}` request (`ci-planner/lib/src/notes/command.rs`) and holds no rule. Do not add one to `local_evidence.py`.
+  - A lint whose Clippy is proved but whose other checks are not becomes `companions_only: true` with `clippy_evidence`. The lint gate that Phase 6 registers for `scripts/sync-recipe.sh` is such a check: it always runs, and a recorded Clippy pass on `repo-deps` no longer removes the cell, only its Clippy. For `just example-replay`, a plan with no evidence is not affected.
+  - Pull-request plans of generation 14 and 15 now carry `native_lint` on every Linux lint cell, `lint_suppliers`, and `rust_toolchain` at the top. The files Phase 6 records for the example will contain them, and `native_lint` reasons quote file names and line numbers, so record cells by key and not whole plans.
+  - `native_lint` needs the head's files (`Tools::source_tree`). A fake `Tools` without them gets `refused` for every package and its selection is withheld.
+  - `scripts/ci/fixtures/command-record/macos-lint.json` is one plan and one real command record, read by the Rust and Python tests. If a field of the plan's lint cell changes, this file has to change with it.
+  - `BISCUIT_CI_STAGE_PUBLIC_PROOF` now takes `commands` (lints only, for Git notes) as well as `1`. If Phase 6 moves recipes out of `just/ci-local.just`, keep `record_command` and `run_companions` together.
+  - `scripts/ci/test_ci_local.py` takes about seven minutes when other suites run beside it, and `test_cross_check.py` must not be started with `&` from a script: the shell then ignores Ctrl-C for it, and its interrupt test fails.
 source_files_during_phase_2:
   - .github/ci/schemas/contract.json
   - .github/workflows/_package-ci.yml
@@ -262,6 +326,8 @@ packages:
   - ci-planner-cli
   - repo-deps
   - test-toolkit
+  - tree-hugger
+  - "@rusty-biscuit/evidence-store"
 source_files_during_phase_3:
   - .gitattributes
   - .github/ci/schemas/contract.json
@@ -414,6 +480,191 @@ docs_updated_during_phase_3:
   - tools/evidence-store/docs/contract-inventory.md
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
+  - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_4:
+  - .github/workflows/ci.yml
+  - Cargo.lock
+  - Cargo.toml
+  - ci-planner/cli/src/main.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/lib/Cargo.toml
+  - ci-planner/lib/build.rs
+  - ci-planner/lib/src/adapter.rs
+  - ci-planner/lib/src/adapter/checkout.rs
+  - ci-planner/lib/src/adapter/resolve.rs
+  - ci-planner/lib/src/apply.rs
+  - ci-planner/lib/src/context.rs
+  - ci-planner/lib/src/context/framing.rs
+  - ci-planner/lib/src/decisions.rs
+  - ci-planner/lib/src/host.rs
+  - ci-planner/lib/src/projection.rs
+  - ci-planner/lib/src/projection/outcome.rs
+  - ci-planner/lib/src/request.rs
+  - ci-planner/lib/src/selection.rs
+  - ci-planner/lib/src/selection/anchors.rs
+  - ci-planner/lib/src/selection/cells.rs
+  - ci-planner/lib/src/selection/changes.rs
+  - ci-planner/lib/src/selection/readers.rs
+  - ci-planner/lib/src/selection/schedule.rs
+  - ci-planner/lib/src/selection/scope.rs
+  - ci-planner/lib/src/selection/test_code.rs
+  - ci-planner/lib/tests/l1/context.rs
+  - ci-planner/lib/tests/l1/inputs.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/projection.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - ci-planner/lib/tests/l1/test_code.rs
+  - evidence-client/lib/src/git_inputs/identity.rs
+  - evidence-client/lib/src/git_inputs/mod.rs
+  - evidence-client/lib/src/git_inputs/routes.rs
+  - evidence-client/lib/src/git_inputs/routes/facts.rs
+  - evidence-client/lib/src/git_inputs/routes/index.rs
+  - evidence-client/lib/src/git_inputs/routes/refine.rs
+  - evidence-client/lib/src/git_inputs/routes/tree.rs
+  - evidence-client/lib/src/plan_contract/selectors.rs
+  - evidence-client/lib/tests/l1/input_routes.rs
+  - just/ci-local.just
+  - scripts/ci-push/integration/evidence_fixture.rs
+  - scripts/ci-push/integration/parity.rs
+  - scripts/ci-push/planner.rs
+  - scripts/ci-push/review.rs
+  - scripts/ci-push/tests/orchestration.rs
+  - scripts/ci/reuse_validation.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_reuse_validation.py
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tree-hugger/lib/src/blast_radius/mod.rs
+  - tree-hugger/lib/src/blast_radius/repository.rs
+  - tree-hugger/lib/src/blast_radius/snapshot.rs
+  - tree-hugger/lib/src/blast_radius/tests_report.rs
+  - tree-hugger/lib/src/change/compare.rs
+  - tree-hugger/lib/src/package/references/config.rs
+  - tree-hugger/lib/src/package/references/inventory.rs
+  - tree-hugger/lib/src/package/references/mod.rs
+  - tree-hugger/lib/src/package/references/resolver.rs
+  - tree-hugger/lib/src/package/references/rust.rs
+  - tree-hugger/lib/src/package/references/rust/facts.rs
+  - tree-hugger/lib/src/package/references/rust/listing.rs
+  - tree-hugger/lib/src/package/references/rust/placement.rs
+  - tree-hugger/lib/src/package/references/test_walk.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/resolution_rust.rs
+  - tree-hugger/lib/tests/l1/snapshot.rs
+docs_updated_during_phase_4:
+  - .github/ci/README.md
+  - .github/ci/schemas/README.md
+  - CLAUDE.md
+  - ci-planner/docs/dependencies.md
+  - ci-planner/docs/operations.md
+  - ci-planner/docs/overview.md
+  - ci-planner/docs/plan-reuse.md
+  - docs/cicd/schema-versions.md
+  - docs/cicd/test-inputs.md
+  - docs/dependencies.md
+  - docs/topics/ci-cd.md
+  - evidence-client/docs/anchors.md
+  - evidence-client/docs/input-routes.md
+  - tree-hugger/docs/blast-radius.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+  - .claude/skills/rust-devops/ci-cd.md
+  - .claude/skills/tree-hugger/SKILL.md
+  - .claude/skills/tree-hugger/api-reference.md
+source_files_during_phase_5:
+  - .github/ci/schemas/contract.json
+  - ci-planner/cli/src/main.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/lib/src/apply.rs
+  - ci-planner/lib/src/decisions.rs
+  - ci-planner/lib/src/host.rs
+  - ci-planner/lib/src/notes.rs
+  - ci-planner/lib/src/notes/command.rs
+  - ci-planner/lib/src/selection.rs
+  - ci-planner/lib/src/selection/cells.rs
+  - ci-planner/lib/src/selection/portability.rs
+  - ci-planner/lib/src/selection/scope.rs
+  - ci-planner/lib/tests/l1/lint_credit.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/maintenance.rs
+  - ci-planner/lib/tests/l1/notes.rs
+  - ci-planner/lib/tests/l1/portability.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - ci-planner/lib/tests/l1/test_code.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/cell_record.rs
+  - evidence-client/lib/src/contracts/command.rs
+  - evidence-client/lib/src/contracts/command_record.rs
+  - evidence-client/lib/src/git_inputs/routes.rs
+  - evidence-client/lib/src/git_inputs/routes/cfg.rs
+  - evidence-client/lib/src/git_inputs/routes/index.rs
+  - evidence-client/lib/src/git_inputs/routes/predicate.rs
+  - evidence-client/lib/src/migration/export.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/plan_contract/fields.rs
+  - evidence-client/lib/src/plan_contract/refined.rs
+  - evidence-client/lib/src/plan_contract/reporting.rs
+  - evidence-client/lib/src/qualification/commands.rs
+  - evidence-client/lib/src/qualification/decision.rs
+  - evidence-client/lib/src/qualification/execution.rs
+  - evidence-client/lib/src/qualification/lookup.rs
+  - evidence-client/lib/src/qualification/maintenance.rs
+  - evidence-client/lib/src/qualification/mod.rs
+  - evidence-client/lib/src/qualification/plan.rs
+  - evidence-client/lib/src/qualification/plan/environment.rs
+  - evidence-client/lib/src/recording.rs
+  - evidence-client/lib/src/recording/capture.rs
+  - evidence-client/lib/src/recording/observe.rs
+  - evidence-client/lib/tests/l1/capture.rs
+  - evidence-client/lib/tests/l1/command_records.rs
+  - evidence-client/lib/tests/l1/execution.rs
+  - evidence-client/lib/tests/l1/inbox.rs
+  - evidence-client/lib/tests/l1/lint_credit.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/maintenance_evidence.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/lib/tests/l1/qualification.rs
+  - just/ci-local.just
+  - scripts/ci-push/capture.rs
+  - scripts/ci-push/evidence.rs
+  - scripts/ci-push/mod.rs
+  - scripts/ci-push/tests/capture.rs
+  - scripts/ci-push/tests/orchestration.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/completion.py
+  - scripts/ci/evidence_cutover.py
+  - scripts/ci/fixtures/command-record/macos-lint.json
+  - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+  - scripts/ci/local_evidence.py
+  - scripts/ci/observation_notes.py
+  - scripts/ci/reuse_validation.py
+  - scripts/ci/schema.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_completion.py
+  - scripts/ci/test_evidence_reuse.py
+  - scripts/ci/test_resolved_plan.py
+  - scripts/ci/test_reuse_validation.py
+  - scripts/ci/test_schema.py
+  - tools/evidence-store/cli/inventory.ts
+  - tools/evidence-store/tests/node/inventory.test.ts
+docs_updated_during_phase_5:
+  - .github/ci/README.md
+  - .github/ci/schemas/README.md
+  - CLAUDE.md
+  - ci-planner/docs/overview.md
+  - docs/cicd/evidence.md
+  - docs/cicd/schema-versions.md
+  - docs/topics/ci-cd.md
+  - evidence-client/docs/contracts.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/input-routes.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/qualification.md
+  - evidence-client/docs/recording.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+  - .claude/skills/os/ci-evidence.md
   - .claude/skills/rust-devops/ci-cd.md
 ---
 
@@ -662,3 +913,197 @@ Each misspelling refused its own cell and left the other two complete. The brows
 **Slow on Windows only (5 s or more):** `every_declared_source_input_is_spelled_by_a_declarer_l1_test` (14 to 16 s), 10 `evidence-client` tests that drive Git (5 to 8 s), 4 `evidence-client-cli` rig-leg tests (about 7 s), and 20 `test-toolkit` tests (5 to 10 s, mostly release scripts). No test reached 5 s on Linux or WSL2, or in the last macOS runs. They were not reworked: they are slow because they start many processes or read many files, which costs more on that host.
 
 The Python suites and workflow steps ran on macOS only. The workflow changes are checked by contract tests; no hosted run has used them yet.
+
+## Phase 4
+
+A pull request that changes only test code now plans the tests that use the change, and Linux lint. A push that merges it restores the full Linux work of the packages it reduced.
+
+### What was built
+
+- **Tree Hugger** gained `blast_radius::snapshot::analyze`. It takes two committed views of one package and returns, for each edit, the tests it reaches and every reason the answer may be incomplete. It also returns the package's known tests with their conditions. It reads no disk, ignore rules, configuration, or cache.
+- **Route index** gained `file_use` (which test targets use a file, and where a doubt lies), `committed_routes` (one index per commit, shared with identities), and a view that can carry uncommitted changes. `classify`, which identities use, is unchanged.
+- **Planner** gained `selection/changes.rs`, `selection/test_code.rs`, `Tools::source_tree`, and the restoration input. The version digest now covers the search code, its queries, and the locked grammar versions.
+- **Run receipt version 2** (`reuse_validation.py`, `ci.yml`) carries `reduced_packages`. If the planner refuses the proof, the scope step plans again without it.
+- **Reports:** the scope summary has a "Packages" section, and `just ci-local --plan` prints "Work narrowed for this change".
+
+### Requirement to test
+
+| Requirement | Test |
+| --- | --- |
+| One assertion: exact test, Linux lint, no check, no consumer | `test_code::an_edited_assertion_runs_its_test_and_linux_lint_alone` |
+| Helper used by several tests | `a_helper_selects_every_test_that_uses_it` |
+| Shipped code wins; a mixed file is shipped; an unrelated package still narrows | `shipped_code_in_the_same_package_wins`, `a_file_of_shipped_code_and_tests_is_shipped`, `another_packages_shipped_change_leaves_a_narrowed_package_narrow` |
+| New target, deleted test, move, rename across packages, removed binary | `a_test_file_moved_to_another_package_affects_both`, `an_edit_the_search_cannot_place_runs_its_binary`, `a_moved_test_file_runs_the_binary_it_moved_in`, `a_removed_test_target_leaves_its_package_ordinary` |
+| Disabled `prompt-tests` target | `a_target_ci_never_builds_requires_no_test` |
+| One unresolved edit beside a resolved one | `one_unresolved_edit_is_not_hidden_by_a_resolved_one` |
+| Unresolved includes, conditional-only tier, over-long filter | `an_unresolved_include_in_shipped_code_…`, `an_unresolved_embed_in_a_test_binary_…`, `a_tier_with_no_certain_test_runs_whole`, `a_filter_too_long_for_a_command_line_names_the_binary` |
+| Time limit, missing objects, failed read: ordinary scope, not shared, no trace in the plan | `an_unavailable_analysis_plans_ordinary_scope_and_shares_nothing` |
+| `ci:all-os`; partial list; push, dispatch, no base, older plan | `every_scheduled_environment_is_narrowed_under_the_all_os_label`, `a_partial_path_list_is_planned_as_ordinary_scope`, `only_a_pull_requests_complete_comparison_is_narrowed` |
+| Linux `test-input` beside macOS `test-code` | `a_document_reader_joins_the_linux_cell_alone` |
+| Helper, document reader, and maintenance check in one cell | `one_cell_keeps_a_helper_a_document_reader_and_a_maintenance_check` |
+| Uncommitted changes | `uncommitted_changes_are_part_of_the_head` |
+| Restoration: dropped browser tier, builds, rows, anchor row | `a_narrowed_packages_whole_linux_work_is_restored_beside_the_proven_rest` |
+| Empty and absent list; every bad list shape | `an_empty_or_absent_list_keeps_the_whole_shortcut`, `a_list_that_cannot_be_planned_is_refused_where_it_is_wrong`, `wiring::reduced_packages_file_loader` |
+| `r2` recomputes from anchors, whole | `a_push_from_an_anchor_plans_changed_test_code_whole` |
+| Receipts: nonempty, empty, absent, old, edited, wrong attempt, wrong run | `test_reuse_validation.py` (69 tests) |
+| Real scope step: restored list, unknown package, refused proof | `test_ci_local.py::WorkflowScopeStepTests` |
+| The hook plans what CI plans | `ci-push parity::a_review_narrows_a_test_only_change_as_ci_does` |
+| A changed query changes the digest | `context::…::a_changed_search_query_or_grammar_version_changes_the_digest` |
+| Snapshot answers ignore the checkout and the thread count | `tree-hugger` `snapshot::` (24 tests) |
+
+`paused` needed no new test: the scope step passes no proof and runs no verifier then, which `WorkflowScopeStepTests` already covers.
+
+The readers' matrix was walked once for each new reader (the receipt validator and the reduced-package list), each with an unedited control. No `#[serde(default)]`, `unwrap_or_default` on a load-bearing field, or `.get(key) or default` was added.
+
+### Defects the tests found
+
+- A changed maintenance script counted as its directory owner's source, so the owner's test search was skipped.
+- The pre-push hook answers planner questions through its own type, which lacked `source_tree`, and had lacked `refined_inputs` since Phase 2. The hook would never have narrowed, and its published plans lacked `input_exclusions`.
+- The first restoration planned 24 lint cells for `biscuit-hash`'s dependents.
+
+### Checkpoint and measurements
+
+Scratch clones of the branch, one added assertion each, release build, macOS:
+
+| Changed test in | Time | Memory | Plan |
+| --- | --- | --- | --- |
+| `darkmatter` | 7.3 s | 2.7 GB | one exact L1 test on Linux and on macOS, Linux lint |
+| `claudine-gen` | 1.7 s | 0.3 GB | one exact L1 test on each, Linux lint |
+| `claudine-cli` | 6.2 s | 1.4 GB | its `l1` binary: `loop_run.rs` parses only with recovery |
+| `tree-hugger` | 5.1 s | 0.9 GB | its `l1` binary: a test macro embeds a path it computes |
+| `biscuit-terminal` `parity_helpers.rs` | 5.7 s | 0.6 GB | the `l1` binaries of `biscuit-terminal` and `biscuit-visualized` |
+
+The archive-path guard's own lint cell stays in each plan. The debug build took 25 s for `darkmatter` and takes 10 s with the new dev-profile levels.
+
+### Gates
+
+All on macOS, with no L1 test at 5 s or more in the last runs:
+
+| Package | Result |
+| --- | --- |
+| `ci-planner`, `ci-planner-cli` | 862 passed, lint clean |
+| `evidence-client`, `evidence-client-cli` | 1475 passed, 3 skipped, lint clean |
+| `tree-hugger` | 7533 passed, lint clean, also with only the Rust grammar |
+| `repo-deps` | 1201 passed, 1 skipped, lint clean; the hook test added afterwards passed on its own |
+| `test-toolkit` | 655 passed, 4 skipped, lint clean |
+| Python suites under `scripts/ci` | the 15 that touch this work passed |
+
+`check-tier-coverage` strands no test in `ci-planner`, `tree-hugger`, or `evidence-client`. `claudine`, `darkmatter-cli`, `change-detection`, and `tree-hugger-cli` were compiled, not tested: Tree Hugger's change adds a module, and no expected value in its own suite changed.
+
+### Operating systems
+
+`just cross-check` ran each package's L1 suite in CI's archive mode.
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `ci-planner` | 835 passed | 833 passed | 833 passed |
+| `evidence-client` | 1381 passed | 1380 passed | 1381 passed |
+| `tree-hugger` | 4541 passed | 4543 passed | 4541 passed |
+| `repo-deps` | 1202 passed | 1182 passed, and 5 in a separate run (below) | 1202 passed |
+
+Afterwards two Rust test files changed: `tests/l1/inputs.rs` in `ci-planner` and `tests/l1/resolution_rust.rs` in `tree-hugger`. Both packages were rerun on macOS and Windows, the system the changes were for, and not on Linux or WSL2.
+
+- **`ci-planner` on Windows:** `the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs` failed its own 5 s limit in three runs (5.6 to 11 s). The search did not get slower: the test takes 1.3 s on an idle host. Windows and WSL2 are one machine, and other builds were running on it. The limit now covers the search only, after the fixture's files are loaded, and is 10 s, the least the `rust-testing` skill allows for such a limit.
+- **`repo-deps` on Windows:** the same five `drift` tests as in earlier phases, because `C:\Cargo.toml` is still on that host. They pass with the temp directory on `B:`. A normal `just cross-check repo-deps --os windows` stays red until someone removes that file.
+- **WSL2:** the disk filled twice. Deleting this branch's own `target` directory there freed the space. `~/coding/ergonomic-phase7` still holds 109 GB and was left alone.
+
+### Slow tests
+
+- **Still slow, on Windows only:** `workspace_audit::every_declared_source_input_is_spelled_by_a_declarer_l1_test`, 13 s on an idle host and up to 38 s on a busy one. It is older than this phase and reads the whole checkout. Optimizing the planner halved it on macOS (4.1 s to 2.3 s), which would not bring it under 5 s on Windows, so that was not kept.
+- **Fixed:** two `tree-hugger` tests that looped over several repositories passed 10 s on the busy host. Each row is now its own test, and no `tree-hugger` test reaches 5 s there.
+- **Fixed:** this phase's own planner tests built real repositories and were slow on Windows. They now run in memory.
+
+### Not done, and known limits
+
+- Tree Hugger does not list tests a macro writes, so they are not selected by name. The full run after the merge covers them.
+- A function named only inside an attribute string (`#[serde(default = "helper")]`) is probably not seen as a use. This was noticed, not tested.
+- `actionlint` is not installed here. The scope step passed `bash -n` and `shellcheck` before the summary section was added, and runs for real in `WorkflowScopeStepTests`.
+
+## Phase 5
+
+### Portability
+
+- `just lint-portability` on 2026-12-26: **10 of 86** packages are portable for `macos-latest`, **9 of 86** for `windows-latest`.
+    - macOS: `agent-sandbox-cli`, `biscuit-contract`, `biscuit-hash`, `biscuit-hash-cli`, `claudine-catalog-types`, `reaper`, `reaper-cli`, `release`, `tabby`, `ui`. Windows: the same without `release` (`cfg(unix)` in an example).
+    - First refusal per package on macOS: 25 depend on `biscuit-file` (`cfg!(target_os = "macos")`), 14 their own `cfg(target_os = "macos")`, 13 a build script, 6 their own `cfg!(target_os = "macos")`, 5 a path dependency outside the workspace, 4 their own `cfg(target_os = "linux")`, 3 `biscuit-test-harness`, six others once each.
+- Stricter than the plan: a workspace procedural macro is refused like a build script, and each `[target.*]` table must apply on both systems or neither.
+
+### What was built
+
+| Part | Where |
+| --- | --- |
+| comparing a recorded command with the planned one | `evidence-client/lib/src/qualification/{commands,execution,mod}.rs` |
+| which packages lint alike on two systems | `ci-planner/lib/src/selection/portability.rs`, `just lint-portability` |
+| the note that carries lints (version 4) | `evidence-client/lib/src/contracts/command_record.rs`, `scripts/ci/schema.py`, `scripts/ci/observation_notes.py` |
+| recording a lint in the pre-push hook | `just/ci-local.just`, `scripts/ci/completion.py`, `scripts/ci-push/{mod,capture,evidence}.rs` |
+| reading it back | `ci-planner/lib/src/notes/command.rs`, `scripts/ci/local_evidence.py` |
+| using it in the plan | `ci-planner/lib/src/{apply,decisions}.rs`, `selection/cells.rs` |
+| the label | `scripts/ci-rollup.rs`, `just ci-local --plan` |
+| linting again after the merge | `scripts/ci/reuse_validation.py` |
+
+`ci.yml` needed no change: its scope job already runs `verify --cells` and `apply`, and writes the receipt from the plan with evidence applied.
+
+### Requirement to test
+
+| Requirement | Tests |
+| --- | --- |
+| a Linux pass is credited | `lint_credit` in `evidence-client`; `LintCommandTests` in `test_evidence_reuse.py` |
+| one differing flag, feature, target kind, profile, toolchain, wrapper setting, or an incomplete run is refused | `lint_credit` and `execution` in `evidence-client`; `notes` in `ci-planner` (other flags) |
+| a failed companion is still scheduled, and only it | `a_partial_lint_leaves_the_cell_only_the_suites_it_does_not_prove`; `a_hook_lint_cell_stages_a_local_command_observation_with_its_companion`; `CommandOnlyTests` in `test_completion.py` |
+| the archive guard still executes | `lint_credit` in `evidence-client`; `test_a_credited_lint_names_the_environment_that_ran_it` in `test_ci_local.py` |
+| a portable Mac pass is credited and labeled | `a_notes_push_publishes_a_portable_lint_that_satisfies_the_linux_cell` (hook to plan, with a real note); `a_credited_lint_is_reported_under_the_environment_that_ran_it` |
+| a package that is not portable is refused with its reason | `portability` and `lint_credit` in `ci-planner`; `a_lint_the_plan_refuses_here_is_not_recorded_and_the_tests_still_are` |
+| a failure or conflict stays authoritative | `a_failed_native_lint_is_recorded_and_credits_nothing`; `notes` (Linux failure blocks) |
+| only a pull request accepts a Mac or Windows lint | `only_a_pull_request_admits_a_local_lint`; `the_push_that_merges_a_credited_lint_runs_it_on_linux` |
+| the merge lints a credited package on Linux | that same test; `test_a_lint_another_environment_supplied_is_work_the_push_restores` |
+| R2 decisions credit as notes do; `paused` credits nothing | `a_bucket_decision_credits_clippy_as_a_note_does`; the existing `paused` tests of the hook and scope step |
+| older notes grant no lint; malformed or oversized records | `command_records` in `evidence-client`; `test_schema.py`; `test_evidence_reuse.py` |
+
+### Defects the tests found
+
+- `test_resolved_plan.py` still expected version 14 to refuse every lint and to state no toolchain. Its three cases now state the new rule.
+- A lint cell that only runs registered script checks was marked reusable, although a recorded lint proves only Clippy. `maintenance_only_selection` now says it is not; `cells_whose_companions_are_all_bound_attachments_are_reusable_and_a_lint_of_them_never_is` holds it.
+- Two pages said a public submission may carry only hosted commands. The code has accepted a developer's own (`local:capture`) for some time; `evidence.md`, `qualification.md`, and `ci-cd.md` now say so.
+
+### Gates
+
+All on macOS. No L1 test reached 5 s.
+
+| Package | Result |
+| --- | --- |
+| `evidence-client`, `evidence-client-cli` | 1513 passed, 3 skipped, lint clean |
+| `ci-planner`, `ci-planner-cli` | 893 passed, lint clean; this includes the frozen reference replay |
+| `repo-deps` | 1209 passed, 1 skipped, lint clean |
+| `test-toolkit` | 655 passed, 4 skipped, lint clean |
+| `@rusty-biscuit/evidence-store` | 999 passed, type check clean |
+| Python suites under `scripts/ci` | all 11 that touch this work passed: `schema`, `resolved_plan`, `evidence_reuse`, `local_evidence`, `reuse_validation`, `hosted_observations`, `ci_local`, `completion`, `evidence_cutover`, `cross_check`, `seed` |
+
+`check-tier-coverage` strands no test in the four Rust packages. After the last full `ci-planner` run only a borrow in one test file changed, for Clippy; the Linux and Windows runs below include it.
+
+By scope:
+
+- **Directly affected tests:** `claudine blast-radius select-tests --base head` reaches 2515 tests, more than its limit of 200, so they were covered by the full runs above and not run a second time.
+- **Changed packages:** the full runs above.
+- **Dependents:** the only packages that depend on `evidence-client` or `ci-planner` are `ci-planner` and `repo-deps`, and both ran in full. `tree-hugger` has uncommitted changes from Phase 4 and none from this phase, so it was not run again.
+
+`just ci-local --plan` on this branch still reads the existing notes. No recorded lint exists yet, because no push has been made with this code.
+
+### Operating systems
+
+This phase records lints on Windows and writes new files in the hook, so `just cross-check` ran each package's L1 suite in CI's archive mode.
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `ci-planner` | 865 passed | 863 passed | 865 passed; the run then ended red because the disk was full |
+| `evidence-client` | 1419 passed | 1418 passed | 1419 passed |
+| `repo-deps` | 1209 passed | 1189 passed, 5 failed (below) | 1209 passed; the run then ended red because the disk was full |
+
+- **`repo-deps` on Windows:** the same five `drift` tests as in every earlier phase, because `C:\Cargo.toml` is on that host.
+- **WSL2:** the disk filled during these runs. Every test passed, but two runs could not write their slow-test records and reports afterwards and so exited red. Another worktree was building there at the same time. This branch's own `target` directory was deleted, before the last run and after it. `~/coding/ergonomic-phase7` holds 109 GB and was left alone.
+- **Slow test, Windows only:** `workspace_audit::every_declared_source_input_is_spelled_by_a_declarer_l1_test` took 14.6 s (13 s in Phase 4). It is older than this work and reads the whole checkout; it was not changed.
+
+### Not done, and known limits
+
+- No real Mac lint has been credited by a hosted run yet. That needs a push, which this phase does not make. The hook test covers the path from a push to a satisfied plan with real notes and the real planner.
+- A push whose every test was already proved records no lint (see the decisions above).
+- WSL2 supplies no lint, by the plan.
