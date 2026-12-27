@@ -82,6 +82,30 @@ as a historical baseline. Extend the existing analysis paths below.
 | The [candidate report](../../../ci-planner/docs/operations.md#candidate-selections) proposes a smaller test list for shipped code and compares it with real failures, without affecting CI | It sees only tests in the changed package |
 | Darkmatter's [`blast_radius()` function](../../../darkmatter/docs/topics/blast-radius-report.md) gives prompts a report of changed declarations, tests and documents | It cannot list formatting edits |
 
+## What the local spikes established
+
+The [three experiments](spikes/README.md) guide the design. None measured
+end-to-end CI savings.
+
+| Experiment | Observation | Design decision |
+|---|---|---|
+| [Formatting](spikes/formatting-equivalence.md) | Of 300 sampled files, rustfmt rewrote 221. Simple token and syntax comparisons each recognized 25 of those as equivalent. Formatting both sides recognized all 221, but all three methods missed three observable changes. | Use explicit syntax rules and check consumers independently. Identical formatter output cannot authorize reuse. |
+| [Historical changes](spikes/historical-blast-radius.md) | In 120 merges, 376 of 780 package and PR pairs had one to three changed Rust paths. Even among the 63 PRs changing at least 16 Rust paths, 57 contained a small package edit. | Evaluate each package independently, then combine all routes that reach it. |
+| [Per-test LLVM coverage](spikes/symbol-test-completeness.md) | Across 26 function edits and 21 tests in four isolated modules, LLVM observed 92 function–test pairs. A three-step search found 37. Eight steps found 74. Every miss carried an uncertainty flag. | Keep depth three. Improve resolution of uncertain callers and measure the selection after fallback. |
+
+The coverage probe simulated running the entire module for every empty or
+uncertain result. At both depths it retained 119 of 127 possible pairs,
+including all 92 observed pairs. The eight omitted pairs span separate
+hypothetical edits. This small sample excludes downstream and integration
+tests and cannot establish that a production rule is safe.
+
+The historical census approximated ownership by manifest directory. Of the
+376 small changes, 156 touched Rust only under `tests/`, where narrowing
+may already apply. A separate probe targeted the largest changed owner in
+24 PRs. Four exceeded the experiment's 30-second limit. All 20 completed
+searches reached tests, but 16 had gaps. The four without flags changed
+Rust only under `tests/`. Finding some tests never establishes completeness.
+
 ## Order with the "test once" fix
 
 Under the [planned rollout](../../../fixes/2026-12-26-test-once/plan.md),
@@ -149,7 +173,12 @@ now, so a Windows checkout with CRLF gives the same result.
 
 ### What the digest ignores
 
-`rustfmt` can also change tokens. The table lists cases to support in
+`rustfmt` can also change tokens. Start with layout and optional list
+separators. Of the 196 rewritten files that both parsers distinguished,
+85 differed only in commas in the flattened token comparison. That count
+identifies a rule worth testing. It does not make every comma optional.
+
+The table lists cases to support in
 ordinary Rust syntax. Apply a rule only in syntax contexts where it preserves
 meaning. Keep all other tokens and boundaries, including punctuation
 jointness. Macro and attribute restrictions below take precedence.
@@ -248,8 +277,10 @@ Apply the same rules when computing the gate-input identity.
 
 The identity covers thousands of Rust files per commit, and one evaluation may
 read a few dozen commits. Compute each digest once per Git object ID and share
-it across commits in the process. Note the time of one `just test-evidence`
-run before and after, on one machine, in the implementation log.
+it across commits in the process. Cache only the file-local result. Recheck
+how each gate consumes that file. Compare cold and repeated `just test-evidence`
+runs on the same revisions and machine. Record wall time, distinct blobs
+parsed and cache hits alongside the existing identity baseline.
 
 A formatting report is informational. Existing requirements independent of
 the diff still apply. No new CI job is needed to report formatting.
@@ -297,8 +328,14 @@ follow uses between them with the same code repository facts use. The planner
 passes the changed package and the workspace packages that depend on it. Both
 sides still come only from the two commits, never from the checkout, ignore
 files or a cache. Keep the planner's search depth of three steps. The advisory
-candidate search keeps its 120-second limit for the whole change, and a package it cannot finish
-in that time is reported as not searched.
+candidate search keeps its 120-second limit for the whole change. Report
+unfinished packages separately from searches that found no tests.
+
+Prioritize implicit trait calls and helpers the search could not follow.
+For example, the coverage probe reached one of four tests invoking
+`Ord::cmp` at depth three. It found the explicit call but missed callers
+using comparison operators. Resolve those edges when supported by evidence.
+Otherwise retain the uncertainty even when an explicit caller was found.
 
 Expose direct changes separately from transitive effects. Return the scope
 searched, supporting reference paths and completeness by affected region.
@@ -334,6 +371,12 @@ Incomplete analysis widens the affected scope even if another edit produced
 a precise match. Never drop a requirement because a search found zero tests.
 Keep existing test-only narrowing, empty-filter failures and evidence rules.
 
+For each changed declaration, retain its direct matches and the reason
+for each widening decision. Show the resulting selection by package and
+tier after combining inputs and fallbacks. Keep uncertainty local to the
+packages and consumers it can affect. A gap in one package cannot erase
+precise findings in an independent package.
+
 The report gains tests found in dependent packages. Raise its version from 1
 to 2 and update its reader, `ci-rollup`. Compare against actual test results
 by package, target, test and environment. A dependent package can run for an
@@ -342,7 +385,9 @@ possible misses. Mark tests without execution evidence as unobserved and
 exclude them from both successes and misses.
 
 Replay representative small fixes, broad refactors, formatting-only and mixed
-diffs against the same baseline, locally on one machine. Record tests,
+diffs against the same baseline, locally on one machine. Include small
+package edits within large PRs. Verify which edits affect shipped code and
+separate savings already provided by test-only narrowing. Record tests,
 binaries, tiers and compile checks omitted, analysis time, fallback reasons and
 failures outside the proposed selection. Use existing run data for elapsed time
 and runner minutes. Label estimates and report the sample size. Do not
@@ -425,6 +470,11 @@ Verify locally with paired snapshots and existing replay tools.
 - Combine a meaningful edit with a formatted source read by a different
   package. Preserve both routes. Verify a build script, shipped embed,
   shadowed macro, column shift and unresolved reader each retain coverage.
+- Exercise the four [executable controls](spikes/formatting_probe.py) through
+  both selection and evidence lookup. Preserve the affected checks for
+  `line!`, `column!`, source embedded by `include_str!` and a user-defined
+  `vec!` that distinguishes a trailing comma. Reject stale evidence for
+  each affected input. Report unsupported formatter rewrites separately.
 - Compute the digest of one file with LF and with CRLF line endings on disk.
   The planner reaches the same result.
 
@@ -443,6 +493,12 @@ Verify locally with paired snapshots and existing replay tools.
 
 - Combine a known caller with unresolved trait dispatch or a depth limit.
   Report the known match and the gap. CI retains sufficient ordinary scope.
+- Pair an explicit `cmp` call with operator-driven tests. Show which
+  tests were reached and which were retained by fallback. Compare against
+  observed execution and flag any unaccounted miss.
+- Combine an uncertain edit, a dependent that consumes it and an unrelated
+  small package edit. Widen the affected routes without widening the
+  independent proposal. Preserve its ordinary required plan.
 - Compare the library, CLI and planner candidate report for identical
   snapshots, scope and depth. They must agree on findings. When prompt support
   lands, verify the same agreement through Darkmatter and Claudine.
@@ -463,7 +519,26 @@ Verify locally with paired snapshots and existing replay tools.
 - `docs/dependencies.md` and `evidence-client/docs/dependencies.md`: the new
   dependency on `tree-hugger`.
 
-## Open Questions
+## Recommended follow-up spikes
 
-None. Whether to skip tests of shipped code is left to a later proposal, and
-nothing here depends on the answer.
+These experiments inform implementation choices. They add no hosted CI
+jobs and do not block starting Phase 1.
+
+1. **Identity cost and correctness.** Before choosing persistent storage,
+   compare the current identity with in-process reuse across one commit
+   and a sequence of related commits. Include a blob that changes consumers
+   without changing bytes. Verify identical decisions with and without
+   caching. Consider persistent caching only if repeated parsing still
+   accounts for substantial elapsed time.
+2. **Cross-package resolution.** Before choosing how to extend the search,
+   exercise public reexports, private helpers, comparison operators and
+   generic trait calls in real library and consumer pairs. Compare predicted
+   tests against observed downstream execution at depths three and eight.
+   Record silent misses, flagged misses and work retained after fallback.
+   Use the results to choose between deeper traversal and better resolution
+   of specific kinds of calls.
+3. **Historical failures.** Before proposing enforcement, replay failures
+   attributable to code changes against the candidate report. Count missed
+   failing tests by environment and record unavailable evidence separately.
+   If the available runs cannot answer this question, use controlled local
+   changes that cause known tests to fail and label those results separately.
