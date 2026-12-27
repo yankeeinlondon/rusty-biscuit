@@ -8,6 +8,7 @@
 //! with `validate_resolved_plan` before it is returned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::time::Instant;
 
 use evidence_client::plan_contract::fields::GATES as SCHEMA_GATES;
@@ -24,8 +25,10 @@ use crate::doc::{Json, Object, ObjectExt, strings};
 use crate::error::{PlanError, Result};
 use crate::host::{Revision, Tools, Workspace};
 use crate::maintenance::{MaintenanceSuite, snapshot_problems, suppressed_paths, triggered};
+use crate::inputs::recipes::{self, Declaration, Readers, declared_just_recipes, is_just_file};
+use crate::inputs::scan::targets_from_metadata;
 use crate::inputs::{
-    Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
+    RecipeChanges, Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
     source_paths_by_package, suite_owner_paths, test_input_references, worktree_reader,
 };
 use crate::policy::{applicable_skip_entries, load_skip_policy, package_area, rust_channel, truthy};
@@ -169,14 +172,20 @@ struct Comparison<'a> {
     full: bool,
     only: Option<&'a BTreeSet<String>>,
     inventory: Option<&'a (Vec<String>, Vec<String>)>,
+    /// The commit `files` is the difference from, when one is known.
+    base: Option<&'a str>,
     /// What the change's test-only code requires, when the selection may be
     /// narrowed to it.
     test_code: Option<&'a TestCode>,
 }
 
 impl<'a> Comparison<'a> {
-    fn of(group: &'a Group) -> Self {
+    /// `base` is the commit an unanchored group's difference starts from.
+    fn of(group: &'a Group, base: &'a str) -> Self {
+        // Every environment of an anchored group has the one anchor.
+        let anchor = group.anchors.iter().next().and_then(|(_, entry)| entry.as_object()?.str_of("anchor"));
         Self {
+            base: Some(anchor.unwrap_or(base)).filter(|base| *base != crate::NULL_OID),
             files: &group.files,
             deleted: &group.deleted,
             renamed_from: &group.renamed_from,
@@ -198,7 +207,19 @@ struct Selector<'a> {
     generation: u32,
     include_slow: BTreeSet<String>,
     source_inputs: BTreeMap<String, BTreeSet<String>>,
-    searched: HashMap<Vec<String>, Vec<Reference>>,
+    /// By change list and base.
+    searched: HashMap<(Vec<String>, Option<String>), Vec<Reference>>,
+    tools: &'a dyn Tools,
+    /// The planned commit, whose files the checkout has; `None` when unknown.
+    head: Option<&'a str>,
+    just_recipes: Vec<Declaration>,
+    /// By change list and base.
+    recipes: HashMap<(Vec<String>, Option<String>), Rc<RecipeChanges>>,
+    /// What comparing recipes decided, for the diagnostics.
+    recipe_notes: BTreeSet<String>,
+    /// Why a comparison of recipes was given up for want of files another
+    /// host may have.
+    recipes_unavailable: Option<String>,
     /// The maintenance registrations this snapshot's policy puts in force.
     maintenance: Vec<&'static MaintenanceSuite>,
 }
@@ -208,11 +229,59 @@ impl Selector<'_> {
         Ok(truthy(field(self.members.policy_of(name)?, "gates")?))
     }
 
+    /// What the change from `base` does to the recipes that select work.
+    /// Whatever cannot be compared keeps every selection it could affect.
+    fn recipe_changes(&mut self, changed: &[String], base: Option<&str>) -> Result<Rc<RecipeChanges>> {
+        let key = (changed.to_vec(), base.map(str::to_owned));
+        if let Some(known) = self.recipes.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let paths: BTreeSet<String> = changed.iter().map(|path| normalized_path(path)).collect();
+        let relevant = paths.iter().any(|path| is_just_file(path));
+        let changes = if relevant { self.compare_recipes(&paths, base)? } else { RecipeChanges::default() };
+        self.recipe_notes.extend(changes.notes.iter().cloned());
+        let changes = Rc::new(changes);
+        self.recipes.insert(key, Rc::clone(&changes));
+        Ok(changes)
+    }
+
+    fn compare_recipes(&mut self, paths: &BTreeSet<String>, base: Option<&str>) -> Result<RecipeChanges> {
+        let root = self.members.root;
+        let pairs = self.members.packages.pairs();
+        let targets = targets_from_metadata(pairs.iter().map(|(_, package)| *package), &root.to_string_lossy().replace('\\', "/"))?;
+        let reader = worktree_reader(self.workspace);
+        let readers = Readers {
+            declarations: &self.just_recipes,
+            targets: &targets,
+            reader: &reader,
+            include_slow: &self.include_slow,
+        };
+        let (Some(base), Some(head), true) = (base, self.head, REFINED_PLAN_SCHEMA_VERSIONS.contains(&self.generation)) else {
+            return recipes::uncompared(paths, &readers);
+        };
+        let side = |name: &str, revision| match self.tools.files(root, revision) {
+            Ok(Some(tree)) => Ok(tree),
+            Ok(None) => Err(format!("the {name}'s files are not all available")),
+            Err(error) => Err(format!("the {name}'s files cannot be read: {error}")),
+        };
+        let compared = match side("base", Revision::Commit(base)).and_then(|base| Ok((base, side("head", Revision::Checkout(head))?))) {
+            Ok((base, head)) => match recipes::compare(paths, &base, &head, &readers) {
+                Ok(Some(changes)) => return Ok(changes),
+                Ok(None) => "a Just file's contents are not available".to_owned(),
+                Err(error) => format!("the Just files cannot be read: {error}"),
+            },
+            Err(why) => why,
+        };
+        let changes = recipes::uncompared(paths, &readers)?;
+        self.recipes_unavailable.get_or_insert(compared);
+        Ok(changes)
+    }
+
     /// `select_group`: one diff's packages and cells over `cell_environments`.
     /// It reads no evidence and no constraint: its cells are the pre-overlay
     /// requirements, and projection decides their execution afterwards.
     fn select_group(&mut self, comparison: Comparison<'_>, cell_environments: &[Object]) -> Result<Selection> {
-        let Comparison { files, deleted, renamed_from, full: full_scope, only, inventory: inventory_of, test_code } = comparison;
+        let Comparison { files, deleted, renamed_from, full: full_scope, only, inventory: inventory_of, base, test_code } = comparison;
         let root = self.members.root;
         let packages: &Packages = self.members.packages;
         let pairs = packages.pairs();
@@ -226,21 +295,24 @@ impl Selector<'_> {
         let owned_files: Vec<String> = owned_files.into_iter().filter(|path| !test_only(path)).collect();
         let source_paths = source_paths_by_package(&owned_files, root, &pairs)?;
         let changed: Vec<String> = files.iter().chain(renamed_from).cloned().collect();
-        if !full_scope && !self.searched.contains_key(&changed) {
+        let recipes = if full_scope { Rc::default() } else { self.recipe_changes(&changed, base)? };
+        let search = (changed, base.map(str::to_owned));
+        if !full_scope && !self.searched.contains_key(&search) {
             // Searched once per change list: the reporting view selects the
             // same diff a second time over more environments.
             let found = test_input_references(
-                &changed,
+                &search.0,
                 self.workspace,
                 &pairs,
                 &worktree_reader(self.workspace),
                 &self.include_slow,
                 &self.source_inputs,
                 None,
+                &recipes,
             )?;
-            self.searched.insert(changed.clone(), found);
+            self.searched.insert(search.clone(), found);
         }
-        let references: Vec<Reference> = if full_scope { Vec::new() } else { self.searched[&changed].clone() };
+        let references: Vec<Reference> = if full_scope { Vec::new() } else { self.searched[&search].clone() };
         let source_of = |id: &str| source_paths.iter().find(|(owner, _)| owner == id).map(|(_, paths)| paths);
 
         // A changed file compiled into shipped code is that package's source.
@@ -263,7 +335,7 @@ impl Selector<'_> {
             source_ids.insert(id.clone());
             compiled_into.insert(id, why);
         }
-        let suite_paths = suite_owner_paths(files, &pairs)?;
+        let suite_paths = suite_owner_paths(files, &pairs, &recipes.settled_owners)?;
         let mut suite_ids: BTreeSet<String> =
             suite_paths.iter().map(|(id, _)| id.clone()).filter(|id| !source_ids.contains(id)).collect();
         let reverse_map = reverse_dependency_map(self.members.graph, packages);
@@ -655,7 +727,7 @@ impl Selector<'_> {
     /// can say what it left out. `None` plans ordinary scope; the inner `Err`
     /// is ordinary scope for want of an answer another host may have.
     fn test_code(
-        &self,
+        &mut self,
         inputs: &ScopeInputs,
         tools: &dyn Tools,
         diagnostics: &mut Vec<String>,
@@ -701,9 +773,12 @@ impl Selector<'_> {
             let path = normalized_path(path);
             !code.test_only.contains(&path) && !suppressed.contains(path.as_str())
         });
+        let compared: Vec<String> = inputs.files.iter().chain(&inputs.renamed_from).cloned().collect();
+        let recipes = self.recipe_changes(&compared, Some(&inputs.base))?;
         let pairs = self.members.packages.pairs();
         let mut selected: BTreeSet<String> = BTreeSet::new();
-        for (id, _) in source_paths_by_package(&source, self.members.root, &pairs)?.into_iter().chain(suite_owner_paths(&inputs.files, &pairs)?) {
+        let owners = suite_owner_paths(&inputs.files, &pairs, &recipes.settled_owners)?;
+        for (id, _) in source_paths_by_package(&source, self.members.root, &pairs)?.into_iter().chain(owners) {
             selected.insert(self.members.name_of(&id)?.to_owned());
         }
         for (package, files) in changed.tests {
@@ -915,6 +990,12 @@ pub fn calculate_scope(
         include_slow,
         source_inputs: declared_source_inputs(policy)?,
         searched: HashMap::new(),
+        tools,
+        head: Some(inputs.head.as_str()).filter(|head| *head != crate::NULL_OID),
+        just_recipes: declared_just_recipes(policy)?,
+        recipes: HashMap::new(),
+        recipe_notes: BTreeSet::new(),
+        recipes_unavailable: None,
         maintenance: active_maintenance(policy, workspace)?,
     };
 
@@ -985,7 +1066,7 @@ pub fn calculate_scope(
 
     let mut selections = Vec::with_capacity(groups.len());
     for group in &groups {
-        let comparison = Comparison { test_code: test_code.as_ref(), ..Comparison::of(group) };
+        let comparison = Comparison { test_code: test_code.as_ref(), ..Comparison::of(group, &inputs.base) };
         let selected = selector.select_group(comparison, &group_environments(group))?;
         selections.push(project(selected)?);
     }
@@ -1114,7 +1195,7 @@ pub fn calculate_scope(
                 })
                 .cloned()
                 .collect();
-            let wide = selector.select_group(Comparison { inventory: None, ..Comparison::of(group) }, &wide_environments)?;
+            let wide = selector.select_group(Comparison { inventory: None, ..Comparison::of(group, &inputs.base) }, &wide_environments)?;
             let deferred_cells: Vec<Object> = wide
                 .cells
                 .iter()
@@ -1359,6 +1440,11 @@ pub fn calculate_scope(
         return Err(PlanError::Runtime(format!("the calculated plan is invalid: {problem}")));
     }
     let Json::Object(plan) = document else { unreachable!("built as an object") };
+    diagnostics.extend(selector.recipe_notes);
+    if let Some(why) = selector.recipes_unavailable {
+        diagnostics.push(format!("changed Just files are not compared, and the selection is not shared: {why}"));
+        withheld.get_or_insert(why);
+    }
     Ok(ScopePlan { plan, withheld })
 }
 

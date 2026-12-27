@@ -6,6 +6,7 @@
 mod adapter;
 mod admission;
 mod apply;
+mod candidates;
 mod context;
 mod coverage_components;
 mod decisions;
@@ -19,6 +20,7 @@ mod notes;
 mod policy;
 mod portability;
 mod projection;
+mod recipes;
 mod reference;
 mod selection;
 mod test_code;

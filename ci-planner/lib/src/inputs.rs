@@ -15,6 +15,7 @@
 //! [`CommittedReader`] over one commit's tree ([`Tools::git`]). Closures
 //! implement it too.
 
+pub mod recipes;
 pub mod scan;
 
 use std::cell::RefCell;
@@ -30,6 +31,7 @@ use crate::error::{PlanError, Result};
 use crate::host::{EntryKind, Tools, Workspace};
 use crate::tables;
 
+pub use recipes::RecipeChanges;
 pub use scan::{Reference, Target};
 
 /// The change-inventory buckets, in the order `schema.CHANGE_BUCKETS` lists
@@ -166,12 +168,17 @@ fn push_owned(owned: &mut Vec<(String, Vec<String>)>, package_id: &str, path: St
 ///
 /// [`tables::SUITE_OWNER_PATHS`] (exact) outranks
 /// [`tables::SUITE_OWNER_PREFIXES`] (first matching prefix). An owner the
-/// workspace does not contain selects nothing.
+/// workspace does not contain selects nothing, and neither does a path in
+/// `settled` ([`recipes::RecipeChanges::settled_owners`]).
 ///
 /// # Errors
 ///
 /// A package record without a `name`.
-pub fn suite_owner_paths(files: &[String], packages: &[(String, &Object)]) -> Result<Vec<(String, Vec<String>)>> {
+pub fn suite_owner_paths(
+    files: &[String],
+    packages: &[(String, &Object)],
+    settled: &BTreeSet<String>,
+) -> Result<Vec<(String, Vec<String>)>> {
     let mut ids_by_name: HashMap<&str, &str> = HashMap::new();
     for (package_id, entry) in packages {
         ids_by_name.insert(entry.require_str("name")?, package_id);
@@ -179,6 +186,9 @@ pub fn suite_owner_paths(files: &[String], packages: &[(String, &Object)]) -> Re
     let mut owned: Vec<(String, Vec<String>)> = Vec::new();
     for raw_file in files {
         let normalized = normalized_path(raw_file);
+        if settled.contains(&normalized) {
+            continue;
+        }
         let mut owners: &[&str] = tables::SUITE_OWNER_PATHS
             .iter()
             .find(|(path, _)| *path == normalized)
@@ -630,6 +640,10 @@ pub fn declared_source_inputs(policy: &Object) -> Result<BTreeMap<String, BTreeS
 /// against the changed path; a product embed is not, since it holds the
 /// document's text, not what it transcludes.
 ///
+/// A declared test's own read of a Just file whose recipes run the same is
+/// left out, and one whose recipes changed is reported even where its source
+/// does not name the changed file (`recipes`).
+///
 /// `documents` replaces [`markdown_documents`]' search when given (the
 /// committed-tree caller lists them from Git). The result keeps the scan's
 /// order with duplicates removed.
@@ -646,6 +660,7 @@ pub fn test_input_references(
     include_slow: &BTreeSet<String>,
     source_inputs: &BTreeMap<String, BTreeSet<String>>,
     documents: Option<&[String]>,
+    recipes: &RecipeChanges,
 ) -> Result<Vec<Reference>> {
     let candidates: Vec<String> = normalized_paths(paths)
         .into_iter()
@@ -676,7 +691,11 @@ pub fn test_input_references(
         // Built once: this runs for every changed path of every reference.
         let below = format!("{named}/");
         let inside = |path: &str| path == named || path.starts_with(&below);
-        if candidates.iter().any(|path| inside(path)) {
+        let settled = !reference.product
+            && reference.unit.as_ref().is_some_and(|unit| {
+                recipes.settled_reads.contains(&(named.clone(), reference.package.clone(), unit.clone()))
+            });
+        if !settled && candidates.iter().any(|path| inside(path)) {
             references.push(reference.clone());
         }
         if reference.product {
@@ -694,6 +713,7 @@ pub fn test_input_references(
             });
         }
     }
+    references.extend(recipes.readers.iter().cloned());
     let mut seen = std::collections::HashSet::new();
     Ok(references
         .into_iter()

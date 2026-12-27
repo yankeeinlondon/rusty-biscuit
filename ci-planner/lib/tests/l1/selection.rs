@@ -2609,6 +2609,10 @@ pub(crate) mod scope {
             SourceTree::index(GitTreeView::of_files(self.files.clone()))
         }
 
+        fn files(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+            Ok(Some(GitTreeView::of_files(self.files.clone())))
+        }
+
         fn refined_inputs(&self, _root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
             self.record(["refined_inputs", commit, package].into_iter().map(str::to_owned).chain(input_paths.iter().cloned()).collect());
             match &self.refinement {

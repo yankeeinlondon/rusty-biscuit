@@ -7,6 +7,11 @@
 //! and one whose binaries are not known, or are gone, leaves its package to
 //! ordinary selection. The rules are described in
 //! `docs/cicd/test-inputs.md`.
+//!
+//! [`shipped`] asks the same search what a change to shipped code reaches.
+//! Nothing is selected from its answer.
+
+pub mod shipped;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -117,29 +122,39 @@ impl Analysis<'_> {
                 }
             }
         }
+        let report = match self.search(package, files.keys()) {
+            Ok(report) => report,
+            Err(unavailable) => return Ok(Err(unavailable)),
+        };
+        let mut selection = Tiers::new(self.head, package, policy, &report)?;
+        self.join(&mut selection, &enabled, &report);
+        Ok(Ok(selection.decide()))
+    }
+
+    /// Search `package` for the tests its changed files among `paths` reach.
+    fn search<'p>(
+        &self,
+        package: &str,
+        paths: impl IntoIterator<Item = &'p String>,
+    ) -> std::result::Result<SnapshotReport, Unavailable> {
         if Instant::now() >= self.deadline {
-            return Ok(Err(Unavailable(format!("the search for changed tests ran out of time before {package}"))));
+            return Err(Unavailable(format!("the search for changed tests ran out of time before {package}")));
         }
         let directory = self.head.routes().packages().find(|(name, _)| *name == package).map_or("", |(_, directory)| directory);
-        let owned = |path: &str| self.head.routes().owner(path) == Some(package);
-        let changed: Vec<String> = files.keys().filter(|path| owned(path)).cloned().collect();
-        let request = SnapshotRequest { directory, base: self.base, head: self.head, changed: &changed, depth: DEPTH };
-        let report = match analyze(request) {
-            Ok(report) => report,
-            Err(error) => return Ok(Err(Unavailable(format!("the search for changed tests failed in {package}: {error}")))),
-        };
-        let declared = string_list(policy, "tiers")?;
-        let mut selection = Tiers {
-            tree: self.head,
-            package,
-            declared: TIERS.iter().copied().filter(|tier| declared.iter().any(|name| name == tier)).collect(),
-            include_slow: truthy(field(policy, "l1_include_slow")?),
-            held: Tiers::held(package, &report.tests),
-            chosen: BTreeMap::new(),
-            notes: Vec::new(),
-        };
-        let limit = self.search_limit(package, &report);
-        for (path, binaries) in &enabled {
+        let changed: Vec<String> = paths.into_iter().filter(|path| self.owns(package, path)).cloned().collect();
+        analyze(SnapshotRequest { directory, base: self.base, head: self.head, changed: &changed, depth: DEPTH })
+            .map_err(|error| Unavailable(format!("the search for changed tests failed in {package}: {error}")))
+    }
+
+    fn owns(&self, package: &str, path: &str) -> bool {
+        self.head.routes().owner(path) == Some(package)
+    }
+
+    /// Join what `report` found for each test-only file, given the binaries
+    /// that compile it.
+    fn join(&self, selection: &mut Tiers<'_>, enabled: &BTreeMap<&str, Vec<Compiled>>, report: &SnapshotReport) {
+        let package = selection.package;
+        for (path, binaries) in enabled {
             if binaries.is_empty() {
                 selection.notes.push(format!("{path} is compiled only by targets CI never builds"));
             }
@@ -151,19 +166,24 @@ impl Analysis<'_> {
                     None => resolved.push(binary.id.as_str()),
                 }
             }
-            let widened = if !owned(path) {
-                Some(format!("{path} is outside {package}'s directory, where changes are not searched"))
-            } else if let Some(error) = report.errors.iter().find(|error| error.path == **path) {
-                Some(format!("{path} could not be analyzed: {}", error.reason))
-            } else {
-                limit.clone()
-            };
-            match widened {
-                Some(why) => resolved.iter().for_each(|binary| selection.binary(binary, &why)),
-                None => selection.file(path, &resolved, &report.changes),
+            let affected = Affected::Binaries(&resolved);
+            match self.unsearched(package, path, report) {
+                Some(why) => selection.widen(&affected, &why),
+                None => selection.file(path, &affected, &report.changes),
             }
         }
-        Ok(Ok(selection.decide()))
+    }
+
+    /// Why the search of `package` cannot answer for a changed file.
+    fn unsearched(&self, package: &str, path: &str, report: &SnapshotReport) -> Option<String> {
+        if !self.owns(package, path) {
+            return Some(format!("{path} is outside {package}'s directory, where changes are not searched"));
+        }
+        if let Some(error) = report.errors.iter().find(|error| error.path == path) {
+            return Some(format!("{path} could not be analyzed: {}", error.reason));
+        }
+        let limit = self.search_limits(package, report).next()?;
+        Some(format!("{package} could not be searched completely: {limit}"))
     }
 
     /// The head binaries that compile, or no longer compile, a file, without
@@ -188,17 +208,16 @@ impl Analysis<'_> {
         Ok(found.into_iter().filter(|(at, _)| !head[*at].disabled_in_ci).map(|(_, compiled)| compiled).collect())
     }
 
-    /// What limited every search of `package`, if anything did. A file nothing
-    /// compiles, such as a deliberately broken fixture, limits nothing.
-    fn search_limit(&self, package: &str, report: &SnapshotReport) -> Option<String> {
-        let compiled = |path: &str| {
+    /// What limited every search of `package`. A file nothing compiles, such
+    /// as a deliberately broken fixture, limits nothing.
+    fn search_limits(&self, package: &str, report: &SnapshotReport) -> impl Iterator<Item = String> {
+        let compiled = move |path: &str| {
             !path.ends_with(".rs")
                 || [self.base, self.head].iter().any(|tree| {
                     tree.routes().routes(path).iter().any(|route| tree.routes().targets()[route.target].package == package)
                 })
         };
-        let limit = report.limits.iter().find(|limit| compiled(&limit.path))?;
-        Some(format!("{package} could not be searched completely: {}: {}", limit.path, limit.reason))
+        report.limits.iter().filter(move |limit| compiled(&limit.path)).map(|limit| format!("{}: {}", limit.path, limit.reason))
     }
 }
 
@@ -219,6 +238,15 @@ struct Held {
     conditional: BTreeSet<&'static str>,
 }
 
+/// What a change nothing accounts for makes necessary.
+enum Affected<'a> {
+    /// These binaries compile the file, and nothing else uses it.
+    Binaries(&'a [&'a str]),
+    /// The file is shipped, so any test of the package may depend on it.
+    /// These binaries compile it.
+    Package(&'a [&'a str]),
+}
+
 /// The selection of one package while its changes are joined.
 struct Tiers<'a> {
     tree: &'a SourceTree,
@@ -227,6 +255,8 @@ struct Tiers<'a> {
     include_slow: bool,
     held: BTreeMap<String, Held>,
     chosen: BTreeMap<&'static str, Chosen>,
+    /// Every test the search named for a change, whatever was then selected.
+    named: BTreeMap<&'static str, BTreeSet<Selector>>,
     notes: Vec<String>,
 }
 
@@ -237,7 +267,21 @@ struct Chosen {
     reasons: BTreeSet<String>,
 }
 
-impl Tiers<'_> {
+impl<'a> Tiers<'a> {
+    fn new(tree: &'a SourceTree, package: &'a str, policy: &Object, report: &SnapshotReport) -> Result<Self> {
+        let declared = string_list(policy, "tiers")?;
+        Ok(Self {
+            tree,
+            package,
+            declared: TIERS.iter().copied().filter(|tier| declared.iter().any(|name| name == tier)).collect(),
+            include_slow: truthy(field(policy, "l1_include_slow")?),
+            held: Self::held(package, &report.tests),
+            chosen: BTreeMap::new(),
+            named: BTreeMap::new(),
+            notes: Vec::new(),
+        })
+    }
+
     fn held(package: &str, tests: &[SnapshotTest]) -> BTreeMap<String, Held> {
         let mut held: BTreeMap<String, Held> = BTreeMap::new();
         for test in tests {
@@ -253,15 +297,33 @@ impl Tiers<'_> {
         held
     }
 
-    /// Join the changes of one file, in the binaries that compile it.
-    fn file(&mut self, path: &str, binaries: &[&str], changes: &[SnapshotChange]) {
+    /// Select everything `affected`, because `why`.
+    fn widen(&mut self, affected: &Affected<'_>, why: &str) {
+        match affected {
+            Affected::Binaries(binaries) => binaries.iter().for_each(|binary| self.binary(binary, why)),
+            Affected::Package(_) => self.whole(why),
+        }
+    }
+
+    /// Select every declared tier whole.
+    fn whole(&mut self, why: &str) {
+        for tier in self.declared.clone() {
+            let chosen = self.chosen.entry(tier).or_default();
+            chosen.whole = true;
+            chosen.reasons.insert(format!("the whole {tier} tier: {why}"));
+        }
+    }
+
+    /// Join the changes of one file.
+    fn file(&mut self, path: &str, affected: &Affected<'_>, changes: &[SnapshotChange]) {
+        let (Affected::Binaries(binaries) | Affected::Package(binaries)) = affected;
         let here = |change: &&SnapshotChange| {
             change.path == path || matches!(&change.subject, ChangeSubject::Moved { from } if from == path)
         };
         let changes: Vec<&SnapshotChange> = changes.iter().filter(here).collect();
         if changes.is_empty() {
             let why = format!("no changed declaration was found in {path}");
-            binaries.iter().for_each(|binary| self.binary(binary, &why));
+            self.widen(affected, &why);
         }
         for change in changes {
             let at = format!("{path}:{}", change.line);
@@ -281,7 +343,8 @@ impl Tiers<'_> {
                 ChangeSubject::Declaration { .. } => None,
             };
             if let Some(why) = unaccounted {
-                binaries.iter().for_each(|binary| self.binary(binary, &why));
+                change.tests.iter().for_each(|test| drop(self.name(test)));
+                self.widen(affected, &why);
                 continue;
             }
             let ChangeSubject::Declaration { name, .. } = &change.subject else { continue };
@@ -297,19 +360,30 @@ impl Tiers<'_> {
         }
     }
 
-    /// Select one reached test, and return its binary.
-    fn test(&mut self, test: &SnapshotTest, changed: &str, at: &str) -> Option<String> {
+    /// Record one reached test, and return its binary and the tiers that run
+    /// it, none for one CI never builds. `None` for a test without a place.
+    fn name(&mut self, test: &SnapshotTest) -> Option<(String, Vec<&'static str>)> {
         let (target, name) = test.target.as_ref().zip(test.name.as_ref())?;
         let binary = test_binary(self.package, target);
         let disabled = self.tree.routes().targets().iter().any(|target| target.disabled_in_ci && binary_id(target) == binary);
         if disabled {
-            return Some(binary);
+            return Some((binary, Vec::new()));
         }
         let tiers: Vec<&'static str> =
             tiers_of(self.package, name, self.include_slow).into_iter().filter(|tier| self.declared.contains(tier)).collect();
         if tiers.is_empty() {
             self.notes.push(format!("`{name}` of {binary} belongs to no tier CI runs for {}", self.package));
         }
+        for tier in &tiers {
+            self.named.entry(tier).or_default().insert(selector_of(&binary, name, test));
+        }
+        Some((binary, tiers))
+    }
+
+    /// Select one reached test, and return its binary.
+    fn test(&mut self, test: &SnapshotTest, changed: &str, at: &str) -> Option<String> {
+        let (binary, tiers) = self.name(test)?;
+        let name = test.name.as_ref()?;
         for tier in tiers {
             let uncertain = match (&test.condition, test.ignored) {
                 (Some(condition), _) => Some(format!("`{name}` is compiled only under cfg({condition})")),
@@ -320,9 +394,8 @@ impl Tiers<'_> {
                 self.tier_of_binary(&binary, tier, &why);
                 continue;
             }
-            let selector = if test.expands { Selector::family(&binary, name) } else { Selector::exact(&binary, name) };
             let chosen = self.chosen.entry(tier).or_default();
-            chosen.selectors.insert(selector);
+            chosen.selectors.insert(selector_of(&binary, name, test));
             chosen.reasons.insert(if changed.rsplit("::").next() == name.rsplit("::").next() {
                 format!("test `{name}` of {binary} changed ({at})")
             } else {
@@ -401,6 +474,10 @@ impl Tiers<'_> {
         tests.notes.dedup();
         Decision::Tests(tests)
     }
+}
+
+fn selector_of(binary: &str, name: &str, test: &SnapshotTest) -> Selector {
+    if test.expands { Selector::family(binary, name) } else { Selector::exact(binary, name) }
 }
 
 fn listed(reasons: BTreeSet<String>) -> Vec<String> {

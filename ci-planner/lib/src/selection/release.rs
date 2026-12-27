@@ -17,7 +17,7 @@ use crate::discovery::Packages;
 use crate::doc::{Json, Object, ObjectExt};
 use crate::error::{PlanError, Result};
 use crate::host::{Tools, Workspace};
-use crate::inputs::{committed_reader, declared_source_inputs, test_input_references};
+use crate::inputs::{RecipeChanges, committed_reader, declared_source_inputs, test_input_references};
 use crate::policy::truthy;
 use crate::selection::anchors::Group;
 use crate::selection::readers::{read_release_comparison, repr, repr_str, type_name};
@@ -91,6 +91,7 @@ pub fn changelog_input(
         &include_slow,
         &declared_source_inputs(policy)?,
         Some(&documents),
+        &RecipeChanges::default(),
     )?;
     Ok(references.into_iter().next().map(|reference| reference.path))
 }

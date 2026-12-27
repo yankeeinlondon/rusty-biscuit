@@ -99,6 +99,10 @@ all:
 reference-replay *args="":
     @cargo nextest run -p ci-planner -E 'test(/^reference::/)' {{args}}
 
+# Plan the recorded example change on this checkout and compare it with its case (`--record` rewrites the case)
+example-replay *args="":
+    @python3 tests/fixtures/example/replay.py {{args}}
+
 # install CLI binary
 install *args="":
     @just build --release

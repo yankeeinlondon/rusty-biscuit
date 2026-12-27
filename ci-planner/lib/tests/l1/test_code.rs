@@ -26,7 +26,7 @@ use crate::diff::Fixture as Repository;
 use crate::inputs::Tree;
 use crate::selection::scope::{DISTRIBUTION_RECIPE, cell, cell_keys, list, record, registered_companions, suite_list, texts};
 
-const LINUX: &str = "ubuntu-latest";
+pub(crate) const LINUX: &str = "ubuntu-latest";
 const MACOS: &str = "macos-latest";
 
 /// `alpha` has every tier, an example, and a consumer; `beta` consumes it and
@@ -114,7 +114,7 @@ l2-backends = ["tmux"]
 /// selected, and a pair of commits costs ten processes.
 pub(crate) struct Change {
     base: Vec<(String, Vec<u8>)>,
-    head: Tree,
+    pub(crate) head: Tree,
     /// Overrides what the planner's search is allowed or given.
     budget: Option<Duration>,
     pub(crate) tree: Option<TreeAnswer>,
@@ -129,7 +129,7 @@ impl Change {
     }
 
     /// As [`Self::new`], with `extra` files in the base too.
-    fn over(extra: &[(&str, &str)], edits: &[(&str, Option<&str>)]) -> Self {
+    pub(crate) fn over(extra: &[(&str, &str)], edits: &[(&str, Option<&str>)]) -> Self {
         let mut head = Tree::new(&[FILES, extra].concat());
         let base = head.files.clone().into_iter().collect();
         for (path, text) in edits {
@@ -161,6 +161,14 @@ impl Change {
             files: changed.chain(deleted.iter().cloned()).collect(),
             deleted,
             ..SelectRequest::default()
+        }
+    }
+
+    fn side(&self, revision: Revision<'_>) -> Vec<(String, Vec<u8>)> {
+        match revision {
+            Revision::Commit(BASE) => self.base.clone(),
+            Revision::Checkout(HEAD) => self.head.files.clone().into_iter().collect(),
+            other => panic!("nothing here is planned from {other:?}"),
         }
     }
 
@@ -254,12 +262,14 @@ impl Tools for Change {
         if let Some(answer) = self.tree {
             return answer();
         }
-        let files: Vec<(String, Vec<u8>)> = match revision {
-            Revision::Commit(BASE) => self.base.clone(),
-            Revision::Checkout(HEAD) => self.head.files.clone().into_iter().collect(),
-            other => panic!("nothing here is planned from {other:?}"),
-        };
-        SourceTree::index(GitTreeView::of_files(files))
+        SourceTree::index(GitTreeView::of_files(self.side(revision)))
+    }
+    fn files(&self, root: &Path, revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+        if self.tree.is_some() {
+            // Whatever keeps the whole index away keeps the listing away.
+            return self.source_tree(root, revision).map(|_| None);
+        }
+        Ok(Some(GitTreeView::of_files(self.side(revision))))
     }
     fn analysis_budget(&self) -> Duration {
         self.budget.unwrap_or(ANALYSIS_BUDGET)
@@ -311,15 +321,15 @@ impl Committed {
     }
 }
 
-fn plan_of(outcome: &Outcome) -> Object {
+pub(crate) fn plan_of(outcome: &Outcome) -> Object {
     outcome.plan.as_object().expect("a plan object").clone()
 }
 
-fn original(path: &str) -> &'static str {
+pub(crate) fn original(path: &str) -> &'static str {
     FILES.iter().find(|(name, _)| *name == path).unwrap_or_else(|| panic!("{path} is not in the fixture")).1
 }
 
-fn edited(path: &str, from: &str, to: &str) -> String {
+pub(crate) fn edited(path: &str, from: &str, to: &str) -> String {
     let text = original(path);
     assert_eq!(text.matches(from).count(), 1, "{path} must hold {from:?} once");
     text.replace(from, to)
@@ -327,7 +337,7 @@ fn edited(path: &str, from: &str, to: &str) -> String {
 
 /// `match binary[ test]` of each selector of a cell; `whole` without any.
 #[track_caller]
-fn selected(plan: &Object, package: &str, environment: &str, gate: &str) -> Vec<String> {
+pub(crate) fn selected(plan: &Object, package: &str, environment: &str, gate: &str) -> Vec<String> {
     let Some(cell) = cell(plan, package, environment, gate) else { return vec!["no cell".to_owned()] };
     if !cell.contains("test_filter") {
         assert!(!cell.contains("filter_kind") && !cell.contains("selectors"));

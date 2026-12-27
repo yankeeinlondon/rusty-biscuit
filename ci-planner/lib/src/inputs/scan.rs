@@ -1274,13 +1274,7 @@ pub fn scan(
 
     for (index, target) in targets.iter().enumerate() {
         let slow = include_slow.contains(&target.package);
-        let mut pending = vec![FileUnit {
-            path: target.root.clone(),
-            module: Vec::new(),
-            test: target.kind == "test",
-            module_dir: module_dir(&target.root, true),
-            children: Vec::new(),
-        }];
+        let mut pending = vec![root_unit(target)];
         let mut visited: HashSet<String> = HashSet::new();
         while let Some(mut unit) = pending.pop() {
             if !visited.insert(unit.path.clone()) {
@@ -1307,34 +1301,7 @@ pub fn scan(
             } else {
                 declarations(&text, &mut unit, &mod_lines);
             }
-            for child in &unit.children {
-                let options = match &child.path_attribute {
-                    Some(attribute) => vec![normalize(&posix_join(posix_dirname(&unit.path), attribute))],
-                    None => {
-                        let base = child.module[unit.module.len().min(child.module.len())..]
-                            .iter()
-                            .fold(unit.module_dir.clone(), |base, part| posix_join(&base, part));
-                        vec![
-                            normalize(&posix_join(&base, &format!("{}.rs", child.name))),
-                            normalize(&posix_join(&posix_join(&base, &child.name), "mod.rs")),
-                        ]
-                    }
-                };
-                for path in options.into_iter().flatten() {
-                    if cached(&path)?.is_some() {
-                        let mut module = child.module.clone();
-                        module.push(child.name.clone());
-                        pending.push(FileUnit {
-                            module_dir: module_dir(&path, false),
-                            path,
-                            module,
-                            test: child.test,
-                            children: Vec::new(),
-                        });
-                        break;
-                    }
-                }
-            }
+            pending.extend(child_units(&unit, &mut cached)?);
             walked[index].push(unit);
         }
     }
@@ -1375,6 +1342,79 @@ pub fn scan(
         key(left).cmp(&key(right)).then_with(|| left.cmp(right))
     });
     Ok(sorted)
+}
+
+fn root_unit(target: &Target) -> FileUnit {
+    FileUnit {
+        path: target.root.clone(),
+        module: Vec::new(),
+        test: target.kind == "test",
+        module_dir: module_dir(&target.root, true),
+        children: Vec::new(),
+    }
+}
+
+/// The files `unit`'s `mod` declarations name, in declaration order; one
+/// that does not exist is left out.
+fn child_units(
+    unit: &FileUnit,
+    cached: &mut dyn FnMut(&str) -> Result<Option<std::rc::Rc<str>>>,
+) -> Result<Vec<FileUnit>> {
+    let mut found = Vec::new();
+    for child in &unit.children {
+        let options = match &child.path_attribute {
+            Some(attribute) => vec![normalize(&posix_join(posix_dirname(&unit.path), attribute))],
+            None => {
+                let base = child.module[unit.module.len().min(child.module.len())..]
+                    .iter()
+                    .fold(unit.module_dir.clone(), |base, part| posix_join(&base, part));
+                vec![
+                    normalize(&posix_join(&base, &format!("{}.rs", child.name))),
+                    normalize(&posix_join(&posix_join(&base, &child.name), "mod.rs")),
+                ]
+            }
+        };
+        for path in options.into_iter().flatten() {
+            if cached(&path)?.is_some() {
+                let mut module = child.module.clone();
+                module.push(child.name.clone());
+                found.push(FileUnit {
+                    module_dir: module_dir(&path, false),
+                    path,
+                    module,
+                    test: child.test,
+                    children: Vec::new(),
+                });
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The names of `target`'s tests that belong to the L1 tier, as nextest
+/// spells them. A test a macro writes is not seen.
+///
+/// # Errors
+///
+/// A reader failure.
+pub fn l1_tests(target: &Target, reader: &dyn InputReader, include_slow: bool) -> Result<BTreeSet<String>> {
+    let silent = Matcher::new(std::iter::empty());
+    let mut read = |path: &str| Ok(reader.read(path)?.map(std::rc::Rc::from));
+    let mut names = Vec::new();
+    let mut pending = vec![root_unit(target)];
+    let mut visited: HashSet<String> = HashSet::new();
+    while let Some(mut unit) = pending.pop() {
+        if !visited.insert(unit.path.clone()) {
+            continue;
+        }
+        let Some(text) = read(&unit.path)? else { continue };
+        let mut discard = Vec::new();
+        let mut sinks = Sinks { out: &mut discard, wide: None, tests: Some(&mut names) };
+        scan_file(&text, &mut unit, target, &silent, false, &mut sinks);
+        pending.extend(child_units(&unit, &mut read)?);
+    }
+    Ok(names.into_iter().filter(|name| is_l1(name, include_slow)).collect())
 }
 
 /// `_has_l1_test`: whether any test in one binary's walked files belongs to

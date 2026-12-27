@@ -25,6 +25,13 @@ pub const COUNTS_OUT_PLACEHOLDER: &str = "{out}";
 pub const SUITE_OWNER_PREFIXES: &[(&str, &[&str])] = &[(".github/ci/", &["repo-deps"]), (".github/workflows/", &["test-toolkit"]), ("tools/test-audit/", &["test-toolkit"])];
 /// `SUITE_OWNER_PATHS`, in insertion order.
 pub const SUITE_OWNER_PATHS: &[(&str, &[&str])] = &[(".github/ci/schemas/contract.json", &["repo-deps", "test-toolkit"]), ("pnpm-lock.yaml", &["test-toolkit"]), ("pnpm-workspace.yaml", &["test-toolkit"]), ("scripts/Cargo.toml", &["repo-deps"]), ("scripts/ci/gate-input-policy.json", &["repo-deps"]), ("tools/test-toolkit/Cargo.toml", &["test-toolkit"]), ("docs/deployment.yaml", &["repo-deps"]), ("dist-workspace.toml", &["repo-deps"]), ("about.toml", &["repo-deps"]), (".github/distribution/build-images.json", &["repo-deps"]), (".github/distribution/rollout.json", &["repo-deps"]), ("just/distribution.just", &["repo-deps"]), ("evidence-client/tests/fixtures/release-plan/plan.json", &["repo-deps"]), ("evidence-client/tests/fixtures/release-plan/release-packages.json", &["repo-deps"])];
+/// The owner-trigger paths that are Just files: the trigger, the root Just
+/// file its recipes run from, and those recipes. A change under which they
+/// run the same selects no owner ([`crate::inputs::recipes`]).
+pub const SUITE_OWNER_RECIPES: &[(&str, &str, &[&str])] = &[
+    ("just/distribution.just", "justfile", &["distribution-test"]),
+    ("tools/test-audit/justfile", "tools/test-audit/justfile", &["test", "typecheck"]),
+];
 pub const AREA_DRIFT_PREFIXES: &[&str] = &["sniff/"];
 pub const AREA_DRIFT_PATHS: &[&str] = &["ci-planner/lib/src/policy/toolchain.rs", "scripts/ci/test_resolved_plan.py"];
 pub const AREA_DRIFT_MANIFEST: &str = "Cargo.toml";
@@ -43,7 +50,7 @@ pub const CI_HOSTABLE_L2_BACKEND: &str = "tmux";
 pub const HOSTABLE_L2_SIDECARS: &[&str] = &["backend-proof", "harness-broker"];
 pub const INCLUDE_PLACEHOLDERS: &[&str] = &["{DLL_PREFIX}", "{DLL_SUFFIX}", "{EXE_SUFFIX}"];
 pub const CI_FIELDS: &[&str] = &["exclusion-class", "expiry", "gates", "native", "owner", "reason", "tests"];
-pub const CI_TEST_FIELDS: &[&str] = &["all-features", "archive-includes", "companion-suites", "features", "l1-include-slow", "l2-backends", "l2-serial-reason", "local-features", "requires-toolchain", "runner-tools", "sidecars", "source-inputs", "tiers", "unimplemented"];
+pub const CI_TEST_FIELDS: &[&str] = &["all-features", "archive-includes", "companion-suites", "features", "just-recipes", "l1-include-slow", "l2-backends", "l2-serial-reason", "local-features", "requires-toolchain", "runner-tools", "sidecars", "source-inputs", "tiers", "unimplemented"];
 pub const EXCLUSION_FIELDS: &[&str] = &["exclusion-class", "expiry", "owner", "reason"];
 pub const LINT_ENVIRONMENT: &str = "ubuntu-latest";
 pub const CHECK_ENVIRONMENT: &str = "ubuntu-latest";

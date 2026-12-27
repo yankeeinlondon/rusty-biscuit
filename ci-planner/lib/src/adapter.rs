@@ -91,6 +91,10 @@ pub const RESOLVE_COMMAND_OPTIONS: &[AdapterOption] =
 pub const BOUND_APPLY_OPTIONS: &[AdapterOption] =
     &[value("--verification"), value("--scope"), flag("--overlay-failures")];
 
+/// `ci-planner select`'s options for the document describing its plan
+/// ([`crate::selection::test_code::shipped`]).
+pub const CANDIDATE_OPTIONS: &[AdapterOption] = &[value("--candidate-out"), value("--candidate-plan")];
+
 /// An argument vector with the adapter's options taken out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SplitArgs {

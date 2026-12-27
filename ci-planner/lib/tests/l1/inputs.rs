@@ -17,7 +17,7 @@ use ci_planner::error::{PlanError, Result};
 use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
 use ci_planner::inputs::scan::{self, Target, l1_features, normalize, targets_from_metadata, transcluded};
 use ci_planner::inputs::{
-    CHANGE_BUCKETS, InputReader, archive_guard_eligible, archive_guard_selection_reason, change_bucket,
+    CHANGE_BUCKETS, InputReader, RecipeChanges, archive_guard_eligible, archive_guard_selection_reason, change_bucket,
     change_inventory, committed_reader, declared_source_inputs, is_package_source_path, markdown_documents,
     normalized_path, normalized_paths, package_has_tests, source_paths_by_package, suite_owner_paths,
     test_input_references, worktree_reader,
@@ -226,7 +226,7 @@ fn owners(files: &[&str]) -> Vec<String> {
     for (id, _) in source_paths_by_package(&files, Path::new("/repo"), &packages).expect("owned") {
         selected.insert(id);
     }
-    for (id, _) in suite_owner_paths(&files, &packages).expect("owned") {
+    for (id, _) in suite_owner_paths(&files, &packages, &BTreeSet::new()).expect("owned") {
         selected.insert(id);
     }
     selected.into_iter().collect()
@@ -338,7 +338,7 @@ fn inputs_of_two_owners_select_both() {
 #[test]
 fn a_suite_trigger_records_the_input_that_selected_it() {
     let packages = tooling_packages();
-    let owned = suite_owner_paths(&strings(&[".github/workflows/_area-ci.yml"]), &ids(&packages)).expect("owned");
+    let owned = suite_owner_paths(&strings(&[".github/workflows/_area-ci.yml"]), &ids(&packages), &BTreeSet::new()).expect("owned");
     assert_eq!(
         owned,
         vec![("test-toolkit".to_owned(), strings(&[".github/workflows/_area-ci.yml"]))]
@@ -1446,6 +1446,7 @@ fn source_input_units(changed: &[&str], declared: &[&str]) -> Vec<(String, Strin
         &BTreeSet::new(),
         &source_inputs,
         None,
+        &RecipeChanges::default(),
     )
     .expect("references")
     .into_iter()
@@ -1533,6 +1534,7 @@ fn a_test_reading_a_transcluding_document_reads_its_fragments() {
         &BTreeSet::new(),
         &BTreeMap::new(),
         None,
+        &RecipeChanges::default(),
     )
     .expect("references");
     let found: Vec<(String, Option<String>)> =
@@ -1558,6 +1560,7 @@ fn nothing_is_read_when_no_path_is_a_candidate() {
         &BTreeSet::new(),
         &BTreeMap::new(),
         None,
+        &RecipeChanges::default(),
     )
     .expect("references");
     assert!(references.is_empty());
@@ -1892,6 +1895,7 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
         &include_slow,
         &source_inputs,
         None,
+        &RecipeChanges::default(),
     )
     .expect("every read is recorded");
     let searched = started.elapsed();

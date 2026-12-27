@@ -19,6 +19,7 @@ use evidence_client::git_inputs::routes::{
 use evidence_client::git_inputs::{GixObjects, ObjectId, committed_routes, read_now, refined_inputs};
 use tree_hugger::blast_radius::snapshot::SnapshotView;
 
+use crate::adapter::UncommittedChange;
 use crate::error::{PlanError, Result};
 
 /// What a path names.
@@ -207,6 +208,17 @@ pub trait Tools {
         Ok(None)
     }
 
+    /// The files of `revision` as [`Self::source_tree`] has them, without the
+    /// index of what compiles them.
+    ///
+    /// # Errors
+    ///
+    /// When the repository is there and cannot be read.
+    fn files(&self, root: &Path, revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+        let _ = (root, revision);
+        Ok(None)
+    }
+
     /// [`ANALYSIS_BUDGET`], unless a test needs it spent.
     fn analysis_budget(&self) -> Duration {
         ANALYSIS_BUDGET
@@ -325,6 +337,17 @@ impl ProcessTools {
     }
 }
 
+/// The commit `revision` names, and the uncommitted changes over it; `None`
+/// when the checkout cannot be described that way.
+fn sides(root: &Path, revision: Revision<'_>) -> Result<Option<(ObjectId, Vec<UncommittedChange>)>> {
+    Ok(match revision {
+        Revision::Commit(commit) => Some((ObjectId(commit.to_owned()), Vec::new())),
+        Revision::Checkout(head) => {
+            crate::adapter::uncommitted_changes(root, head)?.map(|changes| (ObjectId(head.to_owned()), changes))
+        }
+    })
+}
+
 impl Tools for ProcessTools {
     fn cargo_metadata(&self, root: &Path) -> Result<Output> {
         Self::spawn(
@@ -357,14 +380,7 @@ impl Tools for ProcessTools {
 
     fn source_tree(&self, root: &Path, revision: Revision<'_>) -> Result<Option<SourceTree>> {
         let failed = |error: EvidenceError| PlanError::runtime(error.to_string());
-        let (commit, changes) = match revision {
-            Revision::Commit(commit) => (commit, Vec::new()),
-            Revision::Checkout(head) => match crate::adapter::uncommitted_changes(root, head)? {
-                Some(changes) => (head, changes),
-                None => return Ok(None),
-            },
-        };
-        let commit = ObjectId(commit.to_owned());
+        let Some((commit, changes)) = sides(root, revision)? else { return Ok(None) };
         let git = GixObjects::open(root).map_err(failed)?;
         if changes.is_empty() {
             let Ok(routes) = read_now(committed_routes(&git, &commit)).map_err(failed)? else { return Ok(None) };
@@ -376,6 +392,17 @@ impl Tools for ProcessTools {
         };
         view.overlay(changes);
         SourceTree::index(view)
+    }
+
+    fn files(&self, root: &Path, revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+        let failed = |error: EvidenceError| PlanError::runtime(error.to_string());
+        let Some((commit, changes)) = sides(root, revision)? else { return Ok(None) };
+        let git = GixObjects::open(root).map_err(failed)?;
+        let Ok(mut view) = read_now(GitTreeView::open_owned(Box::new(git), &commit)).map_err(failed)? else {
+            return Ok(None);
+        };
+        view.overlay(changes);
+        Ok(Some(view))
     }
 
     fn env(&self, name: &str) -> Option<String> {

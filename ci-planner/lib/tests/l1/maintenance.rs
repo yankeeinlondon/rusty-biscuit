@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ci_planner::doc::{Json, Object, ObjectExt};
 use ci_planner::maintenance::{
-    MaintenanceGate, MaintenanceSuite, SUITES, companion_record, registry_problems, snapshot_problems, sweep, triggered,
+    MaintenanceGate, MaintenanceSuite, SUITES, companion_record, registry_problems, snapshot_problems, sweep, sync_recipe, triggered,
 };
 use ci_planner::policy::validate_suite_registry;
 use ci_planner::selection::scope::ScopeInputs;
@@ -40,6 +40,22 @@ fn repo_deps() -> Member {
         r#"{{"tests": {{"tiers": ["L1"], "requires-toolchain": true, "companion-suites": {}}}}}"#,
         suite_list(&claims)
     ))
+}
+
+/// [`checkout`] with the `sync-recipe` registration in force too: its inputs
+/// and its claim. `repo_deps` alone stays the predecessor of that change.
+fn with_sync_recipe(table: &str) -> Fixture {
+    let mut claims = vec!["sweep".to_owned(), "sync-recipe".to_owned()];
+    claims.extend(registered_companions("repo-deps"));
+    let owner = member("repo-deps", "scripts", &["lib", "bin", "test"]).ci(&format!(
+        r#"{{"tests": {{"tiers": ["L1"], "requires-toolchain": true, "companion-suites": {}}}}}"#,
+        suite_list(&claims)
+    ));
+    let mut fixture = checkout(table, &[owner]);
+    for path in sync_recipe::SYNC_RECIPE.inputs() {
+        fixture = fixture.file(path, "# fixture\n");
+    }
+    fixture
 }
 
 /// The ubuntu L1 companions of a `repo-deps` cell that runs its ordinary
@@ -155,16 +171,38 @@ fn the_shipped_registrations_are_sound_and_feed_the_suite_registry() {
 }
 
 #[test]
-fn every_input_the_sweep_registration_binds_is_a_file_in_this_repository() {
-    let repository = ci_planner::host::FsWorkspace::new(biscuit_test_harness::manifest_dir!().join("../.."));
-    assert_eq!(snapshot_problems(&sweep::SWEEP, &repository).expect("stat"), Vec::<String>::new());
+fn the_sync_recipe_registration_is_one_syntax_check_and_no_cases() {
+    let entry = suite_registry().object_of("sync-recipe").expect("the entry");
+    assert_eq!(entry.str_of("owner"), Some("repo-deps"));
+    assert_eq!(
+        entry.strings_of("triggers"),
+        Some(owned(&["ci-planner/lib/src/maintenance/sync_recipe.rs", "scripts/sync-recipe.sh"]))
+    );
+    assert!(!entry.strings_of("inputs").expect("inputs").contains(&".github/workflows/_wsl-ci.yml".to_owned()));
+    let gates = entry.object_of("gates").expect("gates");
+    assert_eq!(gates.len(), 1);
+    let lint = gates.object_of("lint").expect("lint");
+    assert_eq!(lint.str_of("recipe"), Some("bash -n scripts/sync-recipe.sh"));
+    assert_eq!(lint.strings_of("environments"), Some(owned(&["ubuntu-latest"])));
+    assert_eq!(lint.strings_of("cases"), Some(Vec::new()));
 }
 
 #[test]
-fn the_repository_claims_the_sweep_registration_exactly_once() {
+fn every_input_a_registration_binds_is_a_file_in_this_repository() {
+    let repository = ci_planner::host::FsWorkspace::new(biscuit_test_harness::manifest_dir!().join("../.."));
+    for suite in SUITES {
+        assert_eq!(snapshot_problems(suite, &repository).expect("stat"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_repository_claims_each_registration_exactly_once() {
     let manifest = read(biscuit_test_harness::manifest_dir!().join("../../scripts/Cargo.toml"));
-    let claims = manifest.lines().filter(|line| line.trim() == "\"sweep\",").count();
-    assert_eq!(claims, 1, "scripts/Cargo.toml must claim `sweep` in companion-suites once");
+    for suite in SUITES {
+        let claim = format!("\"{}\",", suite.name);
+        let claims = manifest.lines().filter(|line| line.trim() == claim).count();
+        assert_eq!(claims, 1, "scripts/Cargo.toml must claim `{}` in companion-suites once", suite.name);
+    }
 }
 
 const NO_CASES: &[&str] = &[];
@@ -320,6 +358,38 @@ fn a_sweep_only_pull_request_selects_its_focused_checks_and_no_owner_rust_work()
     assert!(owner.str_of("selection_reason").is_some_and(|reason| reason.starts_with("maintenance input scripts/sweep.sh changed")));
     assert!(!texts(&plan, "source_packages").contains(&"repo-deps".to_owned()), "the script is not owner source");
     assert!(texts(&plan, "reverse_dependencies").is_empty(), "a script-only contract creates no dependent work");
+}
+
+/// One cell, which builds nothing: an edit to a script nothing runs.
+#[test]
+fn a_sync_recipe_only_change_plans_one_syntax_check() {
+    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let fixture = with_sync_recipe(&table);
+    for event in ["pull_request", "push"] {
+        let plan = fixture.plan(&inputs(&["scripts/sync-recipe.sh"], Some(event)));
+        assert_eq!(cell_keys(&plan), [key("repo-deps", "ubuntu-latest", "lint")], "{event}");
+        let lint = cell(&plan, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+        assert_eq!(companion_names(lint), ["sync-recipe"], "{event}");
+        assert_eq!(companion(lint, "sync-recipe").str_of("recipe"), Some("bash -n scripts/sync-recipe.sh"));
+        assert_eq!(lint.bool_of("companions_only"), Some(true));
+        assert_eq!(lint.strings_of("target_kinds"), Some(Vec::new()));
+        assert!(list(&plan, "builds").is_empty(), "{event}");
+        assert!(!texts(&plan, "source_packages").contains(&"repo-deps".to_owned()));
+    }
+}
+
+#[test]
+fn the_sync_check_joins_the_lint_another_selection_needs() {
+    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let fixture = with_sync_recipe(&table);
+    let both = fixture.plan(&inputs(&["scripts/sync-recipe.sh", SWEEP_SCRIPT], Some("pull_request")));
+    let lint = cell(&both, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+    assert_eq!(companion_names(lint), ["sweep", "sync-recipe"]);
+    assert_eq!(lint.bool_of("companions_only"), Some(true));
+    let source = fixture.plan(&inputs(&["scripts/sync-recipe.sh", OWNER_SOURCE], Some("pull_request")));
+    let lint = cell(&source, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+    assert!(companion_names(lint).contains(&"sync-recipe".to_owned()));
+    assert!(!lint.contains("companions_only"), "Clippy runs beside it");
 }
 
 /// A plan that needs a maintenance shape is never written under a
