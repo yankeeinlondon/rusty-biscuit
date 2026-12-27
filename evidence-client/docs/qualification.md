@@ -376,7 +376,8 @@ only when:
 
 - the older commit is a Git ancestor of the newer;
 - on the same commit and environment, the older observation is in the
-  newer's `retry_of` chain *within the same collection*; or
+  newer's `retry_of` chain: *within the same collection* for a test, anywhere
+  in the cell's record for a lint or check; or
 - on the same commit and environment, both stored records were produced by
   the same hosted workflow run (producer kind `hosted`, the same `workflow` and `run_id`),
   for the same cell and test filter, and the newer's `attempt` is strictly

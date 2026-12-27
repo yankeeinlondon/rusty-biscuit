@@ -7,12 +7,10 @@ the same situation, a caller can reuse it instead. This page explains what
 why a reuse attempt can fail (a *miss*), in which case the planner simply
 calculates the selection itself.
 
-The pre-push hook publishes the selections CI looks up: after a successful
-review it submits the selection it calculated as a selection-only inbox
-submission, unless the context is unpublishable, the selection was withheld
-([`analysis-unavailable`](#requests-that-never-share)), the evidence authority is
-not `r2`, or the activation does not write. A push to `main` hands its
-selection to protected ingestion as well. On a pull request with the `r2`
+The pre-push hook does not take part: it stores each pushed commit's
+[list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit) under
+the commit, not under a planning context. A push to `main` hands its
+selection to protected ingestion. On a pull request with the `r2`
 authority, the `ci.yml` scope job runs `context`, collects candidates with
 `evidence-client plan candidates`, then `resolve`, `evidence-client verify`,
 and the bound `apply --verification`. Under the `notes` authority it

@@ -557,10 +557,10 @@ changing it:
 - **The hook resolves authority once** in `scripts/ci-push/bucket.rs`.
   The library reads the committed signal from the exact canonical main
   SHA. Only a local transport outage allows the owner-restricted cache.
-  In `r2`, the hook verifies inbox and durable candidates together, stages
-  public proof separately from private reports, and submits it through a
-  create-only Git lease before the ordinary push. The existing gate
-  outcome governs that push. No authority state records or publishes a
+  In `r2`, the hook reads or stores the commit's one list of tests before any
+  gate, runs only this system's open entries, and stores each result directly
+  in R2; a list or result it cannot store refuses the push. A failed entry is
+  rerun and its new result names the failure it replaces. No authority state records or publishes a
   scope receipt. See [authority](../../../evidence-client/docs/cutover.md)
   and [inbox](../../../evidence-client/docs/inbox.md).
 - **A reusable run never uses the developer checkout.** A run of the

@@ -164,7 +164,7 @@ fn hosted_predecessor<'a>(observation: &Object, merged: &'a [Object]) -> Option<
 }
 
 /// `observation` re-identified as the retry of `predecessor`.
-fn with_retry_of(observation: &Object, predecessor: &str) -> Object {
+pub(crate) fn with_retry_of(observation: &Object, predecessor: &str) -> Object {
     let mut body = observation.without("observation_id");
     body.insert("retry_of", Json::string(predecessor));
     let mut identified = Object::new();

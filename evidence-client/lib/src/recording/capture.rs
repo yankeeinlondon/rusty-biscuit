@@ -1112,17 +1112,18 @@ pub async fn finish(
         }
         commands.push((observation, capture.argv.clone(), capture.build.clone()));
     }
-    // A command retry resolves only within its original run, so a bound
-    // predecessor outside the capture cannot be one.
     let own_commands: BTreeMap<&str, &CommandObservation> =
         commands.iter().map(|(observation, _, _)| (observation.id(), observation)).collect();
     for (observation, _, _) in &commands {
         let body = observation.body();
         if let Some(previous) = body.retry_of.as_deref()
             && own_commands.get(previous).is_none_or(|earlier| earlier.body().run != body.run)
+            && !request.retried.iter().any(|chain| {
+                chain.predecessor() == previous && (&chain.cell().package, &chain.cell().gate) == (&body.package, &body.gate) && !chain.commands().is_empty()
+            })
         {
             return Err(invalid(format!(
-                "command observation {} retries {previous}, which is not a command of its own run in this capture; a command retry stays within its original run",
+                "command observation {} retries {previous}, which is neither a command of its own run in this capture nor the predecessor of a carried chain of its cell",
                 observation.id()
             )));
         }

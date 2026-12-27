@@ -1129,8 +1129,8 @@ fn attempt_proof_writes_key_each_proof_by_its_original_id_and_bind_the_original_
         request.commands = vec![CommandCapture { observation: retrying.canonical().into_bytes(), argv: vec!["just".into(), "lint".into()], build: None }];
         let error = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect_err("not recordable");
         assert!(
-            error.to_string().contains("a command retry stays within its original run"),
-            "bound or not, a command observation retries only within its own run: {error}"
+            error.to_string().contains("nor the predecessor of a carried chain of its cell"),
+            "bound or not, a command observation of a later run carries what it retries: {error}"
         );
     }
 
@@ -1695,6 +1695,51 @@ fn a_retry_in_a_later_run_carries_its_recorded_predecessor_and_clears_it() {
     assert_eq!(conflicted.state, CellState::Rejected, "{conflicted:?}");
     assert!(conflicted.reasons.iter().any(|reason| reason.starts_with("conflicting-evidence")), "{:?}", conflicted.reasons);
     assert!(chain_of(&store, HEAD, &id_of(&failure), None).is_ok(), "the failure is still a retry's to clear");
+}
+
+/// The lint counterpart: every later run at the commit names the one failure
+/// left and carries all before it, and a pass leaves none to replace.
+#[test]
+fn a_later_lint_carries_every_recorded_failure_it_replaces() {
+    use evidence_client::qualification::Plan;
+    let store = std::sync::Arc::new(crate::common::memory::MemoryStore::new());
+    let (context, target) = (RepositoryContext::rusty_biscuit(), cell("alpha", ENVIRONMENT, "lint"));
+    let plan = Plan::from_value(&evidence_client::canonical::load_strict(&plan_bytes(HEAD), 1 << 20).expect("json"), "plan").expect("a plan");
+    let chain = |head: &str, survivors: &[String]| {
+        let (head, tree) = (ObjectId(head.into()), ObjectId(TREE.into()));
+        ready(recording::recorded_failure_chain(store.as_ref(), &EmptyTree, &context, &Scope::Main, &plan, &target, &head, &tree, survivors))
+    };
+    let run = |id: &str, retried: Option<recording::RetryChain>| {
+        let dirs = Dirs::new();
+        let (lint, status) = failing_lint(HEAD, TREE);
+        let run = CommandRun { run_id: id.into(), ..lint.body().run.clone() };
+        let own = CommandObservation::new(CommandObservationBody { run, ..lint.body().clone() }).expect("a lint").canonical().into_bytes();
+        let observation = retried.as_ref().map_or(own.clone(), |chain| chain.link_command(&own).expect("linked").expect("the chain's cell"));
+        let mut begin = begin_request(&dirs, HEAD, vec![target.clone()]);
+        begin.predecessors = retried.iter().map(|chain| chain.predecessor().to_owned()).collect();
+        let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        dirs.write_run("lint-status.json", &status);
+        let mut request = finish_request(&dirs, &session, None);
+        request.scope = Scope::Main;
+        request.reference = "refs/heads/main".into();
+        request.commands = vec![CommandCapture { observation, argv: vec!["just".into(), "lint".into()], build: None }];
+        request.retried = retried.into_iter().collect();
+        let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("recorded");
+        ready(crate::recording::client(store.clone()).append(&finished.bundle)).expect("appended");
+        finished.proofs.keys().next().expect("the run's own proof").clone()
+    };
+
+    let first = run("capture-1", None);
+    let second = run("capture-2", chain(HEAD, std::slice::from_ref(&first)).expect("read"));
+    let found = chain(HEAD, std::slice::from_ref(&second)).expect("read").expect("a chain");
+    assert_eq!(found.commands().iter().map(CommandObservation::id).collect::<Vec<_>>(), [&second, &first]);
+    assert!(found.observations().is_empty() && found.link_collection(&collection_at(HEAD, TREE, &[])).expect("valid").is_none());
+
+    let elsewhere = chain(&"9".repeat(40), std::slice::from_ref(&second)).expect("read");
+    assert!(elsewhere.is_none(), "ancestry orders results of different commits");
+    let third = run("capture-3", None);
+    let error = chain(HEAD, &[second, third]).expect_err("one run replaces one failure");
+    assert!(error.to_string().contains("2 unordered failures"), "{error}");
 }
 
 /// A predecessor whose evidence cannot be carried is refused before any

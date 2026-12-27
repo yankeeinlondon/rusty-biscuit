@@ -394,9 +394,9 @@ submitting, and a retry prepares the same bytes, so it reaches the same ref.
 
 A submission that cannot be pushed is never reported as published. The
 bundle stays pending on the host, with its attempt proofs, and
-`evidence-client inspect` lists it. The pre-push hook names the retry after
-`Inbox submission failed (…)`. (`publish-receipt` does not use the inbox: it
-[stores directly](recording.md#test-outcome-and-publication-outcome-are-separate).)
+`evidence-client inspect` lists it. (The pre-push hook and `publish-receipt` do
+not use the inbox: they
+[store directly](recording.md#test-outcome-and-publication-outcome-are-separate).)
 To retry, submit the saved bundle explicitly; the bundle ID is the one `record-cells` or
 `capture finish` printed:
 

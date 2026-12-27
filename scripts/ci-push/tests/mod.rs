@@ -6,6 +6,7 @@ mod capture;
 mod constraints;
 mod documents;
 mod git;
+mod lists;
 mod orchestration;
 mod parity;
 mod planner;

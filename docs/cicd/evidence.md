@@ -180,7 +180,8 @@ reuse result. The authority is the committed file
 says why on stderr. In `notes`, bootstrap uses the Git-note readers and
 publishers. In `paused`, CI retains artifact inputs for recovery and grants no
 reuse. In `r2`, the client checks the private bucket and qualified public inbox
-refs. An expired report cannot qualify a result. See
+refs, and a push stores its [list of tests](../topics/ci-cd.md#one-list-of-tests-per-commit)
+and results in the bucket. An expired report cannot qualify a result. See
 [ingestion and recovery](evidence-ingestion.md) and the
 [R2 operator guide](../../evidence-client/docs/operations.md).
 
@@ -222,7 +223,7 @@ unknown, so the work runs, earns no credit, and records nothing.
 | --- | --- |
 | `legacy` | Plan generation 14 (the default) and version-1 records: no new flag is passed. |
 | `active` | `--plan-generation 15` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
-| `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
+| `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The hook refuses a push to this repository; elsewhere the gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
 Only canonical main's pin can select `active`: building a branch whose client
 advertises the new generations changes nothing until main's pin does. Passing
@@ -286,7 +287,7 @@ Each example names the command a developer runs, what it prints, and what is
 recorded. They assume the authority is `r2` and the activation decision is
 `active` unless they say otherwise; under `legacy` the same commands write
 version-1 records without attempt proofs, and under `paused` every attempt is
-kept as a local pending bundle and nothing is submitted. Output is abridged
+kept as a local pending bundle and nothing is stored. Output is abridged
 with `…`; host names, keys, and commit IDs are placeholders.
 
 A rig leg (`just cross-check`, and `just ci-seed`, which runs it) publishes
@@ -483,52 +484,27 @@ not, CI runs only that suite.
 Commit, then run `just ci-local` or push (or rerun `just cross-check`) to
 produce evidence CI can reuse.
 
-### A failed submission and its retry
+### Results that could not be stored
 
-When a pending bundle cannot be pushed to the inbox (for example, the
-network drops), the attempt and its proof stay on the host and nothing is
-reported as published. The hook says the bundle was retained and that the
-inbox submission failed, and CI runs those cells itself. The gates' result is
-unchanged.
-
-A rig leg does not use the inbox: it stores its results directly in
+The pre-push hook, a rig leg, and `just ci-seed` store results directly in
 Cloudflare R2 with this machine's
 [writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host).
-When it cannot, it prints "cross-check: recorded a passing … observation for
-biscuit-hash locally; it could not be stored (…)" and its publisher exits `4`.
-Retry that one with `evidence-client publish-bundle --bundle <bundle id>`.
+When a write fails (the network drops, or the machine has no key), the results
+stay on the machine and are not reported as stored:
 
-The bundle stays under `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/`.
-Retry it explicitly by its ID, the last component of the path the hook
-printed:
+- **The hook** refuses the push, even though the tests passed.
+- **A rig leg** prints "cross-check: recorded a passing … observation for
+  biscuit-hash locally; it could not be stored (…)", and its publisher exits `4`.
+
+Each keeps the results under
+`$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/` and prints the bundle's
+ID. Store them without running the tests again, then push again:
 
 ```sh
-python3 scripts/ci/evidence_client.py exec -- inbox submit --bundle <bundle id>
-# Submitted refs/heads/evidence/inbox/… at <commit>
+python3 scripts/ci/evidence_client.py exec -- publish-bundle --bundle <bundle id>
 ```
 
-| State | What it means |
-| --- | --- |
-| `submitted` | the inbox ref holds this submission; it is not in the evidence store yet |
-| `stored` | the ref is gone because a verified ingestion receipt shows the submission was stored |
-
-A submission that was pushed but not yet ingested is only `submitted`.
-Readers can still use it from the open inbox (inbox reuse needs a bucket
-reader to order it), and protected ingestion makes it `stored`. Submitting
-again prepares the same bytes and reaches the same ref, and submitting never
-removes the bundle.
-
-A retry succeeds when the earlier push did land (the ref holds this
-submission), when nothing was pushed or the remote rejected every push, or
-when the evidence store records the ref's earlier lifetime. The bundle keeps
-what Git reported about each push. An absent ref that a push created, or
-whose push ended without any report from the remote, is refused (exit 7)
-unless the evidence store records that lifetime: the client cannot tell a
-push that never landed from one that was ingested and whose ref was deleted.
-Without that record the bundle is kept, but the cell's evidence has to come
-from a new run. The pre-push hook prints the retry
-command, `evidence-client inbox submit --bundle <bundle id>`. See
-[submitting: submitted and stored](../../evidence-client/docs/inbox.md#submitting-submitted-and-stored).
+Storing the same bundle twice is safe. The second time changes nothing.
 
 ### Advisory results during an outage
 

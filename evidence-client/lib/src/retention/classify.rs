@@ -67,12 +67,13 @@ fn members(record: &CellRecord) -> Vec<Member<'_>> {
             });
         }
     }
+    let links: HashMap<&str, Option<&str>> = record
+        .command_groups()
+        .iter()
+        .flat_map(|group| group.observations())
+        .map(|observation| (observation.id(), observation.body().retry_of.as_deref()))
+        .collect();
     for group in record.command_groups() {
-        let links: HashMap<&str, Option<&str>> = group
-            .observations()
-            .iter()
-            .map(|observation| (observation.id(), observation.body().retry_of.as_deref()))
-            .collect();
         for observation in group.observations() {
             let body = observation.body();
             members.push(Member {

@@ -1,17 +1,11 @@
-//! What a push may publish: HEAD's pristine selection after a successful
-//! review, and a validation receipt after a complete run of the gates on
-//! exactly the outgoing tree.
+//! What a push may publish of the gates it ran: a validation receipt after a
+//! complete run of the gates on exactly the outgoing tree.
 //!
-//! The two prove different things. The selection describes the committed tree
-//! and never depends on the checkout, the gates, or evidence: it is the plan
-//! the planner calculated before any reuse or local ban, submitted with its
-//! claim as a selection-only inbox submission that carries no outcome.
-//! Validation describes what the gates ran, so it is withheld (with its
-//! reason printed) whenever the run may not have been the outgoing tree's or
-//! may not have finished. A lint is evidence without a test, so a run that
-//! executed no test still publishes its lints. Reports move to their durable
-//! home before a receipt names them; publication failures are advisory,
-//! because CI then calculates and executes itself.
+//! It describes what the gates ran, so it is withheld (with its reason
+//! printed) whenever the run may not have been the outgoing tree's or may not
+//! have finished. A lint is evidence without a test, so a run that executed no
+//! test still publishes its lints. Reports move to their durable home before a
+//! receipt names them.
 //!
 //! A reusable run is one the gates ran in a private worktree of HEAD under a
 //! capture bound before launch ([`super::capture`]); that worktree, not the
@@ -19,11 +13,12 @@
 //!
 //! The evidence authority decides where a validation receipt goes: the
 //! environment's notes ref (`notes`, with the lints the gates ran), a pending bundle that is not uploaded
-//! (`paused`), or a create-only public Git inbox submission (`r2`). Under
-//! `paused` and `r2` the bundle is staged by `capture::finish`, in the
-//! cell-record generation the push's activation selects; an activation that
-//! refuses writes withholds the receipt instead. A selection is submitted
-//! only under `r2` with an activation that writes, before any gate runs.
+//! (`paused`), or the evidence bucket (`r2`). Under `paused` and `r2` the
+//! bundle is staged by `capture::finish`, in the cell-record generation the
+//! push's activation selects; an activation that refuses writes withholds the
+//! receipt instead. Under `notes` a failed publication is advisory, because CI
+//! then executes the cells itself; under `r2` it blocks the push
+//! ([`Validation::unstored`]).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -39,14 +34,14 @@ use evidence_client::qualification::ProofFile;
 use evidence_client::recording::capture::{
     AttemptOutcome, CommandCapture, CompanionOutcome, FinishRequest, Finished, ProofWrites, Session,
 };
-use evidence_client::recording::public_staging;
+use evidence_client::recording::{RetryChain, public_staging};
 use evidence_client::recording::staged::{RECORDABLE_GATES, staged_records};
 use gix::ObjectId;
 use sniff::os::OsType;
 
 use super::bucket::{self, Authority};
 use super::capture::{self, Capture};
-use super::review::{FirstContext, PushReview, SelectionDraft};
+use super::review::{FirstContext, PushReview};
 use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
 
 /// The staging subdirectory the gates write reports into.
@@ -69,31 +64,6 @@ const MAINTENANCE_FILES: [&str; 2] = ["companions-expected.json", "companions.js
 /// Overrides the durable evidence root (default `<home>/.rusty-biscuit/ci-evidence`).
 pub const EVIDENCE_DIRECTORY_VARIABLE: &str = "BISCUIT_CI_EVIDENCE_DIR";
 
-/// The fate of HEAD's pristine selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelectionPublication {
-    /// No HEAD context was reviewed, or the review was blocked.
-    NotRecorded,
-    /// Nothing was submitted, and why: an unpublishable planning context, an
-    /// authority or activation that publishes nothing, or a host with no CI
-    /// environment.
-    Withheld(String),
-    /// Submitted to the inbox at `locator` (`ref@commit`).
-    Submitted { base: ObjectId, locator: String },
-    /// The submission failed; CI plans itself.
-    Failed { base: ObjectId, message: String },
-}
-
-/// One selection-only inbox submission: the claim, the selection bytes it
-/// names, the source they were planned for, and the host's environment.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SelectionSubmission {
-    pub source: evidence_client::pending::SourceContext,
-    pub environment: String,
-    pub claim: evidence_client::plan_contract::transport::SelectionClaim,
-    pub selection: Vec<u8>,
-}
-
 /// The fate of the validation receipt once the gates ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Validation {
@@ -110,7 +80,8 @@ pub enum Validation {
         cells: Option<usize>,
         report_dir: PathBuf,
     },
-    /// Recorded locally; the remote did not take it (publish status 4).
+    /// Recorded locally; the remote (publish status 4) or the bucket did not
+    /// take it.
     RecordedLocally { environment: String, report_dir: PathBuf },
     /// The observation could not be recorded.
     PublishFailed { report_dir: PathBuf },
@@ -121,6 +92,35 @@ pub enum Validation {
         report_dir: PathBuf,
         bundle: PathBuf,
     },
+}
+
+impl Validation {
+    /// Why this run's results are not in the bucket although it produced
+    /// them; `None` when they are, or when the run was never this commit's
+    /// (its checkout was dirty, narrowed, or moved), which leaves the entries
+    /// open for another run.
+    pub(super) fn unstored(&self) -> Option<String> {
+        let kept = |report_dir: &Path| format!("the reports are kept under {}", report_dir.display());
+        match self {
+            Validation::RecordFailed { report_dir } | Validation::PublishFailed { report_dir } => Some(format!(
+                "this machine's test results could not be recorded, for the reason above; {}.",
+                kept(report_dir)
+            )),
+            Validation::RecordedLocally { report_dir, .. } => Some(format!(
+                "this machine's test results could not be stored, for the reason above; {}. Once they are stored, push again: what passed is not run again.",
+                kept(report_dir)
+            )),
+            Validation::Withheld(
+                reason @ (WithholdReason::CaptureUnavailable
+                | WithholdReason::SnapshotChanged
+                | WithholdReason::ReportRetentionFailed
+                | WithholdReason::Incomplete
+                | WithholdReason::NoLocalPlan
+                | WithholdReason::EmptyManifest),
+            ) => Some(format!("this machine's test results could not be recorded: {reason}.")),
+            Validation::Withheld(_) | Validation::Published { .. } | Validation::Paused { .. } => None,
+        }
+    }
 }
 
 /// The first nine hex digits, as the hook names commits.
@@ -140,63 +140,6 @@ pub fn ci_environment(os: &OsType, kernel: &str) -> Option<&'static str> {
         OsType::Linux => Some("ubuntu-latest"),
         _ => None,
     }
-}
-
-/// Submits HEAD's pristine selection, if the review drafted one. Every
-/// outcome is narrated; none blocks the push.
-pub(super) fn publish_selection(flow: &mut Flow<'_, '_>, remote_name: &str, review: &PushReview) {
-    let Some(draft) = &review.selection else {
-        return;
-    };
-    let head = short(review.head);
-    let ready = match draft {
-        SelectionDraft::Withheld(reason) => return withhold_selection(flow, &head, reason.clone()),
-        SelectionDraft::Ready(ready) => ready,
-    };
-    let refusal = match flow.bucket.authority() {
-        Authority::Notes => Some("the evidence authority is notes, which ingests no inbox submission".to_owned()),
-        Authority::Paused => Some(format!("evidence publication is paused ({})", flow.bucket.source())),
-        Authority::R2 if !flow.bucket.activation().writes() => Some(
-            "canonical main enables evidence generations this client does not write".to_owned(),
-        ),
-        Authority::R2 => None,
-    };
-    if let Some(reason) = refusal {
-        return withhold_selection(flow, &head, reason);
-    }
-    let Some(environment) = flow.session.environment() else {
-        return withhold_selection(flow, &head, "this host's operating system has no CI environment".to_owned());
-    };
-    let submission = SelectionSubmission {
-        source: evidence_client::pending::SourceContext {
-            repository_id: bucket::context().repository_id,
-            reference: format!("refs/heads/{}", ready.branch),
-            head: evidence_client::git_inputs::ObjectId(review.head.to_string()),
-            tree: ready.tree.clone(),
-        },
-        environment,
-        claim: ready.claim.clone(),
-        selection: ready.selection.clone(),
-    };
-    let base = short(ready.base);
-    flow.report.outcome.selection = match flow.bucket.submit_selection(&mut *flow.session, remote_name, &submission) {
-        Ok(locator) => {
-            flow.info(format!("Submitted the selection of {head} (base {base}) at {locator}."));
-            SelectionPublication::Submitted { base: ready.base, locator }
-        }
-        Err(error) => {
-            let message = error.to_string();
-            flow.say(Diagnostic::Advisory(format!(
-                "Selection SUBMISSION failed for {head} (calculated against {base}, not submitted to {remote_name}); CI will calculate scope itself. {message}"
-            )));
-            SelectionPublication::Failed { base: ready.base, message }
-        }
-    };
-}
-
-fn withhold_selection(flow: &mut Flow<'_, '_>, head: &str, reason: String) {
-    flow.info(format!("No selection is submitted for {head}: {reason}."));
-    flow.report.outcome.selection = SelectionPublication::Withheld(reason);
 }
 
 /// Decides, retains, records, and publishes the validation receipt of a
@@ -230,13 +173,13 @@ pub(super) fn publish_validation(
             return withhold(flow, WithholdReason::ActivationRefused);
         }
     }
-    let session = match capture {
-        Capture::Bound { root, session } => {
+    let (session, retries) = match capture {
+        Capture::Bound { root, session, retries } => {
             if let Some(problem) = capture::checkout_problem(flow, root, session) {
                 flow.say(Diagnostic::Advisory(format!("The private worktree {} changed {problem}.", root.display())));
                 return withhold(flow, WithholdReason::SnapshotChanged);
             }
-            session.as_ref()
+            (session.as_ref(), retries.as_slice())
         }
         Capture::Unavailable { reason, .. } => {
             flow.say(Diagnostic::Advisory(format!("No capture: {reason}.")));
@@ -269,7 +212,7 @@ pub(super) fn publish_validation(
         return false;
     }
 
-    let run = Run { session, gates, reports: &reports };
+    let run = Run { session, gates, reports: &reports, retries };
     // No prior receipt is merged: the note is a collection of observations,
     // and `observation_notes.py` unions this run into it after fetching the
     // remote ref itself.
@@ -445,7 +388,6 @@ fn command_request(
         archive: None,
         companions,
         writes,
-        // A hook run retries nothing: a same-head attempt stays unordered.
         retried: Vec::new(),
     })
 }
@@ -507,6 +449,8 @@ struct Run<'a> {
     gates: &'a GateRun,
     /// The staged reports, where the gates wrote their build facts.
     reports: &'a Path,
+    /// The recorded failures its results replace.
+    retries: &'a [RetryChain],
 }
 
 /// A validation receipt [`record_receipt`] wrote.
@@ -561,11 +505,11 @@ struct Publication<'a> {
 /// The `paused` and `r2` publication: the receipt becomes the version-3
 /// collection `observation_notes.py` would have written, `capture::finish`
 /// stages it with the run's lints and checks as a pending bundle in the
-/// evidence directory, and, under `r2` only, the bundle is submitted to the
-/// public Git inbox.
+/// evidence directory, and, under `r2` only, the bundle is stored in the
+/// bucket.
 ///
-/// A bundle is published whole, so when its tests cannot be staged or made
-/// public, the lints and checks go into a second bundle of their own. It holds
+/// A bundle is stored whole, so when its tests cannot be staged or projected
+/// to what may be shared, the lints and checks go into a second bundle of their own. It holds
 /// an empty collection and no test cell, and the result returned is still
 /// that of the tests.
 fn stage_bundle(
@@ -586,7 +530,9 @@ fn stage_bundle(
     let (commands, companions) = local_activities(flow, run, &run_root, writes);
     let count = commands.len();
     let commands = commands.into_iter().map(|(_, command)| command).collect();
-    let request = match command_request(first, run, run_root, commands, companions, writes) {
+    let request = match link_commands(commands, run.retries).and_then(|(commands, retried)| {
+        command_request(first, run, run_root, commands, companions, writes).map(|request| FinishRequest { retried, ..request })
+    }) {
         Ok(request) => request,
         Err(detail) => {
             unstaged(flow, head, &detail);
@@ -599,12 +545,14 @@ fn stage_bundle(
         None => None,
         Some((receipt, projected)) => {
             let finished = test_collection(first, &receipt.bytes, home, projected.as_ref().ok(), &request.run_root)
-                .and_then(|collection| finish_bundle(flow, &FinishRequest { collection: Some(collection), ..request.clone() }, root));
+                .and_then(|collection| link_tests(collection, run.retries))
+                .and_then(|(collection, mut retried)| {
+                    retried.extend(request.retried.iter().cloned());
+                    finish_bundle(flow, &FinishRequest { collection: Some(collection), retried, ..request.clone() }, root)
+                });
             match finished {
                 Ok(finished) => {
-                    let public = projected.and_then(|(_, listings)| {
-                        public_staging::save_listings(finished.bundle.path(), &listings).map_err(|error| error.to_string())
-                    });
+                    let public = projected.map(|_| ());
                     let complete = public.is_ok() || flow.bucket.authority() == Authority::Paused;
                     let result = deliver(flow, &finished.bundle, public, tests.describe(count, &publication.environment), &publication);
                     if complete {
@@ -635,6 +583,34 @@ fn stage_bundle(
     test_result.unwrap_or(commands_result)
 }
 
+/// `commands` naming the recorded failure each replaces, with the chains used.
+fn link_commands(
+    mut commands: Vec<CommandCapture>, retries: &[RetryChain],
+) -> Result<(Vec<CommandCapture>, Vec<RetryChain>), String> {
+    let mut used = Vec::new();
+    for chain in retries {
+        for command in &mut commands {
+            if let Some(linked) = chain.link_command(&command.observation).map_err(|error| error.to_string())? {
+                command.observation = linked;
+                used.push(chain.clone());
+            }
+        }
+    }
+    Ok((commands, used))
+}
+
+/// The same of a test collection, which then carries each chain it uses.
+fn link_tests(mut collection: Vec<u8>, retries: &[RetryChain]) -> Result<(Vec<u8>, Vec<RetryChain>), String> {
+    let mut used = Vec::new();
+    for chain in retries {
+        if let Some(linked) = chain.link_collection(&collection).map_err(|error| error.to_string())? {
+            collection = linked;
+            used.push(chain.clone());
+        }
+    }
+    Ok((collection, used))
+}
+
 fn unstaged(flow: &mut Flow<'_, '_>, head: &str, detail: &str) {
     flow.say(Diagnostic::Advisory(format!(
         "No validation receipt for {head}: the run could not be staged as a pending bundle. {detail}"
@@ -649,13 +625,13 @@ fn finish_bundle(flow: &mut Flow<'_, '_>, request: &FinishRequest, root: &Path) 
     Ok(finished)
 }
 
-/// Submits a staged bundle, or under `paused` keeps it. `public` says why it
-/// cannot be made public, if it cannot; `what` is [`Tests::describe`]'s.
+/// Stores a staged bundle, or under `paused` keeps it. `public` says why its
+/// reports cannot be projected to what may be shared, if they cannot; `what` is [`Tests::describe`]'s.
 fn deliver(
     flow: &mut Flow<'_, '_>, bundle: &PendingBundle, public: Result<(), String>, what: (String, Option<usize>),
     publication: &Publication<'_>,
 ) -> Validation {
-    let Publication { head, environment, report_dir, remote } = publication;
+    let Publication { head, environment, report_dir, .. } = publication;
     let (what, cells) = what;
     let path = bundle.path().to_path_buf();
     let (environment, report_dir) = (environment.clone(), report_dir.clone());
@@ -668,16 +644,15 @@ fn deliver(
         )));
         return Validation::Paused { environment, report_dir, bundle: path };
     }
-    let published =
-        public.and_then(|()| flow.bucket.publish(&mut *flow.session, remote, bundle).map_err(|error| error.to_string()));
+    let published = public.and_then(|()| flow.bucket.publish(&mut *flow.session, bundle).map_err(|error| error.to_string()));
     match published {
-        Ok(locator) => {
-            flow.info(format!("Submitted {what} for {head} at {locator}. Reports retained under {}.", report_dir.display()));
+        Ok(()) => {
+            flow.info(format!("Stored {what} for {head}. Reports retained under {}.", report_dir.display()));
             Validation::Published { environment, cells, report_dir }
         }
         Err(error) => {
             flow.say(Diagnostic::Advisory(format!(
-                "Local evidence retained as pending bundle {}. Inbox submission failed ({error}); CI will retain {environment}. Retry with `evidence-client inbox submit --bundle {}`.",
+                "{what} for {head} are retained locally as pending bundle {} and could not be stored: {error}. Retry with `evidence-client publish-bundle --bundle {}`.",
                 path.display(),
                 bundle.id()
             )));
@@ -686,7 +661,7 @@ fn deliver(
     }
 }
 
-/// The receipt and listings the inbox may publish, projected from the
+/// The receipt and listings that may leave this host, projected from the
 /// retained reports into `public`.
 fn project_receipt(receipt: &[u8], report_dir: &Path, public: &Path) -> Result<(Json, public_staging::PublicListings), String> {
     let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
@@ -697,7 +672,7 @@ fn project_receipt(receipt: &[u8], report_dir: &Path, public: &Path) -> Result<(
 
 /// Copies each selected listing to the name `capture::finish` reads in the
 /// run root, so a test observation's proof cites the listing the gates ran
-/// with; `save_listings` keeps the bundle's own copy.
+/// with.
 fn place_listings(run_root: &Path, listings: &public_staging::PublicListings) -> Result<(), String> {
     for (cell, bytes) in &listings.selected {
         let path = run_root.join(ProofFile::ExpectedListing.name(&cell.package, &cell.gate));

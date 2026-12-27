@@ -14,15 +14,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use evidence_client::canonical::load_strict;
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::keys::CellKey;
+use evidence_client::keys::{CellKey, Scope, branch_digest};
 use evidence_client::plan_contract::REFINED_PLAN_SCHEMA_VERSIONS;
+use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
+use evidence_client::recording::RetryChain;
 use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, ProofWrites, Session, SmokeCode};
 use evidence_client::recording::observe;
 
 use super::review::PushReview;
-use super::{Diagnostic, Flow, short};
+use super::{Diagnostic, Flow, bucket, short};
 
 /// The capture staging directory inside the push's staging directory.
 const CAPTURE_DIRECTORY: &str = "capture";
@@ -63,7 +66,8 @@ pub(super) enum Capture {
     Smoke,
     /// A reusable selection bound before launch; the gates run in `root`, a
     /// private worktree of the outgoing HEAD.
-    Bound { root: PathBuf, session: Box<Session> },
+    /// `retries` are the recorded failures the run's results replace.
+    Bound { root: PathBuf, session: Box<Session>, retries: Vec<RetryChain> },
     /// A reusable selection that could not be isolated (`root` is `None`)
     /// or bound; publication is withheld, and `reason` says why.
     Unavailable { root: Option<PathBuf>, reason: String },
@@ -100,9 +104,9 @@ pub(super) fn prepare(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path,
         root.display()
     ));
     match begin(flow, review, plan, &root, staging) {
-        Ok(session) => {
+        Ok((session, retries)) => {
             flow.info(session.preflight().join("\n"));
-            Capture::Bound { root, session: Box::new(session) }
+            Capture::Bound { root, session: Box::new(session), retries }
         }
         Err(reason) => {
             flow.info(format!("capture: smoke: {reason}; nothing is published"));
@@ -111,7 +115,9 @@ pub(super) fn prepare(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path,
     }
 }
 
-fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path, staging: &Path) -> Result<Session, String> {
+fn begin(
+    flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path, staging: &Path,
+) -> Result<(Session, Vec<RetryChain>), String> {
     let bytes = std::fs::read(plan).map_err(|error| format!("cannot read the reviewed plan {}: {error}", plan.display()))?;
     let environment = flow.session.environment().ok_or("this host's operating system has no CI environment")?;
     let head = review.head.to_string();
@@ -124,6 +130,7 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
     if cells.is_empty() {
         return Err(format!("the reviewed plan leaves no {environment} cell for this host to run"));
     }
+    let retries = failures_to_replace(flow, review, &bytes, &cells)?;
     let request = BeginRequest {
         plan: bytes,
         cells,
@@ -131,14 +138,40 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
         mode: ExecutionMode::Native,
         checkout: root.to_path_buf(),
         isolation: Isolation::DisposableCheckout,
-        predecessors: Vec::new(),
+        predecessors: retries.iter().map(|chain| chain.predecessor().to_owned()).collect(),
         filters,
         features: None,
         outputs: OUTPUTS.iter().map(|output| (*output).to_owned()).collect(),
         staging: staging.join(CAPTURE_DIRECTORY),
     };
     capture::begin(&request, flow.session.checkout_inspector(), flow.session.host_facts())
+        .map(|session| (session, retries))
         .map_err(|error| format!("the run could not be bound: {error}"))
+}
+
+/// The recorded failure each of `cells` had at this same commit. Without the
+/// link, a pass beside it would leave the entry open for good, so one that
+/// cannot be read back is reported.
+fn failures_to_replace(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &[u8], cells: &[CellKey]) -> Result<Vec<RetryChain>, String> {
+    let Some(first) = review.first.as_ref().filter(|first| !first.failed_before.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let value = load_strict(plan, PLAN_SIZE_LIMIT).map_err(|problem| format!("the reviewed plan: {problem}"))?;
+    let plan = Plan::from_value(&value, "the reviewed plan").map_err(|error| error.to_string())?;
+    let tree = flow.session.tree_of(review.head).map_err(|error| error.to_string())?;
+    let (head, tree) = (ObjectId(review.head.to_string()), ObjectId(tree.to_string()));
+    let scope = Scope::Branch { digest: branch_digest(bucket::context().repository_id, &first.branch) };
+    let mut retries = Vec::new();
+    for (cell, results) in first.failed_before.iter().filter(|(cell, _)| cells.contains(cell)) {
+        match flow.bucket.failure_chain(&mut *flow.session, &scope, &plan, cell, &head, &tree, results) {
+            Ok(chain) => retries.extend(chain),
+            Err(error) => flow.say(Diagnostic::Advisory(format!(
+                "{}/{}/{} failed before and runs again, but its new result cannot replace the old one: {error}.",
+                cell.package, cell.environment, cell.gate
+            ))),
+        }
+    }
+    Ok(retries)
 }
 
 /// What the reviewed plan asks this host to run.

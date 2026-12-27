@@ -191,7 +191,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
 | `capture observe` | — | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
 | `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
-| `publish-bundle` | — | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID [--repo PATH]`; the retry of a `publish-receipt` that exited 4. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
+| `publish-bundle` | — | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID`; the retry of a `publish-receipt` that exited 4, and of a push whose results could not be stored. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
 | `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |

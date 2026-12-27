@@ -70,7 +70,7 @@ hand (or by `gh workflow run`) rather than by a push or pull request.
 | Find and repair a conflict | [Conflicts](#conflicts-find-and-repair) |
 | See what a change to the planner does to a real pull request | [Replay a real change](./overview.md#replay-a-real-change) |
 | Check what a sweep did with stored selections | [How stored selections are swept](#how-stored-selections-are-swept) |
-| Know what a push publishes in each hook mode | [What the pre-push hook does with selections](#what-the-pre-push-hook-does-with-selections) |
+| Know what a push stores | [What the pre-push hook does with selections](#what-the-pre-push-hook-does-with-selections) |
 | Know which runs look up or publish | [Which callers look up and publish](#which-callers-look-up-and-publish) |
 | Pin, update, or roll back the hosted planner | [The pinned planner](#the-pinned-planner) |
 | Read or review the run report's candidate selections | [Candidate selections](#candidate-selections) |
@@ -97,7 +97,7 @@ flowchart TD
     Verify --> Apply["ci-planner apply --verification<br/>bound evidence decisions"]
     Apply --> Bans["Local bans<br/>developer hosts only"]
     Bans --> Project["Projection: rows and dispatch"]
-    Calculate -.->|pristine selection and claim| Handoff["Selection handoff:<br/>push-run artifact or hook inbox submission"]
+    Calculate -.->|pristine selection and claim| Handoff["Selection handoff:<br/>push-run artifact"]
     Handoff --> Ingest["Protected ingestion"]
     Ingest --> Record{"Lookup record<br/>for this key?"}
     Record -->|none| Publish["Publish the lookup record"]
@@ -207,28 +207,12 @@ nothing from you:
 | --- | --- | --- |
 | `unpublishable` | yes: the request never shares | nothing |
 | `post-merge-fresh` | yes: every push and re-check calculates | nothing |
-| `absent` | yes, usually: no producer published for this key yet | if it is constant, see [Why hook selections can miss](#why-hook-selections-can-miss) |
+| `absent` | yes: a pull request's selection has no producer, since the hook stores its list by commit | none |
 | `stale-policy` | yes: an approval or exclusion changed since the record was made | nothing; the next publication for a new head is current |
 | `unavailable` | yes, when rare: a source could not be read | if it repeats, check the bucket read credential and the inbox listing ([evidence operations](../../evidence-client/docs/operations.md)) |
 | `invalid` | no: a candidate failed a check | read the `detail`; a damaged or missing object under `rb/plans/` is swept or replaced by the next publication |
 | `disagreement` | no: candidates for one key name different selections | treat as a conflict ([below](#conflicts-find-and-repair)) |
 | `conflict` | no: the key is fenced by a marker | [repair the cause](#conflicts-find-and-repair) |
-
-### Why hook selections can miss
-
-The key binds the planner's **implementation digest**: a hash of the
-planner's own sources, compiled into the binary. Hosted CI runs the pinned
-release; the pre-push hook links the planner built from the developer's
-checkout. A selection the hook submits is only found by CI when the two were
-built from the same planner sources. After a planner source change lands on
-`main` and before the pin moves to a release containing it, hook
-submissions and CI use different keys, and every pull request lookup is
-`absent`. That costs a calculation per run and nothing else.
-
-To compare, read `implementation_sha256` from both sides: the pin's
-`compatibility` member holds the pinned one, and on a developer host
-`bash scripts/ci/ci-planner.sh calc compatibility --json` builds the same
-planner sources the hook links and prints theirs.
 
 ## Conflicts: find and repair
 
@@ -323,51 +307,12 @@ The full rules, with examples, are in
 
 ## What the pre-push hook does with selections
 
-The hook (`ci-push`) reviews every branch update a push carries and
-calculates each one's selection in process. After a successful review, and
-before any gate runs, it submits **HEAD's pristine selection** as a
-selection-only inbox submission, in every mode:
-
-| `RUSTY_BISCUIT_PRE_PUSH` | Selection submission | Then |
-| --- | --- | --- |
-| `auto` (default) | submitted | `strict` when the push starts a CI run, otherwise stops |
-| `strict` | submitted | runs the gates and blocks on failure |
-| `warn` | submitted | runs the gates; an ordinary test failure does not block |
-| `scope-only` (and the deprecated `off`) | submitted | stops: no gate runs and no outcome is published |
-
-In `scope-only` the selection-only submission is the push's whole
-contribution: it carries no test outcome and proves nothing by itself, but
-it lets the pull request's scope job reuse the selection instead of
-calculating it.
-
-The hook **withholds** the submission, and prints one line saying why
-(`No selection is submitted for <head>: <reason>.`), when:
-
-- the evidence authority is `notes` or `paused`;
-- the authority is `r2` but the activation decision does not write;
-- the planning context is unpublishable, which for the hook means the remote
-  is not this repository on GitHub (`anonymous`);
-- the search for the tests a change affects ran out of time or could not read a
-  commit, so another host might plan less
-  (`its selection may differ on another host (analysis-unavailable)`);
-- the selection's claim cannot be built;
-- the checkout was planned in place and changed while it was planned (an
-  edit may have reached the selection), for example
-  `the checkout changed while it was planned (the checkout has uncommitted changes)`;
-- the host's operating system has no CI environment.
-
-Nothing is submitted when the review is blocked (the push is refused), or
-when the push does not update a branch to the checkout's HEAD. When a push
-has several contexts (for example, one per open pull request), only the
-first context's selection is submitted, and CI calculates the others.
-
-A failed submission is advisory: the hook prints
-`Selection SUBMISSION failed for …; CI will calculate scope itself.` and the
-push continues.
-
-The hook does not look up selections. Every context it plans is a push
-event's, which always calculates (`post-merge-fresh`), and looking up would
-need the verified inbox batch that only its evidence evaluation builds.
+Under the `r2` authority the hook (`ci-push`) gives each pushed commit one stored
+[list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit): this
+planner's selection for all four systems, before any result is credited. It is
+stored under the commit, in every hook mode, before any test runs. It is not a
+shared selection: nothing looks it up by planning context, and the hook submits
+nothing to the inbox.
 
 ## Which callers look up and publish
 
@@ -377,7 +322,7 @@ need the verified inbox batch that only its evidence evaluation builds.
 | Push to `main` scope job | no (`post-merge-fresh`) | yes, under `r2` when the activation writes | uploads `ci-pristine-selection-<attempt>`; `hosted ingest` publishes it as the `workflow_run` producer |
 | Re-check dispatch (`mode: recheck`) | no (`post-merge-fresh`) | no | see below |
 | Full dispatch (`mode: full`) | no (`unpublishable`) | no | validates the revision without reuse |
-| Pre-push hook | no | yes, via the inbox, as above | `inbox ingest` publishes it as the `inbox_submission` producer |
+| Pre-push hook | by commit only | by commit only, as above | reads the commit's list, or stores a new one |
 | `just ci-seed` | no | no | proves evidence, not selections |
 | `just ci-local`, `just cross-check` | no | no | plan locally through `scripts/ci/ci-planner.sh` |
 | Release publication | no (`release`) | no | release requests never share |
@@ -492,8 +437,6 @@ What changes once it lands:
   selections are published;
 - selections published under the old digest are never found again, and the
   sweep ages their lookups out;
-- hook submissions match CI again only for checkouts whose planner sources
-  equal the new release's ([why](#why-hook-selections-can-miss)).
 
 A planner source change on `main` does not move the pin by itself; hosted
 CI keeps planning with the pinned release until the pin is regenerated.

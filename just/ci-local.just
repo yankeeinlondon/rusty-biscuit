@@ -445,7 +445,36 @@ ci-local *args="":
     elif (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
         planner calc select "${scope_args[@]}" --all > "${scope_file}"
     else
-        if ! merge_base="$(git merge-base "${base}" HEAD 2>/dev/null)"; then
+        # On `r2` a pushed commit has one stored list of tests, so a preview
+        # of exactly that commit shows it. Anything else has no list yet: one
+        # is computed here, and the preview says so.
+        stored_list=0
+        if (( show_plan == 1 && base_given == 0 )) && [[ "${preview_authority}" == "r2" ]]; then
+            head_sha="$(git rev-parse HEAD)"
+            echo
+            if [[ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null || echo unreadable)" ]]; then
+                echo "This checkout has uncommitted work, so its list of tests is computed here."
+            else
+                list_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-list.XXXXXX")"
+                list_status=0
+                "${python[@]}" scripts/ci/evidence_client.py exec -- plan fetch --commit "${head_sha}" --out "${plan_file}" \
+                    > /dev/null 2> "${list_errors}" || list_status=$?
+                if (( list_status == 0 )) && planner carried project --plan "${plan_file}" > "${scope_file}" 2> "${list_errors}"; then
+                    merge_base="$(jq -r '.base' "${plan_file}")"
+                fi
+                if [[ -n "${merge_base}" && -n "${merge_base//0/}" ]] && git cat-file -e "${merge_base}^{commit}" 2> /dev/null; then
+                    stored_list=1
+                    echo "This is the stored list of tests of ${head_sha:0:9}, compared with ${merge_base:0:9}."
+                elif (( list_status == 7 )); then
+                    echo "No list of tests is stored for ${head_sha:0:9} yet, so one is computed here. Pushing the commit stores it."
+                else
+                    echo "ci-local: warning: the stored list of tests of ${head_sha:0:9} could not be read or used, so one is computed here." >&2
+                    sed 's/^/  /' "${list_errors}" >&2
+                fi
+                rm -f "${list_errors}"
+            fi
+        fi
+        if (( stored_list == 0 )) && ! merge_base="$(git merge-base "${base}" HEAD 2>/dev/null)"; then
             echo "ci-local: cannot resolve base ref '${base}' (set --base or CI_LOCAL_BASE)." >&2
             exit 2
         fi
@@ -488,17 +517,20 @@ ci-local *args="":
         # The revision pair is part of the plan: a receipt records the head it
         # tested, and a reviewer reconciles the plan against the outgoing work.
         scope_args+=(--base "${merge_base}" --head "$(git rev-parse HEAD)")
-        # Every environment is listed, so Windows and WSL2 show as still to test
-        # rather than not at all; the push itself plans only the pull request's.
+        # Every environment is listed, as in the list a push stores.
         # The push's review plans a branch as a pull request (an open one, or
         # the provisional one against main), and the bound overlay below
         # refuses a plan whose event is not its context's.
         if (( show_plan == 1 )); then
             scope_args+=(--event pull_request --all-environments)
         fi
-        planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
+        if (( stored_list == 0 )); then
+            planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
+        fi
         echo
-        echo "Changed vs ${base} (${merge_base:0:9}): ${changed_count} file(s)"
+        if (( stored_list == 0 )); then
+            echo "Changed vs ${base} (${merge_base:0:9}): ${changed_count} file(s)"
+        fi
     fi
 
     # `--plan` resolves published evidence first, so a reviewer sees the cells
@@ -515,10 +547,10 @@ ci-local *args="":
     # `local_evidence.py` and the historical accepted-cell overlay; `paused`
     # or a withheld credit reuses nothing. On `r2` the overlay is BOUND, as
     # the scope job's is: `evidence-client verify --output json`'s whole
-    # decision, read at `main`, goes to `apply --verification` with this
+    # decision, read at this branch's results and `main`'s, goes to `apply --verification` with this
     # preview's own planning context, and the planner reuses a cell only when
     # that decision is for this selection's bytes, this context's head and
-    # tree, the `main` scope, and every cell in order. A verifier or binding
+    # tree, that scope, and every cell in order. A verifier or binding
     # that fails leaves the pristine plan in place, reuses nothing, and says
     # why.
     # `--all` and named packages have no diff, so their results are looked up
@@ -564,6 +596,11 @@ ci-local *args="":
             # decision it will be checked against.
             failure=""
             step_status=0
+            verify_scope=()
+            branch_ref="$(git symbolic-ref -q HEAD || true)"
+            if [[ -n "${branch_ref}" && "${branch_ref}" != "refs/heads/main" ]]; then
+                verify_scope=(--branch "${branch_ref}")
+            fi
             planner calc context --context-out "${context_file}" \
                 --repository-id 1131837348 --integration-ref refs/heads/main \
                 ${generation_args[@]+"${generation_args[@]}"} --event pull_request --all-environments \
@@ -573,13 +610,18 @@ ci-local *args="":
                 failure="the planning context could not be written (exit ${step_status})"
             else
                 "${python[@]}" scripts/ci/evidence_client.py exec -- verify --plan "${plan_file}" \
-                    --base "${merge_base}" --head "${head_sha}" --repo "${ci_repo_root}" --output json \
+                    --base "${merge_base}" --head "${head_sha}" --repo "${ci_repo_root}" ${verify_scope[@]+"${verify_scope[@]}"} --output json \
                     > "${decision_file}" 2> "${verify_errors}" || step_status=$?
                 if (( step_status != 0 )); then
                     failure="evidence verification failed (exit ${step_status})"
                 else
+                    # A branch's scope is spelled as a digest only the client makes.
+                    applied_scope="main"
+                    if (( ${#verify_scope[@]} > 0 )); then
+                        applied_scope="$(jq -r '.scope' "${decision_file}")"
+                    fi
                     planner calc apply --selection "${plan_file}" --context "${context_file}" \
-                        --verification "${decision_file}" --scope main \
+                        --verification "${decision_file}" --scope "${applied_scope}" \
                         ${generation_args[@]+"${generation_args[@]}"} \
                         --resolved-plan --plan-out "${applied_plan}" > "${applied_view}" 2> "${verify_errors}" \
                         || step_status=$?

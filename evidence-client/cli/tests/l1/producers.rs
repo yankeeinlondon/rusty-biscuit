@@ -430,7 +430,7 @@ fn inbox_submit_refuses_when_authority_is_unavailable() {
 #[test]
 fn direct_writes_refuse_when_authority_is_unavailable_and_a_fetch_without_a_store_writes_no_file() {
     let host = Host::new();
-    let bundle = host.run(&["publish-bundle", "--bundle", &"a".repeat(64), "--repo", &host.repo().display().to_string()]);
+    let bundle = host.run(&["publish-bundle", "--bundle", &"a".repeat(64)]);
     assert!(stderr(&bundle).contains("publish-bundle refused: the evidence authority is paused"), "{}", stderr(&bundle));
     let list = host.path("plan.json");
     write(&list, "{}");

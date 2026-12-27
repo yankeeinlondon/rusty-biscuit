@@ -31,16 +31,11 @@ fn publishing(fixture: Evidence) -> Evidence {
     fixture
 }
 
-/// The review compared HEAD with `base`, and its selection went nowhere: the
-/// fixture's remote is not this repository, so the planning context is
-/// anonymous, and no scope note is written.
+/// The review compared HEAD with `base` and wrote no scope note.
 #[track_caller]
 fn assert_reviewed_against(run: &Run, fixture: &Evidence, base: git2::Oid) {
     let head = short(fixture.head());
     run.assert_says(&format!("Comparison base for {head}: {}", short(base)));
-    run.assert_says(&format!(
-        "No selection is submitted for {head}: its planning context is unpublishable (anonymous)."
-    ));
     fixture.assert_no_scope_note();
 }
 
@@ -1307,19 +1302,7 @@ fn a_branch_creating_push_records_the_remote_main_tip_and_says_so() {
     run.assert_says("provisional: no open pull request");
     run.assert_says("a pull request opened against main before main advances will run this plan");
     assert_reviewed_against(&run, &fixture, fixture.main);
-    // The selection is decided before the gates run, whatever they then do.
-    let scope = run
-        .stderr
-        .find("No selection is submitted for")
-        .expect("the selection's fate is told");
-    let validation = run
-        .stderr
-        .find(&format!("Published 1 {} cell(s)", fixture.environment))
-        .expect("validation published");
-    assert!(
-        scope < validation,
-        "the selection was decided after the validation receipt:\n{run}"
-    );
+    run.assert_says(&format!("Published 1 {} cell(s)", fixture.environment));
 }
 
 /// A dirty checkout is planned from its committed tree, in a temporary
@@ -1366,8 +1349,6 @@ fn a_committed_change_masked_by_an_unstaged_revert_is_still_reviewed() {
     run.assert_says(fixture.environment);
     run.assert_says(PROHIBITION_REASON);
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
-    // Constraints are decided before the selection's fate.
-    run.assert_silent_on("No selection is submitted");
     fixture.assert_no_scope_note();
     run.assert_says("temporary worktree");
     fixture.assert_no_leftover_worktree();
@@ -1828,7 +1809,6 @@ fn a_termination_during_the_review_removes_its_temporary_worktree() {
         process_gone(planner_pid)
     });
     fixture.assert_no_leftover_worktree();
-    run.assert_silent_on("No selection is submitted");
     fixture.assert_no_scope_note();
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
 }

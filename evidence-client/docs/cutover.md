@@ -356,8 +356,8 @@ the note has different content. Without a journal there is nothing to roll
 back (exit 7).
 
 Under `notes` (and `paused`) the CI planner's shared selections are neither
-looked up nor published: the pre-push hook withholds its selection
-submission and CI's scope job calculates every selection. The lookup records
+looked up nor published: the pre-push hook stores no list of tests and CI's
+scope job calculates every selection. The lookup records
 already in the bucket stay as they are, and a later lookup under `r2` can
 still find one whose planning context matches
 ([plan transport](plan-transport.md)).

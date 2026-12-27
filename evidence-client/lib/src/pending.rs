@@ -820,6 +820,43 @@ pub(crate) async fn publish(
     }
 }
 
+/// Stores every result of `bundle` with the writer key behind `store`, for a
+/// caller to which anything less is a failure.
+///
+/// # Errors
+///
+/// `InvalidInput` for a bundle that holds no result of a listed test, or one
+/// of another repository; `Unavailable` when another process is storing it or
+/// a result was refused, naming each one; otherwise as
+/// [`crate::EvidenceClient::append`]. The bundle stays pending on any error.
+pub async fn store_directly(
+    context: &RepositoryContext,
+    store: &dyn ObjectStore,
+    bundle: &PendingBundle,
+) -> Result<AppendResult, EvidenceError> {
+    if bundle.manifest().targets.is_empty() {
+        return Err(EvidenceError::InvalidInput(format!(
+            "bundle {} holds no result of a listed test, so there is nothing to store",
+            bundle.id
+        )));
+    }
+    let result = publish(context, store, bundle).await?;
+    match result.status {
+        BundleStatus::Published => Ok(result),
+        BundleStatus::Busy => Err(EvidenceError::Unavailable(format!("another process is storing bundle {}", bundle.id))),
+        BundleStatus::Retained => {
+            let refused = |target: &TargetOutcome| match &target.state {
+                TargetState::Failed(error) => {
+                    Some(format!("{}/{}/{}: {error}", target.cell.package, target.cell.environment, target.cell.gate))
+                }
+                _ => None,
+            };
+            let failures: Vec<String> = result.targets.iter().filter_map(refused).collect();
+            Err(EvidenceError::Unavailable(format!("not every result was stored: {}", failures.join("; "))))
+        }
+    }
+}
+
 /// Replays every pending bundle of `pending` through `client`, oldest ID
 /// first. One bundle's failure never stops the others.
 ///

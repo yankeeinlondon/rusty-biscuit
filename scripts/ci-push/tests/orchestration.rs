@@ -6,9 +6,9 @@
 //! about, the Python helpers answer the way the real ones do on success
 //! (`verify` accepts nothing, `publish-receipt` publishes), the gates stage
 //! what `just ci-local` stages, and each failure is injected one step at a
-//! time. The validation receipt is recorded by the real recorder. Evidence application, the
-//! planning context, and the selection claim run for real, over the frozen
-//! environments table each reviewed tree carries.
+//! time. The validation receipt is recorded by the real recorder, and evidence
+//! is applied for real, over the frozen environments table each reviewed tree
+//! carries.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -29,8 +29,7 @@ use crate::ci_push::python::PythonSelectionError;
 use crate::ci_push::worktree::{CleanupFailure, CreateError};
 use crate::ci_push::{
     BlockReason, ContextSource, Diagnostic, EvidenceStore, PushMode, PushOutcome, PushRequest,
-    PushServices, PushSession, ReviewStatus, SelectionPublication, SelectionSubmission, TreeSource,
-    Validation, WithholdReason, run,
+    PushServices, PushSession, ReviewStatus, TreeSource, Validation, WithholdReason, run,
 };
 
 pub(super) const MACOS_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
@@ -96,7 +95,6 @@ pub(super) enum Call {
     /// The helper's script file name, its subcommand or first flag, and
     /// every argument.
     Python { script: String, cwd: PathBuf, args: Vec<String> },
-    Submit(Box<SelectionSubmission>),
     Gates { cwd: PathBuf, selection: Vec<String>, variables: HashMap<String, String> },
 }
 
@@ -271,17 +269,16 @@ pub(super) struct Fake {
     pub(super) gates: Gates,
     pub(super) environment: Option<&'static str>,
     pub(super) variables: HashMap<String, OsString>,
-    pub(super) submit_fails: bool,
-    /// What the planner says it could not decide for every host.
-    pub(super) withheld: Option<ci_planner::context::Unpublishable>,
-    /// `(call, change)`: applied once, during `select-python`, `render`, or
-    /// `submit`.
+    /// `(call, change)`: applied once, during `select-python`, `plan`, or
+    /// `render`.
     pub(super) transition: Option<(&'static str, Transition)>,
     pub(super) head_unreadable: bool,
     pub(super) status_unreadable: bool,
     /// The evidence store the host is configured for; none by default, so
     /// the Git-note path is authoritative.
     pub(super) store: EvidenceStore,
+    /// The bucket behind `store`, for what a push left in it.
+    pub(super) memory: Option<std::sync::Arc<super::bucket::MemoryStore>>,
     pub(super) authority: evidence_client::migration::AuthorityReading,
     /// What the fake read from main's pin at the authority's commit; absent
     /// by default, which keeps every authority on the previous generations.
@@ -297,8 +294,6 @@ pub(super) struct Fake {
     pub(super) published_commands: Vec<Vec<u8>>,
     /// The raw plan each `verify` was handed.
     pub(super) verified_plans: Vec<Vec<u8>>,
-    pub(super) inbox_attempts: usize,
-    pub(super) inbox_failure: bool,
     /// Every reviewed plan, as rendered.
     pub(super) reviewed: Vec<Vec<u8>>,
     pub(super) checkout: FakeCheckout,
@@ -345,12 +340,11 @@ impl Fake {
             gates: Gates::default(),
             environment: Some("macos-latest"),
             variables,
-            submit_fails: false,
-            withheld: None,
             transition: None,
             head_unreadable: false,
             status_unreadable: false,
             store: EvidenceStore::Unconfigured,
+            memory: None,
             authority: super::bucket::reading("notes"),
             pin: PinReading::Absent,
             runtime: Capabilities::runtime(),
@@ -358,8 +352,6 @@ impl Fake {
             published: Vec::new(),
             published_commands: Vec::new(),
             verified_plans: Vec::new(),
-            inbox_attempts: 0,
-            inbox_failure: false,
             reviewed: Vec::new(),
             checkout: FakeCheckout::default(),
             emitted_before_gates: None,
@@ -402,16 +394,6 @@ impl Fake {
             .iter()
             .filter_map(|call| match call {
                 Call::Select { root, request } => Some((root.as_path(), request.as_ref())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub(super) fn submissions(&self) -> Vec<&SelectionSubmission> {
-        self.calls
-            .iter()
-            .filter_map(|call| match call {
-                Call::Submit(submission) => Some(submission.as_ref()),
                 _ => None,
             })
             .collect()
@@ -688,6 +670,7 @@ impl PushSession for Fake {
         &mut self, root: &Path, request: &ci_planner::SelectRequest,
     ) -> Result<ci_planner::Outcome, ci_planner::PlanError> {
         self.calls.push(Call::Select { root: root.to_owned(), request: Box::new(request.clone()) });
+        self.transition("plan");
         if self.step("plan").is_some() {
             return Err(ci_planner::PlanError::runtime("plan refused"));
         }
@@ -706,7 +689,7 @@ impl PushSession for Fake {
             plan,
             diagnostics: Vec::new(),
             exclusion_expiries: Vec::new(),
-            withheld: self.withheld,
+            withheld: None,
         })
     }
 
@@ -714,17 +697,6 @@ impl PushSession for Fake {
         self.reviewed.push(plan.to_vec());
         self.transition("render");
         Ok(format!("(rendered {} bytes)", plan.len()))
-    }
-
-    fn submit_selection(
-        &mut self, _: &tokio::runtime::Runtime, _remote: &str, submission: &SelectionSubmission,
-    ) -> Result<String, evidence_client::EvidenceError> {
-        self.calls.push(Call::Submit(Box::new(submission.clone())));
-        self.transition("submit");
-        if self.submit_fails {
-            return Err(evidence_client::EvidenceError::Unavailable("the remote refused the inbox ref".to_owned()));
-        }
-        Ok(format!("refs/heads/evidence/inbox/selection@{}", "6".repeat(40)))
     }
 
     fn run_gates(
@@ -900,14 +872,11 @@ impl PushSession for Fake {
         runtime.block_on(evidence_client::qualification::evaluate_sources(request.context(), git, &forge, Some(store), request, None))
     }
 
-    fn submit_evidence(
-        &mut self, _: &tokio::runtime::Runtime, _: &str, _: &evidence_client::pending::PendingBundle,
-    ) -> Result<String, evidence_client::EvidenceError> {
-        self.inbox_attempts += 1;
-        if self.inbox_failure {
-            return Err(evidence_client::EvidenceError::Unavailable("fixture inbox transport".to_owned()));
+    fn evidence_writer(&mut self) -> Result<std::sync::Arc<dyn evidence_client::ObjectStore>, evidence_client::EvidenceError> {
+        match &self.store {
+            EvidenceStore::Configured(store) => Ok(std::sync::Arc::clone(store)),
+            _ => Err(evidence_client::EvidenceError::InvalidInput("this machine has no writer key".to_owned())),
         }
-        Ok("refs/heads/evidence/inbox/fixture".to_owned())
     }
 
     fn evidence_git(
@@ -1091,9 +1060,7 @@ fn a_branch_creating_push_of_main_plans_full_scope_and_its_gates_replan() {
     assert!(planner.files.is_empty() && planner.deleted.is_empty());
     assert!(!fake.calls.iter().any(|call| matches!(call, Call::ArgumentsFile(..))));
     // No receipt binds an all-zero base, and the gates replan rather than
-    // consume the plan. The selection is still drafted (its context has an
-    // unavailable base) and withheld here, as every anonymous one is.
-    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
+    // consume the plan.
     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
     assert_eq!(
         outcome.validation,
@@ -1125,10 +1092,8 @@ fn every_open_pull_request_is_reviewed_in_gh_order() {
     assert_eq!(sources, expected);
     // An open pull request starts a run, so auto gates strictly.
     assert_eq!(outcome.gates.as_ref().unwrap().mode, PushMode::Strict);
-    // Every context is planned; one selection is drafted, for HEAD's first,
-    // and an anonymous remote's is withheld.
+    // Every context is planned.
     assert_eq!(fake.selections().len(), outcome.reviews.len());
-    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
 }
 
 /// The fixture's `(number, base)` pairs, with a distinct tip per base.
@@ -1203,7 +1168,7 @@ fn a_push_deleting_an_open_pull_requests_base_is_refused() {
     let text = problem(&outcome);
     assert!(text.contains("pull request #7 into develop"), "{text}");
     assert!(text.contains("this push also deletes develop"), "{text}");
-    assert!(fake.selections().is_empty() && fake.gate_calls().is_empty() && fake.submissions().is_empty());
+    assert!(fake.selections().is_empty() && fake.gate_calls().is_empty());
 }
 
 #[rstest]
@@ -1226,7 +1191,7 @@ fn a_pull_request_lookup_that_fails_blocks_every_mode(#[case] gh: Gh, #[case] ex
         if matches!(gh, Gh::Missing | Gh::Fails(_)) {
             assert!(problem(&outcome).contains("push with --no-verify"), "{mode}: {}", problem(&outcome));
         }
-        assert!(fake.selections().is_empty() && fake.gate_calls().is_empty() && fake.submissions().is_empty());
+        assert!(fake.selections().is_empty() && fake.gate_calls().is_empty());
     }
 }
 
@@ -1250,7 +1215,6 @@ fn a_non_github_remote_never_asks_gh_and_gets_a_provisional_plan() {
     assert!(fake.emitted.iter().any(|line| line.contains(&format!(
         "provisional: no open pull request, since {ELSEWHERE} is not a GitHub remote"
     ))));
-    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
     // A provisional plan starts no run: auto runs no gate.
     assert!(outcome.diagnostics.contains(&Diagnostic::NoGateRuns));
     assert!(fake.gate_calls().is_empty());
@@ -1280,12 +1244,11 @@ fn a_github_branch_with_no_open_pull_request_gets_a_provisional_plan() {
     fake.url = Some(GITHUB.to_owned());
     fake.plans.insert(id(HEAD), WSL_EXECUTING);
     fake.constraint("wsl.json", &record("wsl2-ubuntu", ""));
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    let (outcome, _) = push(fake, "scope-only", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 1);
     let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
     assert!(refusals[0].contains("no wsl2-ubuntu here"), "{refusals:?}");
-    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
-    assert!(fake.submissions().is_empty());
+    assert!(outcome.lists.is_empty());
 }
 
 #[test]
@@ -1364,16 +1327,13 @@ fn an_evidence_application_failure_blocks_naming_the_revision() {
 
 #[test]
 fn a_later_context_failure_publishes_nothing_and_runs_no_gate() {
-    // HEAD's own context drafts a selection; the next update's review
-    // fails, so neither the submission nor any gate may follow.
+    // The next update's review fails, so no gate may follow HEAD's own.
     let mut fake = Fake::new();
     fake.fail = Some(("verify", 2, 1));
     let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
     let (outcome, fake) = push(fake, "strict", None, &input);
     assert_eq!(outcome.exit_code, 2);
-    assert!(fake.submissions().is_empty());
     assert!(fake.gate_calls().is_empty());
-    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
     assert!(matches!(blocked(&outcome), BlockReason::Review { update: Some(update), .. } if update == "refs/heads/second -> refs/heads/second"));
@@ -1442,7 +1402,6 @@ fn a_checkout_that_changes_before_tree_selection_is_not_reused(#[case] change: T
     let (root, planner) = fake.selections()[0];
     assert_eq!(root, crate::ci_push::planner::planned_root(&fake.root.parent().unwrap().join("tree-1")));
     assert_eq!(planner.head, HEAD);
-    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
     assert!(fake.emitted.iter().any(|line| line.contains(why)), "{:#?}", fake.emitted);
 }
 
@@ -1463,7 +1422,7 @@ fn a_signal_during_review_blocks_with_its_status_and_runs_nothing_after() {
     assert_eq!(outcome.exit_code, 143);
     assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code: 143 });
     assert!(fake.reviewed.is_empty(), "no plan is reviewed after the signal");
-    assert!(fake.gate_calls().is_empty() && fake.submissions().is_empty());
+    assert!(fake.gate_calls().is_empty());
 }
 
 // ----------------------------------------------------------- constraints --
@@ -1486,7 +1445,7 @@ fn an_executing_prohibited_cell_blocks_every_mode(#[case] mode: &str) {
         }
         other => panic!("{other:?}"),
     }
-    assert!(fake.gate_calls().is_empty() && fake.submissions().is_empty());
+    assert!(fake.gate_calls().is_empty());
 }
 
 #[rstest]
@@ -1547,155 +1506,6 @@ fn a_malformed_record_binds_and_names_its_field() {
     assert_eq!(outcome.exit_code, 1);
     let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
     assert!(refusals[0].contains("bad.json") && refusals[0].contains("branch"), "{refusals:?}");
-}
-
-// ------------------------------------------------------------- selection --
-
-#[test]
-fn a_selection_is_submitted_after_every_review_and_before_auto_decides() {
-    let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
-    let (outcome, fake) = push(publishing_fake(), "auto", None, &input);
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { base, .. } if *base == id(MAIN_TIP)));
-    let submitted = fake.calls.iter().position(|call| matches!(call, Call::Submit(_))).unwrap();
-    let last_selection = fake.calls.iter().rposition(|call| matches!(call, Call::Select { .. })).unwrap();
-    assert!(last_selection < submitted, "the submission waits for every review");
-    assert!(fake.gate_calls().is_empty());
-}
-
-#[test]
-fn scope_only_submits_heads_selection_built_from_its_claim() {
-    let (outcome, fake) = push(publishing_fake(), "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    let [submission] = fake.submissions()[..] else { panic!("{:#?}", fake.calls) };
-    assert_eq!(submission.environment, "macos-latest");
-    assert_eq!(submission.source.reference, "refs/heads/feature");
-    assert_eq!(submission.source.head.0, HEAD);
-    assert_eq!(submission.source.tree.0, TREE);
-    assert_eq!(submission.source.repository_id, evidence_client::RepositoryContext::rusty_biscuit().repository_id);
-    // The claim names the selection's own bytes and the context it planned.
-    let claim = &submission.claim;
-    assert_eq!(claim.selection_bytes, submission.selection.len() as u64);
-    assert_eq!(claim.context.head.0, HEAD);
-    assert_eq!(claim.context.base.as_ref().map(|base| base.0.as_str()), Some(MAIN_TIP));
-    assert_eq!(claim.context.diff_kind, evidence_client::plan_contract::transport::DiffKind::Computed);
-    assert_eq!(claim.context.integration_ref, "refs/heads/main");
-    let selection: serde_json::Value = serde_json::from_slice(&submission.selection).unwrap();
-    assert_eq!(selection["head"], HEAD);
-    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { locator, .. } if locator.starts_with("refs/heads/evidence/inbox/")));
-    assert!(advised(&fake, "Submitted the selection of 111111111 (base 333333333) at refs/heads/evidence/inbox/"));
-    assert!(fake.gate_calls().is_empty());
-}
-
-#[test]
-fn an_unpublishable_context_submits_nothing_and_says_so_once() {
-    // A remote that is not this repository plans an anonymous context.
-    let mut fake = publishing_fake();
-    fake.url = Some(ELSEWHERE.to_owned());
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(fake.submissions().is_empty());
-    let said: Vec<&String> = fake.emitted.iter().filter(|line| line.starts_with("No selection is submitted for 111111111")).collect();
-    assert_eq!(said.len(), 1, "{:#?}", fake.emitted);
-    assert!(said[0].contains("its planning context is unpublishable (anonymous)"), "{said:?}");
-    assert_eq!(outcome.selection, SelectionPublication::Withheld("its planning context is unpublishable (anonymous)".to_owned()));
-}
-
-#[test]
-fn a_selection_another_host_might_narrow_is_not_submitted() {
-    let mut fake = publishing_fake();
-    fake.withheld = Some(ci_planner::context::Unpublishable::AnalysisUnavailable);
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(fake.submissions().is_empty());
-    let why = "its selection may differ on another host (analysis-unavailable)";
-    assert_eq!(outcome.selection, SelectionPublication::Withheld(why.to_owned()));
-}
-
-#[rstest]
-#[case::notes(Fake::new(), "the evidence authority is notes")]
-#[case::paused(paused_fake(), "evidence publication is paused")]
-fn an_authority_that_ingests_no_submission_withholds_the_selection(#[case] mut fake: Fake, #[case] why: &str) {
-    fake.url = Some(super::bucket::THIS_REPOSITORY.to_owned());
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(fake.submissions().is_empty());
-    assert!(matches!(&outcome.selection, SelectionPublication::Withheld(reason) if reason.contains(why)), "{:?}", outcome.selection);
-}
-
-#[test]
-fn a_dirty_checkout_still_submits_its_committed_selection() {
-    let mut fake = publishing_fake();
-    fake.dirty = true;
-    let (outcome, _) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert!(matches!(&outcome.selection, SelectionPublication::Submitted { base, .. } if *base == id(MAIN_TIP)));
-    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
-}
-
-/// The checkout is clean when it is chosen as the tree, then changes after
-/// its selection ran (the render step follows it): the selection may hold
-/// the edit, so it is not submitted as the commit's.
-#[test]
-fn a_checkout_that_changes_while_it_is_planned_in_place_submits_no_selection() {
-    let mut fake = publishing_fake();
-    fake.transition = Some(("render", Transition::Dirty));
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
-    assert!(fake.submissions().is_empty());
-    assert_eq!(
-        outcome.selection,
-        SelectionPublication::Withheld(
-            "the checkout changed while it was planned (the checkout has uncommitted changes)".to_owned()
-        )
-    );
-}
-
-#[test]
-fn a_failed_submission_is_named_and_leaves_the_exit_code_alone() {
-    let mut fake = publishing_fake();
-    fake.submit_fails = true;
-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(matches!(&outcome.selection, SelectionPublication::Failed { message, .. } if message.contains("refused")));
-    assert!(advised(&fake, "Selection SUBMISSION failed for 111111111"), "{:#?}", fake.emitted);
-    assert!(!outcome.diagnostics.iter().any(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(_))));
-}
-
-#[test]
-fn a_failed_submission_still_feeds_the_reviewed_plan_to_the_gates() {
-    let mut fake = publishing_fake();
-    fake.submit_fails = true;
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(matches!(outcome.selection, SelectionPublication::Failed { .. }));
-    assert!(outcome.gates.as_ref().unwrap().plan_in.is_some());
-    assert_eq!(fake.gate_calls().len(), 1);
-}
-
-#[test]
-fn no_session_call_writes_a_scope_note() {
-    // The session has no note boundary at all; every Git write a push makes
-    // is a submission through the inbox transport.
-    let (_, fake) = push(publishing_fake(), "strict", None, &feature(HEAD));
-    assert!(fake.calls.iter().all(|call| !format!("{call:?}").contains("ci-local/scope")));
-    assert_eq!(fake.submissions().len(), 1);
-}
-
-/// A fake that pushes this repository under `r2` with writes enabled, so its
-/// selection is published.
-pub(super) fn publishing_fake() -> Fake {
-    let mut fake = super::bucket::bucket_fake(&super::bucket::MemoryStore::with_state("r2"));
-    fake.pin = PinReading::Read(Capabilities::runtime());
-    fake
-}
-
-fn paused_fake() -> Fake {
-    super::bucket::bucket_fake(&super::bucket::MemoryStore::with_state("paused"))
-}
-
-fn advised(fake: &Fake, needle: &str) -> bool {
-    fake.emitted.iter().any(|line| line.contains(needle))
 }
 
 // ----------------------------------------------------------------- gates --
@@ -1792,7 +1602,6 @@ fn a_push_that_does_not_carry_head_reviews_its_revision_and_withholds_validation
     let (outcome, fake) = push(Fake::new(), "strict", None, &input);
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.reviews[0].trigger, id(OTHER));
-    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"));
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::OutgoingHeadMissing)));
 }

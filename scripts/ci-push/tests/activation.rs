@@ -8,9 +8,9 @@ use evidence_client::activation::{Capabilities, PinReading};
 use rstest::rstest;
 
 use super::bucket::{MemoryStore, advised, bucket_fake, pending_bundles};
-use super::capture::staged_records;
+use super::capture::{staged_records, stored};
 use super::orchestration::{Call, Fake, HEAD, MAIN_TIP, blocked, feature, main_push, push};
-use crate::ci_push::{BlockReason, Validation, WithholdReason};
+use crate::ci_push::{BlockReason, Validation};
 
 /// A pin that advertises every generation this build does.
 fn capable_pin() -> PinReading {
@@ -50,7 +50,7 @@ fn an_older_pin_keeps_the_planner_arguments_and_version_1_records_even_when_this
     assert_eq!(reviewed_generation(&fake), 14);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 1), "{versions:?}");
-    assert_eq!(fake.inbox_attempts, 1);
+    assert!(stored(&fake));
 }
 
 #[test]
@@ -64,44 +64,47 @@ fn an_enabling_pin_routes_the_reporting_generation_and_stages_version_2_records(
     assert_eq!(reviewed_generation(&fake), 15);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 2), "{versions:?}");
-    assert_eq!(fake.inbox_attempts, 1);
+    assert!(stored(&fake));
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })), "{:?}", outcome.validation);
 }
 
+/// A client main may have moved past can store no list, so the push stops
+/// before anything is planned or run.
 #[rstest]
-#[case::runtime_not_capable(capable_pin(), Capabilities::default(), "refused (runtime-not-capable)", 0)]
-#[case::runtime_not_capable_failing_gates(capable_pin(), Capabilities::default(), "refused (runtime-not-capable)", 3)]
-#[case::pin_invalid(PinReading::Invalid("truncated".to_owned()), Capabilities::runtime(), "refused (pin-invalid)", 0)]
-fn a_refusal_verifies_and_writes_nothing_and_leaves_the_gates_status_alone(
-    #[case] pin: PinReading,
-    #[case] runtime: Capabilities,
-    #[case] announced: &str,
-    #[case] code: i32,
-) {
+#[case::runtime_not_capable(capable_pin(), Capabilities::default(), "refused (runtime-not-capable)")]
+#[case::pin_invalid(PinReading::Invalid("truncated".to_owned()), Capabilities::runtime(), "refused (pin-invalid)")]
+fn a_refusal_blocks_the_push_before_it_plans(#[case] pin: PinReading, #[case] runtime: Capabilities, #[case] announced: &str) {
     let store = MemoryStore::with_state("r2");
     let mut fake = bucket_fake(&store);
     fake.pin = pin;
     fake.runtime = runtime;
-    fake.gates.code = code;
-    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, if code == 0 { 0 } else { 3 }, "{:#?}", outcome.diagnostics);
-    if code != 0 {
-        assert_eq!(blocked(&outcome), &BlockReason::GateFailed { exit_code: 3 });
-    }
+    let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 1, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, &format!("Evidence generations: {announced}")), "{:#?}", fake.emitted);
+    let BlockReason::NotStored { problem } = blocked(&outcome) else { panic!("{:#?}", outcome.diagnostics) };
+    assert!(problem.contains("update the branch from main"), "{problem}");
+    assert!(fake.selections().is_empty() && fake.gate_calls().is_empty());
+    assert!(store.reads().is_empty() && store.writes().is_empty());
+}
+
+/// The same refusal on a push to another repository, which has no list: the
+/// gates run and record nothing.
+#[test]
+fn a_refusal_on_another_repositorys_push_reuses_and_records_nothing() {
+    let store = MemoryStore::with_state("r2");
+    let mut fake = bucket_fake(&store);
+    fake.url = Some(super::orchestration::ELSEWHERE.to_owned());
+    fake.pin = capable_pin();
+    fake.runtime = Capabilities::default();
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence reuse and publication are refused"), "{:#?}", fake.emitted);
-    // No credit: nothing was read to verify, and the reviewed plan carries no evidence.
-    assert!(store.reads().is_empty(), "{:?}", store.reads());
-    assert!(fake.python_args("local_evidence.py verify").is_empty());
-    assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
     assert_eq!(requested_generations(&fake), [None]);
-    // No writes: nothing staged, submitted, or published.
+    assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
     assert_eq!(gate_variable(&fake, "BISCUIT_CI_STAGE_PUBLIC_PROOF"), None);
-    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::ActivationRefused)));
+    assert!(matches!(outcome.validation, Some(Validation::Withheld(_))), "{:?}", outcome.validation);
     assert!(pending_bundles(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
-    assert!(store.writes().is_empty());
-    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
+    assert!(store.reads().is_empty() && store.writes().is_empty());
 }
 
 #[test]
@@ -118,7 +121,6 @@ fn a_rollback_to_paused_after_activation_is_legacy_and_keeps_the_paused_behavior
     assert!(matches!(outcome.validation, Some(Validation::Paused { .. })), "{:?}", outcome.validation);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 1), "{versions:?}");
-    assert_eq!(fake.inbox_attempts, 0);
     assert!(store.writes().is_empty());
 }
 

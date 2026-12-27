@@ -99,7 +99,7 @@ STUB_PLANNER_PREAMBLE = (
     "import json, sys\n"
     "command, args = (sys.argv[1:2] or [''])[0], sys.argv[2:]\n"
     "if command == 'compatibility':\n"
-    "    print(json.dumps({'kind': 'ci_planner_compatibility', 'plan_read': [10, 11]}))\n"
+    "    print(json.dumps({'kind': 'ci_planner_compatibility', 'plan_read': [10, 11, 14, 15]}))\n"
     "    raise SystemExit(0)\n"
 )
 
@@ -1293,20 +1293,6 @@ class TestEvidenceEstimates(unittest.TestCase):
             ):
                 self.assertEqual(expected, evidence_report.job_times(7))
 
-    def test_a_suite_only_the_merge_runs_is_owed_whole(self) -> None:
-        narrowed = [timed_cell(*key, **self.NARROWED) for key in (self.LINUX, self.WINDOWS)]
-        plan = {
-            "event": "pull_request",
-            "environments": [{"name": "ubuntu-latest", "events": ["pull_request", "push"]}, {"name": "windows-latest", "events": ["push"]}],
-            "cells": narrowed,
-            "reductions": [{"package": "alpha", "environment": system, "gate": gate, "state": state, "reasons": ["x"]}
-                           for system in ("ubuntu-latest", "windows-latest") for gate, state in (("L1", "filtered"), ("L2", "omitted"))],
-        }
-        self.assertEqual(
-            [narrowed[0], timed_cell(*self.WINDOWS), timed_cell("alpha", "windows-latest", "L2")], evidence_report.cells_owed(plan)
-        )
-        self.assertEqual(narrowed, evidence_report.cells_owed({**plan, "event": "push"}))
-
 
 # ---------------------------------------------------------------------------
 # Frozen contracts for `just test-evidence` (fixes/2026-09-11-cicd-cleanup)
@@ -1921,13 +1907,14 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "from pathlib import Path\n"
         "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
         "    log.write(json.dumps(['planner', command, *args]) + '\\n')\n"
-        "assert command in ('select', 'context', 'apply'), sys.argv\n"
+        "assert command in ('select', 'context', 'apply', 'project'), sys.argv\n"
         "value = lambda name: args[args.index(name) + 1]\n"
         "if command == 'context':\n"
         "    Path(value('--context-out')).write_text(json.dumps({'head': value('--head'), 'event': value('--event')}), encoding='utf-8')\n"
         "    print(json.dumps({'publishable': False}))\n"
         "    raise SystemExit(0)\n"
-        "source = value('--selection') if command == 'apply' else os.environ['TEST_PLAN']\n"
+        "source = {'apply': '--selection', 'project': '--plan'}.get(command)\n"
+        "source = value(source) if source else os.environ['TEST_PLAN']\n"
         "text = Path(source).read_text(encoding='utf-8')\n"
         "if '--verification' in args:\n"
         "    context = json.loads(Path(value('--context')).read_text(encoding='utf-8'))\n"
@@ -1967,6 +1954,11 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "                      'source': 'canonical_main', 'commit': 'a'*40}))\n"
         "elif sys.argv[1:2] == ['activation']:\n"
         "    print(os.environ['TEST_ACTIVATION'])\n"
+        "elif sys.argv[1:3] == ['plan', 'fetch']:\n"
+        "    if not os.path.exists(os.environ['TEST_LIST']):\n"
+        "        raise SystemExit(int(os.environ['TEST_LIST_EXIT']))\n"
+        "    import shutil\n"
+        "    shutil.copyfile(os.environ['TEST_LIST'], sys.argv[sys.argv.index('--out') + 1])\n"
         "elif sys.argv[1:2] == ['verify']:\n"
         "    if os.environ.get('TEST_VERIFY_EXIT'):\n"
         "        sys.stderr.write('storage unavailable\\n')\n"
@@ -1977,7 +1969,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "    head = args[args.index('--head') + 1]\n"
         "    digest = hashlib.sha256(Path(args[args.index('--plan') + 1]).read_bytes()).hexdigest()\n"
         "    transplant = os.environ.get('TEST_TRANSPLANT', '')\n"
-        "    print(json.dumps({'kind': 'decision', 'schema_version': 1, 'scope': 'main',\n"
+        "    print(json.dumps({'kind': 'decision', 'schema_version': 1, 'scope': 'branches/' + 'd' * 64 if '--branch' in args else 'main',\n"
         "                      'repository': {'full_name': 'yankeeinlondon/rusty-biscuit', 'id': 1131837348, 'segment': 'rb'},\n"
         "                      'head': '1' * 40 if transplant == 'head' else head,\n"
         "                      'plan_sha256': '9c' * 32 if transplant == 'selection' else digest,\n"
@@ -2001,10 +1993,14 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
 
     def preview(self, authority: str | None, verify_exit: str = "",
                 activation: str = "legacy", transplant: str = "",
-                arguments: tuple[str, ...] = ()) -> tuple[subprocess.CompletedProcess, list]:
+                arguments: tuple[str, ...] = (), listed: str | None = None,
+                edited: bool = False) -> tuple[subprocess.CompletedProcess, list]:
         """`just test-evidence` with `authority` (`None`: no storage configured).
 
         `activation` names one of [`DECISIONS`], or is the client's raw answer.
+        `listed` previews branch `feature` against the default base, with its
+        commit's list `stored`, or the client's exit code without one;
+        `edited` leaves the checkout dirty.
         `transplant` (`head` or `selection`) makes the client's decision claim
         another head or another selection's digest. The plan the recipe ends
         with is returned as `result.plan`.
@@ -2039,6 +2035,15 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             # The harness's own files (the call log) are not changes.
             (root / ".git" / "info" / "exclude").write_text("*\n", encoding="utf-8")
 
+            stored = root / "stored-list.json"
+            if listed is not None:
+                fixture_git(root, "update-ref", "refs/remotes/origin/main", base)
+                fixture_git(root, "checkout", "-q", "-b", "feature")
+                if listed == "stored":
+                    stored.write_text(schema.canonical({**PlanSurfaceTests().resolved_plan(True), "base": base}), encoding="utf-8")
+            if edited:
+                (root / "lib.rs").write_text("pub fn a() { let _ = 2; }\n", encoding="utf-8")
+
             log = root / "calls.jsonl"
             log.touch()
             environment = clean_policy_environment()
@@ -2048,7 +2053,9 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 environment.pop(key, None)
             environment.update(planner_environment)
             environment.update({
-                "CI_LOCAL_BASE": base,
+                "CI_LOCAL_BASE": base if listed is None else "",
+                "TEST_LIST": str(stored),
+                "TEST_LIST_EXIT": listed or "7",
                 "TEST_CALL_LOG": str(log),
                 "TEST_PLAN": str(plan),
                 "TEST_AUTHORITY": authority or "notes",
@@ -2179,6 +2186,28 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             self.assertIn(flag, apply)
         for flag in ("--accepted-cells", "--evidence-rejections", "--accepted-environment"):
             self.assertNotIn(flag, apply)
+
+    def test_r2_shows_the_list_stored_for_the_commit_and_plans_nothing(self) -> None:
+        result, calls = self.preview("r2", listed="stored")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn(f"This is the stored list of tests of {result.head[:9]}", result.stdout)
+        self.assertEqual(["project", "context", "apply"], [c[1] for c in calls if c[0] == "planner"], "the list is read, never planned")
+        self.assertEqual(("reuse", "reused"), self.cell_state(result.plan, "ubuntu-latest"))
+        (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
+        self.assertEqual("refs/heads/feature", verify[verify.index("--branch") + 1], "this machine stored its results under the branch")
+        (apply,) = [c for c in calls if c[:2] == ["planner", "apply"]]
+        self.assertEqual("branches/" + "d" * 64, apply[apply.index("--scope") + 1])
+
+    def test_r2_computes_a_list_only_where_none_can_be_read_and_says_why(self) -> None:
+        for listed, edited, fetches, said in (("7", False, 1, "No list of tests is stored for"),
+                                              ("stored", True, 0, "This checkout has uncommitted work"),
+                                              ("3", False, 1, "could not be read or used")):
+            with self.subTest(listed=listed, edited=edited):
+                result, calls = self.preview("r2", listed=listed, edited=edited)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn(said, result.stdout + result.stderr)
+                self.assertEqual(fetches, len([c for c in calls if c[:3] == ["evidence-client", "plan", "fetch"]]), calls)
+                self.assertEqual(["select", "context", "apply"], [c[1] for c in calls if c[0] == "planner"])
 
     def test_a_transplanted_decision_keeps_the_pristine_plan_and_reuses_nothing(self) -> None:
         for transplant, refusal in (("head", "the verification is of head " + "1" * 40),

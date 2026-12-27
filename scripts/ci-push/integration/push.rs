@@ -208,15 +208,7 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
         "{stderr}"
     );
 
-    // No scope receipt exists any more: an anonymous context submits no
-    // selection, and no scope note reaches either end.
-    assert!(
-        stderr.contains(&format!(
-            "No selection is submitted for {}: its planning context is unpublishable (anonymous).",
-            &second.to_string()[..9]
-        )),
-        "{stderr}"
-    );
+    // No scope receipt exists any more, so no scope note reaches either end.
     let scope_ref = format!("refs/notes/ci-local/{}", "scope");
     for repository in [&repository.remote, &repository.checkout] {
         let git = git2::Repository::open(repository).unwrap();

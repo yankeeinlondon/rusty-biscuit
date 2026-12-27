@@ -95,8 +95,8 @@ only that cell stores one record and reports
 A result of a *planned* cell gets no such leniency: a test filter the plan
 does not name, or a planned cell the capture session did not bind, still
 refuses the whole recording. A run whose every result is outside the plan
-stages a bundle with no targets, and `inbox submit` refuses that bundle
-because it has nothing to submit.
+stages a bundle with no targets, and storing it is refused
+because it holds nothing.
 
 ### Test outcome and publication outcome are separate
 
@@ -123,9 +123,8 @@ key, or a write that fails, leaves the bundle pending and is reported as
 local only, never as published. Retry it with
 `evidence-client publish-bundle --bundle <id>`.
 
-The pre-push hook still **submits** its bundle to the public Git inbox, and
-protected ingestion stores it later (see [inbox.md](inbox.md)). Storing
-directly from the hook is **planned**.
+The pre-push hook stores its bundle the same way. There a failed write is not
+advisory: the push is refused, and the bundle waits for the same retry command.
 
 ## From a staged hook run to a collection
 
@@ -345,8 +344,8 @@ only the ones that passed here, and CI then runs just the others.
 | Authority | What the pre-push hook records | Where |
 | --- | --- | --- |
 | `notes` | lints | the commit's Git note, beside any test results |
-| `r2`, proofs enabled | lints and checks | the bundle it submits |
-| `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is submitted, and it credits no cell |
+| `r2`, proofs enabled | lints and checks | the bundle it stores |
+| `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is stored, and it credits no cell |
 
 **A lint without a test.** A command observation needs no test receipt. The
 hook records what the run staged:
@@ -356,7 +355,7 @@ hook records what the run staged:
 | tests and a lint | both together |
 | a lint alone, because prior evidence covers every test | the lint: a version-4 note with an empty `observations` list, or a bundle with an empty collection |
 | tests the recorder refuses, and a lint | the lint, as above; the hook reports that the tests are not recorded |
-| tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is submitted |
+| tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is stored |
 | the results of a lint cell's maintenance check, and no lint | nothing |
 
 No row invents a test result. A receipt without a cell is invalid, so a run
@@ -443,10 +442,25 @@ groups, and its proof stays valid because it names the original group.
 Compaction keeps a retained retry's predecessor in every group that holds
 it, with its attachments and proof.
 
-The rig leg of `just cross-check` is the producer that does this. A hook run
-binds no predecessors, and a command observation retries only within its
-own run (a hosted re-run attempt), so `finish` refuses a command retry of
-anything outside its own capture.
+The rig leg of `just cross-check` and the pre-push hook do this. The hook
+names no predecessor itself: the review's decision lists the results that still
+block a cell, and `recording::recorded_failure_chain` returns the one that
+failed at this same commit, with its chain. It returns `None` for a failure of an
+earlier commit, which ancestry already orders. `RetryChain::link_collection` and
+`RetryChain::link_command` then write the link into what the run recorded.
+
+**Lints and checks** retry the same way. A record keeps their results by run, and
+a `retry_of` link resolves anywhere in the record, so the retry's record holds
+the earlier run beside the new one:
+
+```text
+alpha/macos-latest/lint
+  run capture-1:  c1 (fail)
+  run capture-2:  c2 (pass, retry_of c1)   -> the lint has passed
+```
+
+`finish` refuses a lint or check whose `retry_of` names a result that is neither
+of its own run nor the predecessor of a carried chain of the same cell.
 
 ## Capturing a run
 
@@ -679,7 +693,8 @@ or a tree the session did not bind, a test observation that retries an
 observation neither of this run nor named in `predecessors`, a carried
 retry chain it did not bind (see
 [Recording a retry of an earlier run](#recording-a-retry-of-an-earlier-run)),
-and a command observation that retries one outside its own run. It runs
+and a command observation that retries one neither of its own run nor of a
+carried chain. It runs
 the after check, then copies each report, expected listing, completion
 record, companion report, and command status or completion the run cites
 from the run root into `members/` in staging. The copy is read back and

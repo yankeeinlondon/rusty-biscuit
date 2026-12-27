@@ -831,19 +831,13 @@ impl CellRecord {
                     break;
                 };
                 let (left, right) = (observation.body(), previous.body());
-                if (&left.environment, &left.head, &left.tree, &left.run.run_id)
-                    != (
-                        &right.environment,
-                        &right.head,
-                        &right.tree,
-                        &right.run.run_id,
-                    )
+                if (&left.environment, &left.head, &left.tree) != (&right.environment, &right.head, &right.tree)
                 {
                     problems.push(problem(
                         "observation-link-invalid",
                         "/command_groups",
                         format_args!(
-                            "command observation {} retries an observation of another run",
+                            "command observation {} retries an observation of another environment or commit",
                             observation.id()
                         ),
                     ));

@@ -48,7 +48,7 @@ lint, `check`, L1, and L2 cells run. A cell that qualifying prior passing eviden
 skipped, and one whose newest prior evidence is a failure is rerun. A checkout that is dirty when the push
 starts or just before the gates (or whose HEAD or status cannot then be read), or an
 `RUSTY_BISCUIT_PRE_PUSH_AREAS` override, replans from the working tree for wider feedback and
-publishes no validation outcomes. The committed selection submission stays independent of that validation.
+publishes no validation outcomes. The commit's list of tests, described below, is stored either way.
 A docs-only push gates nothing unless a test reads a changed document, in which
 case it runs that test alone ([test inputs](../cicd/test-inputs.md)). A push that changes only a
 registered maintenance script (for example `scripts/sweep.sh`) runs that script's Bash checks and no
@@ -65,17 +65,8 @@ prohibited environment would still execute; reused or absent cells satisfy it.
 `just test-evidence` is the working-tree preview of that review; the two differ exactly when
 the checkout is dirty.
 
-After a successful review and before any gate, the hook submits HEAD's **pristine selection**: the
-resolved plan the planner calculated in process for the COMMITTED `base..head` (never unstaged or
-untracked files), before any reuse or local ban, as a selection-only inbox submission bound to the
-exact base, head, and tree. It carries no test outcome. It is submitted only under the `r2`
-evidence authority with an activation that writes, and is withheld, with the reason printed, when
-the planning context is unpublishable. On a pull request, CI's scope job looks up a published
-selection for the same planning context, reuses its exact bytes on a hit, and otherwise calculates
-its own, saying which and why
-([plan reuse](../../ci-planner/docs/plan-reuse.md#running-reuse-across-separate-commands)). Its
-summary also lists the cells reused from passing evidence and the refusals by code. A selection
-never suppresses execution: every reused cell still needs verified evidence. The base is the one the CI event will compare with: the remote's
+After a successful review and before any gate, the hook stores each pushed commit's
+[list of tests](#one-list-of-tests-per-commit), under the `r2` evidence authority only. The base is the one the CI event will compare with: the remote's
 current `main` for a push to `main` (`github.event.before`); otherwise — `ci.yml` fires
 `pull_request` for every target branch — the current remote tip of each open pull request's target
 branch (listed with `gh pr list` on a GitHub remote; a missing, unauthenticated, or failing `gh`
@@ -84,9 +75,7 @@ against the remote's `main` when no pull request is open. A target branch the sa
 updates is reviewed in both states its run can see — the current tip and the incoming revision —
 and a target the push deletes leaves the pull request no base, so that update is blocked. A pull
 request opened from the web UI is
-a trigger no hook reviews, which is why the provisional plan is constrained too. The submitted
-selection is the first context's, even when that target advanced past the branch point. Other
-contexts calculate their own scope.
+a trigger no hook reviews, which is why the provisional plan is constrained too.
 
 The hook uses `sniff` to identify macOS, Linux, native Windows, or WSL2 and publishes a
 **validation receipt** — schema version 2, carrying the
@@ -169,9 +158,9 @@ while leaving the policy expecting a CI result was the PR #76 seven-cell regress
 The hook is controlled by `RUSTY_BISCUIT_PRE_PUSH`:
 
 - `auto` — `strict` when the push itself starts a CI run (an update of `main`, or of a branch with an open pull request), otherwise `scope-only` (the default)
-- `scope-only` — resolve and print the plan, submit the selection, run no gate, publish no outcomes, exclude no CI cells
+- `scope-only` — resolve and print the plan, store the commit's list of tests, run no gate, publish no outcomes, exclude no CI cells
 - `off` — deprecated alias of `scope-only`
-- `warn` — test failures do not block the push; scope-review and execution-constraint errors still do
+- `warn` — test failures do not block the push; scope-review and execution-constraint errors, and a list or result that cannot be stored, still do
 - `strict` — run and block the push on failure
 
 A push that starts no run only moves a branch, for example to another host, so `auto` spends no
@@ -301,8 +290,13 @@ up to five recent runs, so it improves with use:
 yet, or it runs [only some of a suite's tests](../cicd/test-inputs.md#preview-it), which the whole suite's
 time says nothing about. Such partial runs are also left out of every estimate.
 
-Only a pull request runs part of a suite. Windows and WSL2 normally start after the merge, which runs
-suites whole, so the table shows them that way.
+Every system has the same list, so a suite your change reaches only partly is partly tested on all of
+them.
+
+Under the `r2` authority the report starts by saying which list it shows. On a clean checkout of a
+pushed commit that is [the stored list](#one-list-of-tests-per-commit), with the results stored so far.
+With uncommitted work, or before the commit's first push, no list is stored, so one is computed for the
+report alone.
 
 It covers the packages your branch changed. On a checkout of `main` nothing differs, so name the
 packages or areas you want, or pass `--all` to list every package in the repository, changed or not.
@@ -327,7 +321,7 @@ follows the [evidence authority](#the-evidence-authority): `local_evidence.py ve
 under `notes`, and no reuse under `paused`, which it says. Under `r2` the preview binds evidence
 the way the scope job does. It writes its own planning context for the request it planned
 (this repository, `refs/heads/main`, the merge base, and `HEAD`), keeps the whole decision
-`evidence-client verify --output json` prints for the `main` scope, and overlays it with
+`evidence-client verify --output json` prints for `main` and the checked-out branch, and overlays it with
 `ci-planner apply --verification … --context … --scope main`. The planner reuses a cell only when
 that decision is for this plan's exact bytes, this context's head and tree, and every planned cell
 in order, so a decision made for another head or another selection reuses nothing:
@@ -399,10 +393,9 @@ same reading yields the
 [activation decision](#which-evidence-generations-a-run-uses), from `main`'s
 client pin at that commit. A missing, denied, or invalid file pauses; during a
 transport outage the hook uses the last validated reading cached on the host,
-and without one it pauses. Bucket credentials are separate: a host with no
-bucket configured still reads the authority, and under `r2` it can read the
-public inbox, where a pending failure is visible but a pending pass stays
-unproved without a bucket reader to order it.
+and without one it pauses. Bucket credentials are separate: under `r2` a push
+to this repository needs this machine's
+[writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host).
 
 ```mermaid
 flowchart TD
@@ -415,14 +408,14 @@ flowchart TD
     C -->|no| P
     N --> N1[Python helpers: verify against refs/notes/ci-local/*, publish to the environment's notes ref]
     P --> P1[reuse nothing; keep the run as a local pending bundle]
-    B --> B1[evidence client in-process: verify against the inbox and the bucket, submit to the public inbox under the pushed branch's scope]
+    B --> B1[evidence client in-process: read or store the commit's list, verify against the bucket, store each result under the pushed branch's scope]
 ```
 
 | Step | `notes` | `paused` | `r2` |
 | --- | --- | --- | --- |
 | Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
-| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then submitted to the public inbox; nothing is staged when the decision is `refused` |
-| Selection submission | withheld | withheld | submitted to the public inbox; withheld when the activation does not write |
+| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then stored in the bucket |
+| The commit's list of tests | none | none | read from the bucket, or computed and stored there before any gate |
 | Execution constraints | enforced | enforced | enforced |
 
 The hook writes no scope note in any state; `refs/notes/ci-local/scope` is
@@ -432,9 +425,7 @@ ref, and it applies the evidence client's decisions to the plan in process.
 The hook records branch evidence. The destination is the pushed branch of
 this repository, keyed by its branch digest; a pull-request number is never
 used, because the branch already identifies the pull request's evidence and
-needs no GitHub lookup. Protected ingestion still stores the submission under
-`main/` instead when `main` already reaches the tested commit, so where the
-commit is, not which tool ran it, decides the scope. Under `paused` and `r2` a
+needs no GitHub lookup. Under `paused` and `r2` a
 run publishes nothing, and says which reason applies, when:
 
 - it pushes `main`: before the push lands, `origin/main` does not reach the
@@ -446,22 +437,64 @@ Every withholding rule above (dirty checkout, override, interruption, and
 the rest) still applies first, and reports are still copied to
 `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/` before anything names
 them. Bundles are staged under `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/`.
-Publication stays advisory and never changes the hook's exit status:
+Under `notes` and `paused` publication is advisory. Under `r2` a push whose results
+cannot be stored is refused (exit 1), because nobody else would know they passed:
 
 | Outcome | What the hook reports |
 | --- | --- |
-| Submitted | the cell count, and the inbox ref and commit it now holds (`submitted`, not yet stored) |
-| Inbox submission failed | the bundle is retained locally with its path and the `evidence-client inbox submit --bundle <id>` retry; CI runs the cells |
-| The run could not be staged | no validation receipt, with the reason; a lint of the same run is submitted in a bundle of its own |
+| Stored | the cell count and where the reports are kept |
+| Storing failed | the bundle is retained locally with its path and the `evidence-client publish-bundle --bundle <id>` retry; the push is refused |
+| The run could not be staged | no validation receipt, with the reason; a lint of the same run is stored in a bundle of its own; the push is refused |
 | `paused` | the run is retained locally as a pending bundle and not uploaded |
-| Activation `refused` | no validation receipt: nothing new is recorded or published |
+| Activation `refused` | the push is refused before anything is planned: update the branch from `main` |
 
-A retained bundle is retried explicitly with `inbox submit`; see
-[a failed submission and its retry](../cicd/evidence.md#a-failed-submission-and-its-retry).
+After a failed store, run the printed `publish-bundle` command and push again; see
+[results that could not be stored](../cicd/evidence.md#results-that-could-not-be-stored).
 
-When the bucket cannot answer during the review, nothing is reused and every
-planned cell is scheduled; the hook still checks execution constraints on
-that plan, so a prohibited cell still blocks the push. Input the client
+#### One list of tests per commit
+
+Under `r2`, each commit pushed to this repository has exactly one list of tests.
+The first push of the commit computes it and stores it in Cloudflare R2; every
+later push, on this machine or another, reads it. For example, after you push
+`feature` from a Mac, the same commit pushed again (or from Linux) prints
+"Comparison base for 111111111: 333333333 (the list of tests this commit already
+has)" and plans nothing.
+
+```mermaid
+flowchart TD
+    Push[git push] --> Has{list stored<br/>for this commit?}
+    Has -->|yes| Read[read it]
+    Has -->|no| Plan["compute it for all four systems"]
+    Read --> Credit["mark the tests that passed before"]
+    Plan --> Credit
+    Credit --> Store["store the list, if it is new"]
+    Store -->|cannot be stored| Refuse[push refused]
+    Store --> Left{"tests left for<br/>this system?"}
+    Left -->|no| Go[push continues]
+    Left -->|yes| Run["run them (strict, warn,<br/>or auto starting a CI run)"]
+    Run --> Results["store each result"]
+    Results -->|cannot be stored| Refuse
+    Results --> Go
+```
+
+- **The list is the same for every system.** It covers macOS, Linux, Windows,
+  and WSL2, whichever of them the push's own CI run starts.
+- **A commit with several pull requests** has the list of the one into `main`.
+- **A test that failed stays on the list.** Pushing the commit again reruns it, and
+  a pass [replaces the failure](../../evidence-client/docs/recording.md#recording-a-retry-of-an-earlier-run).
+- **Execution constraints** bind only the systems the push's run starts, so a ban
+  on Windows does not stop a branch push that merely lists Windows tests.
+- **A dirty checkout** still stores the list of the committed files. Its test
+  results are not stored.
+- **A push to `main`** stores a list but not its results, because no scope can
+  hold them before the push lands.
+- **A push to another repository or fork** has no list.
+
+
+When the bucket cannot say whether the commit has a list, the push is refused:
+computing another could give the commit two. When only the results cannot be
+read, nothing is reused and every planned cell is scheduled; the hook still
+checks execution constraints on that plan. Input the client
 cannot evaluate (an invalid plan, for example) blocks the review with exit
 status 2, as a failed verifier does on the notes path.
 
@@ -489,7 +522,7 @@ flowchart LR
     Launcher --> CiPush[ci-push]
     CiPush --> Review["review every update<br/>(all modes)"]
     Review -->|blocked| Refuse[push refused]
-    Review --> Scope[submit selection]
+    Review --> Scope[store the commit's list]
     Scope -->|scope-only, or auto with no CI run| Pass[push continues]
     Scope -->|strict / warn, or auto starting a run| Gates["just pre-push"]
     Gates --> Validation[publish validation receipt]
@@ -2601,7 +2634,7 @@ is the [activation decision](#which-evidence-generations-a-run-uses); check
 it with `python3 scripts/ci/evidence_client.py activation`.
 [CI evidence](../cicd/evidence.md#worked-examples) walks through a native
 Windows leg, an archive WSL2 leg, inbox-only seeding, a dirty-tree smoke
-run, a failed submission and its retry, and an outage.
+run, results that could not be stored, and an outage.
 
 Git notes continue to serve bootstrap while the authority selects them.
 See [the evidence ingestion guide](../cicd/evidence-ingestion.md) for the

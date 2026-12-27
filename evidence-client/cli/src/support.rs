@@ -12,7 +12,7 @@ use biscuit_terminal::terminal::Terminal;
 use clap::Args;
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::migration::{AuthorityReading, github_authority};
-use evidence_client::pending::{AppendResult, BundleStatus, PendingBundle, TargetState};
+use evidence_client::pending::{AppendResult, PendingBundle};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::storage::r2::R2Store;
 use evidence_client::{EvidenceClient, EvidenceError, Forge, RepositoryContext, Services, SystemClock};
@@ -86,38 +86,14 @@ pub(crate) fn writer_store() -> Result<R2Store, EvidenceError> {
 }
 
 /// Stores a finished run's results directly in the bucket.
-pub(crate) async fn store_bundle(repo: &Path, bundle: &PendingBundle) -> Result<AppendResult, EvidenceError> {
-    if bundle.manifest().targets.is_empty() {
-        return Err(EvidenceError::InvalidInput(format!("bundle {} holds no result of a listed test, so there is nothing to store", bundle.id())));
-    }
-    let result = client_over(writer_store()?, repo, Arc::new(NoForge))?.append(bundle).await?;
-    match result.status {
-        BundleStatus::Published => Ok(result),
-        BundleStatus::Busy => Err(EvidenceError::Unavailable(format!("another process is storing bundle {}", bundle.id()))),
-        BundleStatus::Retained => {
-            let failures: Vec<String> = result
-                .targets
-                .iter()
-                .filter_map(|target| match &target.state {
-                    TargetState::Failed(error) => {
-                        Some(format!("{}/{}/{}: {error}", target.cell.package, target.cell.environment, target.cell.gate))
-                    }
-                    _ => None,
-                })
-                .collect();
-            Err(EvidenceError::Unavailable(format!("not every result was stored: {}", failures.join("; "))))
-        }
-    }
+pub(crate) async fn store_bundle(bundle: &PendingBundle) -> Result<AppendResult, EvidenceError> {
+    evidence_client::pending::store_directly(&RepositoryContext::rusty_biscuit(), &writer_store()?, bundle).await
 }
 
 pub(crate) fn client(repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
-    client_over(store()?, repo, forge)
-}
-
-fn client_over(store: R2Store, repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
     let git = evidence_client::git_inputs::GixObjects::open(repo)?;
     let services = Services {
-        store: Arc::new(store),
+        store: Arc::new(store()?),
         git: Arc::new(git),
         forge,
         clock: Arc::new(SystemClock),

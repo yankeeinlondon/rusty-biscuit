@@ -87,10 +87,9 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
         let mut cursor = body.retry_of.as_deref();
         while let Some(id) = cursor {
             let previous = commands.get(id).ok_or_else(|| invalid("command retry lacks its original predecessor"))?.body();
-            if !seen.insert(id) || (&previous.package, &previous.gate, &previous.run.run_id)
-                != (&body.package, &body.gate, &body.run.run_id)
+            if !seen.insert(id) || (&previous.package, &previous.gate) != (&body.package, &body.gate)
             {
-                return Err(invalid("command retry is cyclic or crosses a cell or run"));
+                return Err(invalid("command retry is cyclic or crosses a cell"));
             }
             cursor = previous.retry_of.as_deref();
         }

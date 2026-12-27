@@ -16,7 +16,7 @@ pub mod public_staging;
 pub(crate) mod public_proof;
 mod retry;
 
-pub use retry::{RetryChain, recorded_retry_chain};
+pub use retry::{RetryChain, recorded_failure_chain, recorded_retry_chain};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -153,7 +153,8 @@ pub async fn record_with_commands(
 /// retry chains ([`RetryChain`]): each carried observation is attached as
 /// its stored record attached it, and its bytes become bundle members,
 /// instead of being read from the run root, which holds only this run's
-/// files. Capture binds the chains to the session's predecessors.
+/// files. A chain of a lint or check joins its cell's record beside the
+/// command that retries it. Capture binds the chains to the session's predecessors.
 ///
 /// # Errors
 ///
@@ -287,9 +288,14 @@ pub(crate) async fn record_carrying(
                     cite(ReferenceKind::CommandCompletion, artifact, bytes);
                 }
             }
+            let retried: Vec<&RetryChain> = carried
+                .iter()
+                .filter(|chain| keyed.iter().any(|evidence| evidence.observation.body().retry_of.as_deref() == Some(chain.predecessor())))
+                .collect();
+            attachments.extend(retried.iter().flat_map(|chain| chain.attachments().iter().cloned()));
             let mut runs: BTreeMap<_, Vec<CommandObservation>> = BTreeMap::new();
-            for evidence in &keyed {
-                runs.entry(evidence.observation.body().run.clone()).or_default().push(evidence.observation.clone());
+            for observation in keyed.iter().map(|evidence| &evidence.observation).chain(retried.iter().flat_map(|chain| chain.commands())) {
+                runs.entry(observation.body().run.clone()).or_default().push(observation.clone());
             }
             let groups = runs
                 .into_values()

@@ -36,6 +36,7 @@ pub use decision::{
 };
 pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, VerifiedInbox, persist_inbox};
 
+pub(crate) use lineage::with_retry_of;
 pub use lineage::{merge_observations, retry_predecessor};
 pub(crate) use lineage::HostedRun;
 pub use lookup::{FRESHNESS_ROUNDS, ObservedCells, RetainedRecord, VerifiedBytes, evaluate_sources, input_descriptors};

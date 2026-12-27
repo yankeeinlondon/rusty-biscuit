@@ -59,8 +59,6 @@ pub struct PublishBundleArgs {
     /// The saved bundle's ID.
     #[arg(long, value_name = "ID")]
     bundle: String,
-    #[arg(long, value_name = "PATH", default_value = ".")]
-    repo: PathBuf,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -463,7 +461,7 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
     let outcome = if reading.authority == Authority::Paused {
         Err(not_authoritative(&reading, "publish-receipt").to_string())
     } else {
-        store_once(&args.repo, &bundle).await
+        store_once(&bundle).await
     };
     if args.json {
         let error = outcome.as_ref().err().map_or(Json::Null, |error| Json::string(error));
@@ -516,7 +514,7 @@ fn publish_bundle(args: &PublishBundleArgs) -> ExitCode {
         let bundle = pending_store(&RepositoryContext::rusty_biscuit())?
             .bundle(&args.bundle)?
             .ok_or_else(|| EvidenceError::InvalidInput(format!("no pending bundle {}", args.bundle)))?;
-        let stored = crate::support::store_bundle(&args.repo, &bundle).await?;
+        let stored = crate::support::store_bundle(&bundle).await?;
         let cells: Vec<String> = stored
             .targets
             .iter()
@@ -530,8 +528,8 @@ fn publish_bundle(args: &PublishBundleArgs) -> ExitCode {
     })
 }
 
-async fn store_once(repo: &Path, bundle: &pending::PendingBundle) -> Result<(), String> {
-    crate::support::store_bundle(repo, bundle).await.map(|_| ()).map_err(|error| error.to_string())
+async fn store_once(bundle: &pending::PendingBundle) -> Result<(), String> {
+    crate::support::store_bundle(bundle).await.map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// A rig leg that must publish nothing, with the reason to print.
@@ -972,7 +970,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     if reading.authority == Authority::Paused {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
-    Ok(match store_once(&args.repo, &finished.bundle).await {
+    Ok(match store_once(&finished.bundle).await {
         Ok(()) => Ok((outcome, head)),
         Err(reason) => Err((outcome, reason)),
     })

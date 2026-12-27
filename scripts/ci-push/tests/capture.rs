@@ -24,12 +24,18 @@ fn gates(fake: &Fake) -> (std::path::PathBuf, std::collections::HashMap<String, 
     }
 }
 
-/// Every bundle the evidence directory holds, each record's JSON.
+/// Whether the push stored a result in the bucket.
+pub(super) fn stored(fake: &Fake) -> bool {
+    fake.memory.as_ref().is_some_and(|memory| !memory.records().is_empty())
+}
+
+/// Every record's JSON, of the bundles still pending in the evidence
+/// directory and of the results in the bucket.
 pub(super) fn staged_records(fake: &Fake) -> Vec<serde_json::Value> {
+    let mut records = fake.memory.as_ref().map(|memory| memory.records()).unwrap_or_default();
     let Ok(store) = PendingStore::open(&fake.evidence_root(), &RepositoryContext::rusty_biscuit()) else {
-        return Vec::new();
+        return records;
     };
-    let mut records = Vec::new();
     for bundle in store.bundles().unwrap() {
         for target in &bundle.manifest().targets {
             let bytes = bundle.member(&target.record).unwrap();
@@ -125,7 +131,7 @@ fn a_dirty_working_tree_runs_as_smoke_and_records_nothing(#[case] authority: &st
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
     assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
     assert!(staged_records(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
+    assert!(!stored(&fake));
 }
 
 /// The private worktree itself was not the outgoing tree: before the gates
@@ -144,14 +150,14 @@ fn a_worktree_that_is_not_the_outgoing_tree_proves_nothing(#[case] authority: &s
         fake.gates.tree_dirtied = true;
     }
     let (outcome, fake) = push(fake, "strict", None, &input(authority));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.exit_code, u8::from(authority == "r2"), "{:#?}", outcome.diagnostics);
     if before {
         assert!(fake.emitted.iter().any(|line| line.contains("capture: smoke: dirty-checkout")), "{:#?}", fake.emitted);
     }
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::SnapshotChanged)));
     assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
     assert!(staged_records(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
+    assert!(!stored(&fake));
 }
 
 #[rstest]
@@ -167,45 +173,49 @@ fn a_refused_constraint_runs_and_captures_nothing(#[case] authority: &str) {
     assert!(fake.gate_calls().is_empty());
     assert!(!fake.calls.contains(&Call::Materialize(id(HEAD))));
     assert!(staged_records(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
+    assert!(!stored(&fake));
 }
 
 #[rstest]
 #[case::notes("notes")]
 #[case::paused("paused")]
 #[case::r2("r2")]
-fn an_interrupted_run_stages_and_submits_nothing(#[case] authority: &str) {
+fn an_interrupted_run_stages_and_stores_nothing(#[case] authority: &str) {
     let mut fake = under(authority);
     fake.gates.signal = Some(CancelSignal::Interrupt);
     let (outcome, fake) = push(fake, "warn", None, &input(authority));
     assert_eq!(outcome.exit_code, 130);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::Interrupted)));
     assert!(staged_records(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
+    assert!(!stored(&fake));
     assert_eq!(fake.calls.last(), Some(&Call::Release), "the worktree is released after an interruption");
 }
 
-/// Submission is advisory: its result never decides the hook's status,
-/// which is the gates' alone.
+/// A run whose results cannot be stored does not go out, and a failed gate
+/// keeps its own status.
 #[rstest]
-#[case::passed_submission_failed(0, true, 0)]
-#[case::failed_submission_succeeded(3, false, 3)]
-#[case::failed_submission_failed(3, true, 3)]
-fn the_submission_result_never_rewrites_the_gate_status(
+#[case::passed_not_stored(0, true, 1)]
+#[case::failed_stored(3, false, 3)]
+#[case::failed_not_stored(3, true, 3)]
+fn results_that_cannot_be_stored_block_a_push_that_passed(
     #[case] code: i32,
-    #[case] submission_fails: bool,
+    #[case] refused: bool,
     #[case] exit_code: u8,
 ) {
     let mut fake = under("r2");
     fake.gates.code = code;
-    fake.inbox_failure = submission_fails;
+    fake.memory.as_ref().unwrap().refuse(refused.then_some("/L1/"));
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, exit_code, "{:#?}", outcome.diagnostics);
-    assert_eq!(fake.inbox_attempts, 1, "a complete run is evidence whether it passed or failed");
-    let expected = if submission_fails { "RecordedLocally" } else { "Published" };
+    assert_eq!(stored(&fake), !refused, "a complete run is evidence whether it passed or failed");
+    let expected = if refused { "RecordedLocally" } else { "Published" };
     assert!(format!("{:?}", outcome.validation).contains(expected), "{:?}", outcome.validation);
     if code != 0 {
         assert_eq!(blocked(&outcome), &BlockReason::GateFailed { exit_code });
+    } else {
+        assert!(matches!(blocked(&outcome), BlockReason::NotStored { .. }), "{:#?}", outcome.diagnostics);
+        assert!(super::bucket::advised(&fake, "evidence-client publish-bundle --bundle"), "{:#?}", fake.emitted);
+        assert_eq!(super::bucket::pending_bundles(&fake).len(), 1, "kept for the retry");
     }
 }
 
@@ -326,7 +336,8 @@ fn a_withheld_build_withholds_only_the_attempt_proof_generation() {
     let mut active = activated();
     active.gates = Gates { build_env: withheld, ..Gates::default() };
     let (outcome, active) = push(active, "strict", None, &feature(HEAD));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.exit_code, 1, "nothing is stored, so the push stops: {:#?}", outcome.diagnostics);
+    assert!(matches!(blocked(&outcome), BlockReason::NotStored { .. }), "{:#?}", outcome.diagnostics);
     assert!(staged_records(&active).is_empty());
     assert!(
         format!("{:?}", outcome.diagnostics).contains("the build settings are withheld: CARGO_PROFILE_TEST_OPT_LEVEL is set"),
@@ -510,7 +521,18 @@ fn lint_run(authority: &str, beside: Beside, gates: Gates) -> Fake {
     fake
 }
 
-/// The gates of each staged bundle's records, one entry per bundle.
+/// A push to this repository's `feature` branch whose list is `alpha`'s macOS
+/// lint alone, against `store`.
+pub(super) fn lint_push(store: &std::sync::Arc<MemoryStore>) -> Fake {
+    let mut fake = lint_run("r2", Beside::Nothing, Gates::default());
+    let bucket = bucket_fake(store);
+    fake.store = bucket.store;
+    fake.memory = bucket.memory;
+    fake
+}
+
+/// The gates of each bundle still pending, one entry per bundle, and one
+/// entry for the results in the bucket.
 fn bundle_gates(fake: &Fake) -> Vec<std::collections::BTreeSet<String>> {
     let Ok(store) = PendingStore::open(&fake.evidence_root(), &RepositoryContext::rusty_biscuit()) else { return Vec::new() };
     let mut bundles: Vec<_> = store
@@ -519,6 +541,10 @@ fn bundle_gates(fake: &Fake) -> Vec<std::collections::BTreeSet<String>> {
         .iter()
         .map(|bundle| bundle.manifest().targets.iter().map(|target| target.cell.gate.clone()).collect())
         .collect();
+    if stored(fake) {
+        let records = fake.memory.as_ref().unwrap().records();
+        bundles.push(records.iter().map(|record| record["cell"]["gate"].as_str().unwrap().to_owned()).collect());
+    }
     bundles.sort();
     bundles
 }
@@ -528,7 +554,7 @@ fn gate_sets(bundles: &[&str]) -> Vec<std::collections::BTreeSet<String>> {
 }
 
 /// A run whose only work was a lint records it, passed or failed, under
-/// every authority: in the note, in a submitted bundle, or kept.
+/// every authority: in the note, in the bucket, or kept.
 #[rstest]
 #[case::notes_pass("notes", false)]
 #[case::notes_fail("notes", true)]
@@ -557,10 +583,10 @@ fn a_lint_is_recorded_without_any_test(#[case] authority: &str, #[case] fails: b
     let proofs = usize::from(authority == "r2");
     assert!(records.iter().all(|record| record["attempt_proofs"].as_object().map_or(0, serde_json::Map::len) == proofs), "{text}");
     if authority == "r2" {
-        assert_eq!(fake.inbox_attempts, 1);
+        assert!(stored(&fake));
         assert!(matches!(outcome.validation, Some(Validation::Published { cells: Some(0), .. })), "{:#?}", outcome.diagnostics);
     } else {
-        assert_eq!(fake.inbox_attempts, 0);
+        assert!(!stored(&fake));
         assert!(matches!(outcome.validation, Some(Validation::Paused { .. })), "{:#?}", outcome.diagnostics);
     }
 }
@@ -579,14 +605,14 @@ fn a_lint_is_recorded_on_a_host_without_nextest(#[case] authority: &str) {
 /// A nextest result names the version it ran, so without one the tests are
 /// refused; the lint beside them is not.
 #[test]
-fn tests_without_a_nextest_version_are_refused_and_their_lint_is_submitted() {
+fn tests_without_a_nextest_version_are_refused_and_their_lint_is_stored() {
     let mut fake = lint_run("r2", Beside::Tests, Gates { nextest: false, ..Gates::default() });
     fake.public_listing = true;
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
     assert!(super::bucket::advised(&fake, "records the nextest version"), "{:#?}", fake.emitted);
     assert_eq!(bundle_gates(&fake), gate_sets(&["lint"]));
-    assert_eq!(fake.inbox_attempts, 1);
+    assert!(stored(&fake));
 }
 
 /// The recorder refuses the test report: the run says so, and the lint is
@@ -600,7 +626,7 @@ fn a_lint_outlives_a_refused_test_receipt(#[case] authority: &str, #[case] submi
     assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
     assert!(super::bucket::advised(&fake, "record-cells refused the staged reports"), "{:#?}", fake.emitted);
     assert!(fake.published.is_empty());
-    assert_eq!(fake.inbox_attempts, submissions);
+    assert_eq!(stored(&fake), submissions == 1);
     if authority == "notes" {
         assert_eq!(noted_lint(&fake).1.state, evidence_client::CellState::Accepted);
     } else {
@@ -609,8 +635,8 @@ fn a_lint_outlives_a_refused_test_receipt(#[case] authority: &str, #[case] submi
 }
 
 /// Tests that cannot be made public (no selected listing was staged) stay in
-/// the full local bundle, and the lint is submitted in a bundle that claims
-/// no test. A paused run submits nothing, so one bundle keeps both.
+/// the full local bundle, and the lint is stored from a bundle that claims
+/// no test. A paused run stores nothing, so one bundle keeps both.
 #[rstest]
 #[case::r2_projected("r2", true, &["L1 lint"], 1, "Published")]
 #[case::r2_unprojected("r2", false, &["L1 lint", "lint"], 1, "RecordedLocally")]
@@ -623,8 +649,8 @@ fn a_lint_outlives_tests_that_cannot_be_made_public(
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert!(format!("{:?}", outcome.validation.unwrap()).starts_with(expected), "{:#?}", outcome.diagnostics);
     assert_eq!(bundle_gates(&fake), gate_sets(bundles), "{:#?}", outcome.diagnostics);
-    assert_eq!(fake.inbox_attempts, submissions);
-    let alone = super::bucket::advised(&fake, "Submitted 1 macos-latest lint or check result(s)");
+    assert_eq!(stored(&fake), submissions == 1);
+    let alone = super::bucket::advised(&fake, "Stored 1 macos-latest lint or check result(s)");
     assert_eq!(alone, expected == "RecordedLocally", "{:#?}", fake.emitted);
 }
 
@@ -639,14 +665,19 @@ fn a_lint_alone_that_proves_nothing_is_not_recorded(#[case] authority: &str) {
     assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
     assert!(super::bucket::advised(&fake, "CARGO_PROFILE_DEV_OPT_LEVEL"), "{:#?}", fake.emitted);
     assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
-    assert_eq!(fake.inbox_attempts, 0);
+    assert!(!stored(&fake));
 
     let mut elsewhere = lint_run(authority, Beside::Nothing, Gates::default());
     let mut plan: serde_json::Value = serde_json::from_str(elsewhere.plans[&id(HEAD)]).unwrap();
     plan["cells"][0]["environment"] = serde_json::json!("ubuntu-latest");
     elsewhere.plans.insert(id(HEAD), Box::leak(plan.to_string().into_boxed_str()));
     let (outcome, fake) = push(elsewhere, "strict", None, &feature(HEAD));
-    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
+    if authority == "r2" {
+        assert_eq!((outcome.exit_code, &outcome.gates), (0, &None), "nothing on the list is this machine's to run");
+        assert_eq!(outcome.diagnostics.last(), Some(&crate::ci_push::Diagnostic::NothingLeftToRun));
+    } else {
+        assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
+    }
     assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
 }
 
@@ -675,7 +706,7 @@ fn a_check_alone_is_kept_where_the_authority_carries_checks(#[case] authority: &
         return;
     }
     assert_eq!(bundle_gates(&fake), gate_sets(&["check"]), "{:#?}", outcome.diagnostics);
-    assert_eq!(fake.inbox_attempts, usize::from(authority == "r2"));
+    assert_eq!(stored(&fake), authority == "r2");
 }
 
 /// The maintenance attachment of a lint cell is no test result: beside a

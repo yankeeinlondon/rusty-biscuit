@@ -398,9 +398,7 @@ async fn supersedes(
         return Ok(false);
     }
     if left.head == right.head {
-        let same_run = (&left.environment, &left.tree, &left.run.run_id)
-            == (&right.environment, &right.tree, &right.run.run_id);
-        if !same_run {
+        if left.tree != right.tree {
             return Ok(false);
         }
         if let (Some(new), Some(old)) = (HostedRun::of_command(left), HostedRun::of_command(right))

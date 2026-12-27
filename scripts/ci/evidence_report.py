@@ -322,23 +322,6 @@ def key_of(cell: dict[str, Any]) -> Key:
     return cell["package"], cell["environment"], cell["gate"]
 
 
-def cells_owed(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    """The plan's cells, with each suite that only the merge runs shown whole.
-
-    A pull request's plan narrows every system it lists, but a system the pull
-    request does not start is tested after the merge, which never narrows.
-    """
-    if plan.get("event") != "pull_request":
-        return plan["cells"]
-    later = {system["name"] for system in plan["environments"] if "pull_request" not in system.get("events", ["pull_request"])}
-    owed = {
-        key_of(entry): {**{name: entry[name] for name in ("package", "environment", "gate")}, "execution": "execute", "state": "pending"}
-        for entry in plan.get("reductions") or []
-        if entry["environment"] in later
-    }
-    return [owed.pop(key_of(cell), cell) for cell in plan["cells"]] + list(owed.values())
-
-
 def measured_sizes(plan: dict[str, Any]) -> dict[tuple[str, str], int]:
     sizes: dict[tuple[str, str], int] = {}
     for cell in plan["cells"]:
@@ -452,7 +435,7 @@ def remaining(cells: list[dict[str, Any]], known: Times, failed: set[str], color
 
 
 def render(plan: dict[str, Any], packages: list[str], known: Times, color: bool = False) -> list[str]:
-    cells = [cell for cell in cells_owed(plan) if not packages or cell["package"] in packages]
+    cells = [cell for cell in plan["cells"] if not packages or cell["package"] in packages]
     if not cells:
         return ["No package needs testing: nothing in this change reaches one."]
     failed = failed_cells(plan)

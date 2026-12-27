@@ -30,11 +30,8 @@ bash scripts/ci/ci-planner.sh calc select --resolved-plan -- sniff/lib/src/lib.r
 bash scripts/ci/ci-planner.sh carried project --plan plan.json
 ```
 
-After a successful review, the hook submits the pristine selection it
-calculated as a selection-only inbox submission, which carries no test
-outcome, so CI can reuse it ([plan reuse](plan-reuse.md)). It withholds the
-submission, printing why, when the planning context is unpublishable, when
-the evidence authority is not `r2`, or when the activation does not write.
+Under the `r2` authority the hook stores the selection it calculated as the
+commit's one [list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit).
 What every caller looks up and publishes, and how to recover when a lookup
 or the pinned planner fails, is in [Operating the CI planner](operations.md).
 
