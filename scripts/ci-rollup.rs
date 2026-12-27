@@ -1776,6 +1776,10 @@ struct PlanCell {
     /// test, or test family. Absent on a filter from an earlier plan.
     #[serde(default, deserialize_with = "present")]
     selectors: Option<Vec<PlanSelector>>,
+    /// Why the plan carries the cell. The only reason stated for one narrowed
+    /// to the readers of a changed file: `reductions` lists ordinary cells.
+    #[serde(default, deserialize_with = "present")]
+    selection_reason: Option<String>,
     #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
@@ -1849,13 +1853,28 @@ enum SelectorMatch {
 
 impl PlanSelector {
     fn describe(&self) -> String {
-        let test = self.test.as_deref().unwrap_or_default();
+        let binary = code_span(&self.binary_id);
+        let test = code_span(self.test.as_deref().unwrap_or_default());
         match self.matcher {
-            SelectorMatch::Binary => format!("every test in `{}`", self.binary_id),
-            SelectorMatch::Exact => format!("`{}` `{test}`", self.binary_id),
-            SelectorMatch::Family => format!("`{}` `{test}` and its cases", self.binary_id),
+            SelectorMatch::Binary => format!("every test in {binary}"),
+            SelectorMatch::Exact => format!("{binary} {test}"),
+            SelectorMatch::Family => format!("{binary} {test} and its cases"),
         }
     }
+}
+
+/// The named tests a table cell lists before the rest become a count: a
+/// selection may hold hundreds, and a step summary has a size limit.
+const LISTED_SELECTORS: usize = 10;
+
+/// `selectors` as one table cell. A count of the ones left out names `file`,
+/// which holds them all.
+fn listed_selectors(selectors: &[PlanSelector], file: &str) -> String {
+    let mut listed: Vec<String> = selectors.iter().take(LISTED_SELECTORS).map(PlanSelector::describe).collect();
+    if selectors.len() > LISTED_SELECTORS {
+        listed.push(format!("and {} more in `{file}`", selectors.len() - LISTED_SELECTORS));
+    }
+    cell_text(&listed.join("<br>"))
 }
 
 /// Deserialize a field that may be absent but, when present, is never `null`.
@@ -6050,6 +6069,15 @@ fn markdown_cell(text: &str) -> String {
     out
 }
 
+/// `text` as one code span, whatever backticks it holds. A table cell still
+/// needs [`cell_text`] around it.
+fn code_span(text: &str) -> String {
+    let longest = text.split(|character| character != '`').map(str::len).max().unwrap_or_default();
+    let fence = "`".repeat(longest + 1);
+    let pad = if longest > 0 { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
 /// A commit ID as a code span when it is one, escaped text otherwise.
 fn markdown_commit(text: &str) -> String {
     if is_hex(text, 40) {
@@ -6917,9 +6945,8 @@ fn render_change_report(plan: &ResolvedPlan) -> String {
     out
 }
 
-/// The narrowed tests one cell lists by name before the rest become a count: a
-/// filter may hold hundreds, and a step summary has a size limit.
-const LISTED_SELECTORS: usize = 10;
+/// The plan's file name, in the artifact the scope job publishes it as.
+const PLAN_FILE: &str = "resolved-plan.json";
 
 /// What this run did not run in full, and why: every narrowed cell, and every
 /// tier the plan left out. Empty when the plan narrowed nothing in `areas`
@@ -6940,19 +6967,16 @@ fn render_partial_coverage(plan: &ResolvedPlan, areas: &[String]) -> String {
     for cell in plan.cells.iter().filter(|cell| in_scope(&cell.package)) {
         let Some(filter) = &cell.test_filter else { continue };
         let tests = match cell.selectors.as_deref() {
-            Some(selectors) if !selectors.is_empty() => {
-                let mut listed: Vec<String> =
-                    selectors.iter().take(LISTED_SELECTORS).map(PlanSelector::describe).collect();
-                if selectors.len() > LISTED_SELECTORS {
-                    listed.push(format!("and {} more", selectors.len() - LISTED_SELECTORS));
-                }
-                listed.join("<br>")
-            }
-            _ => format!("`{filter}`"),
+            Some(selectors) if !selectors.is_empty() => listed_selectors(selectors, PLAN_FILE),
+            _ => cell_text(&code_span(filter)),
         };
         rows.insert(
             (&cell.package, &cell.environment, &cell.gate),
-            (cell.filter_kind.unwrap_or_default().describe().to_owned(), tests, String::new()),
+            (
+                cell.filter_kind.unwrap_or_default().describe().to_owned(),
+                tests,
+                cell.selection_reason.clone().unwrap_or_default(),
+            ),
         );
     }
     for entry in plan.reductions.iter().filter(|entry| in_scope(&entry.package)) {
@@ -6968,7 +6992,8 @@ fn render_partial_coverage(plan: &ResolvedPlan, areas: &[String]) -> String {
     }
     let mut out = String::from(
         "## Work narrowed for this change\n\n\
-         These cells ran less than their whole tier, so a pass covers only the tests listed.\n\n\
+         These cells ran less than their whole tier, so a pass covers only the tests listed. \
+         The complete lists are in `resolved-plan.json`, in this run's resolved-plan artifact.\n\n\
          | cell | what ran | affected tests | why |\n| --- | --- | --- | --- |\n",
     );
     for ((package, environment, gate), (ran, tests, why)) in rows {
@@ -6976,8 +7001,8 @@ fn render_partial_coverage(plan: &ResolvedPlan, areas: &[String]) -> String {
             "| `{}` | {} | {} | {} |\n",
             cell_text(&format!("{package}/{environment}/{gate}")),
             cell_text(&ran),
-            cell_text(&tests),
-            cell_text(if why.is_empty() { "not recorded" } else { &why }),
+            tests,
+            markdown_cell(if why.is_empty() { "not recorded" } else { &why }),
         ));
     }
     out.push('\n');

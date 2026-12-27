@@ -3616,6 +3616,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         authority: str | None = "notes",
         proof: str | None = None,
         reduced_packages: Sequence[str] = (),
+        lint_packages: Sequence[str] = (),
         planner_refuses: str | None = None,
     ) -> StepRun:
         """The job's run steps through the scope step, for one event, over a
@@ -3647,9 +3648,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
         `authority` is the validation job's `authority` output (`AUTHORITY`);
         `notes` is what an unconfigured repository reads, and `None` leaves it
         unset, as when that reading never ran.
-        `proof` and `reduced_packages` are what the `reuse` step leaves: its
-        `proof` output and the names in `reduced-packages.json` (no file for
-        none). `planner_refuses` is the trampoline's `TEST_PLANNER_REFUSES`.
+        `proof`, `reduced_packages`, and `lint_packages` are what the `reuse`
+        step leaves: its `proof` output and the names in
+        `reduced-packages.json` and `lint-packages.json` (no file for none). `planner_refuses` is the trampoline's `TEST_PLANNER_REFUSES`.
         """
         with tempfile.TemporaryDirectory(prefix="ci-scope-step-") as temporary:
             root = Path(temporary).resolve()
@@ -3762,8 +3763,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 environment["TEST_OVERLAY_FAILURE"] = "1"
             if proof is not None:
                 environment["PULL_REQUEST_PROOF"] = proof
-            if reduced_packages:
-                (root / "reduced-packages.json").write_text(json.dumps(list(reduced_packages)), encoding="utf-8")
+            for name, listed in (("reduced", reduced_packages), ("lint", lint_packages)):
+                if listed:
+                    (root / f"{name}-packages.json").write_text(json.dumps(list(listed)), encoding="utf-8")
             if planner_refuses is not None:
                 environment["TEST_PLANNER_REFUSES"] = planner_refuses
             # One shell per step, as GitHub runs them; a failing step ends
@@ -4065,7 +4067,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual([], self.linux_cells(run))
         for call in (*run.subcommand_calls("context"), *run.subcommand_calls("resolve")):
             self.assertIn(f"--proven-event pull_request --whole-run-proof {self.PROOF}", call)
-            self.assertNotIn("--reduced-packages-file", call, "there is no list to pass")
+            self.assertNotIn("-packages-file", call, "there is no list to pass")
         self.assertEqual("", run.summary_row("restored Linux packages"))
         self.assertEqual("none", run.summary_row("narrowed cells"))
 
@@ -4081,11 +4083,25 @@ class WorkflowScopeStepTests(unittest.TestCase):
         others = lambda plan: [cell for cell in plan["cells"] if cell["environment"] != "ubuntu-latest"]  # noqa: E731
         self.assertEqual(others(self.scoped_run("push").plan), others(run.plan))
 
-    def test_a_list_naming_a_package_the_head_lacks_plans_linux_in_full(self) -> None:
-        run = self.run_step("push", proof=self.PROOF, reduced_packages=["no-such-package"])
-        self.assertNotIn("restored", run.plan)
-        self.assertEqual(self.scoped_run("push").plan["cells"], run.plan["cells"])
-        self.assertIn("failed with the pull request's Linux proof", run.scope_source())
+    def test_a_proven_push_lints_again_the_packages_only_linux_may_lint(self) -> None:
+        run = self.run_step("push", proof=self.PROOF, lint_packages=["biscuit-hash"])
+        for call in (*run.subcommand_calls("context"), *run.subcommand_calls("resolve")):
+            self.assertIn("--lint-packages-file lint-packages.json", call)
+            self.assertNotIn("--reduced-packages-file", call)
+        self.assertEqual([("biscuit-hash", "lint")], [(cell["package"], cell["gate"]) for cell in self.linux_cells(run)])
+        self.assertEqual("biscuit-hash (lint only)", run.summary_row("restored Linux packages"))
+
+    def test_a_list_that_cannot_be_planned_plans_linux_in_full(self) -> None:
+        unproven = self.scoped_run("push").plan["cells"]
+        for lists in (
+            {"reduced_packages": ["no-such-package"]}, {"lint_packages": ["no-such-package"]},
+            {"reduced_packages": ["biscuit-hash"], "lint_packages": ["biscuit-hash"]},
+        ):
+            with self.subTest(lists):
+                run = self.run_step("push", proof=self.PROOF, **lists)
+                self.assertNotIn("restored", run.plan)
+                self.assertEqual(unproven, run.plan["cells"])
+                self.assertIn("failed with the pull request's Linux proof", run.scope_source())
 
     def assert_refused_proof_plans_linux(self, subcommand: str, reduced_packages: Sequence[str] = ()) -> None:
         """The planner's `subcommand` refuses the proof: the same request is
@@ -4100,7 +4116,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         )
         # The context binds the proof, so the last one was built without it.
         for call in (replanned, run.subcommand_calls("context")[-1], run.subcommand_calls("resolve")[-1]):
-            for option in ("--proven-event", "--whole-run-proof", "--reduced-packages-file"):
+            for option in ("--proven-event", "--whole-run-proof", "-packages-file"):
                 self.assertNotIn(option, call)
         unproven = self.scoped_run("push")
         self.assertTrue(self.linux_cells(run))

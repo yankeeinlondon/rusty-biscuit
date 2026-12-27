@@ -2532,30 +2532,23 @@ mod tests {
         env::temp_dir().join(format!("drift-tests-{}-{nanos}", std::process::id()))
     }
 
-    /// A temp root whose ancestry carries no repository marker.
+    /// A temp root with no `.git` anywhere above it.
     ///
     /// `repository_search_ceiling` reads the real filesystem above its argument,
-    /// so a `.git` or root manifest anywhere over `$TMPDIR` — a dotfiles checkout
-    /// over `C:\Users\<user>` is the realistic case — would silently change what
-    /// these fixtures measure. Asserting the premise turns that into a legible
-    /// failure instead.
+    /// so a `.git` over `$TMPDIR` — a dotfiles checkout over `C:\Users\<user>`
+    /// is the realistic case — would silently change what these fixtures
+    /// measure. Asserting the premise turns that into a legible failure
+    /// instead. A root manifest up there cannot: the temp root itself holds
+    /// none, and the manifest chain ends at the first directory without one.
     fn marker_free_temp_root() -> PathBuf {
         let test_root = unique_temp_root();
         for ancestor in test_root.ancestors().skip(1) {
             assert!(
                 !ancestor.join(".git").exists(),
-                "TMPDIR is inside a git repository ({}); these fixtures need a \
-                 marker-free ancestry",
+                "TMPDIR is inside a git repository ({}); these fixtures need an \
+                 ancestry without one",
                 ancestor.display()
             );
-            for manifest in ROOT_MANIFESTS {
-                assert!(
-                    !ancestor.join(manifest).is_file(),
-                    "TMPDIR ancestor {} holds a root manifest ({manifest}); these \
-                     fixtures need a marker-free ancestry",
-                    ancestor.display()
-                );
-            }
         }
         test_root
     }

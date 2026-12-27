@@ -312,12 +312,14 @@ impl BuildFacts {
 /// `evidence_client::recording::observe` from the compiler, nextest
 /// version, and environment `just ci-local` recorded in [`BUILD_FACTS_FILE`],
 /// the Cargo configuration files the worktree's builds read, and the
-/// runner tools the bound cells need on this host.
+/// runner tools the bound cells need on this host. A host without nextest can
+/// still prove a lint, so its absence is recorded; `capture::finish` refuses a
+/// nextest result without the version.
 ///
 /// # Errors
 ///
-/// Why no facts can be recorded: the file is missing or incomplete, or (when
-/// proofs are written) a build setting cannot be established
+/// Why no facts can be recorded: the file is missing or lacks a compiler or
+/// build fact, or (when proofs are written) a build setting cannot be established
 /// (`observe::observe_build`).
 pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites) -> Result<(Tools, ActualBuild), String> {
     let facts = BuildFacts::read(reports)?;
@@ -334,7 +336,7 @@ pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites
     required.dedup();
     let provides: Vec<String> = PROVIDES.iter().map(|name| (*name).to_owned()).collect();
     let others = observe::observe_tools(&required, &provides, &[], checkout, &probe);
-    let tools = Tools { rust: Some(facts.field("rust")?), nextest: Some(facts.field("nextest")?), others };
+    let tools = Tools { rust: Some(facts.field("rust")?), nextest: facts.field("nextest").ok(), others };
     Ok((tools, build))
 }
 

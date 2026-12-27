@@ -488,6 +488,228 @@ fn a_withheld_lint_build_leaves_the_receipt_published() {
     assert!(format!("{:?}", outcome.diagnostics).contains("CARGO_PROFILE_DEV_OPT_LEVEL"), "{:#?}", outcome.diagnostics);
 }
 
+/// The part of a run beside its lint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Beside {
+    /// A passing L1 cell.
+    Tests,
+    /// An L1 cell whose staged report the recorder refuses.
+    RefusedTests,
+    /// No cell: the plan holds the lint alone.
+    Nothing,
+}
+
+/// A fake whose branch push runs `alpha`'s portable Linux lint on macOS
+/// under `authority`, with every proof generation enabled off `notes`.
+fn lint_run(authority: &str, beside: Beside, gates: Gates) -> Fake {
+    let mut plan: serde_json::Value = serde_json::from_str(with_native_lint(serde_json::json!({"state": "eligible"}))).unwrap();
+    if beside == Beside::Nothing {
+        plan["cells"].as_array_mut().unwrap().retain(|cell| cell["gate"] == "lint");
+        plan["packages"][0]["gates"] = serde_json::json!(["lint"]);
+        plan["builds"] = serde_json::json!([]);
+    }
+    let plan: &'static str = Box::leak(plan.to_string().into_boxed_str());
+    let mut fake = under(authority);
+    fake.pin = PinReading::Read(Capabilities::runtime());
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates {
+        lint: true,
+        manifest: beside != Beside::Nothing,
+        report: if beside == Beside::Nothing { None } else { gates.report },
+        manifest_text: (beside == Beside::RefusedTests).then_some("{\"cell\": \"alpha\"}\n"),
+        plan_document: Some(plan),
+        ..gates
+    };
+    fake
+}
+
+/// The gates of each staged bundle's records, one entry per bundle.
+fn bundle_gates(fake: &Fake) -> Vec<std::collections::BTreeSet<String>> {
+    let Ok(store) = PendingStore::open(&fake.evidence_root(), &RepositoryContext::rusty_biscuit()) else { return Vec::new() };
+    let mut bundles: Vec<_> = store
+        .bundles()
+        .unwrap()
+        .iter()
+        .map(|bundle| bundle.manifest().targets.iter().map(|target| target.cell.gate.clone()).collect())
+        .collect();
+    bundles.sort();
+    bundles
+}
+
+fn gate_sets(bundles: &[&str]) -> Vec<std::collections::BTreeSet<String>> {
+    bundles.iter().map(|gates| gates.split(' ').map(str::to_owned).collect()).collect()
+}
+
+/// A run whose only work was a lint records it, passed or failed, under
+/// every authority: in the note, in a submitted bundle, or kept.
+#[rstest]
+#[case::notes_pass("notes", false)]
+#[case::notes_fail("notes", true)]
+#[case::r2_pass("r2", false)]
+#[case::r2_fail("r2", true)]
+#[case::paused_pass("paused", false)]
+#[case::paused_fail("paused", true)]
+fn a_lint_is_recorded_without_any_test(#[case] authority: &str, #[case] fails: bool) {
+    let gates = Gates { lint_fails: fails, code: i32::from(fails), ..Gates::default() };
+    let (outcome, fake) = push(lint_run(authority, Beside::Nothing, gates), "warn", None, &feature(HEAD));
+    assert!(fake.published.is_empty(), "no receipt is invented for the tests");
+    if authority == "notes" {
+        assert!(matches!(outcome.validation, Some(Validation::Published { cells: Some(0), .. })), "{:#?}", outcome.diagnostics);
+        assert!(super::bucket::advised(&fake, "Published 1 macos-latest lint or check result(s)"), "{:#?}", fake.emitted);
+        let (records, decision) = noted_lint(&fake);
+        assert_eq!(records.len(), 1);
+        assert_eq!(decision.state == evidence_client::CellState::Accepted, !fails, "{decision:?}");
+        return;
+    }
+    assert_eq!(bundle_gates(&fake), gate_sets(&["lint"]), "{:#?}", outcome.diagnostics);
+    let records = staged_records(&fake);
+    let text = serde_json::to_string(&records).unwrap();
+    assert!(text.contains(if fails { r#""outcome":"fail""# } else { r#""outcome":"pass""# }), "{text}");
+    // A paused authority keeps the generation without proofs, which credits
+    // nothing once reuse resumes.
+    let proofs = usize::from(authority == "r2");
+    assert!(records.iter().all(|record| record["attempt_proofs"].as_object().map_or(0, serde_json::Map::len) == proofs), "{text}");
+    if authority == "r2" {
+        assert_eq!(fake.inbox_attempts, 1);
+        assert!(matches!(outcome.validation, Some(Validation::Published { cells: Some(0), .. })), "{:#?}", outcome.diagnostics);
+    } else {
+        assert_eq!(fake.inbox_attempts, 0);
+        assert!(matches!(outcome.validation, Some(Validation::Paused { .. })), "{:#?}", outcome.diagnostics);
+    }
+}
+
+#[rstest]
+#[case::notes("notes")]
+#[case::r2("r2")]
+#[case::paused("paused")]
+fn a_lint_is_recorded_on_a_host_without_nextest(#[case] authority: &str) {
+    let gates = Gates { nextest: false, ..Gates::default() };
+    let (outcome, fake) = push(lint_run(authority, Beside::Nothing, gates), "strict", None, &feature(HEAD));
+    assert!(!matches!(outcome.validation, Some(Validation::Withheld(_) | Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.published_commands.len() + bundle_gates(&fake).len(), 1);
+}
+
+/// A nextest result names the version it ran, so without one the tests are
+/// refused; the lint beside them is not.
+#[test]
+fn tests_without_a_nextest_version_are_refused_and_their_lint_is_submitted() {
+    let mut fake = lint_run("r2", Beside::Tests, Gates { nextest: false, ..Gates::default() });
+    fake.public_listing = true;
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
+    assert!(super::bucket::advised(&fake, "records the nextest version"), "{:#?}", fake.emitted);
+    assert_eq!(bundle_gates(&fake), gate_sets(&["lint"]));
+    assert_eq!(fake.inbox_attempts, 1);
+}
+
+/// The recorder refuses the test report: the run says so, and the lint is
+/// still evidence.
+#[rstest]
+#[case::notes("notes", 0)]
+#[case::r2("r2", 1)]
+#[case::paused("paused", 0)]
+fn a_lint_outlives_a_refused_test_receipt(#[case] authority: &str, #[case] submissions: usize) {
+    let (outcome, fake) = push(lint_run(authority, Beside::RefusedTests, Gates::default()), "strict", None, &feature(HEAD));
+    assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
+    assert!(super::bucket::advised(&fake, "record-cells refused the staged reports"), "{:#?}", fake.emitted);
+    assert!(fake.published.is_empty());
+    assert_eq!(fake.inbox_attempts, submissions);
+    if authority == "notes" {
+        assert_eq!(noted_lint(&fake).1.state, evidence_client::CellState::Accepted);
+    } else {
+        assert_eq!(bundle_gates(&fake), gate_sets(&["lint"]));
+    }
+}
+
+/// Tests that cannot be made public (no selected listing was staged) stay in
+/// the full local bundle, and the lint is submitted in a bundle that claims
+/// no test. A paused run submits nothing, so one bundle keeps both.
+#[rstest]
+#[case::r2_projected("r2", true, &["L1 lint"], 1, "Published")]
+#[case::r2_unprojected("r2", false, &["L1 lint", "lint"], 1, "RecordedLocally")]
+#[case::paused_unprojected("paused", false, &["L1 lint"], 0, "Paused")]
+fn a_lint_outlives_tests_that_cannot_be_made_public(
+    #[case] authority: &str, #[case] listing: bool, #[case] bundles: &[&str], #[case] submissions: usize, #[case] expected: &str,
+) {
+    let mut fake = lint_run(authority, Beside::Tests, Gates::default());
+    fake.public_listing = listing;
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert!(format!("{:?}", outcome.validation.unwrap()).starts_with(expected), "{:#?}", outcome.diagnostics);
+    assert_eq!(bundle_gates(&fake), gate_sets(bundles), "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.inbox_attempts, submissions);
+    let alone = super::bucket::advised(&fake, "Submitted 1 macos-latest lint or check result(s)");
+    assert_eq!(alone, expected == "RecordedLocally", "{:#?}", fake.emitted);
+}
+
+/// Nothing is published for a lint whose build cannot be stated or that the
+/// plan does not accept from this host.
+#[rstest]
+#[case::notes("notes")]
+#[case::r2("r2")]
+fn a_lint_alone_that_proves_nothing_is_not_recorded(#[case] authority: &str) {
+    let withheld = Gates { build_env: r#"{"CARGO_PROFILE_DEV_OPT_LEVEL":"3"}"#, ..Gates::default() };
+    let (outcome, fake) = push(lint_run(authority, Beside::Nothing, withheld), "strict", None, &feature(HEAD));
+    assert!(matches!(outcome.validation, Some(Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
+    assert!(super::bucket::advised(&fake, "CARGO_PROFILE_DEV_OPT_LEVEL"), "{:#?}", fake.emitted);
+    assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
+    assert_eq!(fake.inbox_attempts, 0);
+
+    let mut refused = lint_run(authority, Beside::Nothing, Gates::default());
+    let mut plan: serde_json::Value = serde_json::from_str(refused.plans[&id(HEAD)]).unwrap();
+    plan["cells"][0]["native_lint"]["macos-latest"] = serde_json::json!({"state": "refused", "reason": "alpha/build.rs"});
+    refused.plans.insert(id(HEAD), Box::leak(plan.to_string().into_boxed_str()));
+    let (outcome, fake) = push(refused, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
+    assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
+}
+
+/// A check is evidence where a bundle carries it. A Git note carries none,
+/// so there the run has nothing to record.
+#[rstest]
+#[case::notes("notes")]
+#[case::r2("r2")]
+#[case::paused("paused")]
+fn a_check_alone_is_kept_where_the_authority_carries_checks(#[case] authority: &str) {
+    let mut fake = lint_run(authority, Beside::Nothing, Gates::default());
+    let mut plan: serde_json::Value = serde_json::from_str(fake.plans[&id(HEAD)]).unwrap();
+    plan["packages"][0]["gates"] = serde_json::json!(["check"]);
+    plan["cells"] = serde_json::json!([{
+        "area": "pkg", "compile_coverage_from": "check", "environment": "macos-latest", "execution": "execute",
+        "gate": "check", "origin": "ci", "package": "alpha", "reusable": false, "state": "pending",
+        "selection_reason": "source change", "target_kinds": ["example"],
+    }]);
+    let plan: &'static str = Box::leak(plan.to_string().into_boxed_str());
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates { lint: false, check: true, plan_document: Some(plan), ..fake.gates };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    if authority == "notes" {
+        assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
+        return;
+    }
+    assert_eq!(bundle_gates(&fake), gate_sets(&["check"]), "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.inbox_attempts, usize::from(authority == "r2"));
+}
+
+/// The maintenance attachment of a lint cell is no test result: beside a
+/// lint it costs nothing, and alone it leaves the run empty.
+#[rstest]
+#[case::notes("notes")]
+#[case::r2("r2")]
+#[case::paused("paused")]
+fn a_lint_cells_maintenance_result_is_not_a_test_result(#[case] authority: &str) {
+    let gates = Gates { lint_maintenance: true, ..Gates::default() };
+    let (outcome, fake) = push(lint_run(authority, Beside::Nothing, gates.clone()), "strict", None, &feature(HEAD));
+    assert!(!matches!(outcome.validation, Some(Validation::Withheld(_) | Validation::RecordFailed { .. })), "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.published_commands.len() + bundle_gates(&fake).len(), 1);
+
+    let mut alone = lint_run(authority, Beside::Nothing, gates);
+    alone.gates.lint = false;
+    let (outcome, fake) = push(alone, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
+    assert!(super::bucket::advised(&fake, "no test report, maintenance check result, lint, or check"), "{:#?}", fake.emitted);
+}
+
 /// The test binary the narrowed fixture plans select.
 const NARROWED: &str = "(binary_id(=alpha::l1))";
 

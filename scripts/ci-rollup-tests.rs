@@ -8560,8 +8560,48 @@ fn a_long_selection_is_listed_in_part_and_counted() {
         json!([]),
     );
     let markdown = render_report(Some(&plan), &[]);
-    assert!(markdown.contains("`t09`<br>and 3 more |"), "{markdown}");
+    assert!(markdown.contains("`t09`<br>and 3 more in `resolved-plan.json` |"), "{markdown}");
     assert!(!markdown.contains("`t10`"), "{markdown}");
+}
+
+/// A cell planned for a changed file alone narrows no ordinary cell, so its
+/// reason is its own; one with both kinds has both in its reduction.
+#[rstest]
+#[case::test_input(
+    "test-input",
+    json!([]),
+    "test input docs/a.md changed; runs only the 1 test unit(s) of pkg that read it",
+)]
+#[case::mixed(
+    "test-code",
+    json!([{
+        "package": "pkg", "environment": "ubuntu-latest", "gate": "L1", "state": "filtered",
+        "reasons": ["test t of pkg::l1 changed (tests/l1.rs:4)", "test input docs/a.md changed"],
+    }]),
+    "test t of pkg::l1 changed (tests/l1.rs:4); test input docs/a.md changed",
+)]
+fn the_report_says_why_a_changed_file_narrowed_a_cell(
+    #[case] kind: &str,
+    #[case] reductions: serde_json::Value,
+    #[case] why: &str,
+) {
+    let reason = "test input docs/a.md changed; runs only the 1 test unit(s) of pkg that read it";
+    let plan = narrowed_plan("L1", json!({"test_filter": "test(=a)", "filter_kind": kind, "selection_reason": reason}), reductions);
+    let markdown = render_report(Some(&plan), &[]);
+    assert!(markdown.contains(&format!("| `test(=a)` | {why} |")), "{markdown}");
+}
+
+#[test]
+fn a_narrowed_cells_reason_and_tests_cannot_break_the_table() {
+    let selectors = json!([{"binary_id": "pkg::l1", "match": "exact", "test": "a`b|<c>"}]);
+    let reductions = json!([{
+        "package": "pkg", "environment": "ubuntu-latest", "gate": "L1", "state": "filtered",
+        "reasons": ["tests use `<T as Draw>::draw` | here"],
+    }]);
+    let plan = narrowed_plan("L1", json!({"test_filter": "x", "filter_kind": "test-code", "selectors": selectors}), reductions);
+    let markdown = render_report(Some(&plan), &[]);
+    let row = "| `pkg::l1` `` a`b\\|<c> `` | tests use \\`&lt;T as Draw&gt;::draw\\` \\| here |";
+    assert!(markdown.contains(row), "{markdown}");
 }
 
 /// The rollup prints the section under its own area's grid.

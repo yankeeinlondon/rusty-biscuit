@@ -239,6 +239,161 @@ fn search_limits_are_listed_and_a_long_list_is_counted() {
 }
 
 // ---------------------------------------------------------------------------
+// The proposals
+// ---------------------------------------------------------------------------
+
+const PROPOSED: &str = "| alpha | L1 | macos-latest, ubuntu-latest | `alpha::l1` `cases::halves` | \
+                        every test in `alpha`<br>`alpha::l1` `cases::halves` | \
+                        every L1 test of alpha: no test of it was found that uses \\`half\\` (alpha/lib/src/lib.rs:8)<br>\
+                        tests of alpha::l1 use \\`half\\` (alpha/lib/src/lib.rs:8) |";
+
+fn passing() -> Vec<Rollup> {
+    vec![slice(vec![result("macos-latest", CellState::Pass, &[]), result("ubuntu-latest", CellState::Pass, &[])])]
+}
+
+/// The proposal is the search's answer, so nothing the run did may hide it.
+#[rstest]
+#[case::every_test_passed(passing())]
+#[case::a_candidate_failed(failing(&["alpha::l1::cases::halves"]))]
+#[case::the_build_failed(vec![slice(vec![result("ubuntu-latest", CellState::Missing, &[])])])]
+#[case::no_result_arrived(Vec::new())]
+fn the_proposals_are_shown_whatever_the_run_did(#[case] slices: Vec<Rollup>) {
+    let report = section(DOCUMENT, plan(), &slices, SHIPPED_LEDGER);
+    assert_has(&report, PROPOSED);
+    for tier in ["L2", "browser"] {
+        let row = format!("| alpha | {tier} | macos-latest, ubuntu-latest | no test | no test | no change was found to reach this tier |");
+        assert_has(&report, &row);
+    }
+}
+
+#[test]
+fn a_whole_tier_proposal_is_stated_with_its_reason() {
+    let document = edited(|value| {
+        let tier = &mut value["packages"][0]["tiers"][1];
+        tier["whole_tier"] = json!(true);
+        tier["reasons"] = json!(["the whole L2 tier: Cargo.toml changed, and only Rust code is searched"]);
+    });
+    let report = section(&document, plan(), &passing(), SHIPPED_LEDGER);
+    assert_has(
+        &report,
+        "| no test | every L2 test (whole tier) | the whole L2 tier: Cargo.toml changed, and only Rust code is searched |",
+    );
+    assert_has(&report, "| possible miss | 0 |");
+}
+
+#[test]
+fn the_proposals_name_their_plan_revision_and_artifact_before_the_comparison() {
+    let report = section(DOCUMENT, plan(), &passing(), SHIPPED_LEDGER);
+    let bound = format!(
+        "### Proposed selections\n\nFor revision `f999a4cdcc962d8c153730b636afddc56d422017` and the plan with SHA-256 `{DIGEST}`. \
+         The complete proposals are in `candidate-selection.json`, in this run's `ci-candidate-selection` artifact, which is kept for 3 days."
+    );
+    let at = |text: &str| report.find(text).unwrap_or_else(|| panic!("missing {text:?}:\n{report}"));
+    assert!(at("reference(s) deep") < at(&bound), "{report}");
+    assert!(at(&bound) < at(PROPOSED) && at(PROPOSED) < at("### Compared with this run's failures"), "{report}");
+    assert!(at("### Compared with this run's failures") < at("| state | failed tests |"), "{report}");
+}
+
+/// The workflow uploads the document under these values, which
+/// `test-toolkit`'s workflow contracts hold `ci.yml` to. Reading `ci.yml` here
+/// would build this package for every edit of the workflow.
+#[test]
+fn the_named_artifact_is_the_one_the_workflow_uploads() {
+    assert_eq!(
+        (candidates::CANDIDATE_ARTIFACT, candidates::CANDIDATE_FILE, candidates::CANDIDATE_RETENTION_DAYS),
+        ("ci-candidate-selection", "candidate-selection.json", 3)
+    );
+}
+
+#[test]
+fn one_unavailable_package_does_not_hide_anothers_proposals() {
+    let mut plan = plan();
+    plan["source_packages"] = json!(["alpha", "beta"]);
+    let document = edited(|value| {
+        value["packages"].as_array_mut().unwrap().push(json!({ "package": "beta", "unavailable": "the search ran out of time" }));
+    });
+    let report = section(&document, plan, &passing(), SHIPPED_LEDGER);
+    assert_has(&report, "- unavailable for beta: the search ran out of time");
+    assert_has(&report, PROPOSED);
+    assert!(!report.contains("| beta |"), "{report}");
+}
+
+#[test]
+fn a_search_that_answered_for_no_package_proposes_nothing() {
+    let document = edited(|value| value["packages"] = json!([{ "package": "alpha", "unavailable": "no time" }]));
+    let report = section(&document, plan(), &passing(), SHIPPED_LEDGER);
+    assert_has(&report, "Nothing is proposed: no changed package could be searched.");
+    assert!(!report.contains("tests the search named"), "{report}");
+}
+
+#[test]
+fn a_change_to_no_shipped_package_is_one_sentence() {
+    let mut plan = plan();
+    plan["source_packages"] = json!([]);
+    let report = section(&edited(|value| value["packages"] = json!([])), plan, &passing(), SHIPPED_LEDGER);
+    assert_eq!(
+        report,
+        "## Candidate selections (advisory)\n\nNo package's shipped code changed, so no selection is proposed.\n\n"
+    );
+}
+
+#[test]
+fn long_proposals_are_listed_in_part_and_counted() {
+    let tests: Vec<_> =
+        (0..LISTED_SELECTORS + 3).map(|n| json!({ "binary_id": "alpha::l1", "match": "exact", "test": format!("t{n:02}") })).collect();
+    let document = edited(|value| {
+        value["packages"][0]["tiers"][0]["candidates"] = json!(tests);
+        value["packages"][0]["tiers"][0]["selection"] = json!(tests);
+    });
+    let report = section(&document, plan(), &passing(), SHIPPED_LEDGER);
+    assert_eq!(report.matches("`t09`<br>and 3 more in `candidate-selection.json` |").count(), 2, "{report}");
+    assert!(!report.contains("`t10`"), "{report}");
+}
+
+#[test]
+fn many_proposals_are_listed_in_part_and_counted() {
+    let mut plan = plan();
+    let cell = plan["cells"][0].clone();
+    let names: Vec<String> = (0..45).map(|n| format!("pkg-{n:02}")).collect();
+    plan["source_packages"] = json!(names);
+    for name in &names {
+        let mut cell = cell.clone();
+        cell["package"] = json!(name);
+        cell["environment"] = json!("ubuntu-latest");
+        cell["gate"] = json!("L1");
+        plan["cells"].as_array_mut().unwrap().push(cell);
+    }
+    let document = edited(|value| {
+        let mut entry = value["packages"][0].clone();
+        entry["tiers"] = json!([entry["tiers"][0]]);
+        entry["tiers"][0]["environments"] = json!(["ubuntu-latest"]);
+        let entries = names.iter().map(|name| {
+            entry["package"] = json!(name);
+            entry.clone()
+        });
+        value["packages"] = entries.collect();
+    });
+    let report = section(&document, plan, &[], SHIPPED_LEDGER);
+    assert_eq!(report.matches("\n| pkg-").count(), 40, "{report}");
+    assert_has(&report, "\nand 5 more in `candidate-selection.json`.\n");
+}
+
+#[test]
+fn names_and_reasons_cannot_break_the_table() {
+    let document = edited(|value| {
+        let tier = &mut value["packages"][0]["tiers"][0];
+        tier["candidates"][0]["test"] = json!("a`b|c");
+        tier["selection"] = json!([{ "binary_id": "alpha|<x>", "match": "binary" }]);
+        tier["reasons"] = json!(["uses `<T as Draw>` | in\ntwo lines"]);
+    });
+    let report = section(&document, plan(), &passing(), SHIPPED_LEDGER);
+    assert_has(
+        &report,
+        "| `alpha::l1` `` a`b\\|c `` | every test in `alpha\\|<x>` | uses \\`&lt;T as Draw&gt;\\` \\| in two lines |",
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The document's own refusals
 // ---------------------------------------------------------------------------
 
@@ -437,6 +592,7 @@ fn the_comparison_follows_the_evidence_coverage_and_makes_no_merge_claim() {
     let closing = report.find("The merge decision belongs to `ci-gate`").expect("the closing sentence renders");
     assert!(coverage < candidates && candidates < closing, "{report}");
     let section = &report[candidates..closing];
+    assert_has(section, PROPOSED);
     for word in ["BLOCKED", "CLEAR", "must not merge", "may merge", "baseline-", "policy-gap-"] {
         assert!(!section.contains(word), "{word}: {section}");
     }
@@ -453,6 +609,7 @@ fn a_comparison_that_cannot_be_made_says_why(
 ) {
     let report = summarized("candidates-refused", &Inputs { document, digest, ledger: None });
     assert_has(&report, &format!("Not compared: {}.", markdown_cell(why)));
+    assert!(!report.contains("Proposed selections") && !report.contains("cases::halves"), "{report}");
     assert_has(&report, "this report makes none.\n");
 }
 

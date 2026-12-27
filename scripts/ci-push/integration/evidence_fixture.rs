@@ -1520,6 +1520,14 @@ impl ci_planner::host::Tools for MetadataTools {
         repo_deps::ci_push::HookTools.source_tree(root, revision)
     }
 
+    fn files(
+        &self,
+        root: &Path,
+        revision: ci_planner::host::Revision<'_>,
+    ) -> Result<Option<evidence_client::git_inputs::routes::GitTreeView<'static>>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.files(root, revision)
+    }
+
     /// The fixture environment `ci-push` runs in: only its home is set.
     fn env(&self, name: &str) -> Option<String> {
         matches!(name, "HOME" | "USERPROFILE").then(|| path_text(&self.home))

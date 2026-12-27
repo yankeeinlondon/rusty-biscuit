@@ -2009,6 +2009,43 @@ class LintCommandTests(ObservationFixture):
             lint["evidence"],
         )
 
+    def test_a_note_of_a_lint_alone_satisfies_the_linux_cell_and_no_test(self) -> None:
+        self.add_note("macos-latest", self.note(self.record()))
+        accepted, rejections = self.verify()
+        self.assertEqual([], rejections)
+        self.assertEqual(["alpha/ubuntu-latest/lint"], self.keys(accepted))
+
+    def publish_receipt(self, *arguments: str) -> tuple[int, str, dict | None]:
+        """`publish-receipt` of the head's macOS note, and that note."""
+        ended = subprocess.run(
+            [sys.executable, str(Path(observation_notes.__file__)), "publish-receipt", "--head", self.head,
+             "--environment", "macos-latest", "--no-push", *arguments],
+            capture_output=True, text=True, check=False,
+        )
+        text = observation_notes.read_note(observation_notes.ref_for("macos-latest"), self.head)
+        return ended.returncode, ended.stderr, json.loads(text) if text else None
+
+    def test_lints_are_published_without_a_receipt_and_the_reader_credits_them(self) -> None:
+        commands = self.root / "commands.json"
+        commands.write_text(json.dumps([self.record()]))
+        status, stderr, note = self.publish_receipt("--commands", str(commands))
+        self.assertEqual(4, status, stderr)
+        self.assertEqual((4, 0, 1), (note["schema_version"], len(note["observations"]), len(note["commands"])))
+        self.assertEqual(["alpha/ubuntu-latest/lint"], self.accepted_keys())
+
+    def test_a_publication_of_nothing_writes_no_note(self) -> None:
+        commands = self.root / "commands.json"
+        self.assertEqual((2, None), self.publish_receipt("--plan", str(self.plan_path))[::2])
+        self.assertEqual((2, None), self.publish_receipt("--receipt", str(commands))[::2])
+        oversized = self.record()
+        oversized["members"]["log.txt"] = "x" * schema.COMMAND_COLLECTION_SIZE_LIMIT
+        for records, reason in (([], "no command record"), ([oversized], "over the")):
+            with self.subTest(reason):
+                commands.write_text(json.dumps(records))
+                status, stderr, note = self.publish_receipt("--commands", str(commands))
+                self.assertEqual((3, None), (status, note), stderr)
+                self.assertIn(reason, stderr)
+
     def test_a_refused_environment_is_rejected_with_the_plans_reason(self) -> None:
         self.add_note("windows-latest", self.note(self.record("windows-latest"), environment="windows-latest"))
         accepted, rejections = self.verify()

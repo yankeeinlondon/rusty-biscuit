@@ -20,7 +20,9 @@
 # rather than pre-push. On this host's own OS the package's passing L1 receipt
 # satisfies the check cell, so such a break surfaces only on the other OSes.
 # Widening the condition would add a compile pass to every push, which is a
-# cost decision, not a drift fix.
+# cost decision, not a drift fix. A check that does run here is recorded like a
+# lint, with or without a test report beside it, unless the authority is
+# `notes`: a Git note carries lints alone.
 #
 # The lint gate deliberately builds without features: that is CI's invocation,
 # and it is where incomplete `terminal-tests`/`daemon-tests`-style gating
@@ -1084,7 +1086,8 @@ ci-local *args="":
     }
 
     # The capture's build facts (see the header). Best-effort: a fact that
-    # cannot be read is left empty, and the hook then stages no bundle.
+    # cannot be read is left empty. The hook then records nothing, except
+    # that a missing nextest version costs only the nextest results.
     if [[ -n "${BISCUIT_CI_REPORTS_OUT:-}" ]] && command -v jq > /dev/null 2>&1; then
         rustc_facts="$(rustc -vV 2>/dev/null | tr -d '\r' || true)"
         nextest_version="$(cargo nextest --version 2>/dev/null | tr -d '\r' | sed -n '1p' || true)"
@@ -1247,9 +1250,8 @@ ci-local *args="":
         l2_filter="${package_fact[11]:-}"
         l2_selectors="${package_fact[12]:-}"
         l2_kind="${package_fact[13]:-}"
-        # A package reached only through the check gate. Unreachable today (see
-        # the recipe header): every gating package owns a lint cell, so `check`
-        # is never a package's sole gate.
+        # A package whose sole gate is `check`. The planner selects none (see
+        # the recipe header), but a plan that did would have its result kept.
         if (( run_check == 1 )) && [[ " ${gates} " == " check " ]]; then
             check_args="$(jq -r '.check_args' <<< "${record}")"
             check_argv="$(jq -cn --arg args "${check_args}" '["cargo", "check"] + ($args | split(" ") | map(select(. != "")))')"

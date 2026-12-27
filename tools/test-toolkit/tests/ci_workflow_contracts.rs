@@ -5283,8 +5283,8 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
     assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
     assert!(
-        reuse.contains("--reduced-packages-out reduced-packages.json"),
-        "the check names the packages whose Linux work the push restores"
+        reuse.contains("--reduced-packages-out reduced-packages.json --lint-packages-out lint-packages.json"),
+        "the check names the packages whose Linux work or lint the push restores"
     );
 
     let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
@@ -5306,12 +5306,15 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     ] {
         assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
     }
-    // The list travels only with the proof, inside the same guard, so a
+    // Each list travels only with the proof, inside the same guard, so a
     // package the pull request tested in part is never left out silently.
     // `test_ci_local.py` runs the step, the planner's refusals included.
-    let handover = plan.find("proof_args+=(--reduced-packages-file reduced-packages.json)").expect("the restored packages");
     let guard_end = narrowed + plan[narrowed..].find("\n          fi\n").expect("the guard ends");
-    assert!(narrowed < handover && handover < guard_end, "the list is passed only beside the proof");
+    for list in ["reduced-packages", "lint-packages"] {
+        let handover = format!("if [[ -s {list}.json ]]; then\n              proof_args+=(--{list}-file {list}.json)\n");
+        let handover = plan.find(&handover).expect("the restored packages");
+        assert!(narrowed < handover && handover < guard_end, "{list} is passed only beside the proof, whatever the other holds");
+    }
 
     let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
     assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
@@ -14614,6 +14617,7 @@ fn candidate_selections_are_described_after_the_plan_and_read_only_by_the_report
     for kept in ["GITHUB_OUTPUT", "GITHUB_ENV", "secrets.", "--plan-out"] {
         assert!(!run.contains(kept), "the step must not use `{kept}`:\n{run}");
     }
+    // The report names these to its reader: `the_named_artifact_is_the_one_the_workflow_uploads` in `repo-deps`.
     for setting in ["name: ci-candidate-selection", "path: candidate-selection.json", "if-no-files-found: ignore", "retention-days: 3"] {
         assert!(scope[upload].contains(setting), "the upload sets `{setting}`:\n{}", scope[upload]);
     }

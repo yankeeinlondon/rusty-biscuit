@@ -137,6 +137,13 @@ pub(super) struct Gates {
     pub(super) lint: bool,
     /// Under `lint`, the lint failed: a status and no completion record.
     pub(super) lint_fails: bool,
+    /// Under proof staging, the gates also ran `alpha`'s check.
+    pub(super) check: bool,
+    /// Whether the host has `cargo-nextest`, so the build facts name it.
+    pub(super) nextest: bool,
+    /// The gates staged the results of a maintenance attachment of `alpha`'s
+    /// lint cell.
+    pub(super) lint_maintenance: bool,
     /// The plan the gates write in place of [`MACOS_EXECUTING`].
     pub(super) plan_document: Option<&'static str>,
     /// The gates staged a maintenance attachment's case results, as a
@@ -166,6 +173,9 @@ impl Default for Gates {
             build_env: "{}",
             lint: false,
             lint_fails: false,
+            check: false,
+            nextest: true,
+            lint_maintenance: false,
             plan_document: None,
             maintenance: false,
             manifest_text: None,
@@ -658,7 +668,9 @@ impl PushSession for Fake {
                 b"[]\n".to_vec()
             }
             _ => {
-                self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
+                if args.iter().any(|arg| arg == "--receipt") {
+                    self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
+                }
                 if args.iter().any(|arg| arg == "--commands") {
                     self.published_commands.push(std::fs::read(value(&args, "--commands")).unwrap());
                 }
@@ -741,7 +753,8 @@ impl PushSession for Fake {
         std::fs::write(
             reports.join("build-facts.json"),
             format!(
-                r#"{{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"cargo-nextest 0.9.100","profile":"test","lint_rustflags":"-D warnings","env":{}}}"#,
+                r#"{{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"{}","profile":"test","lint_rustflags":"-D warnings","env":{}}}"#,
+                if gates.nextest { "cargo-nextest 0.9.100" } else { "" },
                 gates.build_env
             ),
         )
@@ -759,7 +772,10 @@ impl PushSession for Fake {
                 "packages":{"alpha":{"tests":["alpha::suite::works"],"ignored":[],"excluded":[]}}
             }"#).unwrap();
         }
-        if gates.lint && variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") {
+        // As `just ci-local`: a command is recorded only for a bound capture.
+        let records_commands =
+            ["BISCUIT_CI_STAGE_PUBLIC_PROOF", "BISCUIT_CI_RUN_ID"].iter().all(|name| variables.contains_key(*name));
+        if gates.lint && records_commands {
             let commands = reports.join("commands").join("alpha-lint");
             std::fs::create_dir_all(&commands).unwrap();
             let result = if gates.lint_fails { "failure" } else { "success" };
@@ -785,6 +801,25 @@ impl PushSession for Fake {
                 r#"{"frontend":{"outcome":"success","duration_s":2,"counts":null}}"#,
             )
             .unwrap();
+        }
+        if gates.check && records_commands {
+            let commands = reports.join("commands").join("alpha-check");
+            std::fs::create_dir_all(&commands).unwrap();
+            for (name, text) in [
+                ("status.json", r#"{"package":"alpha","job":"check","environment":"macos-latest","result":"success","dependents":[]}"#.to_owned()),
+                ("argv.json", r#"["cargo","check","-p","alpha"]"#.to_owned()),
+                ("completion.json", format!(
+                    r#"{{"schema_version":1,"package":"alpha","environment":"macos-latest","gate":"check","complete":true,"head":"{}","run":"{}","attempt":1,"reports":[]}}"#,
+                    self.head, variables["BISCUIT_CI_RUN_ID"]
+                )),
+            ] {
+                std::fs::write(commands.join(name), text).unwrap();
+            }
+        }
+        if gates.lint_maintenance {
+            let directory = reports.join("companions").join("lint").join("alpha");
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("companions.json"), r#"{"syntax":{"outcome":"success","duration_s":0.1,"counts":null}}"#).unwrap();
         }
         if gates.manifest {
             let manifest = gates.manifest_text.map_or_else(

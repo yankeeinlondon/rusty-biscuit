@@ -676,9 +676,11 @@ jobs:
       # plans every environment in full. The pull request already tested
       # Linux, so when its run succeeded on this exact tree and base, the plan
       # below leaves Linux out, except for the packages whose Linux work that
-      # run did only in part: their names land in `reduced-packages.json`,
-      # which is absent when there are none. On `r2`, promotion reuses that
-      # run cell by cell instead. Any doubt or error means Linux is planned.
+      # run did only in part, whose names land in `reduced-packages.json`, and
+      # the lint of those no other system may lint for Linux, whose names land
+      # in `lint-packages.json`. Each file is absent when it has none. On `r2`,
+      # promotion reuses that run cell by cell instead. Any doubt or error
+      # means Linux is planned.
       # The wait is for the jobs that finish after `ci-gate` lets the merge
       # through.
       - name: Check the merged pull request's own run
@@ -688,7 +690,7 @@ jobs:
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10 --reduced-packages-out reduced-packages.json
+        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10 --reduced-packages-out reduced-packages.json --lint-packages-out lint-packages.json
 
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
@@ -820,7 +822,8 @@ jobs:
             event_args+=(--all-environments)
           fi
           # The pull request's own run as proof for Linux, with the packages
-          # whose Linux work it did only in part, which this plan restores.
+          # whose Linux work it did only in part, which this plan restores, and
+          # those it only lints on Linux again.
           pull_request_proved=0
           proof_args=()
           proof_refused=""
@@ -830,6 +833,9 @@ jobs:
             proof_args=(--proven-event pull_request --whole-run-proof "$PULL_REQUEST_PROOF")
             if [[ -s reduced-packages.json ]]; then
               proof_args+=(--reduced-packages-file reduced-packages.json)
+            fi
+            if [[ -s lint-packages.json ]]; then
+              proof_args+=(--lint-packages-file lint-packages.json)
             fi
           fi
           # The planner set up above: main's pinned one, or this checkout's
@@ -872,7 +878,7 @@ jobs:
             context_key="$(jq -r '.context_sha256 // empty' <<<"$context_report")" || return
           }
           # A planner that cannot plan with the pull request's proof (an older
-          # pinned one without `--reduced-packages-file`, an unreadable list,
+          # pinned one without `--lint-packages-file`, an unreadable list,
           # a listed package this head no longer has) plans Linux like every
           # other environment instead. The context binds the proof, so both
           # are planned again.
@@ -1222,8 +1228,10 @@ jobs:
           fi
 
           # The Linux work the plan puts back because the pull request's run
-          # did only part of it, and the cells this plan narrowed or left out.
-          restored_packages="$(jq -r '(.restored // []) | join(", ")' resolved-plan.json)"
+          # did only part of it or no other system may lint for Linux, and the
+          # cells this plan narrowed or left out.
+          restored_packages="$(jq -r '[.cells[] | select(.environment == "ubuntu-latest" and .gate != "lint") | .package] as $more
+            | (.restored // []) | map(if IN($more[]) then . else "\(.) (lint only)" end) | join(", ")' resolved-plan.json)"
           narrowed="$(jq -r '(.reductions // []) | if length == 0 then "none"
             else "\(length): \(map("\(.package)/\(.environment)/\(.gate) \(.state)") | join(", "))" end' resolved-plan.json)"
 
@@ -1413,8 +1421,8 @@ jobs:
 
       # What the post-merge `reuse` step looks for: the artifact's name is the
       # tested tree, its base, and the head, and its document lists the
-      # packages this plan runs only part of on Linux. It counts only if this
-      # whole run then succeeds.
+      # packages this plan runs only part of on Linux and those the push lints
+      # there again. It counts only if this whole run then succeeds.
       - name: Record the tested pull request tree
         id: receipt
         if: github.event_name == 'pull_request'

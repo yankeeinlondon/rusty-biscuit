@@ -2,8 +2,9 @@
 """Publish observations to the `refs/notes/ci-local/<environment>` collections.
 
 A note on a commit holds a version-3 collection of immutable observations
-(`schema.py`), or a version-4 one when a push also recorded lint commands
-(`publish-receipt --commands`). Several producers write to the same commit and environment —
+(`schema.py`), or a version-4 one when a push recorded lint commands
+(`publish-receipt --commands`), whose list of test observations may be empty.
+Several producers write to the same commit and environment —
 sequential packages, a retry, a second host — so a note is never overwritten:
 publication unions what is already there with what is new.
 
@@ -22,8 +23,9 @@ A failure at any point leaves the local ref intact and is reported; the cells
 the unpublished observations cover simply stay scheduled for everyone else.
 
 Two producers call this module. The pre-push hook publishes a version-2
-receipt's cells (`publish-receipt`, kind `hook`), with the plan it ran under so
-each observation records its package's feature arguments ([`hook_features`]).
+receipt's cells, its lint command records, or both (`publish-receipt`, kind
+`hook`). A receipt comes with the plan it ran under so each observation
+records its package's feature arguments ([`hook_features`]).
 A rig run of
 `scripts/cross-check.sh` publishes one cell per finished leg (`publish-receipt
 --kind rig`, [`publish_rig_cell`]): the fetched staging directory is judged by
@@ -842,13 +844,13 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     receipt = commands.add_parser(
         "publish-receipt",
-        help="publish a version-2 receipt's cells (hook) or one finished rig leg (rig)",
+        help="publish a version-2 receipt's cells, a run's lints, or both (hook), or one finished rig leg (rig)",
     )
     receipt.add_argument("--kind", choices=("hook", "rig"), default="hook")
-    receipt.add_argument("--receipt", help="file holding the receipt (kind hook)")
+    receipt.add_argument("--receipt", help="file holding the receipt (kind hook; needs --plan)")
     receipt.add_argument(
         "--commands",
-        help="file holding a JSON list of the run's lint command records (kind hook)",
+        help="file holding a JSON list of the run's lint command records (kind hook; may be given without --receipt)",
     )
     receipt.add_argument("--head", required=True)
     receipt.add_argument("--environment", required=True, choices=schema.ENVIRONMENTS)
@@ -915,22 +917,27 @@ def main() -> None:
                 build_digest=args.build_digest,
             )
         )
-    if not args.receipt or not args.plan:
-        parser.error("--kind hook needs --receipt and --plan")
+    if not args.receipt and not args.commands:
+        parser.error("--kind hook needs --receipt, --commands, or both")
+    if args.receipt and not args.plan:
+        parser.error("--receipt needs --plan")
     if args.retry_of:
         parser.error("--retry-of names one cell's predecessor; a hook receipt retries nothing")
 
-    document = schema.loads_strict(Path(args.receipt).read_text(encoding="utf-8"))
+    document = schema.loads_strict(Path(args.receipt).read_text(encoding="utf-8")) if args.receipt else None
     remote = None if args.no_push else args.remote
     try:
-        observations = receipt_observations(
+        observations = [] if document is None else receipt_observations(
             document, package_features=hook_features(local_evidence.load_plan(args.plan))
         )
         commands = read_commands(args.commands) if args.commands else []
+        if not observations and not commands:
+            raise PublicationError(f"{args.commands} holds no command record and there is no receipt")
         try:
             result = publish(args.environment, args.head, observations, commands=commands, remote=remote)
         except NoteTooLarge as error:
-            if not commands:
+            # Without tests there is nothing left to publish but an empty note.
+            if not commands or not observations:
                 raise
             print(f"publish-receipt: no lint recorded - {error}", file=sys.stderr)
             result = publish(args.environment, args.head, observations, remote=remote)

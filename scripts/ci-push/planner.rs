@@ -17,7 +17,7 @@ use chrono::{Datelike, NaiveDate};
 use ci_planner::error::PlanError;
 use ci_planner::host::{Output, ProcessTools, Revision, SourceTree, Tools};
 use ci_planner::request::{FsInputs, Request, SelectRequest, Surface, parse_legacy_argv};
-use evidence_client::git_inputs::routes::Refinement;
+use evidence_client::git_inputs::routes::{GitTreeView, Refinement};
 use evidence_client::plan_contract::PolicyDate;
 
 use super::process::{ChildCommand, FIXED_VARIABLES, REPOSITORY_PINNING_VARIABLES, Termination};
@@ -115,7 +115,7 @@ impl Tools for HookTools {
         Self::run_child(program, &args, root)
     }
 
-    // Both read Git objects in this process, so there is no child to
+    // These read Git objects in this process, so there is no child to
     // supervise; without them the hook would plan and submit another
     // selection than CI calculates.
     fn refined_inputs(
@@ -130,6 +130,10 @@ impl Tools for HookTools {
 
     fn source_tree(&self, root: &Path, revision: Revision<'_>) -> Result<Option<SourceTree>, PlanError> {
         ProcessTools.source_tree(root, revision)
+    }
+
+    fn files(&self, root: &Path, revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>, PlanError> {
+        ProcessTools.files(root, revision)
     }
 
     fn env(&self, name: &str) -> Option<String> {
