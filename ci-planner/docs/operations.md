@@ -3,8 +3,9 @@
 This page is for whoever keeps CI planning healthy. It explains how a
 calculated selection is looked up, reused, and published, why a lookup can
 miss and what each miss costs, how to find and repair a conflict, how stored
-selections are swept, what each caller does with selections, and how the
-planner binary that hosted CI runs is pinned, updated, and recovered.
+selections are swept, what each caller does with selections, how the
+planner binary that hosted CI runs is pinned, updated, and recovered, and how
+to read and review the report's candidate selections.
 
 For the library calls and command flags behind each step, see
 [Reusing a selection](plan-reuse.md). For the install step itself, see
@@ -67,10 +68,12 @@ hand (or by `gh workflow run`) rather than by a push or pull request.
 | --- | --- |
 | Understand why a run calculated instead of reusing | [When a lookup misses](#when-a-lookup-misses) |
 | Find and repair a conflict | [Conflicts](#conflicts-find-and-repair) |
+| See what a change to the planner does to a real pull request | [Replay a real change](./overview.md#replay-a-real-change) |
 | Check what a sweep did with stored selections | [How stored selections are swept](#how-stored-selections-are-swept) |
 | Know what a push publishes in each hook mode | [What the pre-push hook does with selections](#what-the-pre-push-hook-does-with-selections) |
 | Know which runs look up or publish | [Which callers look up and publish](#which-callers-look-up-and-publish) |
 | Pin, update, or roll back the hosted planner | [The pinned planner](#the-pinned-planner) |
+| Read or review the run report's candidate selections | [Candidate selections](#candidate-selections) |
 
 ## How an ordinary lookup flows
 
@@ -506,3 +509,169 @@ correct for it. Because the scope job installs `main`'s pin, the repairing
 pull request's own scope job fails until the repair is on `main`; how such a
 change reaches `main` is decided by the repository's branch protection, not
 by the CI code.
+
+## Candidate selections
+
+When a pull request changes code that ships, CI runs every test of the changed
+package. The planner can also search for the tests that *use* the changed code,
+and one day a pull request might run only those. This section is about finding
+out whether that would be safe. Today the search result, the **candidate
+selection**, is only compared with what the full run found. It never decides
+what runs, and no failure in it can fail a run.
+
+```mermaid
+flowchart LR
+    plan[Resolved plan is published] --> full[Every test of the<br/>changed package runs]
+    plan --> search[The scope job searches<br/>for tests that use the change]
+    search --> doc[ci-candidate-selection<br/>artifact]
+    full --> report[Run report]
+    doc --> report
+    ledger[candidate-misses.toml<br/>reviewed misses] --> report
+```
+
+### Read the report
+
+A pull request's run report (the `Report CI results (advisory)` job's
+summary) ends with a **Candidate selections (advisory)** section. Each failed
+test of a changed package lands in one state:
+
+| State | What it says about running fewer tests |
+| --- | --- |
+| inside candidates | the search named the test, so it would have run |
+| caught by widening | the search did not name it, but the planner would have added it because the search could not account for everything |
+| possible miss | it would not have run; nobody has said yet whether the change caused the failure |
+| confirmed miss | a possible miss that a review attributed to the change |
+| not comparable | there is no result to compare: a test report is missing, a build failed, a test left no result, the environment cannot run the tier, or this run reused the cell |
+
+**Widening** is the safety margin. When the search cannot follow part of a
+change, the proposal grows from single tests to a whole test binary, or to
+every test of the tier. A change to a manifest, `Cargo.lock`, or a shipped file
+that is not Rust always proposes the whole tier.
+
+For example, suppose a pull request edits `half()` in a package `alpha`, and
+three tests fail:
+
+```text
+| possible miss      | alpha/ubuntu-latest/L1 | alpha::l1::other::fails    | not reviewed |
+| caught by widening | alpha/ubuntu-latest/L1 | alpha::tests::unit         |              |
+| inside candidates  | alpha/ubuntu-latest/L1 | alpha::l1::cases::halves   |              |
+```
+
+Only the first needs attention. The section also names each package that could
+not be searched, with the reason (the search has 120 seconds for the whole
+change), and each package whose search was limited.
+
+A run with no failed test is evidence too, but weak evidence: it shows only
+that nothing was missed because nothing failed.
+
+### Review a possible miss
+
+A possible miss is a question: did this change cause the failure? A flaky test
+or a broken runner is not a miss.
+
+1. Read the failure in the run, and check whether the test passes on the base
+   commit.
+2. If the change caused it, find what the search could not see. Common causes
+   are a call through a trait object, a value registered at run time, or a call
+   made only inside a macro.
+3. Add an entry to `.github/ci/candidate-misses.toml`:
+
+   ```toml
+   schema_version = 1
+
+   [[miss]]
+   run = "31000000000"
+   package = "alpha"
+   environment = "ubuntu-latest"
+   gate = "L1"
+   binary = "alpha::l1"
+   test = "other::fails"
+   cause = "half() is called through a trait object"
+   attributed = true
+   ```
+
+   `run` is the number in the run's URL. `binary` is the part of the failed
+   test's name before the test's own path. Set `attributed = false` when the
+   change did not cause the failure: the report then keeps the test a possible
+   miss and shows your cause, so nobody reviews it again.
+
+Every field is required. If the file cannot be read, the report prints the
+problem and marks nothing as confirmed; the other states are unaffected. An
+entry that matches nothing in a run is ignored.
+
+The report reads the file from the commit it tested, so an entry added later
+does not change an old report. To see the effect, render the report again
+while the run's artifacts exist (3 days):
+
+```sh
+gh run download 31000000000 --dir run     # one directory per artifact
+plan=run/ci-resolved-plan/resolved-plan.json
+cargo run -p repo-deps --no-default-features --bin ci-rollup -- summarize \
+  --plan "$plan" --plan-sha256 "$(shasum -a 256 "$plan" | cut -d' ' -f1)" \
+  --candidate-selection run/ci-candidate-selection/candidate-selection.json \
+  --results run/ci-results-alpha/ci-results-alpha.json   # repeat for each area
+```
+
+`--candidate-misses FILE` reads another ledger than the committed one.
+
+### Search a change yourself
+
+Add `--candidate-out` to any pull-request selection:
+
+```sh
+bash scripts/ci/ci-planner.sh calc select --candidate-out candidate-selection.json \
+  --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)" \
+  --event pull_request --plan-out plan.json -- alpha/src/lib.rs
+```
+
+The plan, its digest, and the command's output are the same with and without
+the option. List every changed path: a difference that is not listed makes
+every package `unavailable`. To describe a plan you already have instead of
+selecting again, pass it as `--candidate-plan plan.json` with the same base,
+head, and paths; the scope job does this, so that the document names the plan
+the run dispatched.
+
+The document lists, for each package whose shipped code changed:
+
+| Field | Meaning |
+| --- | --- |
+| `unavailable` | why the package could not be searched; the other fields are then absent |
+| `binaries` | every test binary the package has |
+| `search_limits` | what the search could not follow |
+| `tiers[].gate`, `tiers[].environments` | the plan's cells the proposal is for |
+| `tiers[].candidates` | the tests the search named |
+| `tiers[].whole_tier`, `tiers[].selection` | what would run after widening: every test of the tier, or these |
+| `tiers[].reasons` | why each part was chosen |
+
+`plan_sha256` and `head` tie the document to one plan. The report refuses a
+document that names another.
+
+### What a proposal to run fewer tests must show
+
+Do not let a candidate selection decide what runs because the report has been
+quiet for a while. A proposal to do so must answer these three questions with
+recorded evidence.
+
+1. **How are silent gaps found?** The dangerous error is a search that finds
+   nothing and reports no limit, because it looks like an answer. It has
+   happened: for commit `5a62dca7d`, the search for a new function in
+   `simplified-schema` reached no test and reported no limit. Widening now runs
+   the whole test binary that compiles such a function, but that guards only
+   the binaries that compile the file, not integration tests that call it
+   through the library. Waiting for an unlucky failure is too slow a way to
+   find the rest. Show a method that looks for them, such as breaking changed
+   functions on purpose and checking that every test that then fails was
+   selected, and report how many it found.
+2. **How are callers in other packages counted?** The search stops at the
+   changed package, and the comparison covers only that package's own tests. A
+   pull request does not run the tests of unchanged dependents either, so a
+   break there appears in neither. Show how often a change breaks a dependent's
+   tests, and which run catches it.
+3. **How are macOS failures covered?** The push that merges a change
+   restores the Linux tests its pull request left out, and runs Windows and
+   WSL2. No macOS cell runs there. A macOS-only failure in a test
+   the pull request left out would be seen by nobody. Show what runs those
+   tests on macOS, and when.
+
+State the number of runs, packages, and failures behind each answer, and how
+many cells were not comparable: a cell without results supports neither side.

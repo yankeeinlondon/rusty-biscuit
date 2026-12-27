@@ -270,7 +270,7 @@ widen to whole binaries. The plan, the run's report, and
 
 | What the plan says | Cause | What to do |
 |---|---|---|
-| ``may compile it outside its tests: …: `include!` has a computed path`` | shipped code includes a file the build script generates, and nothing shows what that file compiles | write the generated values as data the code reads, if it matters |
+| ``may compile it outside its tests: …: `include!` has a computed path`` | shipped code includes a file the build script generates, and nothing shows what that file compiles | have the build script write data, and read it with `include_str!(concat!(env!("OUT_DIR"), "/table.txt"))`; the literal ending shows it is not Rust. `claudine/lib/build.rs` does this |
 | ``it may use … in a way that cannot be followed: …: `include_str!` has a computed path`` | a test macro builds a path that could name a Rust file | end the path with a literal (`concat!("samples/", $name, ".yaml")`), which rules out every `.rs` file |
 | `could not be searched completely: …: parsed only by recovering from a syntax error` | the Rust grammar does not understand a construct in the named file | rewrite the construct, or accept whole binaries |
 
@@ -360,6 +360,115 @@ A whole-workspace audit in the planner's L1 suite
 `ci-planner/lib/tests/l1/workspace_audit.rs`) also fails when a declared path
 is not spelled by at least one of the declarer's L1 tests, so a declaration
 that no test reads is caught.
+
+### A test of one Just recipe: `just-recipes`
+
+A Just file holds many recipes, and a test often checks only one of them. By
+the rules above, editing any recipe, or a comment, in the root `justfile` would
+run every test that reads the file. A test can instead say which recipes it
+examines. Then it runs only when a change alters what those recipes do:
+
+```toml
+# tools/test-toolkit/Cargo.toml
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "just_commit_is_deterministic_under_ci"
+recipes = ["commit"]
+```
+
+| Field | What to write |
+|---|---|
+| `path` | the Just file a person runs `just` on, by its repository path. A recipe from a file it imports belongs to it too |
+| `binary` | the test target the test is in, as in `cargo nextest run --test <binary>` |
+| `test` | the test's full name inside that binary, modules included (`install::uses_locked`) |
+| `recipes` | every recipe the test examines; at least one |
+
+The planner compares the named recipes before and after the change, together
+with everything they use: their dependencies, the recipes they call, the
+variables they read, their attributes, and the file's settings. With the entry
+above:
+
+| Edit | Does the `commit` test run? |
+|---|---|
+| a comment, a `[group]`, or a description, anywhere | no |
+| a command in an unrelated recipe | no |
+| a command in `commit`, or in a recipe it calls | yes |
+| a variable `commit` uses, or `set shell` | yes |
+| the same edits, made in a file the `justfile` imports | the same answers |
+| `commit` deleted or renamed | yes, so that the test fails now and not later |
+
+A declaration can only leave work out when the comparison is certain. In each
+of these cases the test runs for any edit of the file, as if it were not
+declared:
+
+- the file does not parse, or a recipe makes a call that cannot be followed,
+  such as `just {{ name }}`;
+- the plan has no base commit to compare with;
+- the declaration no longer matches the repository: the file, binary, or
+  recipe is gone. A test name that is gone runs its whole binary.
+
+If Git cannot supply the files of one of the two commits, the test runs too,
+and that plan is not shared with other runs.
+
+A test that searches the file as text, for example for an outdated phrase, must
+**not** be declared: a comment can break it. `justfile_carries_no_stale_kache_policy_text`
+is such a test. Leave it undeclared and any edit runs it.
+
+The tests of the shared recipes live together in
+`tools/test-toolkit/tests/just_recipes/main.rs`. They read a recipe with
+`just --dump --dump-format json` and never as raw text, so a flag in a comment
+or in another recipe cannot satisfy an assertion about this one. Add a new test
+of a recipe's text there, with its declaration. Keep a test that also reads a
+workflow, a sidecar, or Rust source, or that executes the recipe, in the package
+that owns that behavior.
+
+A malformed entry (an unknown field, an empty `recipes`, a repeated entry)
+refuses the plan with the entry named. An audit in the planner's own tests
+(`every_declared_recipe_reader_is_current_and_comparable`) fails when an entry
+has gone stale or cannot be compared.
+
+#### Just files that start a package's whole suite
+
+Two Just files run suites that belong to a package, so a change to one starts
+that package's full work. The same comparison applies, and only what the
+suite's own recipes do counts:
+
+| Changed file | Recipes that count | Starts |
+|---|---|---|
+| `just/distribution.just` | `distribution-test` | all of `repo-deps` |
+| `tools/test-audit/justfile` | `test`, `typecheck` | all of `test-toolkit` |
+
+Rewording a recipe's description in either file starts nothing. The plan says so
+on stderr:
+
+```text
+just/distribution.just changed, but not what `distribution-test` runs, so it selects no owner
+```
+
+### A worked example
+
+One recorded pull request changed 122 files: tests in four packages, about fifty
+Just files, prompts, documents, and the helper script `scripts/sync-recipe.sh`.
+No library or program that ships changed. Its plan has 21 cells:
+
+| Change | What it plans |
+|---|---|
+| one test in `claudine-gen` | that one test on Linux and macOS, and Clippy |
+| tests in `claudine` and `darkmatter` | the L1 binaries they are in, on both systems, and Clippy; no compile check and no browser tests |
+| a helper module every test of `claudine-cli` includes | all of its L1 and L2 tests, and Clippy |
+| `scripts/sync-recipe.sh` | its syntax check, `bash -n`, and nothing else of `repo-deps` |
+| comments and groups in `just/distribution.just`, help text in `tools/test-audit/justfile` | nothing |
+| Just files and documents that tests read | those tests, in one Linux cell for each of five packages |
+| paths the archive guard watches | that guard alone |
+
+Before test code, scripts, and recipes were told apart, the same change planned
+29 executing cells. The other eight compiled or tested code the change could not
+affect. You can plan it again on your checkout, in about a minute:
+
+```sh
+just example-replay    # from ci-planner/
+```
 
 ## How a narrowed cell runs and is checked
 
@@ -521,6 +630,9 @@ skill.
 - Python and TypeScript test suites are not indexed.
 - A test reading another package's *source* file is selected only when the
   reading package declares that file in `source-inputs`.
+- A file a build script embeds is not known to be source. A change to it runs
+  the tests that name it, or the directory it is in, and not the package's
+  ordinary work.
 - A path named inside a shared helper module (`tests/common/…`) schedules
   every L1 test in every binary that includes the module. Spell the path in
   the one binary that needs it, as the kache suites' `repo_inputs()` do.
@@ -599,6 +711,11 @@ companion-suites = ["artifact-publisher", "distribution", "sweep", "…"]
 An L1 gate's runner takes one case ID, runs that case alone, and exits 0 only
 when it passed; `scripts/sweep-tests.sh` exits 2 for an unknown case. Each
 case is its own process, so one case's result can never stand in for another's.
+
+Not every script needs both gates. `scripts/sync-recipe.sh`, which copies a
+recipe into several Just files, has no tests, so its registration
+(`sync_recipe.rs`) holds one lint gate, `bash -n scripts/sync-recipe.sh` on
+`ubuntu-latest`. A change to that script alone plans one cell and no build.
 
 A registration's shape is checked before any plan runs: a path claimed by two
 registrations, an unknown or repeated environment, a lint gate with cases, an
@@ -733,6 +850,9 @@ it is scheduled. The full verifier rules and reason codes are in
 | The index | `ci-planner/lib/src/inputs/scan.rs` |
 | Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
 | Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
+| Declared recipes | `just-recipes` in `[package.metadata.ci.tests]`; `validate_just_recipes` in `ci-planner/lib/src/policy/package.rs`, the comparison in `ci-planner/lib/src/inputs/recipes.rs`, what a recipe runs in `evidence-client/lib/src/git_inputs/just/` ([details](../../evidence-client/docs/input-routes.md#what-a-recipe-runs)) |
+| Just files that start a suite | `SUITE_OWNER_RECIPES` in `ci-planner/lib/src/tables.rs` |
+| The worked example | `ci-planner/tests/fixtures/example/`, replayed by `just example-replay` in `ci-planner/` |
 | Which targets compile a file | `file_use` in `evidence-client/lib/src/git_inputs/routes/index.rs` ([details](../../evidence-client/docs/input-routes.md)) |
 | Which tests use an edit | `tree-hugger/lib/src/blast_radius/snapshot.rs` ([details](../../tree-hugger/docs/blast-radius.md#analyzing-two-committed-revisions)) |
 | Selection from test code | `ci-planner/lib/src/selection/changes.rs` (test-only or not) and `test_code.rs` (which tests), wired in `scope.rs` |
@@ -742,7 +862,7 @@ it is scheduled. The full verifier rules and reason codes are in
 | Local runs | `just/ci-local.just`; what the hook records, `scripts/ci-push/capture.rs` |
 | Completion check | `without_narrowing` and `selector_problems` in `scripts/ci/completion.py` |
 | Report section | `render_partial_coverage` in `scripts/ci-rollup.rs` |
-| Receipts and verification | `record_cells`, `_resolve_narrowed` in `scripts/ci/local_evidence.py`; `evidence-client/lib/src/contracts/test_filter.rs` |
+| Receipts and verification | `record_cells`, `_resolve` in `scripts/ci/local_evidence.py`; `evidence-client/lib/src/contracts/test_filter.rs` |
 | Field contracts | `.github/ci/schemas/README.md` (`test_filter`, `filter_kind`, `selectors`) |
 | Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
 | Maintenance registrations | `ci-planner/lib/src/maintenance.rs` (types, triggers, snapshot check), one file per script under `ci-planner/lib/src/maintenance/` |

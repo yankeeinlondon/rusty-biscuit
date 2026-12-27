@@ -28,7 +28,7 @@ reused.
   - a WSL2 receipt for one package does not hide an earlier one for another;
   - a macOS receipt alone **never** suppresses WSL2 or Windows.
 - **Once the activation is `active`** (authority `r2` and a pin on `main`
-  advertising resolved-plan 11 and the attempt-proof generations), a pass
+  advertising resolved-plan 15 and the attempt-proof generations), a pass
   counts for the environment its attempt proof shows it ran in, whichever
   host produced it: a developer machine, a rig, or a hosted runner. The
   verifier compares the proof's Sniff platform, execution mode, build

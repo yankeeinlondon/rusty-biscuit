@@ -235,8 +235,9 @@ own tests or backend.
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). Optional;
   absent means the whole tier.
 - **Checks-only L1 cells and maintenance attachments — version 12 and
-  later.** A registered maintenance suite (today `sweep`, owned by
-  `repo-deps`, for `scripts/sweep.sh`) runs focused Bash checks instead of
+  later.** A registered maintenance suite (today `sweep`, for
+  `scripts/sweep.sh`, and `sync-recipe`, for `scripts/sync-recipe.sh`, both
+  owned by `repo-deps`) runs focused Bash checks instead of
   its owner's Rust gates when only its script or fixtures change. Its
   companion record on the owner's cell carries `maintenance`, which has
   exactly two members: `inputs`, the sorted, canonical repository paths its

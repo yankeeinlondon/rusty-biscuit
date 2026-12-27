@@ -63,7 +63,7 @@
   The **activation** (`evidence-client activation`, launched as `python3
   scripts/ci/evidence_client.py activation`) is the one decision combining
   the authority with `main`'s verified client pin into `legacy`, `refused`,
-  or `active`; only `active` plans resolved-plan 9 and writes attempt proofs.
+  or `active`; only `active` plans resolved-plan 15 and writes attempt proofs.
   Every caller (scope job, hook, `cross-check`, `ci-seed`, `ci-local --plan`,
   release) reads it, so a branch cannot activate itself.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
@@ -83,7 +83,9 @@
   adds one `{package, ubuntu-latest, L1}` cell narrowed to exactly those
   tests. Another package's source file gets the same narrowed cell only
   for a package that declares it in `[package.metadata.ci.tests]
-  source-inputs`. Spell a test's repository reads in the forms the
+  source-inputs`. A test that examines only some recipes of a Just file
+  declares them in `just-recipes` and runs only when what they do changes.
+  Spell a test's repository reads in the forms the
   `rust-testing` skill lists. See `docs/cicd/test-inputs.md`.
 - **A pull request that changes only test code runs only the tests that use
   it.** A Rust file that only test builds compile, on both sides of the change,

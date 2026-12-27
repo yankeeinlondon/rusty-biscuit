@@ -52,6 +52,7 @@ that install it fail at the install step
 | Admit a recorded selection, or calculate one | `ci_planner::admit`, `ci_planner::resolve_selection`, `ci_planner::adapter::resolve` | `ci-planner resolve …` |
 | Build the claim a producer publishes | `ci_planner::selection_claim` | `ci-planner resolve --claim-out FILE` |
 | Select the cells a change requires | `ci_planner::select` | `ci-planner select …` |
+| Search for the tests a shipped change reaches, without changing the plan | `ci_planner::selection::test_code::shipped::candidate_selection` | `ci-planner select --candidate-out FILE …` |
 | Check selection bytes before trusting them | `ci_planner::validate_selection` | — |
 | Ask the evidence client which cells can reuse evidence | `ci_planner::verify_selection` | — |
 | Apply those verified decisions to the selection | `ci_planner::apply_evidence` | — |
@@ -138,6 +139,15 @@ Inside the planner it takes three steps, before any cell exists:
 
 `Tools::source_tree` answers `None` by default. A test or a replay that does
 not override it therefore gets ordinary scope.
+
+### Searching a shipped change
+
+The same search can run for a change to shipped code, but its answer only goes
+into a separate document. `select` writes the plan first; then, with
+`--candidate-out FILE`, `selection::test_code::shipped` describes the plan it
+wrote. It has its own 120-second budget, writes a reason instead of an answer
+for a package it cannot search, and cannot change the plan. How to read the
+result is in [Candidate selections](operations.md#candidate-selections).
 
 ### Restoring what a pull request left out
 
@@ -338,16 +348,44 @@ whitespace, non-ASCII escaped as `\uXXXX` (astral characters as surrogate
 pairs), and no trailing newline. The stdout document keeps member insertion
 order instead, as Python's `json.dumps` does without `sort_keys`.
 
+## Replay a real change
+
+`tests/fixtures/example/` holds the changes one real branch made: test code,
+Just files, prompts, documents, and a helper script. Run this after changing
+what selects a cell, to see the effect on a realistic pull request:
+
+```sh
+just example-replay
+```
+
+It applies the changes to your working files in a temporary repository, plans a
+pull request there, and prints one line for each cell that would run. It never
+touches your checkout. It fails when a cell differs from the recorded
+`case.json`, or when the plan breaks one of the example's fixed expectations,
+such as planning a compile check. If you meant to change the outcome, record it
+and review the difference in the commit:
+
+```sh
+just example-replay --record
+```
+
+A run takes about a minute. CI does not run it, because it needs the whole
+source tree; the planner's own tests cover each rule on small fixtures.
+
+If the patch no longer applies because the repository moved on, the recipe names
+the files that conflict. Resolve them in `change.patch`, keeping its meaning, or
+drop a file that no longer matters.
+
 ## Module map
 
 | Module | Owns |
 | --- | --- |
 | `discovery` | Cargo metadata, workspace members, the member dependency graph |
 | `diff` | committed diffs and NUL-separated argument files |
-| `inputs` | path ownership, change inventory, test-input scanning |
+| `inputs` | path ownership, change inventory, test-input scanning, and whether an edited Just file altered the recipes a test or a suite names (`recipes`, [details](../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)) |
 | `maintenance` | maintenance-script registrations: their exact triggers, the paths removed from directory ownership, the checks they attach, and the check that refuses a plan when a bound file is missing ([details](../../docs/cicd/test-inputs.md#registered-maintenance-scripts)) |
 | `policy` | the environment table, skip baseline, sidecars, package CI policy, and the suite ownership check that refuses a plan when a companion or maintenance suite is not claimed exactly once, by its owner |
-| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`); whether a lint on another system checks the same code (`portability`) |
+| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`), or that a shipped change reaches (`test_code::shipped`); whether a lint on another system checks the same code (`portability`) |
 | `decisions` | validated selections and decisions bound to them |
 | `context` | planning contexts, the implementation and policy digests, approval state, selection claims |
 | `admission` | lookup admission, named misses, `resolve_selection` |

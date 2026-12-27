@@ -288,7 +288,7 @@ A verifier or overlay that fails prints a warning with its message, and the prev
 as it was planned, with no reused cell. Under
 `r2` the preview also reads the
 [activation decision](#which-evidence-generations-a-run-uses) from canonical main, as the hook
-does: it plans generation 13 only when the decision is `active`, and when the decision is `refused`
+does: it plans generation 15 only when the decision is `active`, and when the decision is `refused`
 or cannot be read it runs no verifier and says why, for example:
 
 ```text
@@ -534,7 +534,7 @@ test cell's proof cites the public listing of the tests the gates selected,
 which the hook places beside the public reports as
 `<package>-<gate>.expected.json`; an observation left without a proof is
 printed as a `capture: unproved:` line, and earns no reuse under a
-reporting-generation plan (version 13, or its predecessor 11). The bundle also holds the lints and
+reporting-generation plan (version 15, or its predecessors 13 and 11). The bundle also holds the lints and
 checks the hook ran ([local commands](evidence-client/docs/recording.md#local-commands)).
 A withheld or failed
 publication never blocks the push, and it never changes the gates' exit
@@ -881,9 +881,9 @@ covered cells unspecified.
 
 #### Which evidence generations a run uses
 
-Evidence formats come in generations. The previous one is resolved-plan
-version 8 with version 1 cell records; the attempt-proof one is
-resolved-plan version 9 (which also lists what the run report should cover)
+Evidence formats come in generations. The ordinary one is resolved-plan
+version 14 with version 1 cell records; the attempt-proof one is
+resolved-plan version 15 (which also lists what the run report should cover)
 with version 2 records that carry attempt proofs. Before the scope job plans
 anything, its **Decide the evidence generations** step asks once which
 generation this run uses, and every later step reads that one answer.
@@ -896,11 +896,11 @@ cannot switch itself over):
 
 ```mermaid
 flowchart TD
-    A{Authority} -->|notes or paused| L["legacy: plan 12, no client launched"]
+    A{Authority} -->|notes or paused| L["legacy: plan 14, no client launched"]
     A -->|r2| D["evidence-client activation --authority r2 --pin (main's pin)"]
-    D -->|legacy| L2[plan 12, legacy capture]
-    D -->|active| G[plan 13, attempt-proof capture, advisory written]
-    D -->|refused| R[plan 12, no evidence credited, nothing new written]
+    D -->|legacy| L2[plan 14, legacy capture]
+    D -->|active| G[plan 15, attempt-proof capture, advisory written]
+    D -->|refused| R[plan 14, no evidence credited, nothing new written]
     D -->|command missing or failed, main pins a client| R2["refused (client-unavailable)"]
     D -->|command missing or failed, main pins nothing| L3["legacy (client-unavailable)"]
 ```
@@ -918,7 +918,7 @@ The step publishes these scope job outputs:
 
 | Output | Values | Used for |
 |---|---|---|
-| `plan_generation` | `12` or `13` | `13` adds `--plan-generation 13` to the planner and the evidence overlay; `12` passes no flag |
+| `plan_generation` | `14` or `15` | the `--plan-generation` the planner and the evidence overlay are given; a pinned planner too old to write it is asked for the one before, `12` or `13` |
 | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
 | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
 | `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
@@ -927,8 +927,8 @@ The step publishes these scope job outputs:
 The scope summary shows the decision in one row, for example:
 
 ```text
-| evidence activation | legacy (pin-not-capable), plan generation 12: canonical main's pin does not advertise … |
-| evidence advisory | unavailable (plan-generation-8) |
+| evidence activation | legacy (pin-not-capable), plan generation 14: canonical main's pin does not advertise … |
+| evidence advisory | unavailable (plan-generation-14) |
 ```
 
 What each decision changes in the scope job:
@@ -957,7 +957,7 @@ What each decision changes in the scope job:
   becomes evidence.
 
 **The evidence advisory.** When the authority is `r2`, credit is allowed, and
-the written plan is version 9, the same `evidence-client verify` call also
+the written plan is version 15 (or 13, from an older pinned planner), the same `evidence-client verify` call also
 writes `evidence-advisory.json`. A separate, best-effort step uploads it as
 the `ci-evidence-advisory` artifact (kept 3 days); a failed upload costs the
 report its evidence section and nothing else. Asking for the advisory cannot
@@ -970,7 +970,7 @@ written, the scope output `advisory_unavailable` says why:
 | `authority-notes`, `authority-paused` | the authority is not `r2` |
 | `full-run` | a manual `full` run verifies no evidence |
 | `credit-refused` | the activation decision refused credit, so no verifier ran |
-| `plan-generation-8` | the plan states no reporting requirements |
+| `plan-generation-14` (or `12`) | the plan states no reporting requirements |
 | `verifier-failed` | the verifier exited non-zero |
 | `advisory-unwritten` | the verifier succeeded but could not write the advisory |
 
@@ -980,7 +980,7 @@ follows the answer the same way:
 
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
-| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 13` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
+| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 15` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
 | `just ci-local --plan` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
 | `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
@@ -1192,7 +1192,10 @@ those tests. That narrowed cell can reuse an exact-tree run with the identical f
 host, and the run's report lists it under
 [Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source is eligible only when the reader declares it in
 `[package.metadata.ci.tests] source-inputs`; for example,
-`source-inputs = ["scripts/kache-host.sh"]`. Internal prompt directories schedule nothing.
+`source-inputs = ["scripts/kache-host.sh"]`. A test that examines only some recipes of a Just
+file declares them in `just-recipes`, and an edit elsewhere in the file does not run it
+([example](../cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)). Internal prompt
+directories schedule nothing.
 CI-suite ownership also selects the packages listed below. See
 [test inputs](../cicd/test-inputs.md) and [testing strategy](../testing-strategy.md).
 
@@ -2146,7 +2149,7 @@ reason, never as `0`. There is no `cicd` origin.
 
 The run report also answers a second question: for every cell the plan
 *requires* on each environment, what evidence exists? Only a reporting-generation
-plan (version 13, or its predecessor 11) states those requirements, including the ones on environments this event does
+plan (version 15, or its predecessors 13 and 11) states those requirements, including the ones on environments this event does
 not dispatch. The scope job's verifier types one outcome per requirement and
 writes a `ci-evidence-advisory` artifact (contract:
 [`evidence-client/docs/contracts.md`](../../evidence-client/docs/contracts.md#ci-evidence-advisory)).
@@ -2221,7 +2224,29 @@ plan after the scope job's evidence overlay rewrote it, so its bytes are not
 the ones the verifier hashed. The overlay never adds or removes a cell, so the
 exact requirement set is what ties the advisory to the plan.
 
-A version 12 or 10 plan states no requirements. With no evidence flag its report is
+#### Candidate selections in the run report
+
+On a pull request the report ends with a second advisory section, **Candidate
+selections (advisory)**. A change to shipped code runs every test of its
+package; this section asks whether running only the tests that use the change
+would have caught the same failures. The scope job searches for those tests
+after it has published the plan and uploads the answer as the
+`ci-candidate-selection` artifact. `ci-rollup summarize` compares it with the
+failed tests in the area slices:
+
+```sh
+ci-rollup summarize --plan resolved-plan.json --results ci-results-alpha.json \
+  --candidate-selection candidate-selection.json \
+  --plan-sha256 "$(sha256sum resolved-plan.json | cut -d' ' -f1)"
+```
+
+Neither the search nor the comparison can fail the run or change what it
+schedules, and `ci-gate` does not depend on either. When there is nothing to
+compare, the section says `Not compared:` and why. What each state means, and
+how to review a possible miss, is in
+[Candidate selections](../../ci-planner/docs/operations.md#candidate-selections).
+
+A version 14, 12, or 10 plan states no requirements. With no evidence flag its report is
 unchanged; with one, the section is a single line saying the plan states no
 reporting requirements.
 

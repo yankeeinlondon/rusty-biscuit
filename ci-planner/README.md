@@ -51,6 +51,7 @@ ci-planner compatibility --json
 ```sh
 just test               # L1 tests for the library and CLI
 just reference-replay   # replay the frozen corpus through the Rust planner
+just example-replay     # plan a recorded real change on this checkout
 ```
 
 ## Documentation

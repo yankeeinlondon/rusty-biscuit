@@ -38,6 +38,8 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Cell record](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
 | [Attempt proof](#evidence-store-documents) | 1 | `evidence_client::contracts::AttemptProof` (only inside a version-2 cell record) | `contracts::INTRODUCED` |
 | [CI evidence advisory](../../evidence-client/docs/contracts.md#ci-evidence-advisory) (`ci-evidence-advisory`) | 1 | `evidence_client::qualification::advisory` (written by `evidence-client verify --advisory`) | the strict reader in `ci-rollup.rs`; both read `scripts/ci/fixtures/ci-evidence-advisory/advisory-v11-reporting.json` |
+| [Candidate selection](../../ci-planner/docs/operations.md#search-a-change-yourself) (`candidate-selection.json`) | 1 | `ci_planner::selection::test_code::shipped::CANDIDATE_VERSION` (written by `ci-planner select --candidate-out`) | the strict reader in `ci-rollup-candidates.rs`; both sides' tests read `scripts/ci/fixtures/candidate-selection/` |
+| [Reviewed misses](../../ci-planner/docs/operations.md#review-a-possible-miss) (`.github/ci/candidate-misses.toml`) | 1 | `ci-rollup-candidates.rs::LEDGER_SCHEMA_VERSION` | the file's own `schema_version` |
 | [Command observation](#evidence-store-documents) | 1 | `evidence_client::contracts::CommandObservation` | `contracts::INTRODUCED` |
 | [Cell index and main pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
 | [Attachment manifest](#evidence-store-documents) | 1 | `evidence_client::contracts::AttachmentManifest` | `contracts::INTRODUCED` |

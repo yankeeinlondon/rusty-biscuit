@@ -238,6 +238,15 @@ deliberately narrow:
   *source* is scanned the same way only for a package that lists it in
   `[package.metadata.ci.tests] source-inputs` (test-toolkit's kache suites
   declare the two `repo-deps` kache scripts they execute).
+- **A Just file selects by recipe where something names recipes.** A test
+  declared in `just-recipes` and the two owner triggers in
+  `SUITE_OWNER_RECIPES` (`just/distribution.just`, `tools/test-audit/justfile`)
+  run only when the recipe closure they name differs between base and head
+  (`ci-planner/lib/src/inputs/recipes.rs`). Anything not comparable selects as
+  before. Applies to plan generations 14 and 15. Rules:
+  [`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes).
+- After changing selection, run `just example-replay` in `ci-planner/`: it plans
+  a recorded 122-file change and fails on any cell that differs from its case.
 - **A registered maintenance script selects its checks, not its owner.** A
   `.sh` file under a package directory is that package's source; registering
   it (a `MaintenanceSuite` in `ci-planner/lib/src/maintenance/<name>.rs`,
@@ -249,7 +258,8 @@ deliberately narrow:
   registered environments the event schedules — no build, Clippy, nextest,
   archive, dependents, or unrelated companions. `sweep` is the example:
   `bash -n` on Ubuntu, every case in `sweep.rs`'s `CASES` on Ubuntu, macOS, and WSL2, never Windows;
-  a sweep-only pull request is 3 cells and 0 builds, a push 4. Owner source
+  a sweep-only pull request is 3 cells and 0 builds, a push 4. `sync-recipe`
+  is the smallest: one Ubuntu `bash -n` cell and no cases. Owner source
   keeps full gates with the checks attached (one cell per key); a narrowed
   reader of the same key merges into the checks-only cell; a governed WSL2
   Cargo gap turns that L1 into checks-only with `cargo_gap`. A registration
@@ -1586,6 +1596,17 @@ by `ci-rollup`'s own strict reader. It renders those outcomes and derives
 none; a missing or invalid artifact shows `artifact-missing` /
 `artifact-invalid`, and nothing in it reaches `ci-gate`
 ([run report](../../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report)).
+
+On a pull request it also gets `## Candidate selections (advisory)`: which
+failed tests a search for the tests of a *shipped* change would have run. The
+scope job's `Describe the candidate selections` step (after the plan upload,
+`continue-on-error`, PR only) runs `ci-planner select --candidate-out …
+--candidate-plan resolved-plan.json`; `ci-rollup summarize
+--candidate-selection … --plan-sha256 …` compares. `ci-rollup` links no hash,
+so the workflow passes the plan file's own SHA-256. Reviewed misses live in
+`.github/ci/candidate-misses.toml`. It never narrows a shipped change; what a
+proposal to do so must show is in
+[`operations.md`](../../../ci-planner/docs/operations.md#what-a-proposal-to-run-fewer-tests-must-show).
 
 Every area uploads its result slice under `always()`, including an area whose
 cells were all reused, so a missing slice means that area never started rather

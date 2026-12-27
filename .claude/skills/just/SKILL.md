@@ -87,6 +87,8 @@ In the rusty-monorepo (where you are currently working), you will find:
         - clarify the requirements in a specification (`just clarify`)
         - etc.
     - `util.just` provides a number of utility recipes that the other `.just` files leverage
+- tests that examine a recipe's text live in `tools/test-toolkit/tests/just_recipes/main.rs`; each declares the recipes it examines (`just-recipes` in `tools/test-toolkit/Cargo.toml`), so CI runs it only when what those recipes do changes ([rules](../../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)). Renaming a declared recipe means updating its declaration
+- comments, `[group]`, and descriptions do not change what a recipe runs, so editing them reruns only the tests that search the file as text
 
 ## Memory
 
