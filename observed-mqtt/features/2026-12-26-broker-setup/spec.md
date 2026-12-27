@@ -10,7 +10,8 @@ reviewed-by: "codex/gpt-6.3-astra"
 reviewed-on: "2026-12-26"
 review-iterations: 0
 clarified: false
-implemented: false
+implemented: true
+implemented-by: "claude/opus"
 ready: false
 needs-rulings: false
 $schema:

@@ -3,7 +3,7 @@ kind: plan
 area: observed-mqtt
 created: 2026-12-26
 status: planned
-phase: 4
+phase: 6
 total-phases: 5
 agent: codex/gpt-6.2-sol
 yolo: true
@@ -274,6 +274,271 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/observed-mqtt/SKILL.md
     - observed-mqtt/docs/use-skills/use-mqtt/SKILL.md
+source_files_during_phase_4:
+    - Cargo.lock
+    - observed-mqtt/cli/Cargo.toml
+    - observed-mqtt/cli/schemas/output/setup.yaml
+    - observed-mqtt/cli/schemas/types.yaml
+    - observed-mqtt/cli/src/args.rs
+    - observed-mqtt/cli/src/execute.rs
+    - observed-mqtt/cli/src/main.rs
+    - observed-mqtt/cli/src/output/mod.rs
+    - observed-mqtt/cli/src/output/not_running.rs
+    - observed-mqtt/cli/src/output/results.rs
+    - observed-mqtt/cli/src/output/shell.rs
+    - observed-mqtt/cli/src/setup/address.rs
+    - observed-mqtt/cli/src/setup/apply.rs
+    - observed-mqtt/cli/src/setup/console.rs
+    - observed-mqtt/cli/src/setup/mod.rs
+    - observed-mqtt/cli/src/setup/trial.rs
+    - observed-mqtt/cli/tests/bin/fake_mqttd/main.rs
+    - observed-mqtt/cli/tests/common/fake.rs
+    - observed-mqtt/cli/tests/common/site.rs
+    - observed-mqtt/cli/tests/l1/failures.rs
+    - observed-mqtt/cli/tests/l1/interruption.rs
+    - observed-mqtt/cli/tests/l1/main.rs
+    - observed-mqtt/cli/tests/l1/schemas.rs
+    - observed-mqtt/cli/tests/l1/setup.rs
+    - observed-mqtt/cli/tests/level2/level2_setup.rs
+    - observed-mqtt/cli/tests/level2/main.rs
+    - observed-mqtt/cli/tests/level2/pane.rs
+    - observed-mqtt/justfile
+    - observed-mqtt/lib/src/broker/probe.rs
+    - observed-mqtt/lib/src/config_edit/mod.rs
+    - observed-mqtt/lib/src/error.rs
+    - observed-mqtt/lib/src/lib.rs
+    - observed-mqtt/lib/src/model.rs
+    - observed-mqtt/lib/tests/l1-engine/probing.rs
+    - observed-mqtt/lib/tests/l1/config_editing.rs
+    - observed-mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_4:
+    - docs/dependencies.md
+    - observed-mqtt/README.md
+    - observed-mqtt/cli/README.md
+    - observed-mqtt/docs/cli.md
+    - observed-mqtt/docs/collection.md
+    - observed-mqtt/docs/configuration.md
+    - observed-mqtt/docs/control.md
+    - observed-mqtt/docs/daemon.md
+    - observed-mqtt/docs/dependencies.md
+    - observed-mqtt/docs/testing.md
+    - observed-mqtt/docs/troubleshooting.md
+docs_created_during_phase_4:
+    - observed-mqtt/docs/setup.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/observed-mqtt/SKILL.md
+    - observed-mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - observed-mqtt/docs/use-skills/use-mqtt/setup.md
+source_files_during_phase_5:
+    - observed-mqtt/cli/tests/l1/setup.rs
+    - observed-mqtt/lib/tests/l1/config_editing.rs
+docs_updated_during_phase_5:
+    - observed-mqtt/daemon/README.md
+    - observed-mqtt/docs/cli.md
+    - observed-mqtt/docs/deployment.md
+    - observed-mqtt/docs/mcp.md
+    - observed-mqtt/docs/setup.md
+    - observed-mqtt/docs/testing.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/observed-mqtt/SKILL.md
+source-code:
+    - Cargo.lock
+    - biscuit-tui/lib/Cargo.toml
+    - biscuit-tui/lib/src/components/mod.rs
+    - biscuit-tui/lib/src/components/text_input.rs
+    - biscuit-tui/lib/src/core/standalone/loop_driver.rs
+    - biscuit-tui/lib/src/core/standalone/mod.rs
+    - biscuit-tui/lib/src/prelude.rs
+    - biscuit-tui/lib/tests/public_api_names.rs
+    - observed-mqtt/cli/Cargo.toml
+    - observed-mqtt/cli/schemas/output/clear-retained.yaml
+    - observed-mqtt/cli/schemas/output/connect.yaml
+    - observed-mqtt/cli/schemas/output/connections.yaml
+    - observed-mqtt/cli/schemas/output/disconnect.yaml
+    - observed-mqtt/cli/schemas/output/export.yaml
+    - observed-mqtt/cli/schemas/output/gaps.yaml
+    - observed-mqtt/cli/schemas/output/history.yaml
+    - observed-mqtt/cli/schemas/output/latest.yaml
+    - observed-mqtt/cli/schemas/output/message.yaml
+    - observed-mqtt/cli/schemas/output/publish.yaml
+    - observed-mqtt/cli/schemas/output/search.yaml
+    - observed-mqtt/cli/schemas/output/setup.yaml
+    - observed-mqtt/cli/schemas/output/silent.yaml
+    - observed-mqtt/cli/schemas/output/stats.yaml
+    - observed-mqtt/cli/schemas/output/status.yaml
+    - observed-mqtt/cli/schemas/output/topics.yaml
+    - observed-mqtt/cli/schemas/output/watch.yaml
+    - observed-mqtt/cli/schemas/types.yaml
+    - observed-mqtt/cli/src/args.rs
+    - observed-mqtt/cli/src/execute.rs
+    - observed-mqtt/cli/src/main.rs
+    - observed-mqtt/cli/src/output/mod.rs
+    - observed-mqtt/cli/src/output/not_running.rs
+    - observed-mqtt/cli/src/output/results.rs
+    - observed-mqtt/cli/src/output/shell.rs
+    - observed-mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_narrow_terminal.snap
+    - observed-mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_wide_terminal.snap
+    - observed-mqtt/cli/src/output/tests.rs
+    - observed-mqtt/cli/src/setup/address.rs
+    - observed-mqtt/cli/src/setup/apply.rs
+    - observed-mqtt/cli/src/setup/console.rs
+    - observed-mqtt/cli/src/setup/mod.rs
+    - observed-mqtt/cli/src/setup/trial.rs
+    - observed-mqtt/cli/tests/bin/fake_mqttd/main.rs
+    - observed-mqtt/cli/tests/common/fake.rs
+    - observed-mqtt/cli/tests/common/service.rs
+    - observed-mqtt/cli/tests/common/site.rs
+    - observed-mqtt/cli/tests/l1/control.rs
+    - observed-mqtt/cli/tests/l1/failures.rs
+    - observed-mqtt/cli/tests/l1/interruption.rs
+    - observed-mqtt/cli/tests/l1/main.rs
+    - observed-mqtt/cli/tests/l1/parity.rs
+    - observed-mqtt/cli/tests/l1/process.rs
+    - observed-mqtt/cli/tests/l1/schemas.rs
+    - observed-mqtt/cli/tests/l1/setup.rs
+    - observed-mqtt/cli/tests/level2/level2_hostile_text.rs
+    - observed-mqtt/cli/tests/level2/level2_layouts.rs
+    - observed-mqtt/cli/tests/level2/level2_setup.rs
+    - observed-mqtt/cli/tests/level2/main.rs
+    - observed-mqtt/cli/tests/level2/pane.rs
+    - observed-mqtt/daemon/Cargo.toml
+    - observed-mqtt/daemon/src/bin/mqttd-service.rs
+    - observed-mqtt/daemon/src/command.rs
+    - observed-mqtt/daemon/src/config.rs
+    - observed-mqtt/daemon/src/health.rs
+    - observed-mqtt/daemon/src/lib.rs
+    - observed-mqtt/daemon/src/lifecycle.rs
+    - observed-mqtt/daemon/src/main.rs
+    - observed-mqtt/daemon/src/probe.rs
+    - observed-mqtt/daemon/src/reload.rs
+    - observed-mqtt/daemon/src/server.rs
+    - observed-mqtt/daemon/src/server/tests.rs
+    - observed-mqtt/daemon/src/service/command.rs
+    - observed-mqtt/daemon/src/service/launchd.rs
+    - observed-mqtt/daemon/src/service/mod.rs
+    - observed-mqtt/daemon/src/service/scheduler.rs
+    - observed-mqtt/daemon/src/service/systemd.rs
+    - observed-mqtt/daemon/src/service/task.rs
+    - observed-mqtt/daemon/tests/l1/check_command.rs
+    - observed-mqtt/daemon/tests/l1/main.rs
+    - observed-mqtt/daemon/tests/l1/probing.rs
+    - observed-mqtt/daemon/tests/l1/process.rs
+    - observed-mqtt/daemon/tests/l1/reloading.rs
+    - observed-mqtt/daemon/tests/l1/running.rs
+    - observed-mqtt/daemon/tests/l1/service.rs
+    - observed-mqtt/daemon/tests/l1/service_commands.rs
+    - observed-mqtt/daemon/tests/l1/service_definitions.rs
+    - observed-mqtt/daemon/tests/real/control.rs
+    - observed-mqtt/daemon/tests/real/rig.rs
+    - observed-mqtt/deploy/config.example.toml
+    - observed-mqtt/justfile
+    - observed-mqtt/lib/Cargo.toml
+    - observed-mqtt/lib/migrations/0001_history.sql
+    - observed-mqtt/lib/src/broker/mod.rs
+    - observed-mqtt/lib/src/broker/probe.rs
+    - observed-mqtt/lib/src/broker/session.rs
+    - observed-mqtt/lib/src/broker/v4.rs
+    - observed-mqtt/lib/src/broker/v5.rs
+    - observed-mqtt/lib/src/client.rs
+    - observed-mqtt/lib/src/config.rs
+    - observed-mqtt/lib/src/config_edit/document.rs
+    - observed-mqtt/lib/src/config_edit/mod.rs
+    - observed-mqtt/lib/src/config_edit/source.rs
+    - observed-mqtt/lib/src/control/mod.rs
+    - observed-mqtt/lib/src/control/receipt.rs
+    - observed-mqtt/lib/src/engine/control.rs
+    - observed-mqtt/lib/src/engine/ingest.rs
+    - observed-mqtt/lib/src/engine/mod.rs
+    - observed-mqtt/lib/src/engine/reload.rs
+    - observed-mqtt/lib/src/engine/supervisor.rs
+    - observed-mqtt/lib/src/engine/watch.rs
+    - observed-mqtt/lib/src/error.rs
+    - observed-mqtt/lib/src/helper.rs
+    - observed-mqtt/lib/src/ipc/mod.rs
+    - observed-mqtt/lib/src/ipc/unix.rs
+    - observed-mqtt/lib/src/ipc/windows.rs
+    - observed-mqtt/lib/src/lib.rs
+    - observed-mqtt/lib/src/locations.rs
+    - observed-mqtt/lib/src/model.rs
+    - observed-mqtt/lib/src/private_dir.rs
+    - observed-mqtt/lib/src/probe.rs
+    - observed-mqtt/lib/src/profile.rs
+    - observed-mqtt/lib/src/query/connections.rs
+    - observed-mqtt/lib/src/query/mod.rs
+    - observed-mqtt/lib/src/secret.rs
+    - observed-mqtt/lib/src/secrets.rs
+    - observed-mqtt/lib/src/service.rs
+    - observed-mqtt/lib/src/store/migrations.rs
+    - observed-mqtt/lib/src/store/mod.rs
+    - observed-mqtt/lib/src/store/runs.rs
+    - observed-mqtt/lib/src/strict.rs
+    - observed-mqtt/lib/src/tls.rs
+    - observed-mqtt/lib/src/wire.rs
+    - observed-mqtt/lib/tests/bin/fake_helper/main.rs
+    - observed-mqtt/lib/tests/common/broker.rs
+    - observed-mqtt/lib/tests/common/private_temp.rs
+    - observed-mqtt/lib/tests/fixtures/contract/history_reply.json
+    - observed-mqtt/lib/tests/fixtures/two_profiles_answers.json
+    - observed-mqtt/lib/tests/l1-engine/archive.rs
+    - observed-mqtt/lib/tests/l1-engine/common.rs
+    - observed-mqtt/lib/tests/l1-engine/control.rs
+    - observed-mqtt/lib/tests/l1-engine/lifecycle.rs
+    - observed-mqtt/lib/tests/l1-engine/main.rs
+    - observed-mqtt/lib/tests/l1-engine/probing.rs
+    - observed-mqtt/lib/tests/l1-engine/reloading.rs
+    - observed-mqtt/lib/tests/l1-engine/retention.rs
+    - observed-mqtt/lib/tests/l1-engine/rig.rs
+    - observed-mqtt/lib/tests/l1-engine/transports.rs
+    - observed-mqtt/lib/tests/l1/config_editing.rs
+    - observed-mqtt/lib/tests/l1/config_loading.rs
+    - observed-mqtt/lib/tests/l1/local_connection.rs
+    - observed-mqtt/lib/tests/l1/main.rs
+    - observed-mqtt/lib/tests/l1/probe_exchange.rs
+    - observed-mqtt/lib/tests/l1/probe_messages.rs
+    - observed-mqtt/lib/tests/l1/request_frames.rs
+    - observed-mqtt/lib/tests/l1/results.rs
+    - observed-mqtt/mcp/Cargo.toml
+    - observed-mqtt/mcp/src/approval.rs
+    - observed-mqtt/mcp/src/input.rs
+    - observed-mqtt/mcp/src/main.rs
+    - observed-mqtt/mcp/src/results.rs
+    - observed-mqtt/mcp/src/server.rs
+    - observed-mqtt/mcp/src/snapshots/mqtt_mcp__approval__tests__each_question_names_the_whole_target_and_the_effect.snap
+    - observed-mqtt/mcp/src/tools.rs
+    - observed-mqtt/mcp/tests/l1/control.rs
+    - observed-mqtt/mcp/tests/l1/failures.rs
+    - observed-mqtt/mcp/tests/l1/main.rs
+    - observed-mqtt/mcp/tests/l1/parity.rs
+    - observed-mqtt/mcp/tests/l1/process.rs
+    - observed-mqtt/mcp/tests/l1/protocol.rs
+    - observed-mqtt/mcp/tests/l1/separation.rs
+    - observed-mqtt/mcp/tests/l1/session.rs
+    - observed-mqtt/mcp/tests/l1/snapshots/l1__control__the_changing_tools_are_described_as_what_they_are.snap
+    - observed-mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - observed-mqtt/mcp/tests/l1/tools.rs
+documentation:
+    - biscuit-tui/docs/components/text_input.md
+    - docs/dependencies.md
+    - observed-mqtt/README.md
+    - observed-mqtt/cli/README.md
+    - observed-mqtt/daemon/README.md
+    - observed-mqtt/docs/cli.md
+    - observed-mqtt/docs/collection.md
+    - observed-mqtt/docs/configuration.md
+    - observed-mqtt/docs/control.md
+    - observed-mqtt/docs/daemon.md
+    - observed-mqtt/docs/dependencies.md
+    - observed-mqtt/docs/deployment.md
+    - observed-mqtt/docs/history.md
+    - observed-mqtt/docs/mcp.md
+    - observed-mqtt/docs/security.md
+    - observed-mqtt/docs/setup.md
+    - observed-mqtt/docs/testing.md
+    - observed-mqtt/docs/troubleshooting.md
+    - observed-mqtt/mcp/README.md
+completed-phase: 5
+implemented: true
 ---
 
 # Broker setup implementation plan
@@ -375,13 +640,13 @@ Before closing the matrix, search the changed validators for load-bearing `#[ser
 
 ## Phase 4 — CLI setup and workflow acceptance
 
-- [ ] Setup Flow
+- [x] Setup Flow
   - Implement Rule 11 parsing and setup paths using `biscuit-tui` and the terminal renderables used by `cli/src/output`. Route JSON/YAML and other data formats through the existing printer/envelope machinery. Use `cli/schemas/` for a distinct setup output schema while retaining the existing single-profile receipt schema. Provide matching help and generated completions.
   - Resolve setup endpoint from selected config, or normal location defaults for missing config. Compare explicit and environment runtime overrides individually with the selected effective directory before allowing a write. Query local identity before opening the editor transaction. Proceed offline only on typed `NotRunning`. Use the preflight identity binding again on reload and report any race as saved-but-unapplied. A stopped daemon after an online save has an unconfirmed application and retains the old secret. A service that returns with the same identity can accept idempotent reload.
   - Implement Rules 12–14 as a deterministic trial flow. Validate name, limit, URL, filters, protocol/CA/login arguments and retained settings before starting the helper. Use explicit early exits for usage errors, rejected credentials and certificate errors. Keep prompts editable after recoverable interactive failures, default save-anyway and plaintext confirmation to no, and require the source and target checks before writing. Once committed, display the saved state and request ID even on cancellation or lost reply. Only a pre-save cancellation discards stages.
   - Wire first-add service offers through `mqttd`'s typed service interface. With no installation/manager, show applicable foreground instructions. Installed but stopped shows a start offer. Keep status and query readiness separate from local startup. `mqtt status` uses selected config for the typed not-running state and command, including safe platform-specific shell argument quoting, invalid-config guidance, and a suggestion to enable a profile when all are disabled.
 
-- [ ] Workflow Tests
+- [x] Workflow Tests
   - Extend `cli/tests/l1/{process,failures,control,interruption,schemas,parity}.rs` with scripted add/edit/remove, probe and save failure classification, data-mode cleanliness, no-op selection, config/runtime mismatch, refusal/timeout matrices, and credential scans for A2–A6 and A11. Do not rely on line or timing sleeps to distinguish silence from refusal. Test online and stopped save results, restart-required exit 1, and the request ID after a lost reply.
   - Add a headless `cli/tests/level2/level2_setup.rs` for A1 and A8 using the existing tmux pane fixture, a scripted broker, simulated service manager and real temporary mqttd/archive. Start from no file, fill the prompts, assert masked output, reply to the offer, deliver a broker message and read it with `mqtt history`. Toggle all profiles off and back on across a daemon restart, exercise Escape and unchanged selection, and check no focus is taken or real user services touched. Register the new module in the consolidated L2 binary.
   - Run `just test`, `just test-l2` and `just lint` in observed-mqtt and biscuit-tui. Check the new result/error schema with the existing CLI schema tests, and exercise the removed control flags in CLI, MCP and deployed example.
@@ -390,15 +655,15 @@ Before closing the matrix, search the changed validators for load-bearing `#[ser
 
 ### Wave 3
 
-- [ ] Documentation Update
+- [x] Documentation Update
   - Bring the observed-mqtt package READMEs and `docs/{configuration,collection,history,control,security,daemon,cli,mcp,deployment,testing,dependencies}.md` up to date. Add the setup, reload and MCP approval flows as Mermaid where they clarify state changes. Add explicit examples for selected-file and stopped-status advice, consent scope, username-only auth, unsupported form transports, and the broker-side limit on local user and shell-agent permissions. Keep spec decisions intact. Record any implementation departures with evidence in the implementation log and the resulting behavior in the current topic docs.
   - Update deploy examples, Compose/real-test usage and the root dependency list. Remove obsolete grant-only deployment guidance and make the subscriber-only recommendation clear. Update `.claude/skills/{observed-mqtt,biscuit-tui}/SKILL.md`, biscuit-tui component docs and observed-mqtt's `docs/use-skills/use-mqtt/`. Publish the caller skill with `just publish-skills` from observed-mqtt and check the published commands and absence of token syntax. Refresh the fixtures and snapshots when documentation samples compile or are asserted by tests.
 
-- [ ] Platform Evidence
+- [x] Platform Evidence
   - Use the repo OS skill and configured Linux, macOS, Windows and WSL routes for matching evidence. Use `just cross-check <package> --os windows` and `--os wsl` for the affected packages. Use the macOS host's own package-area recipes on the exact source, with the configured host route since cross-check has no macOS recipe. Keep archived fixture and executable resolution through `biscuit_test_harness::manifest_dir!()` and `bin_exe!()`. Run generated service-definition and private file/unsafe-parent tests on matched OSes. Exercise both WSL2 manager responses with simulated fixtures and capture native fallback where the rig has no user manager.
   - Supply the A10 real-manager acceptance procedure for disposable user accounts after implementation. On Linux and WSL2 with systemd, macOS, and native Windows, direct the procedure at a temporary config (`version = 1` and `profiles = []`). Run `mqttd service status` (absent), `mqttd service install --config FILE` (running), repeat install (same definition and live PID), `mqttd service stop` (stopped, login startup retained), `mqttd service start` (running), then `mqttd service uninstall` (absent, config and data still present). On unmanaged WSL2, verify `mqttd service status` reports unavailable and gives `mqttd run --config FILE`. The non-interactive phases use isolated definition and simulated-manager evidence because the spec forbids tests that alter the user’s services. List the manual acceptance evidence for post-implementation review.
 
 ### Phase 5 checkpoint
 
-- [ ] Final Verification
+- [x] Final Verification
   - Rerun any affected recipe after changes to shared fixtures or shipped text, reuse matching passing evidence, and perform `git diff --check`. Run the existing container verification via `just test-real` on a disposable configured engine and distinguish a skipped container suite from a pass. Include the A1–A16 coverage map with test names/results and platform/manager evidence, plus the actual decisions visible to the user (prompts, status, service fallback and MCP approval wording) for review after the phase. Leave the feature in its active directory.
