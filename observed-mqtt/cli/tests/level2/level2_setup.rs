@@ -2,6 +2,7 @@
 //! the real `mqttd` behind a simulated service manager.
 
 use std::fs;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use biscuit_test_harness::TerminalHarness as _;
@@ -10,98 +11,18 @@ use test_toolkit::{Backend, Level, require_level};
 use tokio::runtime::Runtime;
 
 use crate::broker::{Authority, Broker, Sent, qos1};
-use crate::pane::quoted;
+use crate::dialogue::{Dialogue, ENTER, ESCAPE, profile};
 use crate::site::{EMPTY, SETTINGS, Site};
 
-const PATIENCE: Duration = Duration::from_secs(20);
-const ESCAPE: &str = "\u{1b}";
-const ENTER: &str = "\r";
 const BACKSPACE: &str = "\u{7f}";
 const DOWN: &str = "\u{1b}[B";
 
-/// A terminal in which one command after the other runs.
-struct Dialogue {
-    harness: TmuxHarness,
-    runs: u32,
-    /// What the terminal showed when the last question was answered.
-    answered: String,
-    // After the harness, whose shell may still run a command here.
-    site: Site,
-    runtime: Runtime,
-}
-
-impl Dialogue {
-    fn new(site: Site) -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let mut harness = TmuxHarness::new();
-        harness.spawn_shell().expect("a tmux session");
-        harness.resize(100, 100).unwrap();
-        Self { harness, runs: 0, answered: String::new(), site, runtime }
-    }
-
-    /// Start `mqtt` with this site's configuration.
-    fn start(&mut self, arguments: &str) {
-        self.runs += 1;
-        let variables = self.site.variables();
-        let variables = variables.iter().map(|(name, value)| format!("{name}={}", quoted(value.to_str().unwrap())));
-        let script = self.site.path(&format!("run-{}", self.runs));
-        let text = format!(
-            "clear\nunset NO_COLOR FORCE_COLOR CLICOLOR CLICOLOR_FORCE OUTPUT_COLUMNS COLUMNS MQTT_RUNTIME_DIR\n\
-             env {} TERM=tmux-256color {} --config {} {arguments}\nprintf '[ended %s of %s]\\n' {} \"$?\"\n",
-            variables.collect::<Vec<_>>().join(" "),
-            quoted(self.site.program("mqtt").to_str().unwrap()),
-            quoted(self.site.config().to_str().unwrap()),
-            self.runs,
-        );
-        fs::write(&script, text).unwrap();
-        self.answered = "\0".into();
-        self.harness.send_text(format!("sh {}\n", quoted(script.to_str().unwrap())).as_bytes()).unwrap();
-    }
-
-    fn screen(&mut self) -> String {
-        self.harness.capture().unwrap().plain.trim_end().to_string()
-    }
-
-    fn until(&mut self, what: &str, expected: impl Fn(&str) -> bool) -> String {
-        let started = Instant::now();
-        loop {
-            let screen = self.screen();
-            if expected(&screen) {
-                return screen;
-            }
-            assert!(started.elapsed() < PATIENCE, "no {what} in:\n{screen}\nmqttd: {}", self.log());
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn log(&self) -> String {
-        fs::read_to_string(self.site.beside_programs("service.log")).unwrap_or_default()
-    }
-
-    /// Wait for the question `name`, which is at the bottom of the screen with
-    /// the keys for it, and answer it.
-    fn answer(&mut self, name: &str, keys: &str) -> String {
-        let answered = std::mem::take(&mut self.answered);
-        let screen = self.until(name, |screen| {
-            let mut rows = screen.lines().rev().take(3);
-            screen != answered && rows.any(|row| row.trim_start().starts_with(name))
-        });
-        self.harness.send_text(keys.as_bytes()).unwrap();
-        if !keys.ends_with(ENTER) && !keys.ends_with(ESCAPE) {
-            self.harness.send_text(ENTER.as_bytes()).unwrap();
-        }
-        self.answered.clone_from(&screen);
-        screen
-    }
-
-    /// Wait for the end, and return the whole screen without line breaks.
-    fn end(&mut self, code: i32) -> String {
-        let end = format!("[ended {} of ", self.runs);
-        let screen = self.until(&end, |screen| screen.contains(&end));
-        let ended = format!("{end}{code}]");
-        assert!(screen.contains(&ended), "{screen}");
-        screen.lines().map(str::trim).collect::<Vec<_>>().join(" ")
-    }
+fn dialogue(site: Site) -> Dialogue<TmuxHarness> {
+    let mut harness = TmuxHarness::new();
+    harness.spawn_shell().expect("a tmux session");
+    harness.resize(100, 100).unwrap();
+    // The shell has the variable of whoever runs the tests.
+    Dialogue::new(harness, site, Some("tmux-256color"))
 }
 
 macro_rules! needs_tmux {
@@ -110,18 +31,11 @@ macro_rules! needs_tmux {
     };
 }
 
-fn profile(id: &str, url: &str, enabled: bool) -> String {
-    format!(
-        "[[profiles]]\nid = '{id}'\nurl = '{url}'\nprotocol = '3.1.1'\nclient_id = 'rb-{id}'\nenabled = {enabled}\n\
-         subscriptions = [{{ filter = 'home/#', qos = 1 }}]\n"
-    )
-}
-
 /// From nothing to a stored message, with a password that is never shown.
 #[test]
 fn level2_the_first_broker_is_set_up_and_collected_from() {
     needs_tmux!();
-    let mut dialogue = Dialogue::new(Site::new());
+    let mut dialogue = dialogue(Site::new());
     let broker = dialogue.runtime.block_on(Broker::new());
     dialogue.start("connect --add");
     dialogue.answer("Name:", "venice");
@@ -162,8 +76,8 @@ fn level2_what_is_picked_survives_a_restart() {
     let broker = tokio::runtime::Runtime::new().unwrap();
     let (venice, paris) = broker.block_on(async { (Broker::new().await, Broker::new().await) });
     let profiles = profile("venice", &venice.url(), true) + &profile("paris", &paris.url(), true);
-    let mut dialogue = Dialogue::new(Site::with(&(SETTINGS.to_string() + &profiles)));
-    let enabled = |dialogue: &Dialogue| -> Vec<bool> {
+    let mut dialogue = dialogue(Site::with(&(SETTINGS.to_string() + &profiles)));
+    let enabled = |dialogue: &Dialogue<TmuxHarness>| -> Vec<bool> {
         dialogue.site.loaded().profiles.iter().map(|profile| profile.enabled).collect()
     };
     let before = dialogue.site.text();
@@ -211,7 +125,7 @@ fn level2_what_is_picked_survives_a_restart() {
 #[test]
 fn level2_silence_leads_to_the_address_and_leaving_saves_nothing() {
     needs_tmux!();
-    let mut dialogue = Dialogue::new(Site::with(EMPTY));
+    let mut dialogue = dialogue(Site::with(EMPTY));
     let broker = dialogue.runtime.block_on(Broker::new());
     let add = format!("connect --add --name venice --address {} --filter 'home/#' --protocol 5", broker.url());
     dialogue.start(&add);
@@ -238,7 +152,7 @@ fn level2_silence_leads_to_the_address_and_leaving_saves_nothing() {
 #[test]
 fn level2_a_login_can_be_corrected_and_is_kept_by_an_edit() {
     needs_tmux!();
-    let mut dialogue = Dialogue::new(Site::with(EMPTY));
+    let mut dialogue = dialogue(Site::with(EMPTY));
     let broker = dialogue.runtime.block_on(Broker::new());
     dialogue.start(&format!(
         "connect --add --name venice --address {} --filter 'home/#' --username reader --allow-plaintext",
@@ -278,9 +192,10 @@ fn level2_a_login_can_be_corrected_and_is_kept_by_an_edit() {
 #[test]
 fn level2_an_unknown_certificate_asks_for_its_authority() {
     needs_tmux!();
-    let mut dialogue = Dialogue::new(Site::with(EMPTY));
+    let mut dialogue = dialogue(Site::with(EMPTY));
     let authority = Authority::issuing("127.0.0.1");
-    let ca = dialogue.site.path("ca.pem");
+    // The space at the end is part of the name.
+    let ca = dialogue.site.path("ca.pem ");
     fs::write(&ca, &authority.ca_pem).unwrap();
     let broker = Broker::at(([127, 0, 0, 1], 0).into(), "mqtts", Some(authority));
     let broker = dialogue.runtime.block_on(broker);
@@ -294,14 +209,90 @@ fn level2_an_unknown_certificate_asks_for_its_authority() {
     dialogue.end(0);
     let profile = &dialogue.site.loaded().profiles[0];
     assert_eq!(profile.url.to_string(), format!("mqtts://{}", broker.address()));
-    assert!(profile.tls.ca.is_some());
+    assert_eq!(profile.tls.ca.as_deref(), Some(ca.as_path()));
+}
+
+/// Spaces and commas belong to a filter and a username, also when the answers
+/// are offered again. They cannot belong to a name or an address.
+#[test]
+fn level2_answers_are_saved_as_they_were_typed() {
+    needs_tmux!();
+    let mut dialogue = dialogue(Site::with(EMPTY));
+    let broker = dialogue.runtime.block_on(Broker::new());
+    let filters = [" room/temperature ", "a, b/+", " office/+/x "];
+    dialogue.start("connect --add");
+    dialogue.answer("Name:", " venice ");
+    dialogue.answer("Broker address:", &format!(" {} ", broker.url()));
+    dialogue.answer("Topic filter:", filters[0]);
+    dialogue.answer("Another filter:", filters[1]);
+    dialogue.answer("Another filter:", filters[2]);
+    dialogue.answer("Another filter:", ENTER);
+    let refuse_first = |filter: &str| if filter == filters[0] { 0x87 } else { 1 };
+    dialogue.runtime.block_on(broker.granting(refuse_first));
+    dialogue.answer("Username:", " reader ");
+    dialogue.answer("Password:", " hunter2 ");
+    dialogue.answer("Send the login all the same? [y/N]", " y ");
+    let trial = dialogue.runtime.block_on(broker.granting(refuse_first));
+    let login = (trial.connect.username.as_deref(), trial.connect.password.as_deref());
+    assert_eq!(login, (Some(" reader "), Some(" hunter2 ")));
+    dialogue.answer("Save it anyway? [y/N]", ENTER);
+    dialogue.answer("Topic filter:", ENTER);
+    dialogue.answer("Another filter:", ENTER);
+    dialogue.answer("Another filter:", ENTER);
+    dialogue.answer("Another filter:", ENTER);
+    dialogue.runtime.block_on(broker.serve());
+    dialogue.answer("Collect in the background, and start again at login? [Y/n]", "n");
+    dialogue.end(0);
+    let profile = &dialogue.site.loaded().profiles[0];
+    assert_eq!((profile.id.as_str(), profile.url.to_string()), ("venice", broker.url()));
+    let saved: Vec<&str> = profile.subscriptions.iter().map(|saved| saved.filter.as_str()).collect();
+    assert_eq!(saved, filters);
+    assert_eq!(profile.login.as_ref().unwrap().username, " reader ");
+}
+
+/// Enter at every question keeps the file as it is, byte for byte.
+#[test]
+fn level2_an_edit_that_accepts_every_suggestion_changes_nothing() {
+    needs_tmux!();
+    let authority = Authority::issuing("127.0.0.1");
+    let trusted = authority.ca_pem.clone();
+    let runtime = Runtime::new().unwrap();
+    let broker = runtime.block_on(Broker::at(([127, 0, 0, 1], 0).into(), "mqtts", Some(authority)));
+    let config = format!(
+        "{SETTINGS}[[profiles]]\nid = \"venice\"\nurl = \"{}\"\nprotocol = \"3.1.1\"\nclient_id = \"rb-venice\"\n\
+         username = \" reader \"\npassword_file = \"password\"\nca_file = \"ca.pem\"\n\
+         subscriptions = [{{ filter = \" room/temperature \", qos = 0 }}]\n",
+        broker.url()
+    );
+    let mut dialogue = dialogue(Site::with(&config));
+    fs::write(dialogue.site.path("password"), "hunter2").unwrap();
+    let ca = dialogue.site.path("ca.pem");
+    fs::write(&ca, Authority::issuing("127.0.0.1").ca_pem).unwrap();
+    dialogue.start("connect --edit venice");
+    dialogue.answer("Broker address:", ENTER);
+    dialogue.answer("Topic filter:", ENTER);
+    dialogue.answer("Another filter:", ENTER);
+    dialogue.answer("Username:", ENTER);
+    let asked = dialogue.answer("Password:", ENTER);
+    assert!(asked.contains("Press Enter to keep the password."), "{asked}");
+    // An authority that is not the broker's leads to the question for its file.
+    runtime.block_on(broker.fail_handshake());
+    dialogue.answer("Broker address:", ENTER);
+    fs::write(&ca, trusted).unwrap();
+    let asked = dialogue.answer("CA file:", ENTER);
+    assert!(asked.contains(ca.to_str().unwrap()), "{asked}");
+    let trial = runtime.block_on(broker.serve());
+    let login = (trial.connect.username.as_deref(), trial.connect.password.as_deref());
+    assert_eq!(login, (Some(" reader "), Some("hunter2")));
+    dialogue.end(0);
+    assert_eq!(dialogue.site.text(), config);
 }
 
 #[test]
 fn level2_a_removal_has_to_be_confirmed() {
     needs_tmux!();
     let mut dialogue =
-        Dialogue::new(Site::with(&(SETTINGS.to_string() + &profile("venice", "mqtt://127.0.0.1:1", true))));
+        dialogue(Site::with(&(SETTINGS.to_string() + &profile("venice", "mqtt://127.0.0.1:1", true))));
     for (answer, left) in [(ENTER, 1), ("y", 0)] {
         dialogue.start("connect --remove venice");
         dialogue.answer("Remove venice? [y/N]", answer);
@@ -315,7 +306,7 @@ fn level2_a_removal_has_to_be_confirmed() {
 #[test]
 fn level2_a_closed_terminal_ends_the_command() {
     needs_tmux!();
-    let mut dialogue = Dialogue::new(Site::with(EMPTY));
+    let mut dialogue = dialogue(Site::with(EMPTY));
     dialogue.start("connect --add");
     dialogue.until("question", |screen| screen.contains("Name:"));
     let program = dialogue.site.program("mqtt");

@@ -406,7 +406,9 @@ The environment variables that drive the decision:
 | `BISCUIT_TEST_LEVEL_REQUIRED=2\|3` | A missing harness for that level panics instead of skipping. All-or-nothing, so prefer the next variable. |
 | `BISCUIT_TEST_REQUIRED_BACKENDS` | Comma-separated list such as `tmux,wezterm`. The named backends must be present and must run at least one test; the rest still skip. |
 | `BISCUIT_BROWSER_REQUIRED=1` | Missing Chrome panics instead of skipping. |
-| `RUN_LEVEL3=1` | Explicit opt-in for Level 3. |
+| `RUN_LEVEL3=1` | Explicit opt-in for Level 3. `just test-l3` sets it. |
+| `BISCUIT_L3_TAKE_FOCUS=1` | Lets `just test-l3` start without a terminal to ask in. Only a person who knows that the machine is free sets it, because the tests raise windows and press keys on the desktop. |
+| `BISCUIT_L3_PRIVATE_DISPLAY=1` | Set by the `test-l3` recipe of an area whose Level 3 tests all press keys on an X display of their own, such as `observed-mqtt`. The recipe then starts without asking, because the desktop is not touched. Never set it by hand. |
 | `BISCUIT_JUNIT_STAGE_DIR` | Where JUnit reports and execution evidence are staged. Defaults to `target/nextest/ci-reports`. |
 
 Older per-package variables such as `DARKMATTER_LEVEL2_REQUIRED` were removed.

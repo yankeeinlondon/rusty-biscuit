@@ -56,9 +56,11 @@ slow-tests *args="":
 test-l2 *args="":
     @just _test_l2 observed-mqtt-cli --features terminal-tests {{args}}
 
-# not applicable: observed-mqtt has no OS-keyboard-injection (Level-3) tests
-test-l3:
-    @echo "test-l3: not applicable for observed-mqtt"
+# `tests/l1/focus.rs` keeps the promise behind BISCUIT_L3_PRIVATE_DISPLAY.
+
+# Press real keys in `mqtt connect` on a private display (Linux, with Xvfb and kitty)
+test-l3 *args="":
+    @BISCUIT_L3_PRIVATE_DISPLAY=1 just _test_l3 observed-mqtt-cli --features terminal-tests {{args}}
 
 # not applicable: observed-mqtt has no browser tests
 test-browser:

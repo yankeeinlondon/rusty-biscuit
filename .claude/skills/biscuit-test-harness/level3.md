@@ -36,8 +36,10 @@ cleanly off its platform.
 
 - **Linux:** `xvfb::XvfbKitty` starts its own `Xvfb` and Kitty, focuses Kitty
   on that display, and presses through XTEST (`press_ctrl('c')`,
-  `press_escape()`). It is still L3, because the press is an OS key event.
-  Example: `claudine/cli/tests/level3/level3_drain_ctrl_c.rs`.
+  `press_shift('a')`, `press_key(Key::Down)`, `press_escape()`). It is still
+  L3, because the press is an OS key event. Examples:
+  `claudine/cli/tests/level3/level3_drain_ctrl_c.rs` and, for prompts,
+  `observed-mqtt/cli/tests/level3/level3_setup_keys.rs`.
 - **macOS and Windows** have no private desktop: OS key events reach only the
   focused session. The closest no-focus press is `KittyHarness::send_key` on a
   `KittyInstance`, which Kitty encodes as it would a physical press. That skips
@@ -59,3 +61,8 @@ is doing. Only the `level3_` file prefix keeps them behind the L3 filterset and
 - `just test-l3` refuses to start without a TTY unless `BISCUIT_L3_TAKE_FOCUS=1`,
   and prompts first from a terminal. Never set that variable on a human's
   behalf; it exists for someone who knows the machine is free.
+- An area whose L3 tests **all** use `XvfbKitty` takes no focus, so its own
+  `test-l3` recipe sets `BISCUIT_L3_PRIVATE_DISPLAY=1` for `_test_l3`, which then
+  neither refuses nor asks. Never set it on a command line or in another area.
+  Such an area needs a guard over all its test files, `level3_` ones included:
+  `observed-mqtt/cli/tests/l1/focus.rs`.

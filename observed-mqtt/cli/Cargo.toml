@@ -23,7 +23,7 @@ doc = false
 
 [features]
 test-mqttd = ["dep:observed-mqtt-daemon"]
-# Builds the tests that need a real terminal, `just test-l2`.
+# Builds the tests that need a real terminal, `just test-l2` and `just test-l3`.
 terminal-tests = ["test-mqttd"]
 
 [dependencies]
@@ -77,6 +77,11 @@ required-features = ["test-mqttd"]
 [[test]]
 name = "level2"
 path = "tests/level2/main.rs"
+required-features = ["terminal-tests"]
+
+[[test]]
+name = "level3"
+path = "tests/level3/main.rs"
 required-features = ["terminal-tests"]
 
 # CI policy: observed-mqtt-cli owns the area's L2 (real-terminal) tests.

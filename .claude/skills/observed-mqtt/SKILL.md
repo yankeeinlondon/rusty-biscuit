@@ -132,6 +132,15 @@ in `observed-mqtt/cli/src/output/results.rs`, and its test there needs a look. T
 - Keys typed before a prompt appears are dropped, so a test waits for each label.
 - tmux passes a new pane size to the program with a delay, so `Pane::run` waits for it.
 
+`just test-l3` presses real keys in `mqtt connect` (`observed-mqtt/cli/tests/level3`) on a
+private X display with Xvfb and kitty. It takes no focus, so an agent may run it; elsewhere
+it skips, and CI never runs it. Run it after a change to `setup/console.rs` or to the
+`biscuit-tui` components it uses. `tests/l1/focus.rs` forbids every harness API that
+touches the user's desktop. `Dialogue` in `observed-mqtt/cli/tests/common/dialogue.rs` drives the
+questions in both terminals. In a user namespace, such as an unprivileged container, `/` and
+`/tmp` may belong to nobody, and `mqtt` then refuses the configuration with
+`mqtt.path.unsafe`.
+
 No test registers a service with a real systemd, launchd, or task scheduler. After a change to
 `daemon/src/service`, someone does that by hand, in an account to throw away:
 `observed-mqtt/docs/testing.md`, "Try the background service by hand". An agent never runs

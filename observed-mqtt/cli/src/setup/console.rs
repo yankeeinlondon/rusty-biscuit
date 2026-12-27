@@ -55,6 +55,9 @@ fn labeled(name: &str) -> TextInputState {
 }
 
 /// Ask for a line until `check` accepts it. What `check` returns is the answer.
+///
+/// `check` gets the text exactly as it was typed, because spaces at the ends can
+/// belong to a filter, a username, or a file name.
 pub async fn line<T, E: ToString>(
     printer: &Printer,
     name: &str,
@@ -68,7 +71,6 @@ pub async fn line<T, E: ToString>(
             state.set_validation_error(problem);
         }
         value = ask(move || run_standalone(TextInput::new(), state, Some(LINE))).await?;
-        value = value.trim().to_string();
         match check(&value) {
             Ok(answer) => {
                 if !value.is_empty() {

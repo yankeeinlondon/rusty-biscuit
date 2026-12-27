@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "../../../lib/tests/common/broker.rs"]
 mod broker;
+#[path = "../common/dialogue.rs"]
+mod dialogue;
 #[allow(dead_code)]
 #[path = "../common/fake.rs"]
 mod fake;

@@ -14,6 +14,7 @@ mod exports;
 mod failures;
 #[path = "../common/fake.rs"]
 mod fake;
+mod focus;
 mod interruption;
 mod parity;
 #[path = "../../../lib/tests/common/private_temp.rs"]

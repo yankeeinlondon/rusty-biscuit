@@ -7,6 +7,7 @@ how to run the ones that need a container engine.
 | --- | --- | --- |
 | `just test` | Everything that needs only this machine, against scripted brokers | nothing |
 | `just test-l2` | `mqtt` in real terminals, against a scripted daemon and a scripted broker | [tmux](https://github.com/tmux/tmux) |
+| `just test-l3` | `mqtt connect` with real key presses, on a display that nobody sees | Linux, [Xvfb](https://www.x.org/releases/current/doc/man/man1/Xvfb.1.xhtml), and [kitty](https://sw.kovidgoyal.net/kitty/) |
 | `just test-real` | The container image with real Mosquitto brokers, about two minutes after the build | Docker or Podman |
 | `just release-check` | 60,000 messages at 100 per second, with the time until each one can be queried | the same, about 11 minutes |
 | `just soak 480` | 480 minutes of collecting with nothing else connected and a one-minute broker outage | the same |
@@ -28,6 +29,33 @@ name, because keys that arrive before a question are dropped.
 
 tmux runs in the background: no window opens. Where it is not installed, such as on
 Windows, the tests are skipped and say so.
+
+### Real key presses
+
+The tests in tmux send the bytes that a key is supposed to produce. Which bytes a
+terminal really sends depends on the terminal, and on the keyboard protocol that `mqtt`
+asks it for: with the wrong one, Shift+H arrives as `h`. `just test-l3` ("level 3") covers
+that. It presses Space, Enter, Esc, Down, Ctrl-C, and a capital letter the way a
+keyboard does, and lets kitty turn them into bytes.
+
+Each test starts Xvfb, an X server without a screen, and opens kitty there. No window
+opens on your desktop, and no key reaches it, so you can keep working. On Debian and
+Ubuntu, `sudo apt install xvfb kitty` installs both. Without them, and on macOS and
+Windows, which have no such invisible display, nothing is tested. CI does not run these
+tests, so run them after a change to the questions of `mqtt connect` or to the
+components of `biscuit-tui` that ask them.
+
+A new test goes into `observed-mqtt/cli/tests/level3`, with a name that starts with
+`level3_`. Press the key that you test through `XvfbKitty`, and then wait for what the
+screen has to show:
+
+```rust
+kitty.press_key(Key::Space).unwrap();
+picker_shows(&mut dialogue, ["▶ ☐ venice", "☑ paris"]);
+```
+
+`observed-mqtt/cli/tests/l1/focus.rs` fails when any test of this area uses a part of the
+test harness that raises a window or presses keys on the desktop.
 
 ## The tests of the background service
 

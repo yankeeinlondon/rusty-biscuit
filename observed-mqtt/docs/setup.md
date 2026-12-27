@@ -34,6 +34,9 @@ Service started. Collecting from venice.
 | Topic filter, Another filter | [What to collect](./configuration.md#subscriptions). Press Enter alone when done. Without any filter it is `#` |
 | Username, Password | Asked only if the broker refuses someone without a login. Leave the password empty if the user has none |
 
+Spaces count in a filter, a username, a password, and a file name, also at the ends, so
+`a, b/+` is one filter. Around a name or an address they are ignored.
+
 Esc and Ctrl-C leave at any time. Until you see `Saved`, that changes nothing.
 
 At the end, `mqtt` offers to run `mqttd` [in the

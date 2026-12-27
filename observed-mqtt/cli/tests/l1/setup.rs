@@ -56,13 +56,15 @@ async fn a_script_adds_a_broker_that_was_tried_and_the_password_stays_private() 
     let broker = Broker::new().await;
     fs::write(site.path("password"), format!("{SECRET}\n")).unwrap();
     let url = broker.url();
+    // The spaces are padding here, and part of the value in a filter or username.
+    let address = format!(" {url} ");
     let password = site.path("password");
     let arguments = [
-        "--add", "--name", "venice", "--address", &url, "--filter", "home/#", "--filter", "$SYS/#", "--username", "reader",
+        "--add", "--name", "venice", "--address", &address, "--filter", "home/#", "--filter", " a, b/+/c ", "--username", " reader ",
         "--password-file", password.to_str().unwrap(), "--allow-plaintext",
     ];
     let (answer, peer) = tokio::join!(setup(&site, &arguments), broker.serve());
-    assert_eq!(peer.connect.username.as_deref(), Some("reader"));
+    assert_eq!(peer.connect.username.as_deref(), Some(" reader "));
     assert_eq!(peer.connect.password.as_deref(), Some(SECRET));
     assert_eq!(answer["data"], json!({ "affected": ["venice"], "file_changed": true, "application": "stopped" }));
     assert_eq!(answer["warnings"], json!(["mqtt.setup.can_publish"]));
@@ -73,11 +75,11 @@ async fn a_script_adds_a_broker_that_was_tried_and_the_password_stays_private() 
     let client_id = saved.client_id.as_str();
     assert!(client_id.starts_with("observed-mqtt-venice-") && client_id != peer.connect.client_id, "{client_id}");
     let login = saved.login.as_ref().unwrap();
-    assert_eq!(login.username, "reader");
+    assert_eq!(login.username, " reader ");
     assert_eq!(fs::read_to_string(login.password_file.as_ref().unwrap()).unwrap().trim_end(), SECRET);
     let filters: Vec<(&str, i64)> =
         saved.subscriptions.iter().map(|one| (one.filter.as_str(), i64::from(one.qos))).collect();
-    assert_eq!(filters, [("home/#", 1), ("$SYS/#", 1)]);
+    assert_eq!(filters, [("home/#", 1), (" a, b/+/c ", 1)]);
 
     let text = site.text();
     assert!(text.contains("# Kept by hand.") && text.contains("# on the big disk"), "{text}");

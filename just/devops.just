@@ -2715,7 +2715,13 @@ _test_l3 pkg *args="": _storage_preflight
     eval "$(just _test_run_scope)"
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
     export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
-    if [ "${BISCUIT_L3_TAKE_FOCUS:-}" != "1" ]; then
+    # BISCUIT_L3_PRIVATE_DISPLAY=1 is for the `test-l3` recipe of an area whose
+    # Level-3 tests all press keys on an X display of their own (`XvfbKitty`):
+    # nothing reaches the desktop, so there is nothing to refuse or to ask. It
+    # is separate from BISCUIT_L3_TAKE_FOCUS, which is a human's permission.
+    if [ "${BISCUIT_L3_PRIVATE_DISPLAY:-}" = "1" ]; then
+        echo -e "{{ dim }}These tests use a private display and leave this desktop alone.{{ reset }}"
+    elif [ "${BISCUIT_L3_TAKE_FOCUS:-}" != "1" ]; then
         if [ ! -t 0 ]; then
             echo -e "⛔ {{ bold }}just test-l3 refuses to run unattended{{ reset }}" >&2
             echo >&2

@@ -42,8 +42,28 @@ use super::{CLEANUP_TIMEOUT, SPAWN_TIMEOUT, wait_for_prompt};
 /// The `Control_L` keysym.
 const CONTROL_L: Keysym = 0xffe3;
 
-/// The `Escape` keysym.
-const ESCAPE: Keysym = 0xff1b;
+/// The `Shift_L` keysym.
+const SHIFT_L: Keysym = 0xffe1;
+
+/// A key without a modifier, for [`XvfbKitty::press_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Space,
+    Enter,
+    Escape,
+    Down,
+}
+
+impl Key {
+    fn keysym(self) -> Keysym {
+        match self {
+            Self::Space => 0x0020,
+            Self::Enter => 0xff0d,
+            Self::Escape => 0xff1b,
+            Self::Down => 0xff54,
+        }
+    }
+}
 
 /// A private `Xvfb` server. [`Drop`] stops it.
 pub struct XvfbDisplay {
@@ -247,25 +267,47 @@ impl XvfbKitty {
     /// Returns an error when `key` has no key on the display's keyboard map,
     /// focus does not move to the window, or the X connection fails.
     pub fn press_ctrl(&self, key: char) -> io::Result<()> {
-        let control = self.keycode(CONTROL_L)?;
-        let letter = self.keycode(Keysym::from(key))?;
-        self.press_sequence(&[
-            (KEY_PRESS_EVENT, control),
-            (KEY_PRESS_EVENT, letter),
-            (KEY_RELEASE_EVENT, letter),
-            (KEY_RELEASE_EVENT, control),
-        ])
+        self.press_with(CONTROL_L, key)
     }
 
-    /// Presses Escape as XTEST key events after giving the kitty window input
-    /// focus on the private display.
+    /// Presses Shift+`key` (a lowercase ASCII letter), which types the capital
+    /// letter, in the same way as [`press_ctrl`](Self::press_ctrl).
+    ///
+    /// ## Errors
+    ///
+    /// As [`press_ctrl`](Self::press_ctrl).
+    pub fn press_shift(&self, key: char) -> io::Result<()> {
+        self.press_with(SHIFT_L, key)
+    }
+
+    /// Presses `key` alone, in the same way as [`press_ctrl`](Self::press_ctrl).
+    ///
+    /// ## Errors
+    ///
+    /// As [`press_ctrl`](Self::press_ctrl).
+    pub fn press_key(&self, key: Key) -> io::Result<()> {
+        let code = self.keycode(key.keysym())?;
+        self.press_sequence(&[(KEY_PRESS_EVENT, code), (KEY_RELEASE_EVENT, code)])
+    }
+
+    /// Presses Escape; [`press_key`](Self::press_key) with [`Key::Escape`].
     ///
     /// ## Errors
     ///
     /// As [`press_ctrl`](Self::press_ctrl).
     pub fn press_escape(&self) -> io::Result<()> {
-        let escape = self.keycode(ESCAPE)?;
-        self.press_sequence(&[(KEY_PRESS_EVENT, escape), (KEY_RELEASE_EVENT, escape)])
+        self.press_key(Key::Escape)
+    }
+
+    fn press_with(&self, modifier: Keysym, key: char) -> io::Result<()> {
+        let modifier = self.keycode(modifier)?;
+        let letter = self.keycode(Keysym::from(key))?;
+        self.press_sequence(&[
+            (KEY_PRESS_EVENT, modifier),
+            (KEY_PRESS_EVENT, letter),
+            (KEY_RELEASE_EVENT, letter),
+            (KEY_RELEASE_EVENT, modifier),
+        ])
     }
 
     /// Focuses the window, then sends `events` in order and waits until the

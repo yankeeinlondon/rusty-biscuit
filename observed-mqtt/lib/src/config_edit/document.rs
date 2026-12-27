@@ -233,12 +233,31 @@ fn unrelated_comments(decor: Option<&toml_edit::Decor>) -> String {
 /// Set a value, keeping the comments of the one it replaces.
 fn set(table: &mut dyn TableLike, key: &str, new: impl Into<Value>) {
     let mut new = new.into();
+    if let Some(text) = new.as_str().filter(|text| text.contains('\n')) {
+        new = on_one_line(text);
+    }
     if let Some(Item::Value(old)) = table.get_mut(key) {
         *new.decor_mut() = old.decor().clone();
         *old = new;
     } else {
         table.insert(key, Item::Value(new));
     }
+}
+
+/// `text` with its line feeds escaped. The default is a string of several
+/// lines, whose value changes with the line endings of the file.
+fn on_one_line(text: &str) -> Value {
+    let mut literal = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '\n' => literal.push_str("\\n"),
+            '"' | '\\' => literal.extend(['\\', character]),
+            _ if character.is_control() => literal.push_str(&format!("\\u{:04X}", u32::from(character))),
+            _ => literal.push(character),
+        }
+    }
+    literal.push('"');
+    literal.parse().expect("a TOML string")
 }
 
 fn consent(table: &mut dyn TableLike, url: &BrokerUrl) {

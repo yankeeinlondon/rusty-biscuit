@@ -317,6 +317,31 @@ fn a_windows_file_keeps_its_line_endings() {
 }
 
 #[test]
+fn a_line_feed_in_a_value_survives_in_a_windows_file() {
+    let workspace = Workspace::with(&example().replace('\n', "\r\n"));
+    let literal = "a\n\"b\"\\\t\u{7f}";
+    let wanted = || subscriptions(&[(literal, Qos::AtLeastOnce)]);
+    let added = NewProfile {
+        login: Some(login(literal, Some("hunter2"))),
+        subscriptions: wanted(),
+        ..new_profile("paris")
+    };
+    let edited = ProfileEdit {
+        login: LoginEdit::Set(login(literal, Some("hunter2"))),
+        subscriptions: Some(wanted()),
+        ..ProfileEdit::default()
+    };
+    let config = workspace.saved(&[Change::Add(added), edit("venice", edited)]);
+    for id in ["paris", "venice"] {
+        let profile = config.profile(&id.parse().unwrap()).unwrap();
+        assert_eq!(profile.login.as_ref().unwrap().username, literal, "{id}");
+        assert_eq!(profile.subscriptions, wanted(), "{id}");
+    }
+    let text = workspace.text();
+    assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
+}
+
+#[test]
 fn a_new_address_withdraws_consent_and_keeps_the_login() {
     let plain = example()
         .replace("mqtts://venice.example.com:8883", "mqtt://venice.example.com:1883")

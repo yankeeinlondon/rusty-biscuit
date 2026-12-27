@@ -248,7 +248,7 @@ async fn plan(connect: &ConnectArgs, is_interactive: bool) -> Result<Action, Str
 /// Read what the options name. No message repeats a value, because one that is
 /// in the wrong place can be a password.
 async fn read(settings: &BrokerArgs) -> Result<Settings, String> {
-    let address = settings.address.as_deref().map(|address| parse_address(address.trim())).transpose();
+    let address = settings.address.as_deref().map(parse_address).transpose();
     let address = address.map_err(|violation| format!("--address {violation}"))?;
     check_filters(&settings.filters).map_err(|problem| format!("--filter {problem}"))?;
     if settings.username.as_deref().is_some_and(str::is_empty) {
@@ -283,7 +283,9 @@ async fn read(settings: &BrokerArgs) -> Result<Settings, String> {
     })
 }
 
+/// No address has spaces around it, so they are padding.
 fn parse_address(text: &str) -> Result<Address, Violation> {
+    let text = text.trim();
     if text.is_empty() { Err(Violation::Empty) } else { text.parse() }
 }
 
@@ -560,7 +562,7 @@ impl Setup<'_> {
             }
             Some(id) => id,
             None => {
-                let check = |text: &str| match text.parse::<ProfileId>() {
+                let check = |text: &str| match text.trim().parse::<ProfileId>() {
                     Ok(id) if taken(&id) => Err("a broker has this name already".to_string()),
                     Ok(id) => Ok(id),
                     Err(violation) => Err(violation.to_string()),
@@ -893,14 +895,21 @@ impl Setup<'_> {
 
     async fn ask_ca_file(&self, draft: &mut Draft) -> Result<(), Stop> {
         self.say("If the broker has a certificate of its own, name the PEM file of the authority that issued it.");
-        let before = draft.tls().ca.map(|file| file.display().to_string()).unwrap_or_default();
+        let current = draft.tls().ca;
+        let before = current.as_ref().map(|file| file.display().to_string()).unwrap_or_default();
         let check = |text: &str| match text {
             "" => Ok(None),
+            // The configuration may spell it as a relative path.
+            text if text == before => match &current {
+                Some(file) if file.is_file() => Ok(draft.ca_file.clone()),
+                _ => Err(Violation::NotFound),
+            },
             text => absolute_text(Path::new(text)).and_then(|text| {
                 if Path::new(&text).is_file() { Ok(Some(text)) } else { Err(Violation::NotFound) }
             }),
         };
-        draft.ca_file = console::line(self.printer, "CA file", &before, check).await?;
+        let file = console::line(self.printer, "CA file", &before, check).await?;
+        draft.ca_file = file;
         Ok(())
     }
 

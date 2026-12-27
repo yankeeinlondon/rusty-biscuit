@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::runtime::Runtime;
 use unicode_width::UnicodeWidthStr as _;
 
+use crate::dialogue::quoted;
 use crate::fake::{Fake, Reply};
 
 /// Tall enough for every result, so that a capture is the whole result.
@@ -30,10 +31,6 @@ pub struct Screen {
     /// The whole pane, with what was there before.
     pub pane: String,
     columns: usize,
-}
-
-pub fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl Pane {
