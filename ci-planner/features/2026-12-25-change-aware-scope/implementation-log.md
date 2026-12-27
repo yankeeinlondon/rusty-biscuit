@@ -37,8 +37,6 @@ docs_updated_during_phase_1:
 docs_created_during_phase_1:
   - evidence-client/docs/input-routes.md
 skills_files_updated_during_phase_1: []
-packages:
-  - evidence-client
 decisions-for-review:
   - |-
     **A package stays cautious while any of its targets cannot be fully read, and today that is 11 packages.**
@@ -58,15 +56,365 @@ decisions-for-review:
   - |-
     **The timing report is a test that is skipped unless asked for, not a separate program.**
     `just route-index` runs it. A separate example program would have added a compile check to CI for this package, and a command in the installed tool would have shipped a developer aid.
+  - |-
+    **A dependency's test file is ignored when its shipped code is fully readable, even if some of its other tests are not.**
+    This decides when editing a test in one package leaves another package's earlier results valid. The plan says to ignore only files known to be test-only, and Phase 1 marks a whole package as unknown when any of its targets cannot be read. Taken literally, that would have ignored nothing in 11 packages, including the `darkmatter` example the plan itself tests. The rule now asks whether the *shipped* code of the owning package is fully readable. Other packages never build its tests, so an unreadable test cannot matter to them.
+    Alternative: keep the literal rule, which repeats more runs and loses nothing. Going back means changing one function, `RouteIndex::settled_owners`.
+  - |-
+    **The identities of a run are computed once and travel inside the plan's uploaded file set.**
+    The plan asks for a file beside the plan artifact. The jobs that run tests also need the identity, and they have no planner to compute it with, so both files are uploaded together as one artifact and the test jobs copy their value from it. The publishing job then checks each result against the file.
+    Trade-off: if the file cannot be written, the run still tests everything but records nothing for later reuse. Installing the planner in every test job would avoid that at the cost of a download per job. Redoing it means changing three workflow steps and one command.
+  - |-
+    **Restarting every job of a run does not turn the publishing job red.**
+    GitHub keeps the first attempt's uploads, and those results belong to the first attempt's plan. Strictly, the publisher should refuse them. It leaves them out with a message when current results exist, because the first attempt already published them. If only old results are present, it refuses them.
+  - |-
+    **A local run whose identity cannot be computed now records nothing.**
+    The Python recorder used to compute something from whatever was present. It now stops with an error, as the Rust recorder already did. The usual cause is a shallow clone. The alternative is to record the result for its exact commit only.
+  - |-
+    **Development builds of the planner now optimize three libraries.**
+    Local tools run the planner's development build, and the first identity in it took 7 seconds; it now takes 1.7. The change is three entries in the root `Cargo.toml`. The first development build of those libraries takes longer, and because every package reads that file, all earlier results stop matching. They already did because of the new algorithm.
+  - |-
+    **A small script, `scripts/ci/plan-generation.sh`, picks the plan version a hosted run asks for.**
+    The plan describes the check but not where it lives. Two steps of the workflow need the same answer, so it is one tested script and not two copies. Hosted runs now always name the version they want; before, they named it only in one mode.
+  - |-
+    **A local run now refuses a partly outdated selection before it runs.**
+    The plan puts the "is every selected test really there?" check in the hosted completion step. The final demonstration showed that `just ci-local`, and so the pre-push hook, would still pass and could record a run in which one of two selected tests had been renamed. The local recipe now asks the same question first and fails without running, so nothing can be recorded.
+    The cost is one extra test listing (about a second) for each narrowed cell. Removing it means deleting `selectors_match` in `just/ci-local.just` and `check_selectors` in `completion.py`.
+  - |-
+    **When a computer's own plan has a cell for a package and tier, that cell decides what its run was.**
+    A Mac runs the Linux "tests that read a changed file" only when the plan gives the Mac no L1 cell of its own for that package. Without this rule one run could be recorded under two meanings. The alternative, running both selections, would test more before a push but needs two records for one tier. The rule is in three places: `stands_in` (`just/ci-local.just`), `Plan::test_filter_here` (Rust), and `record_cells` (Python).
+  - |-
+    **`capture begin --native-environment` accepts only a Linux cell of tests that read a changed file, and only without maintenance checks.**
+    The plan says the option applies "when no cell exists for that environment". Any other cell can be proved only where it was planned to run, so a record of it from elsewhere could never be used; it is refused at the start instead. The reason for the selection is read from the plan, not passed in, so a producer cannot state the wrong one. Phase 5's native lint will need this rule widened.
+  - |-
+    **The reason is written only for the new kind.**
+    A record of tests that read a changed file looks exactly as it did before, so stored evidence keeps its names and nothing has to be migrated. Records of changed test code carry `filter_kind` and are stored under a new prefix, `narrowed-test-code/`. Writing the kind always would be more uniform but would orphan existing narrowed evidence.
+  - |-
+    **A whole-tier pass does not satisfy a narrowed cell.**
+    This is today's rule, kept. The plan's refusal list reads "a full pass satisfies a full request", which this meets. The planner looks for a reusable whole-tier result before it narrows, so little is lost. Allowing it later means changing the lookup in both the Rust and the Python resolver.
+  - |-
+    **A narrowed L2 cell must prove only the terminal programs its selected tests asked for.**
+    The plan names the programs a whole L2 tier needs, and it cannot know which of them two selected tests use. The run fails if a selected test asked for a program and did not get it; a program no selected test asked for is not demanded. The alternative is to have the planner work out the programs per test, which no data supports today.
+  - |-
+    **Selecting an ignored test fails its cell.**
+    A test marked `#[ignore]` would be listed and never run, so accepting it would claim a test that did not happen. Phase 4 must select the whole test binary in that case.
+  - |-
+    **A narrowed cell that failed earlier is run again locally.**
+    Before, a narrowed cell reused from a failure was silently skipped by `just ci-local`, unlike a whole cell. Both are now rerun.
+  - |-
+    **`just ci-seed` and `just cross-check` cannot prove a narrowed cell yet.**
+    Both plan the whole workspace, where nothing is narrowed, so their result would match no cell. `ci-seed` reports such a cell as unsupported and `cross-check` treats it as feedback. This matters only for Windows and WSL2 before a merge; hosted runs prove these cells. Fixing it means letting `cross-check` take the plan of the change.
+  - |-
+    **The run report lists at most ten selected tests per cell and then a count.**
+    GitHub limits the size of a report, and a filter may hold hundreds of names. The full list is in the plan file. The number is `LISTED_SELECTORS` in `scripts/ci-rollup.rs`.
 message-to-agent: |-
-  Phase 1 left two libraries with no caller: `evidence_client::git_inputs::routes` (`GitTreeView`, `RouteIndex`, `Workspace`) and `evidence_client::git_inputs::just` (`JustGraph::load`, `resolve`, `Closure`).
-  - `load`, `open`, and `build` return a nested result. The inner `Err(ObjectId)` is a missing object: answer `Unproved`. A missing *source* blob does not end the build; check `RouteIndex::missing_objects()` as well.
-  - `Closure::Whole` holds SHA-256 per file, so hash `reason` only if you want a changed reason to change the identity.
-  - `classify` returns `Unknown` for every file without a shipped route in 11 packages (see `just route-index`). `claudine` is one, so an example that expects narrowing there will not get it without a decision.
-  - `NotCompiled` does not mean unused: a file read by a build script, a derive macro (`rust_embed` in `homelab`, `tauri::generate_context!` in `visualizer`), or at run time has no route. Keep the existing rules for those.
-  - The version-1 matcher is still in `just.rs`, untouched, for the move to `just/v1.rs`.
-  - `CiFeatures` counts `local-features` as enabled, so a target is called disabled only when no tier and no local run compiles it.
-  - `just fixtures-check` in `evidence-client/` fails on five `parity/collection-hosted-*` and `manifest.json` files. That difference was there before this phase; nothing here touches it.
+  Phase 3 made every consumer accept a filtered cell. The planner still writes only Linux L1 `test-input` filters. What Phase 4 can build on:
+  - Emit a `test-code` cell by setting `selectors`, `filter_kind: "test-code"`, and `test_filter` (from `selector_filter`) on any L1, L2, or browser cell of any environment. Validators, recipes, hosted jobs, `ci-local`, completion, evidence, and the report need no further change. Dispatch rows carry only `{package, gate, environment, runner}`, so a long filter cannot exceed a row budget; the job reads the filter from the plan through `cell_contract.py`.
+  - An `exact` or `family` selector must name a test that runs on that environment. One that is `#[ignore]`d or compiled out there fails its cell (`completion-selector-unmatched`). Select the whole binary when that is possible.
+  - A selector must also belong to the cell's tier: the filter is intersected with the tier's own, so an L1 name in a browser cell matches nothing and fails.
+  - Keep `backends` on a narrowed L2 cell as a whole one has it; an executing L2 cell without a backend is refused.
+  - Fill `reductions` with useful `reasons`: the run report ("Work narrowed for this change") prints them, and it is the only place an omitted tier is named. Today it prints "not recorded" for a filtered cell without an entry.
+  - `filter_kind` absent means `test-input` everywhere. Compare `narrowing_of(cell)` in `ci-planner`, or `TestFilter` in `evidence-client`, never the filter text alone.
+  - A host's own cell decides what its run was, and a host runs another environment's `test-input` cell only when it has no cell of its own for that package and tier.
+  - To try a hand-built plan: `just ci-local --plan-in <plan> --test-only --l2`. The plan must pass `schema.validate_resolved_plan`. `NarrowedRecipeTests` in `scripts/ci/test_completion.py` runs a small crate through all three tiers.
+  - Run the Python suite `test_cross_check.py` in the foreground. As a shell background job it ignores Ctrl-C, and `test_an_interrupted_leg_records_nothing_and_keeps_earlier_proof` fails.
+  - For later phases: `--native-environment` refuses every cell but a `test-input` one, so native lint (Phase 5) has to extend `ran_as` in `recording/capture.rs`.
+source_files_during_phase_2:
+  - .github/ci/schemas/contract.json
+  - .github/workflows/_package-ci.yml
+  - .github/workflows/_wsl-ci.yml
+  - .github/workflows/ci.yml
+  - Cargo.lock
+  - Cargo.toml
+  - ci-planner/cli/src/main.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/lib/Cargo.toml
+  - ci-planner/lib/build.rs
+  - ci-planner/lib/src/host.rs
+  - ci-planner/lib/src/inputs/scan.rs
+  - ci-planner/lib/src/lib.rs
+  - ci-planner/lib/src/notes.rs
+  - ci-planner/lib/src/projection/owners.rs
+  - ci-planner/lib/src/selection/anchors.rs
+  - ci-planner/lib/src/selection/builds.rs
+  - ci-planner/lib/src/selection/cells.rs
+  - ci-planner/lib/src/selection/scope.rs
+  - ci-planner/lib/tests/l1/adapter.rs
+  - ci-planner/lib/tests/l1/admission.rs
+  - ci-planner/lib/tests/l1/context.rs
+  - ci-planner/lib/tests/l1/decisions.rs
+  - ci-planner/lib/tests/l1/inputs.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/maintenance.rs
+  - ci-planner/lib/tests/l1/notes.rs
+  - ci-planner/lib/tests/l1/projection.rs
+  - ci-planner/lib/tests/l1/reference.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - evidence-client/cli/src/readers.rs
+  - evidence-client/cli/tests/l1/activation.rs
+  - evidence-client/cli/tests/l1/compatibility.rs
+  - evidence-client/lib/src/activation.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/git_inputs/identity.rs
+  - evidence-client/lib/src/git_inputs/identity/v1.rs
+  - evidence-client/lib/src/git_inputs/just.rs
+  - evidence-client/lib/src/git_inputs/just/v1.rs
+  - evidence-client/lib/src/git_inputs/mod.rs
+  - evidence-client/lib/src/git_inputs/policy.rs
+  - evidence-client/lib/src/git_inputs/routes.rs
+  - evidence-client/lib/src/git_inputs/routes/index.rs
+  - evidence-client/lib/src/git_inputs/routes/manifest.rs
+  - evidence-client/lib/src/git_inputs/routes/refine.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/plan_contract.rs
+  - evidence-client/lib/src/plan_contract/fields.rs
+  - evidence-client/lib/src/plan_contract/maintenance.rs
+  - evidence-client/lib/src/plan_contract/refined.rs
+  - evidence-client/lib/src/plan_contract/reporting.rs
+  - evidence-client/lib/src/plan_contract/selectors.rs
+  - evidence-client/lib/src/plan_contract/validate.rs
+  - evidence-client/lib/src/promotion.rs
+  - evidence-client/lib/src/qualification/commands.rs
+  - evidence-client/lib/src/qualification/lookup.rs
+  - evidence-client/lib/src/qualification/maintenance.rs
+  - evidence-client/lib/src/qualification/plan.rs
+  - evidence-client/lib/src/qualification/plan/reporting.rs
+  - evidence-client/lib/src/qualification/resolve.rs
+  - evidence-client/lib/src/recording/staged.rs
+  - evidence-client/lib/tests/l1/activation.rs
+  - evidence-client/lib/tests/l1/differential.rs
+  - evidence-client/lib/tests/l1/generations.rs
+  - evidence-client/lib/tests/l1/input_boundaries.rs
+  - evidence-client/lib/tests/l1/input_identity.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/lib/tests/l1/plan_contract.rs
+  - evidence-client/lib/tests/l1/plan_generations.rs
+  - evidence-client/lib/tests/l1/plan_transport.rs
+  - evidence-client/lib/tests/l1/promotion.rs
+  - evidence-client/lib/tests/l1/qualification.rs
+  - evidence-client/lib/tests/l1/recording.rs
+  - evidence-client/lib/tests/l1/robustness.rs
+  - evidence-client/tests/fixtures/policy/gate-input-policy-v1.json
+  - just/ci-local.just
+  - scripts/ci-push-test-tool.rs
+  - scripts/ci-push/documents.rs
+  - scripts/ci-push/integration/evidence_fixture.rs
+  - scripts/ci-push/tests/activation.rs
+  - scripts/ci-push/tests/capture.rs
+  - scripts/ci-push/tests/documents.rs
+  - scripts/ci-push/tests/orchestration.rs
+  - scripts/ci-rollup-advisory-tests.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-companion-only.json
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+  - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+  - scripts/ci/gate-input-policy.json
+  - scripts/ci/hosted_observations.py
+  - scripts/ci/local_evidence.py
+  - scripts/ci/plan-generation.sh
+  - scripts/ci/plan_fixtures.py
+  - scripts/ci/real_planner.py
+  - scripts/ci/schema.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_ci_planner_launcher.py
+  - scripts/ci/test_cross_check.py
+  - scripts/ci/test_evidence_client.py
+  - scripts/ci/test_evidence_reuse.py
+  - scripts/ci/test_hosted_observations.py
+  - scripts/ci/test_local_evidence.py
+  - scripts/ci/test_reuse_validation.py
+  - scripts/ci/test_schema.py
+  - scripts/ci/test_setup_ci_planner.py
+  - scripts/cross-check.sh
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_2:
+  - .github/ci/README.md
+  - .github/ci/schemas/README.md
+  - ci-planner/docs/dependencies.md
+  - ci-planner/docs/installation.md
+  - ci-planner/docs/overview.md
+  - ci-planner/docs/plan-reuse.md
+  - docs/cicd/evidence.md
+  - docs/cicd/schema-versions.md
+  - docs/dependencies.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/contracts.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/hosted.md
+  - evidence-client/docs/input-identity.md
+  - evidence-client/docs/input-routes.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/qualification.md
+  - evidence-client/docs/recording.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+  - .claude/skills/rust-devops/ci-cd.md
+packages:
+  - evidence-client
+  - evidence-client-cli
+  - ci-planner
+  - ci-planner-cli
+  - repo-deps
+  - test-toolkit
+source_files_during_phase_3:
+  - .gitattributes
+  - .github/ci/schemas/contract.json
+  - .github/workflows/_package-ci.yml
+  - .github/workflows/_wsl-ci.yml
+  - ci-planner/lib/src/apply.rs
+  - ci-planner/lib/src/decisions.rs
+  - ci-planner/lib/src/selection/cells.rs
+  - ci-planner/lib/tests/l1/inputs.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - evidence-client/cli/src/capture.rs
+  - evidence-client/cli/src/producers.rs
+  - evidence-client/cli/tests/l1/capture.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/attempt_proof.rs
+  - evidence-client/lib/src/contracts/cell_record.rs
+  - evidence-client/lib/src/contracts/migration_journal.rs
+  - evidence-client/lib/src/contracts/original.rs
+  - evidence-client/lib/src/contracts/parse.rs
+  - evidence-client/lib/src/contracts/pointers.rs
+  - evidence-client/lib/src/contracts/promotion_boundary.rs
+  - evidence-client/lib/src/contracts/test_filter.rs
+  - evidence-client/lib/src/failure_reports/reconcile.rs
+  - evidence-client/lib/src/hosted.rs
+  - evidence-client/lib/src/inbox/payload.rs
+  - evidence-client/lib/src/keys.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/pending.rs
+  - evidence-client/lib/src/pending/manifest.rs
+  - evidence-client/lib/src/plan_contract/cells.rs
+  - evidence-client/lib/src/plan_contract/fields.rs
+  - evidence-client/lib/src/plan_contract/refined.rs
+  - evidence-client/lib/src/plan_contract/reporting.rs
+  - evidence-client/lib/src/plan_contract/selectors.rs
+  - evidence-client/lib/src/plan_contract/support.rs
+  - evidence-client/lib/src/promotion.rs
+  - evidence-client/lib/src/qualification/execution.rs
+  - evidence-client/lib/src/qualification/lineage.rs
+  - evidence-client/lib/src/qualification/lookup.rs
+  - evidence-client/lib/src/qualification/maintenance.rs
+  - evidence-client/lib/src/qualification/mod.rs
+  - evidence-client/lib/src/qualification/plan.rs
+  - evidence-client/lib/src/qualification/plan/reporting.rs
+  - evidence-client/lib/src/qualification/resolve.rs
+  - evidence-client/lib/src/recording.rs
+  - evidence-client/lib/src/recording/capture.rs
+  - evidence-client/lib/src/recording/capture/session.rs
+  - evidence-client/lib/src/recording/observe.rs
+  - evidence-client/lib/src/recording/public_proof.rs
+  - evidence-client/lib/src/recording/retry.rs
+  - evidence-client/lib/src/recording/staged.rs
+  - evidence-client/lib/src/retention/classify.rs
+  - evidence-client/lib/tests/l1/attempt_proofs.rs
+  - evidence-client/lib/tests/l1/capture.rs
+  - evidence-client/lib/tests/l1/certify_attempt.rs
+  - evidence-client/lib/tests/l1/common/mod.rs
+  - evidence-client/lib/tests/l1/evaluate.rs
+  - evidence-client/lib/tests/l1/execution.rs
+  - evidence-client/lib/tests/l1/failure_reports.rs
+  - evidence-client/lib/tests/l1/hosted.rs
+  - evidence-client/lib/tests/l1/inbox.rs
+  - evidence-client/lib/tests/l1/keys.rs
+  - evidence-client/lib/tests/l1/maintenance_evidence.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/lib/tests/l1/parity.rs
+  - evidence-client/lib/tests/l1/promotion.rs
+  - evidence-client/lib/tests/l1/qualification.rs
+  - evidence-client/lib/tests/l1/qualified_observations.rs
+  - evidence-client/lib/tests/l1/recording.rs
+  - evidence-client/lib/tests/l1/release.rs
+  - evidence-client/tests/fixtures/parity/manifest.json
+  - evidence-client/tests/fixtures/parity/v-cell-filter-kind-alone.json
+  - evidence-client/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-l2.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+  - evidence-client/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+  - evidence-client/tests/fixtures/parity_program.py
+  - just/ci-local.just
+  - just/devops.just
+  - schemas/ci-evidence.yaml
+  - scripts/ci-push/capture.rs
+  - scripts/ci-push/integration/parity.rs
+  - scripts/ci-push/tests/capture.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/cell_contract.py
+  - scripts/ci/completion.py
+  - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+  - scripts/ci/hosted_observations.py
+  - scripts/ci/local_evidence.py
+  - scripts/ci/observation_notes.py
+  - scripts/ci/schema.py
+  - scripts/ci/seed.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_completion.py
+  - scripts/ci/test_cross_check.py
+  - scripts/ci/test_evidence_reuse.py
+  - scripts/ci/test_schema.py
+  - scripts/ci/test_seed.py
+  - scripts/cross-check.sh
+  - tools/evidence-store/api/openapi.yaml
+  - tools/evidence-store/cli/capture-parity.ts
+  - tools/evidence-store/src/contracts/evidence.ts
+  - tools/evidence-store/src/contracts/validate.ts
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+  - tools/evidence-store/tests/fixtures/parity/loader-trailing-whitespace.json
+  - tools/evidence-store/tests/fixtures/parity/loader-whitespace-only.txt
+  - tools/evidence-store/tests/fixtures/parity/manifest.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-alone.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+  - tools/evidence-store/tests/node/contracts-robustness.test.ts
+  - tools/test-toolkit/src/bin/backend-proof.rs
+  - tools/test-toolkit/src/evidence.rs
+  - tools/test-toolkit/src/lib.rs
+  - tools/test-toolkit/tests/backend_requirements.rs
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+  - .github/ci/schemas/README.md
+  - docs/cicd/evidence.md
+  - docs/cicd/schema-versions.md
+  - docs/cicd/test-inputs.md
+  - docs/topics/ci-cd.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/contracts.md
+  - evidence-client/docs/failure-reports.md
+  - evidence-client/docs/hosted.md
+  - evidence-client/docs/input-identity.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/promotion.md
+  - evidence-client/docs/qualification.md
+  - evidence-client/docs/recording.md
+  - tools/evidence-store/docs/contract-inventory.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+  - .claude/skills/rust-devops/ci-cd.md
 ---
 
 # Implementation Log for 2026-12-25-change-aware-scope (7 phases)
@@ -156,3 +504,161 @@ All are in `evidence-client/lib/tests/l1/` unless a unit test is named.
 **Load-sensitive test:** `ci-planner::l1 workspace_audit::every_declared_source_input_is_spelled_by_a_declarer_l1_test` took 5.4 s while three suites ran together, 3.1 s alone, and under 5 s in the baseline. It is not part of this change.
 
 **Operating systems:** ran on macOS only; Linux, Windows, and WSL2 are left to the final phase. The library reads Git objects and `/`-separated repository paths, with no `#[cfg]` code. One new test file starts `cargo metadata` and reads the checkout, as `ci-planner`'s `workspace_audit` already does on every CI environment.
+
+## Phase 2
+
+### Baseline
+
+Before any edit, `just test` passed in `ci-planner/` and `evidence-client/`, as did `just _test repo-deps`, `just _test test-toolkit`, and the Python suites under `scripts/ci/`.
+
+### What was built
+
+- **One identity algorithm.** `evidence_client::git_inputs` computes `gate-input/v2`: refined tree lines, global inputs, and what the gate's recipes run. The policy file is version 2, and both languages refuse any other.
+- **Version 1 kept for replay only**, in `git_inputs/just/v1.rs` and `git_inputs/identity/v1.rs`, behind `test-fixtures`. Both frozen corpora replay with no changed expectation.
+- **Plan versions 14 and 15**, with every new field validated in Rust and Python against 89 shared cases. Versions 10 to 13 still read, and are still written on request with unchanged bytes.
+- **`ci-planner notes-helper`**, which the Python note scripts ask. The Python recipe parser and tree hashing are gone.
+- **`gate-input-identities.json`**, written by the scope job, copied by the test jobs, and checked by the publisher.
+- **`scripts/ci/plan-generation.sh`**, which steps down to 12 or 13 for a pinned planner that cannot write 14 or 15.
+
+`tools/evidence-store` needed no change: its validator reads receipts and observations, not plan cells.
+
+### Requirement to test
+
+| Requirement | Test |
+| --- | --- |
+| Only policy version 2 is accepted | `input_identity` policy cases (Rust), `GateInputPolicyTests` (Python) |
+| Frozen corpora unchanged | `input_identity::every_frozen_gate_input_identity_is_reproduced`, `qualification`, `differential` |
+| New plan fields, both validators | `each_case_is_judged_as_the_shared_file_states` in Rust and Python; `the_shape_table_is_the_contract_artifacts` |
+| Refined inputs read from a plan | `plan_generations::{a_packages_refined_inputs_are_read_as_stated, malformed_refined_inputs_are_refused_where_they_are}` |
+| The planner writes them and nothing else moves | `selection::scope::{a_plan_states_the_refined_inputs_of_every_package_at_its_head, inputs_that_cannot_be_refined_are_reported_and_leave_the_plan_whole}` |
+| Boundary edits, Rust reader | `input_boundaries`: own test, shared helper, embedded image, test that becomes shipped, Just text, three missing objects, plan disagreement |
+| Boundary edits, Python reader | `test_evidence_reuse.DelegatedIdentityTests` |
+| Import never credits a version-1 digest | `migration::import_never_records_a_version_1_digest_under_an_input_identity` |
+| Helper protocol and its refusals | `ci-planner` `notes::*`, `wiring::the_notes_helper_answers_on_stdout_and_refuses_a_bad_line` |
+| Helper crash, silence, cut-off or odd answer | `test_evidence_reuse.HelperFailureTests` |
+| Identities file: every field and document shape | `test_hosted_observations.IdentitiesReaderTests` |
+| Identities file: head, plan, omission, disagreement, second attempt | `test_hosted_observations.IdentitiesFileTests` |
+| Workflow wiring | `ci_workflow_contracts::the_scope_job_supplies_every_recorded_gate_input_identity` and the updated generation contracts |
+| Older pinned planner | `test_ci_planner_launcher.PlanGenerationTests` |
+
+### Validation
+
+| Bracket | Command | Result |
+| --- | --- | --- |
+| 1 | `just test-slice` on the changed areas while iterating (`scope::`, `migration::`, `plan_generations::`, `notes`, `input_boundaries`) | pass. `claudine blast-radius select-tests --base HEAD` placed too few of its targets to be a useful filter, so bracket 2 stands in for it |
+| 2 | `just test --no-fail-fast` in `evidence-client/` | 1454 passed, 3 skipped |
+| | `just test --no-fail-fast` in `ci-planner/` | 822 passed |
+| | `just _test repo-deps`, `just _test test-toolkit` | 1181 passed, 1 skipped; 652 passed, 4 skipped |
+| | 18 Python suites under `scripts/ci/`, including the four the plan adds | all pass |
+| 3 | The dependents of the changed libraries are `repo-deps` and `test-toolkit` | covered above |
+| | `just reference-replay` in `ci-planner/` | 25 passed. The replay names version 10 for a case that names none |
+| | `just lint` in both areas; `just _lint` for `repo-deps` and `test-toolkit` | pass |
+| | `just check-tier-coverage ci-planner evidence-client` | none stranded |
+| | `just ci-local --plan` | prints the plan; `ci-planner select --resolved-plan` confirms version 14 |
+
+**Skipped tests** are the ones skipped before this phase. **Slow tests:** none at or above 5 s in any suite. `test_ci_local` (260 s) and `test_cross_check` (162 s) are long as whole suites, as they were before.
+
+**Operating systems.** `just cross-check` ran each package's L1 suite in CI's archive mode:
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `evidence-client` | 1361 passed | 1360 passed | 1361 passed |
+| `evidence-client-cli` | 93 passed | 92 passed | 93 passed |
+| `ci-planner` | 796 passed | 794 passed | 796 passed |
+| `ci-planner-cli` | 26 passed (second attempt; the first could not reach GitHub) | 26 passed | 26 passed |
+| `repo-deps` | 1181 passed | 1166 passed (5 of them in a separate run, below) | 1181 passed (second round) |
+| `test-toolkit` | 651 passed | 532 passed | 651 passed (second round) |
+
+The first round had three failures, none caused by this phase's code:
+
+- **`repo-deps` on Windows:** five `drift` tests (`repository_search_ceiling_*`) refuse to run when a directory above the temp directory holds a `Cargo.toml`. The Windows build host has a stray `C:\Cargo.toml`, a copy of this repository's `scripts/Cargo.toml` dated 2026-12-02. It was left in place. The five passed when the same test binary ran with its temp directory on `B:`. A normal `just cross-check repo-deps --os windows` stays red until that file is removed.
+- **`repo-deps` on WSL2:** the disk was full, so no test ran. Deleting this branch's own `target` directory there freed 15 GB, and the rerun passed. About 109 GB of the disk is `~/coding/ergonomic-phase7`, which was left alone.
+- **`test-toolkit` on WSL2:** six `release_notes_*` tests failed because that host's Node.js is built without TypeScript support. The tests are meant to skip on such a Node.js, but the check ran an empty script, which it accepts. `run_notes_group` now loads a small `.ts` file instead. On WSL2 these six therefore pass by skipping their work; on macOS they really run. All four systems were rerun after this fix.
+
+The Python suites and the workflow steps ran on macOS only. The workflow changes are checked by contract tests; no hosted run has used them yet.
+
+## Phase 3
+
+### What was built
+
+- **Recipes** (`just/devops.just`): L1, L2, and browser each take their own cell's filter, and the test listing records the `selectors` and each package's test binaries.
+- **Completion** (`scripts/ci/completion.py`): every selector must name a listed test. `completion.py selectors` asks that question alone, for a local run.
+- **Contracts**: `filter_kind` is validated alike in Python, Rust, and TypeScript. `test-input` stays Linux L1; `test-code` is allowed in L1, L2, and browser anywhere.
+- **Evidence**: `TestFilter` (`evidence-client/lib/src/contracts/test_filter.rs`) keeps a filter and its kind together, so the compiler finds every place that must carry both. The Python (Git notes) path has the same rules.
+- **Hosted jobs**: `_package-ci.yml`, `_wsl-ci.yml`, and `cell_contract.py` pass filter, kind, and selectors to every tier. `projection/rows.rs` needed no change: a row names its cell and the job reads the plan.
+- **Local runs**: `just/ci-local.just`, `scripts/ci-push/capture.rs`, `scripts/cross-check.sh`, `scripts/ci/seed.py`.
+- **Report** (`scripts/ci-rollup.rs`): the section "Work narrowed for this change", in the run report and in each area's audit.
+
+Two older defects were fixed on the way: `cross-check.sh` garbled a single quote sent to Windows when run by macOS's Bash 3.2, and `just ci-local` skipped a narrowed cell reused from a failure.
+
+### Requirements and their tests
+
+| Requirement | Test |
+| --- | --- |
+| Each recipe runs only its cell's tests, in L1, L2, and browser; a missing selector leaves no record; an empty match fails | `test_completion.py` `NarrowedRecipeTests` (9 tests over a real small crate; opens no window) |
+| Recipes and hosted jobs pass filter, kind, and selectors | `test-toolkit` `each_tier_recipe_consumes_its_filter_and_fails_on_an_empty_selection`, `both_producers_list_capture_and_run_the_planned_selection`; `test_a_contract_carries_a_narrowed_cells_kind_and_selectors` |
+| The listing proves each selector | `NarrowedCellTests` (7) |
+| One rule per tier and kind in all three languages | parity cases `v-cell-test-filter-{test-input,test-code}-*`, `v-cell-filter-kind-*`, `v-graph-retry-across-filter-kind`; `refined-plan-cases.json`; `contracts-robustness.test.ts` |
+| Kind is part of the key; a record without one is `test-input` | `keys.rs`, `attempt_proofs.rs`, `migration.rs`, `evaluate.rs` `a_test_code_cell_probes_only_its_own_environment` |
+| Package, environment, tier, kind, tree, or filter changed alone refuses credit; cross-host credit holds only for `test-input` | `execution.rs` `a_narrowed_pass_satisfies_only_the_same_tests_for_the_same_reason`; Git-note path: `test_evidence_reuse.py` |
+| A whole cell and a check refuse partial evidence; a whole pass satisfies a whole cell | `execution.rs` `a_whole_cell_takes_a_whole_pass_and_no_narrowed_one`, `a_narrowed_l1_stands_in_for_no_check` |
+| WSL2 needs a relocated archive for both kinds | `execution.rs` `a_native_wsl2_run_proves_no_narrowed_cell` |
+| Certification, promotion, and readiness refuse a filtered result | `certify_attempt.rs` `a_narrowed_proof_never_satisfies_a_whole_cell`; `promotion.rs` `a_narrowed_pass_is_never_promoted_to_a_whole_cell`; `release.rs` `narrowed_evidence_never_stands_in_for_a_full_tier_cell`; `ci-rollup` `a_narrowed_pass_of_any_tier_and_kind_never_claims_the_whole_cell` |
+| The planner applies evidence only of the same kind | `ci-planner` `a_narrowed_cell_takes_only_evidence_of_its_own_kind` |
+| A macOS run of a Linux `test-input` cell is recorded and satisfies it | `capture.rs` `a_macos_run_of_a_linux_test_input_cell_is_recorded_and_satisfies_it`, `a_run_elsewhere_binds_only_a_cell_it_can_satisfy`; CLI `a_native_environment_reaches_the_session_or_is_a_usage_error` |
+| A local run picks the filter by package, environment, and tier; browser is named and not run; a missing selected test fails unrun | `test_ci_local.py` `NarrowedCellRoutingTests` (7); `ci-push` `another_environments_cell_is_bound_only_where_this_host_can_satisfy_it` |
+| The report shows kind, tests, and reductions, including a tier with no row | `ci-rollup` `the_report_names_*`, `a_long_selection_is_listed_in_part_and_counted`, `an_areas_audit_prints_what_was_narrowed`, `a_malformed_narrowing_is_refused` |
+
+### Checkpoint demonstration
+
+A version-14 plan was edited by hand to narrow three cells of real packages, then run on this Mac through the recipes and `completion.py`:
+
+| Cell | Tests that ran | Record | With one selector misspelled |
+| --- | --- | --- | --- |
+| `content-policy-cli` L1, macOS | 2 | complete | refused, `completion-selector-unmatched` |
+| `content-policy-cli` L2, macOS (tmux) | 2 | complete | refused, the same code |
+| `biscuit-terminal` browser | 2 | complete | refused, the same code |
+
+Each misspelling refused its own cell and left the other two complete. The browser cell is planned for Linux, and its recipe was run directly here because the hook never runs browser cells. `just ci-local --plan-in` passed the good plan. It also passed the one with a misspelled L2 selector, which led to the first decision above; it now fails.
+
+### Validation
+
+| Bracket | Command | Result |
+| --- | --- | --- |
+| 1 | `claudine blast-radius select-tests --base head`, then `just test-slice` | 90 passed in `ci-planner/`, 100 in `evidence-client/`; the selection was cut off at 200 of 1112 tests, and bracket 2 covers the rest |
+| 2 | `just test --no-fail-fast` in `evidence-client/` and `ci-planner/` | 1470 passed, 3 skipped; 823 passed |
+| | `just _test repo-deps`, `just _test test-toolkit` | 1200 passed, 1 skipped; 655 passed, 4 skipped |
+| | `just test` in `tools/evidence-store/` | 998 passed |
+| | the 31 Python suites under `scripts/ci/` | pass, except `test_distribution.py` |
+| 3 | dependents (`repo-deps`, `test-toolkit`) | covered above |
+| | `just reference-replay` in `ci-planner/` | 25 passed |
+| | `just lint` in both areas and `tools/evidence-store/`; `just _lint` for `repo-deps` and `test-toolkit` | pass |
+
+**Failing before this phase:** `test_distribution.py` needs the Python module `semver`, which this Mac's Python does not have.
+
+**Skipped tests** are the ones skipped before this phase.
+
+**Slow tests (5 s or more):** in Rust, `workspace_audit::every_declared_source_input_is_spelled_by_a_declarer_l1_test` took 6.6 s once on a busy machine and stayed below 5 s in the next run. In Python, `WorkflowScopeStepTests` in `test_ci_local.py` takes about 6 s per test (155 s for 25), because each one runs the real planner. Neither was changed here.
+
+### Operating systems
+
+`just cross-check` ran each package's L1 suite in CI's archive mode. The last row ran `content-policy-cli` with a filter and selectors, to prove that a narrowed selection reaches each host: only the two selected tests ran.
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `evidence-client` | 1376 passed | 1375 passed | 1376 passed |
+| `evidence-client-cli` | 94 passed | 93 passed | 94 passed |
+| `ci-planner` | 797 passed | 795 passed (second round) | 797 passed |
+| `repo-deps` | 1200 passed | 1185 passed (5 of them in a separate run, below) | 1200 passed (second round) |
+| `test-toolkit` | 654 passed | 535 passed | 654 passed |
+| narrowed `content-policy-cli` | 2 passed | 2 passed | 2 passed (second round) |
+
+`ci-planner-cli` was not run on the other systems, because its sources did not change in this phase. The first round had three problems, none caused by a consumer changed here:
+
+- **`ci-planner` on Windows:** `the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs` has its own limit of 5 s and took 5.6 s. It reopened a fixture file for every recorded read, although 5,889 paths share 1,721 contents. It now keeps each content in memory and takes 2.0 s. The limit is unchanged. `ci-planner` was rerun on all four systems after this edit.
+- **`repo-deps` on Windows:** the same five `drift` tests as in Phase 2, because `C:\Cargo.toml` is still on that host. They passed when the same test binary ran with its temp directory on `B:`. A normal `just cross-check repo-deps --os windows` stays red until that file is removed.
+- **WSL2:** the disk was full again, which stopped `repo-deps` before any test and failed the narrowed run after its two tests had passed. Deleting this branch's own `target` directory there freed about 15 GB, and both reruns passed. `~/coding/ergonomic-phase7` still holds 109 GB and was left alone, so the disk will fill again.
+
+**Slow on Windows only (5 s or more):** `every_declared_source_input_is_spelled_by_a_declarer_l1_test` (14 to 16 s), 10 `evidence-client` tests that drive Git (5 to 8 s), 4 `evidence-client-cli` rig-leg tests (about 7 s), and 20 `test-toolkit` tests (5 to 10 s, mostly release scripts). No test reached 5 s on Linux or WSL2, or in the last macOS runs. They were not reworked: they are slow because they start many processes or read many files, which costs more on that host.
+
+The Python suites and workflow steps ran on macOS only. The workflow changes are checked by contract tests; no hosted run has used them yet.

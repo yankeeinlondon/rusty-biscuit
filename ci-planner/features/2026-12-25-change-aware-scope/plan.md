@@ -3,7 +3,7 @@ kind: plan
 total-phases: 7
 created: 2026-12-26
 status: planned
-phase: 2
+phase: 4
 agent: claude/opus
 yolo: 'true'
 source_files_during_phase_1:
@@ -39,8 +39,302 @@ docs_updated_during_phase_1:
 docs_created_during_phase_1:
     - evidence-client/docs/input-routes.md
 skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+    - .github/ci/schemas/contract.json
+    - .github/workflows/_package-ci.yml
+    - .github/workflows/_wsl-ci.yml
+    - .github/workflows/ci.yml
+    - Cargo.lock
+    - Cargo.toml
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/lib/Cargo.toml
+    - ci-planner/lib/build.rs
+    - ci-planner/lib/src/host.rs
+    - ci-planner/lib/src/inputs/scan.rs
+    - ci-planner/lib/src/lib.rs
+    - ci-planner/lib/src/notes.rs
+    - ci-planner/lib/src/projection/owners.rs
+    - ci-planner/lib/src/selection/anchors.rs
+    - ci-planner/lib/src/selection/builds.rs
+    - ci-planner/lib/src/selection/cells.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/tests/l1/adapter.rs
+    - ci-planner/lib/tests/l1/admission.rs
+    - ci-planner/lib/tests/l1/context.rs
+    - ci-planner/lib/tests/l1/decisions.rs
+    - ci-planner/lib/tests/l1/inputs.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/maintenance.rs
+    - ci-planner/lib/tests/l1/notes.rs
+    - ci-planner/lib/tests/l1/projection.rs
+    - ci-planner/lib/tests/l1/reference.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - evidence-client/cli/src/readers.rs
+    - evidence-client/cli/tests/l1/activation.rs
+    - evidence-client/cli/tests/l1/compatibility.rs
+    - evidence-client/lib/src/activation.rs
+    - evidence-client/lib/src/contracts.rs
+    - evidence-client/lib/src/git_inputs/identity.rs
+    - evidence-client/lib/src/git_inputs/identity/v1.rs
+    - evidence-client/lib/src/git_inputs/just.rs
+    - evidence-client/lib/src/git_inputs/just/v1.rs
+    - evidence-client/lib/src/git_inputs/mod.rs
+    - evidence-client/lib/src/git_inputs/policy.rs
+    - evidence-client/lib/src/git_inputs/routes.rs
+    - evidence-client/lib/src/git_inputs/routes/index.rs
+    - evidence-client/lib/src/git_inputs/routes/manifest.rs
+    - evidence-client/lib/src/git_inputs/routes/refine.rs
+    - evidence-client/lib/src/migration/import.rs
+    - evidence-client/lib/src/plan_contract.rs
+    - evidence-client/lib/src/plan_contract/fields.rs
+    - evidence-client/lib/src/plan_contract/maintenance.rs
+    - evidence-client/lib/src/plan_contract/refined.rs
+    - evidence-client/lib/src/plan_contract/reporting.rs
+    - evidence-client/lib/src/plan_contract/selectors.rs
+    - evidence-client/lib/src/plan_contract/validate.rs
+    - evidence-client/lib/src/promotion.rs
+    - evidence-client/lib/src/qualification/commands.rs
+    - evidence-client/lib/src/qualification/lookup.rs
+    - evidence-client/lib/src/qualification/maintenance.rs
+    - evidence-client/lib/src/qualification/plan.rs
+    - evidence-client/lib/src/qualification/plan/reporting.rs
+    - evidence-client/lib/src/qualification/resolve.rs
+    - evidence-client/lib/src/recording/staged.rs
+    - evidence-client/lib/tests/l1/activation.rs
+    - evidence-client/lib/tests/l1/differential.rs
+    - evidence-client/lib/tests/l1/generations.rs
+    - evidence-client/lib/tests/l1/input_boundaries.rs
+    - evidence-client/lib/tests/l1/input_identity.rs
+    - evidence-client/lib/tests/l1/main.rs
+    - evidence-client/lib/tests/l1/migration.rs
+    - evidence-client/lib/tests/l1/plan_contract.rs
+    - evidence-client/lib/tests/l1/plan_generations.rs
+    - evidence-client/lib/tests/l1/plan_transport.rs
+    - evidence-client/lib/tests/l1/promotion.rs
+    - evidence-client/lib/tests/l1/qualification.rs
+    - evidence-client/lib/tests/l1/recording.rs
+    - evidence-client/lib/tests/l1/robustness.rs
+    - evidence-client/tests/fixtures/policy/gate-input-policy-v1.json
+    - just/ci-local.just
+    - scripts/ci-push-test-tool.rs
+    - scripts/ci-push/documents.rs
+    - scripts/ci-push/integration/evidence_fixture.rs
+    - scripts/ci-push/tests/activation.rs
+    - scripts/ci-push/tests/capture.rs
+    - scripts/ci-push/tests/documents.rs
+    - scripts/ci-push/tests/orchestration.rs
+    - scripts/ci-rollup-advisory-tests.rs
+    - scripts/ci-rollup-tests.rs
+    - scripts/ci-rollup.rs
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-companion-only.json
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+    - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+    - scripts/ci/gate-input-policy.json
+    - scripts/ci/hosted_observations.py
+    - scripts/ci/local_evidence.py
+    - scripts/ci/plan-generation.sh
+    - scripts/ci/plan_fixtures.py
+    - scripts/ci/real_planner.py
+    - scripts/ci/schema.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_ci_planner_launcher.py
+    - scripts/ci/test_cross_check.py
+    - scripts/ci/test_evidence_client.py
+    - scripts/ci/test_evidence_reuse.py
+    - scripts/ci/test_hosted_observations.py
+    - scripts/ci/test_local_evidence.py
+    - scripts/ci/test_reuse_validation.py
+    - scripts/ci/test_schema.py
+    - scripts/ci/test_setup_ci_planner.py
+    - scripts/cross-check.sh
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_2:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - ci-planner/docs/dependencies.md
+    - ci-planner/docs/installation.md
+    - ci-planner/docs/overview.md
+    - ci-planner/docs/plan-reuse.md
+    - docs/cicd/evidence.md
+    - docs/cicd/schema-versions.md
+    - docs/dependencies.md
+    - evidence-client/docs/cli.md
+    - evidence-client/docs/contracts.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/hosted.md
+    - evidence-client/docs/input-identity.md
+    - evidence-client/docs/input-routes.md
+    - evidence-client/docs/overview.md
+    - evidence-client/docs/qualification.md
+    - evidence-client/docs/recording.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/rust-devops/ci-cd.md
 packages:
     - evidence-client
+    - evidence-client-cli
+    - ci-planner
+    - ci-planner-cli
+    - repo-deps
+    - test-toolkit
+source_files_during_phase_3:
+    - .gitattributes
+    - .github/ci/schemas/contract.json
+    - .github/workflows/_package-ci.yml
+    - .github/workflows/_wsl-ci.yml
+    - ci-planner/lib/src/apply.rs
+    - ci-planner/lib/src/decisions.rs
+    - ci-planner/lib/src/selection/cells.rs
+    - ci-planner/lib/tests/l1/inputs.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - evidence-client/cli/src/capture.rs
+    - evidence-client/cli/src/producers.rs
+    - evidence-client/cli/tests/l1/capture.rs
+    - evidence-client/lib/src/contracts.rs
+    - evidence-client/lib/src/contracts/attempt_proof.rs
+    - evidence-client/lib/src/contracts/cell_record.rs
+    - evidence-client/lib/src/contracts/migration_journal.rs
+    - evidence-client/lib/src/contracts/original.rs
+    - evidence-client/lib/src/contracts/parse.rs
+    - evidence-client/lib/src/contracts/pointers.rs
+    - evidence-client/lib/src/contracts/promotion_boundary.rs
+    - evidence-client/lib/src/contracts/test_filter.rs
+    - evidence-client/lib/src/failure_reports/reconcile.rs
+    - evidence-client/lib/src/hosted.rs
+    - evidence-client/lib/src/inbox/payload.rs
+    - evidence-client/lib/src/keys.rs
+    - evidence-client/lib/src/migration/import.rs
+    - evidence-client/lib/src/pending.rs
+    - evidence-client/lib/src/pending/manifest.rs
+    - evidence-client/lib/src/plan_contract/cells.rs
+    - evidence-client/lib/src/plan_contract/fields.rs
+    - evidence-client/lib/src/plan_contract/refined.rs
+    - evidence-client/lib/src/plan_contract/reporting.rs
+    - evidence-client/lib/src/plan_contract/selectors.rs
+    - evidence-client/lib/src/plan_contract/support.rs
+    - evidence-client/lib/src/promotion.rs
+    - evidence-client/lib/src/qualification/execution.rs
+    - evidence-client/lib/src/qualification/lineage.rs
+    - evidence-client/lib/src/qualification/lookup.rs
+    - evidence-client/lib/src/qualification/maintenance.rs
+    - evidence-client/lib/src/qualification/mod.rs
+    - evidence-client/lib/src/qualification/plan.rs
+    - evidence-client/lib/src/qualification/plan/reporting.rs
+    - evidence-client/lib/src/qualification/resolve.rs
+    - evidence-client/lib/src/recording.rs
+    - evidence-client/lib/src/recording/capture.rs
+    - evidence-client/lib/src/recording/capture/session.rs
+    - evidence-client/lib/src/recording/observe.rs
+    - evidence-client/lib/src/recording/public_proof.rs
+    - evidence-client/lib/src/recording/retry.rs
+    - evidence-client/lib/src/recording/staged.rs
+    - evidence-client/lib/src/retention/classify.rs
+    - evidence-client/lib/tests/l1/attempt_proofs.rs
+    - evidence-client/lib/tests/l1/capture.rs
+    - evidence-client/lib/tests/l1/certify_attempt.rs
+    - evidence-client/lib/tests/l1/common/mod.rs
+    - evidence-client/lib/tests/l1/evaluate.rs
+    - evidence-client/lib/tests/l1/execution.rs
+    - evidence-client/lib/tests/l1/failure_reports.rs
+    - evidence-client/lib/tests/l1/hosted.rs
+    - evidence-client/lib/tests/l1/inbox.rs
+    - evidence-client/lib/tests/l1/keys.rs
+    - evidence-client/lib/tests/l1/maintenance_evidence.rs
+    - evidence-client/lib/tests/l1/migration.rs
+    - evidence-client/lib/tests/l1/parity.rs
+    - evidence-client/lib/tests/l1/promotion.rs
+    - evidence-client/lib/tests/l1/qualification.rs
+    - evidence-client/lib/tests/l1/qualified_observations.rs
+    - evidence-client/lib/tests/l1/recording.rs
+    - evidence-client/lib/tests/l1/release.rs
+    - evidence-client/tests/fixtures/parity/manifest.json
+    - evidence-client/tests/fixtures/parity/v-cell-filter-kind-alone.json
+    - evidence-client/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-l2.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+    - evidence-client/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+    - evidence-client/tests/fixtures/parity_program.py
+    - just/ci-local.just
+    - just/devops.just
+    - schemas/ci-evidence.yaml
+    - scripts/ci-push/capture.rs
+    - scripts/ci-push/integration/parity.rs
+    - scripts/ci-push/tests/capture.rs
+    - scripts/ci-rollup-tests.rs
+    - scripts/ci-rollup.rs
+    - scripts/ci/cell_contract.py
+    - scripts/ci/completion.py
+    - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+    - scripts/ci/hosted_observations.py
+    - scripts/ci/local_evidence.py
+    - scripts/ci/observation_notes.py
+    - scripts/ci/schema.py
+    - scripts/ci/seed.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_completion.py
+    - scripts/ci/test_cross_check.py
+    - scripts/ci/test_evidence_reuse.py
+    - scripts/ci/test_schema.py
+    - scripts/ci/test_seed.py
+    - scripts/cross-check.sh
+    - tools/evidence-store/api/openapi.yaml
+    - tools/evidence-store/cli/capture-parity.ts
+    - tools/evidence-store/src/contracts/evidence.ts
+    - tools/evidence-store/src/contracts/validate.ts
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+    - tools/evidence-store/tests/fixtures/parity/loader-trailing-whitespace.json
+    - tools/evidence-store/tests/fixtures/parity/loader-whitespace-only.txt
+    - tools/evidence-store/tests/fixtures/parity/manifest.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-alone.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+    - tools/evidence-store/tests/node/contracts-robustness.test.ts
+    - tools/test-toolkit/src/bin/backend-proof.rs
+    - tools/test-toolkit/src/evidence.rs
+    - tools/test-toolkit/src/lib.rs
+    - tools/test-toolkit/tests/backend_requirements.rs
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+    - .github/ci/schemas/README.md
+    - docs/cicd/evidence.md
+    - docs/cicd/schema-versions.md
+    - docs/cicd/test-inputs.md
+    - docs/topics/ci-cd.md
+    - evidence-client/docs/cli.md
+    - evidence-client/docs/contracts.md
+    - evidence-client/docs/failure-reports.md
+    - evidence-client/docs/hosted.md
+    - evidence-client/docs/input-identity.md
+    - evidence-client/docs/input-validation.md
+    - evidence-client/docs/promotion.md
+    - evidence-client/docs/qualification.md
+    - evidence-client/docs/recording.md
+    - tools/evidence-store/docs/contract-inventory.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/rust-devops/ci-cd.md
 ---
 
 # Change-aware CI scope
@@ -205,36 +499,36 @@ These rules govern all seven phases.
 
 #### Wave 1
 
-- [ ] **Policy version 2**
+- [x] **Policy version 2**
     - Apply rule 12 to the JSON, `policy.rs` and `MEMBERS`. Update the planning context and the compatibility fields that carry the policy version.
     - Python loads the same file only for tables it still uses, and refuses any version but 2.
-- [ ] **Frozen version 1**
+- [x] **Frozen version 1**
     - Apply rule 13. Both corpora replay with zero changed expectations.
-- [ ] **Generation bump**
+- [x] **Generation bump**
     - Add 14 and 15 with every field of rule 17 defined, validated in Rust and Python, and mirrored in the `tools/evidence-store` validator where it reads cells.
     - New fields are written empty or absent until the phase that fills them. Filters remain L1-only in this phase.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Refined identity**
+- [x] **Refined identity**
     - Replace `gate_entries` with the closure of rule 10, and apply rules 14 and 15 in `identity.rs`. Keep `ls-tree` lines as the unit of hashing.
     - Update every caller: `qualification/{lookup,commands,resolve,maintenance}.rs`, `promotion.rs`, `recording/staged.rs`, `migration/import.rs`. Migration imports never credit a version-1 digest.
-- [ ] **Plan exclusions**
+- [x] **Plan exclusions**
     - The planner writes `input_exclusions` and `input_additions` from the same library at head. `input_paths`, build keys, dependency discovery and native prerequisites read only the unrefined list.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Notes helper**
+- [x] **Notes helper**
     - Add `ci-planner notes-helper` with the `identity` request `{commit, package, gate, plan_digest, paths, additions, exclusions}` and answers `{identity}` or `{unproved, reason}`. Unknown members, a second value on a line, or a wrong type answer with a located error and end the process with status 2.
     - Python starts it once, closes it at exit, and treats a crash, a missing answer or a nonzero status as "no equivalence".
-- [ ] **Published identities**
+- [x] **Published identities**
     - Implement rule 3 in `ci.yml`, `hosted_observations.py` and its tests, plus the workflow contract in `ci_workflow_contracts.rs`.
 
 #### Wave 4 (needs wave 3)
 
-- [ ] **Boundary tests**
+- [x] **Boundary tests**
     - In temporary repositories, assert through both readers: a `darkmatter`-shaped test edit changes only its owner; a shared helper edit changes both consumers; a test file that becomes shipped changes the identity without a byte change; an embedded image edit changes the identity; a missing object denies equivalence; the example's Just edits change nothing; a used variable, an execution attribute, and a `_test` body edit change every test gate.
-- [ ] **Phase documents**
+- [x] **Phase documents**
     - Update `evidence-client/docs/{input-identity,contracts,overview,cli}.md`, `docs/cicd/schema-versions.md`, `docs/cicd/evidence.md`, `ci-planner/docs/{overview,plan-reuse,dependencies}.md`, `.github/ci/README.md`, `.github/ci/schemas/README.md`, and the `rust-devops` skill.
 
 ### Validation checkpoint
@@ -260,32 +554,32 @@ The planner still writes only today's Linux L1 `test-input` filters. This phase 
 
 #### Wave 1
 
-- [ ] **Recipe filters**
+- [x] **Recipe filters**
     - Edit `just/devops.just` (`_tier_filter`, `_test`, `_test_l2`, `_test_browser`, `_expected_manifest`) and pass `selectors` into the expected manifest.
     - Tests: contract tests in `test-toolkit`, plus a small fixture crate run through each recipe with a parameterized test, an empty match and one missing selector. L2 and browser fixtures must not take window focus.
-- [ ] **Contract validators**
+- [x] **Contract validators**
     - Lift the L1-only rule for `test-code` from generation 14 in `schema.py`, `plan_contract/{reporting,cells}.rs`, `contracts/original.rs`, `qualification/plan/reporting.rs`, `schemas/ci-evidence.yaml` and `tools/evidence-store/src/contracts/validate.ts`. `test-input` stays Linux L1 only.
     - Replace the parity fixture `v-cell-test-filter-l2.json` with one case per tier and kind.
-- [ ] **Evidence kind**
+- [x] **Evidence kind**
     - Carry `kind` through `keys.rs`, `lookup.rs`, `resolve.rs`, `execution.rs`, `promotion.rs`, `pointers.rs`, `promotion_boundary.rs`, `cell_record.rs`, `attempt_proof.rs`, `inbox/payload.rs`, `migration/import.rs`, `pending*`, `recording/*`, `hosted.rs`, and the retry identities in `original.rs`, `lineage.rs`, `recording/retry.rs`, `observation_notes.py` and `schema.py`.
     - Risk: a missed site silently drops the kind. Make the Rust field non-optional so the compiler lists every constructor.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Hosted dispatch**
+- [x] **Hosted dispatch**
     - Pass the filter, kind and selectors to every tier in `_package-ci.yml` (list, capture, run, verify), `_wsl-ci.yml`, `cell_contract.py` and the row projection in `ci-planner/lib/src/projection/rows.rs`. Update the pinned contracts.
-- [ ] **Local execution**
+- [x] **Local execution**
     - `just/ci-local.just` selects the filter by package, environment *and* tier in place of one per package, runs narrowed L2, and prints a browser cell as not run locally, as today. Update `scripts/ci-push/capture.rs`, `scripts/cross-check.sh` and `seed.py`.
-- [ ] **Completion and audit**
+- [x] **Completion and audit**
     - Add the membership check to `completion.py`. Show kind, affected tests and `reductions` in `ci-rollup.rs`, including a tier with no remaining row.
-- [ ] **Native recording**
+- [x] **Native recording**
     - Add the native-environment binding and test the macOS-for-Linux `test-input` record end to end through the local store.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Refusal matrix**
+- [x] **Refusal matrix**
     - Table-driven tests: each of package, environment, tier, kind, tree and filter changed alone refuses credit; a full cell and a check cell refuse partial evidence; a full pass satisfies a full request; the existing `test-input` cross-host credit still holds.
-- [ ] **Phase documents**
+- [x] **Phase documents**
     - Update `docs/cicd/{test-inputs,evidence,schema-versions}.md` and `evidence-client/docs/{qualification,recording,contracts,hosted,promotion}.md`.
 
 ### Validation checkpoint
