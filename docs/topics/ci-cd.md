@@ -264,36 +264,46 @@ the pre-push hook enforce them; **CI never reads them**, so a constraint can onl
 can never make CI silently skip required coverage. An expired record is announced and ignored; a
 malformed one blocks, because an instruction that cannot be read is not one that can be ignored.
 
-`just test-evidence` shows what your change needs tested on every operating system, what has already
-passed, and how long the rest should take. Each row is a package and each column a type of test:
+`just test-evidence` shows your change's blast radius: every package it reaches, the types of test each
+needs, and how each operating system stands. Each package has a row per test type and a column per
+system:
 
 ```text
-Package  Lint                     Compile               Unit tests (L1)
-───────  ───────────────────────  ────────────────────  ──────────────────────────────────────
-sniff    ● Linux  GitHub ~2m 57s  ● Linux  GitHub ~15m  ✓ macOS    3,025 tests  local 1m 53s
-                                                        ✓ Linux    2,999 tests  local 1m 36s
-                                                        ✗ Windows  3,025 tests  GitHub ~2m 39s
-                                                        ● WSL2     3,025 tests  GitHub ~34s
+                        macOS   Linux   Windows   WSL2
+darkmatter
+  Lint                  –       ○       –         –
+  Compile               –       ○       –         –
+  Unit tests (L1)       ✓       ✓       ○         ○
+  Terminal tests (L2)   △       △       –         –
+sniff
+  Lint                  –       ○       –         –
+  Unit tests (L1)       ✓       ✓       ✗         ○
 ```
 
-`✓` passed, `●` is not tested yet, `✗` failed last time, `○` is a known gap that is not tested, `⊘` is
-blocked by a recorded constraint, and `–` means the package does not need that test. A second table
-totals each operating system and says where its remaining work will run.
+`✓` passed, `○` is not tested yet, `✗` failed last time, `△` is a known gap that is never tested, `⊘` is
+blocked by a recorded constraint, and `–` is not needed on that system. Test types no package needs are
+named below the table.
 
-Times are labeled `local` (a developer's machine) or `GitHub`, and the two are never mixed. `~` marks an
-estimate: the median of up to five recent passing runs of that package on that system, adjusted to how
-many tests it has now. Local times come from the results each push records. GitHub times come from its
-past job times, read with `gh` and kept in `~/.rusty-biscuit/test-timings/github-jobs.json`, so both
-improve with every run. A job GitHub canceled at its time limit is not counted, so a suite that keeps
-hitting the limit is estimated too low.
+A second table estimates the time left for each package on each system, headed `local` for the system you
+are on and `GitHub` for the others; the two kinds of time are never mixed. An estimate is the median of
+up to five recent runs, so it improves with use:
 
-It covers the packages your branch changed. On a checkout of `main` nothing differs, so ask for
-packages by name or for all of them:
+| Time | Where it comes from |
+|---|---|
+| Local tests | The results each push records, adjusted to how many tests the suite has now |
+| Local lint and compile | `~/.rusty-biscuit/test-timings/local-checks.jsonl`, which `just ci-local` adds to after each pass |
+| GitHub | Past job times, read with `gh` and kept in `~/.rusty-biscuit/test-timings/github-jobs.json` |
+
+`+` marks a suite GitHub stopped at its time limit, and `?` one that has not been timed yet.
+
+It covers the packages your branch changed. On a checkout of `main` nothing differs, so name the
+packages or areas you want, or pass `--all` to list every package in the repository, changed or not.
+Like the default, `--all` only prints the report; it never starts a test:
 
 ```bash
 just test-evidence                  # what this branch changed
 just test-evidence claudine-cli     # one package, or an area such as `claudine`
-just test-evidence --all            # every package
+just test-evidence --all            # every package in the repository
 ```
 
 With a name or `--all`, saved results are looked up only over your branch's own commits, or on `main`

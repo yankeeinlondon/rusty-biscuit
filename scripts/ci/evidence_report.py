@@ -10,7 +10,8 @@ An estimate is the median of the newest comparable passing runs of the same
 package, gate, and operating system, so every run improves it. Local and GitHub
 times are never mixed: local ones come from runs developers' machines recorded
 in the notes, and GitHub ones from its own past job times (`gh`), which include
-the setup and suites a test report leaves out.
+the setup and suites a test report leaves out. Lint and compile checks publish
+no local result, so `record` logs how long each took on this machine.
 Those are kept in `~/.rusty-biscuit/test-timings/github-jobs.json`, because a
 finished run never changes; without `gh` or a network the cache is used as is.
 """
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import re
 import statistics
@@ -39,14 +41,17 @@ GATES = {
     "L2": "Terminal tests (L2)",
     "browser": "Browser tests",
 }
-#: Why a column can be empty, said once below the table.
-EMPTY_GATES = {
-    "check": "only packages with examples, benchmarks, or unchanged dependents need it",
-    "L2": "none of these packages has any",
-    "browser": "none of these packages has any",
+PASSED, PENDING, FAILED, GAP, BLOCKED, UNNEEDED = "✓", "○", "✗", "△", "⊘", "–"
+LEGEND = {
+    PASSED: "passed",
+    PENDING: "not tested yet",
+    FAILED: "failed last time",
+    GAP: "known gap, never tested",
+    BLOCKED: "blocked on this machine",
+    UNNEEDED: "not needed on this system",
 }
-PASSED, PENDING, FAILED, GAP, BLOCKED = "✓", "●", "✗", "○", "⊘"
-LEGEND = {PASSED: "passed", PENDING: "not tested yet", FAILED: "failed last time", GAP: "known gap, not tested", BLOCKED: "blocked on this machine"}
+STYLES = {PASSED: "32", PENDING: "2", FAILED: "31", GAP: "33", BLOCKED: "31", UNNEEDED: "2"}
+HEADING, DIM = "1", "2"
 
 #: The runs an estimate looks back over, and how many of them it uses.
 RECENT_RUNS = 10
@@ -55,6 +60,8 @@ ESTIMATE_RUNS = 5
 
 #: The CI runs whose job times are kept, newest first.
 KEPT_CI_RUNS = 20
+#: A canceled test job that ran this long hit its time limit.
+TIME_LIMIT_SECONDS = 40 * 60
 JOB_NAME = re.compile(r"(?:^|/ )(?:test|lint|check|wsl2) \(([^,()]+), ([^,()]+), ([^,()]+)(?:, [^()]+)?\)(?: / Run guest tests)?$")
 BUILD_NAME = re.compile(r"^build \(([^()]+)\)$")
 
@@ -62,6 +69,12 @@ BUILD_NAME = re.compile(r"^build \(([^()]+)\)$")
 class Estimate(NamedTuple):
     tests: int
     seconds: float
+
+
+class JobTime(NamedTuple):
+    seconds: float
+    #: GitHub canceled a job behind this at its time limit, so it takes longer.
+    at_least: bool = False
 
 
 Key = tuple[str, str, str]
@@ -120,19 +133,14 @@ class History(NamedTuple):
     local: dict[Key, Estimate]
     #: The same from GitHub's results, for a cell with no job time.
     github: dict[Key, Estimate]
-    #: The observations GitHub produced, by ID.
-    hosted: set[str]
 
 
 def history(environments: list[str]) -> History:
     runs: dict[tuple[bool, Key], list[tuple[str, int, float]]] = defaultdict(list)
-    hosted: set[str] = set()
     for environment in environments:
         for note in read_notes(environment):
             for observation in note.get("observations") or []:
                 on_github = (observation.get("producer") or {}).get("kind") == "hosted"
-                if on_github:
-                    hosted.add(observation.get("observation_id", ""))
                 cell = observation.get("cell") or {}
                 tests = (cell.get("counts") or {}).get("total") or 0
                 seconds = cell.get("duration_s") or 0
@@ -142,7 +150,7 @@ def history(environments: list[str]) -> History:
     estimates: dict[bool, dict[Key, Estimate]] = {False: {}, True: {}}
     for (on_github, key), found in runs.items():
         estimates[on_github][key] = estimate([(times.get(head, 0), tests, seconds) for head, tests, seconds in found])
-    return History(estimates[False], estimates[True], hosted)
+    return History(estimates[False], estimates[True])
 
 
 def gh(*arguments: str) -> Any:
@@ -154,22 +162,28 @@ def gh(*arguments: str) -> Any:
 
 
 def job_times(run: int) -> list[list[Any]] | None:
-    """`[package, gate, environment, seconds]` of each passing job; a build job is `["", "build", …]`."""
+    """`[package, gate, environment, seconds, passed]` of each job that passed or hit its time limit.
+
+    A passing build job is `["", "build", …]`.
+    """
     pages = gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp")
     if pages is None:
         return None
     times = []
-    for job in (job for page in pages for job in page["jobs"] if job["conclusion"] == "success"):
+    for job in (job for page in pages for job in page["jobs"]):
+        passed = job["conclusion"] == "success"
+        if not passed and job["conclusion"] != "cancelled":
+            continue
         start, end = (datetime.fromisoformat(job[key].replace("Z", "+00:00")) for key in ("started_at", "completed_at"))
         seconds = (end - start).total_seconds()
-        if named := JOB_NAME.search(job["name"]):
-            times.append([*named.groups(), seconds])
-        elif built := BUILD_NAME.match(job["name"]):
-            times.append(["", "build", built[1], seconds])
+        if (named := JOB_NAME.search(job["name"])) and (passed or seconds >= TIME_LIMIT_SECONDS):
+            times.append([*named.groups(), seconds, passed])
+        elif passed and (built := BUILD_NAME.match(job["name"])):
+            times.append(["", "build", built[1], seconds, passed])
     return times
 
 
-def github_times(cache: Path) -> dict[Key, float]:
+def github_times(cache: Path) -> dict[Key, JobTime]:
     """The median job time per cell over the newest CI runs, reading only runs not seen before."""
     try:
         kept: dict[str, list[list[Any]]] = json.loads(cache.read_text(encoding="utf-8"))
@@ -190,11 +204,37 @@ def github_times(cache: Path) -> dict[Key, float]:
                 temporary.replace(cache)
             except OSError:
                 pass  # An estimate is not worth failing the report over.
-    found: dict[Key, list[float]] = defaultdict(list)
+    found: dict[Key, list[tuple[float, bool]]] = defaultdict(list)
     for run in sorted(kept, key=int, reverse=True):
-        for package, gate, environment, seconds in kept[run]:
-            found[package, environment, gate].append(seconds)
-    return {key: statistics.median(seconds[:ESTIMATE_RUNS]) for key, seconds in found.items()}
+        for package, gate, environment, seconds, passed in kept[run]:
+            found[package, environment, gate].append((seconds, passed))
+    return {
+        key: JobTime(statistics.median(seconds for seconds, _ in runs), not all(passed for _, passed in runs))
+        for key, runs in ((key, runs[:ESTIMATE_RUNS]) for key, runs in found.items())
+    }
+
+
+def local_checks(log: Path) -> dict[Key, float]:
+    """The median time of this machine's recent passing lint and compile checks (`record`)."""
+    found: dict[Key, list[float]] = defaultdict(list)
+    try:
+        lines = log.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+            found[entry["package"], entry["environment"], entry["gate"]].append(float(entry["seconds"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return {key: statistics.median(seconds[-ESTIMATE_RUNS:]) for key, seconds in found.items()}
+
+
+def record(log: Path, package: str, gate: str, seconds: float) -> None:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"package": package, "environment": host_environment(), "gate": gate, "seconds": seconds}
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(entry) + "\n")
 
 
 def failed_cells(plan: dict[str, Any]) -> set[str]:
@@ -219,43 +259,34 @@ def mark(cell: dict[str, Any], failed: set[str]) -> str:
 class Times(NamedTuple):
     host: str
     recorded: History
-    github: dict[Key, float]
+    github: dict[Key, JobTime]
     #: Test counts this plan's passed cells measured, by package and gate.
     sizes: dict[tuple[str, str], int]
+    checks: dict[Key, float]
 
-    def local(self, cell: dict[str, Any]) -> float | None:
+    def local(self, cell: dict[str, Any]) -> JobTime | None:
+        if seconds := self.checks.get(key_of(cell)):
+            return JobTime(seconds)
         return self.scaled(cell, self.recorded.local)
 
-    def on_github(self, cell: dict[str, Any]) -> float | None:
+    def on_github(self, cell: dict[str, Any]) -> JobTime | None:
         return self.github.get(key_of(cell)) or self.scaled(cell, self.recorded.github)
 
-    def scaled(self, cell: dict[str, Any], estimates: dict[Key, Estimate]) -> float | None:
+    def expected(self, cell: dict[str, Any]) -> JobTime | None:
+        """The time where the cell will run: here for this system, else on GitHub."""
+        return self.local(cell) if cell["environment"] == self.host else self.on_github(cell)
+
+    def scaled(self, cell: dict[str, Any], estimates: dict[Key, Estimate]) -> JobTime | None:
         """An earlier run's time, adjusted to how many tests the suite has now."""
-        known, tests = estimates.get(key_of(cell)), self.tests(cell)
-        return known.seconds * (tests or known.tests) / known.tests if known else None
+        known = estimates.get(key_of(cell))
+        if not known:
+            return None
+        tests = self.sizes.get((cell["package"], cell["gate"])) or known.tests
+        return JobTime(known.seconds * tests / known.tests)
 
-    def tests(self, cell: dict[str, Any]) -> int | None:
-        """The suite's size: as just measured on another system, else as last recorded here."""
-        if measured := self.sizes.get((cell["package"], cell["gate"])):
-            return measured
-        known = self.recorded.local.get(key_of(cell)) or self.recorded.github.get(key_of(cell))
-        return known.tests if known else None
 
-    def describe(self, cell: dict[str, Any]) -> tuple[int | None, str]:
-        """Test count and labeled time: a passed cell's own, else the expected ones where it will run."""
-        evidence = cell.get("evidence") or {}
-        tests = (evidence.get("counts") or {}).get("total")
-        if cell["execution"] == "reuse":
-            if not tests or evidence.get("gate") != cell["gate"]:
-                return None, ""
-            observation = (evidence.get("evidence") or {}).get("observation")
-            place = "GitHub" if observation in self.recorded.hosted else "local"
-            return tests, f"{place} {spell(evidence.get('duration_s') or 0)}"
-        if cell["execution"] != "execute":
-            return None, ""
-        here = cell["environment"] == self.host
-        seconds = self.local(cell) if here else self.on_github(cell)
-        return self.tests(cell), f"{'local' if here else 'GitHub'} ~{spell(seconds)}" if seconds else ""
+def key_of(cell: dict[str, Any]) -> Key:
+    return cell["package"], cell["environment"], cell["gate"]
 
 
 def measured_sizes(plan: dict[str, Any]) -> dict[tuple[str, str], int]:
@@ -266,10 +297,6 @@ def measured_sizes(plan: dict[str, Any]) -> dict[tuple[str, str], int]:
         if cell["execution"] == "reuse" and evidence.get("gate") == cell["gate"]:
             sizes[cell["package"], cell["gate"]] = max(tests, sizes.get((cell["package"], cell["gate"]), 0))
     return sizes
-
-
-def key_of(cell: dict[str, Any]) -> Key:
-    return cell["package"], cell["environment"], cell["gate"]
 
 
 def spell(seconds: float) -> str:
@@ -292,130 +319,121 @@ def host_environment() -> str:
     return {"Darwin": "macos-latest", "Windows": "windows-latest"}.get(system, "")
 
 
-def where(environment: dict[str, Any], host: str) -> str:
-    if environment["name"] == host:
-        return "this machine, when you push"
-    # An entry that names no events is scheduled by all of them.
-    if "pull_request" in environment.get("events", ["pull_request"]):
-        return "GitHub, on the pull request"
-    return "GitHub, after the merge"
+def paint(text: str, style: str, color: bool) -> str:
+    return f"\033[{style}m{text}\033[0m" if color and style and text.strip() else text
 
 
-def table(rows: list[list[list[str]]]) -> list[str]:
-    """Aligned lines from rows of cells, each cell a list of stacked lines."""
-    widths = [max(len(line) for row in rows for line in row[column] or [""]) for column in range(len(rows[0]))]
-    lines = []
-    for index, row in enumerate(rows):
-        for level in range(max(len(cell) for cell in row)):
-            parts = [(cell[level] if level < len(cell) else "").ljust(width) for cell, width in zip(row, widths)]
-            lines.append("  ".join(parts).rstrip())
-        if index == 0:
-            lines.append("  ".join("─" * width for width in widths))
+def systems_of(cells: list[dict[str, Any]]) -> list[str]:
+    present = {cell["environment"] for cell in cells}
+    return [name for name in SYSTEMS if name in present] + sorted(present - set(SYSTEMS))
+
+
+def grid(cells: list[dict[str, Any]], failed: set[str], color: bool) -> list[str]:
+    """A block per package: a row per test type it needs, a column per system."""
+    systems = systems_of(cells)
+    titles = [SYSTEMS.get(name, name) for name in systems]
+    gates = [*GATES, *sorted({cell["gate"] for cell in cells} - set(GATES))]
+    marks = {key_of(cell): mark(cell, failed) for cell in cells}
+    packages = sorted({cell["package"] for cell in cells})
+    width = max(len(text) for text in [*packages, *(f"  {GATES.get(gate, gate)}" for gate in gates)])
+    lines = [paint(" " * width + "".join(f"   {title}" for title in titles), HEADING, color)]
+    for package in packages:
+        lines.append(paint(package, HEADING, color))
+        for gate in gates:
+            row = [marks.get((package, name, gate), UNNEEDED) for name in systems]
+            if set(row) == {UNNEEDED}:
+                continue
+            symbols = "".join(
+                "   " + paint(symbol, STYLES[symbol], color) + " " * (len(title) - 1)
+                for symbol, title in zip(row, titles)
+            )
+            lines.append(f"  {GATES.get(gate, gate):<{width - 2}}{symbols}".rstrip())
     return lines
 
 
-def package_table(cells: list[dict[str, Any]], known: Times, failed: set[str]) -> list[str]:
-    order = list(SYSTEMS)
-    gates = [*GATES, *sorted({cell["gate"] for cell in cells} - set(GATES))]
-    entries: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for cell in sorted(cells, key=lambda cell: order.index(cell["environment"]) if cell["environment"] in order else len(order)):
-        entries[cell["package"], cell["gate"]].append(cell)
-    # Aligned within a column, so systems, counts, and times each line up.
-    texts: dict[tuple[str, str], list[str]] = {}
-    for gate in gates:
-        parts = [
-            (mark(cell, failed), SYSTEMS.get(cell["environment"], cell["environment"]), cell["package"], *known.describe(cell))
-            for (_, column), group in entries.items() if column == gate for cell in group
-        ]
-        name_width = max((len(name) for _, name, *_ in parts), default=0)
-        count_width = max((len(f"{tests:,} tests") for *_, tests, _ in parts if tests), default=-2)
-        for symbol, name, package, tests, time in parts:
-            count = f"{tests:,} tests" if tests else ""
-            text = f"{symbol} {name:<{name_width}}  {count:>{max(count_width, 0)}}{'  ' if count_width > 0 else ''}{time}".rstrip()
-            texts.setdefault((package, gate), []).append(text)
-    rows = [[["Package"], *([GATES.get(gate, gate)] for gate in gates)]]
-    for package in sorted({cell["package"] for cell in cells}):
-        rows.append([[package], *(texts.get((package, gate), ["–"]) for gate in gates)])
-    return table(rows)
+def absent_gates(cells: list[dict[str, Any]]) -> list[str]:
+    present = {cell["gate"] for cell in cells}
+    absent = [title for gate, title in GATES.items() if gate not in present]
+    if not absent:
+        return []
+    names = absent[0] if len(absent) == 1 else ", ".join(absent[:-1]) + " and " + absent[-1]
+    return [f"- {names} {'is' if absent in (['Lint'], ['Compile']) else 'are'} not present for any of the packages in the blast radius"]
 
 
-def total(cells: list[dict[str, Any]], time_of: Any, combine: Any) -> str:
-    if not cells:
-        return "–"
-    times = [(cell["gate"], time_of(cell)) for cell in cells]
-    known = [seconds for _, seconds in times if seconds]
-    if not known:
-        return "no earlier run"
-    missing = [gate for gate, seconds in times if not seconds]
-    if not missing:
-        return f"~{spell(combine(known))}"
-    if set(missing) <= {"lint", "check"} and not any(gate in ("lint", "check") for gate, seconds in times if seconds):
-        return f"~{spell(combine(known))} (tests only)"
-    return f"~{spell(combine(known))} + {len(missing)} not timed"
+def spell_time(time: JobTime) -> str:
+    return spell(time.seconds) + ("+" if time.at_least else "")
 
 
-def system_table(
-    plan: dict[str, Any], cells: list[dict[str, Any]], known: Times, failed: set[str]
-) -> list[str]:
-    environments = {environment["name"]: environment for environment in plan["environments"]}
-    rows = [[["System"], ["Passed"], ["Still to test"], ["Time locally"], ["Time on GitHub"], ["Where it will run"]]]
-    for name in [*SYSTEMS, *sorted(set(environments) - set(SYSTEMS))]:
-        own = [cell for cell in cells if cell["environment"] == name and mark(cell, failed) != GAP]
-        if not own or name not in environments:
-            continue
-        waiting = [cell for cell in own if mark(cell, failed) in (PENDING, FAILED)]
-        tests = sum(known.tests(cell) or 0 for cell in waiting)
-        gates = Counter(cell["gate"] for cell in waiting)
-        work = [f"{tests:,} tests"] if tests else []
-        work += [f"{gates[gate]} {word}" for gate, word in (("lint", "lint"), ("check", "compile")) if gates[gate]]
-        suites = sum(count for gate, count in gates.items() if gate not in ("lint", "check"))
-        if suites and not tests:
-            work.insert(0, f"{suites} test suite{'s' if suites > 1 else ''}")
-        # GitHub runs the checks side by side, after building their tests; WSL2
-        # runs what the Linux job built. One machine runs them in turn.
-        builder = "ubuntu-latest" if name == "wsl2-ubuntu" else name
-        build = known.github.get(("", builder, "build"), 0) if suites else 0
-        local = total(waiting, known.local, sum)
-        github = total(waiting, known.on_github, lambda seconds: build + max(seconds))
-        rows.append([
-            [SYSTEMS.get(name, name)],
-            [f"{sum(mark(cell, failed) == PASSED for cell in own)} of {len(own)}"],
-            [", ".join(work) or "nothing"],
-            [local],
-            [github],
-            [where(environments[name], known.host) if waiting else "–"],
-        ])
-    return table(rows)
+def remaining(cells: list[dict[str, Any]], known: Times, failed: set[str], color: bool) -> list[str]:
+    """What is left per package and system: the summed time of its untested checks."""
+    waiting = [cell for cell in cells if mark(cell, failed) in (PENDING, FAILED)]
+    if not waiting:
+        return ["Everything in the blast radius has been tested."]
+    systems = systems_of(cells)
+    rows = [["Estimated time left", *(SYSTEMS.get(name, name) for name in systems)],
+            ["", *("local" if name == known.host else "GitHub" for name in systems)]]
+    untimed = False
+    for package in sorted({cell["package"] for cell in waiting}):
+        row = [package]
+        for name in systems:
+            own = [cell for cell in waiting if cell["package"] == package and cell["environment"] == name]
+            times = [known.expected(cell) for cell in own]
+            timed = [time for time in times if time]
+            missing = len(timed) < len(own)
+            untimed |= missing
+            total = JobTime(sum(time.seconds for time in timed), any(time.at_least for time in timed))
+            row.append("✓" if not own else (spell_time(total) if timed else "") + ("?" if missing else ""))
+        rows.append(row)
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    lines = []
+    for index, row in enumerate(rows):
+        first = f"{row[0]:<{widths[0]}}"
+        texts = [first if index else paint(first, HEADING, color)]
+        for text, width in zip(row[1:], widths[1:]):
+            style = HEADING if index == 0 else DIM if index == 1 else STYLES[PASSED] if text == "✓" else ""
+            texts.append(paint(f"{text:>{width}}", style, color))
+        lines.append("   ".join(texts).rstrip())
+    notes = ["GitHub runs many checks at once, so a run takes less than its column adds up to"]
+    if any("+" in cell for row in rows for cell in row):
+        notes.append("`+` means GitHub stopped it at its time limit, so it takes longer than shown")
+    if untimed:
+        notes.append("`?` means some of it has not been timed yet")
+    return [*lines, "", *(f"- {note}" for note in notes)]
 
 
-def render(plan: dict[str, Any], packages: list[str], known: Times) -> list[str]:
+def render(plan: dict[str, Any], packages: list[str], known: Times, color: bool = False) -> list[str]:
     cells = [cell for cell in plan["cells"] if not packages or cell["package"] in packages]
     if not cells:
         return ["No package needs testing: nothing in this change reaches one."]
     failed = failed_cells(plan)
-    used = {mark(cell, failed) for cell in cells}
-    empty = [gate for gate in EMPTY_GATES if not any(cell["gate"] == gate for cell in cells)]
-    lines = package_table(cells, known, failed)
-    lines += ["", "  ".join(f"{symbol} {meaning}" for symbol, meaning in LEGEND.items() if symbol in used)]
-    lines += [f"{GATES[gate]}: {EMPTY_GATES[gate]}." for gate in empty]
-    lines += ["", *system_table(plan, cells, known, failed), ""]
-    lines.append("Estimates come from recent passing runs. GitHub runs checks side by side; one machine runs them in turn.")
-    return lines
+    symbols = {mark(cell, failed) for cell in cells} | {UNNEEDED}
+    legend = "   ".join(f"{paint(symbol, STYLES[symbol], color)} {text}" for symbol, text in LEGEND.items() if symbol in symbols)
+    return [*grid(cells, failed, color), "", legend, *absent_gates(cells), "", *remaining(cells, known, failed, color)]
 
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("--plan", required=True, type=Path)
-    parser.add_argument("--package", action="append", default=[], help="show only this package; repeatable")
+    commands = parser.add_subparsers(dest="command", required=True)
+    show = commands.add_parser("show", help="print the report for a resolved plan")
+    show.add_argument("--plan", required=True, type=Path)
+    show.add_argument("--package", action="append", default=[], help="show only this package; repeatable")
+    timed = commands.add_parser("record", help="log how long a passing local lint or compile check took")
+    timed.add_argument("--package", required=True)
+    timed.add_argument("--gate", required=True, choices=("lint", "check"))
+    timed.add_argument("--seconds", required=True, type=float)
     options = parser.parse_args(arguments)
+    timings = Path.home() / ".rusty-biscuit" / "test-timings"
+    if options.command == "record":
+        record(timings / "local-checks.jsonl", options.package, options.gate, options.seconds)
+        return 0
     # A native Windows console may default to a code page without these symbols.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     plan = json.loads(options.plan.read_text(encoding="utf-8"))
-    cache = Path.home() / ".rusty-biscuit" / "test-timings" / "github-jobs.json"
     recorded = history(sorted({cell["environment"] for cell in plan["cells"]}))
-    known = Times(host_environment(), recorded, github_times(cache), measured_sizes(plan))
-    print("\n".join(render(plan, options.package, known)))
+    known = Times(host_environment(), recorded, github_times(timings / "github-jobs.json"), measured_sizes(plan), local_checks(timings / "local-checks.jsonl"))
+    print("\n".join(render(plan, options.package, known, color)))
     return 0
 
 

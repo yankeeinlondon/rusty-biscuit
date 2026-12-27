@@ -478,8 +478,8 @@ ci-local *args="":
         changed_count=$(( ${#path_args[@]} - separator - 1 ))
         if (( changed_count == 0 )); then
             if (( show_plan == 1 )); then
-                echo "Nothing differs from ${base} (${merge_base:0:9}), so no package needs a check."
-                echo "For every package on every operating system: just test-evidence --all"
+                echo "Nothing differs from ${base} (${merge_base:0:9}), so there is nothing to test."
+                echo "To list every package in the repository instead, changed or not: just test-evidence --all"
             else
                 echo "ci-local: no changes relative to ${base} (${merge_base:0:9}); nothing to gate."
             fi
@@ -676,7 +676,7 @@ ci-local *args="":
                 report_args+=(--package "${listed}")
             done <<< "${packages}"
         fi
-        "${python[@]}" scripts/ci/evidence_report.py --plan "${plan_view}" ${report_args[@]+"${report_args[@]}"}
+        "${python[@]}" scripts/ci/evidence_report.py show --plan "${plan_view}" ${report_args[@]+"${report_args[@]}"}
         if [[ -z "${merge_base}" && -z "${plan_in}" ]]; then
             echo "Results saved before the last merge are not looked up here, so an older pass can show as not tested."
         fi
@@ -1141,6 +1141,13 @@ ci-local *args="":
         echo "------------------------------------------------"
     fi
     # An exact line of `running_cells`, matched without starting a `grep`.
+    # `just test-evidence` estimates a check from how long its passes took here.
+    record_time() {
+        if [[ -f scripts/ci/evidence_report.py ]]; then
+            "${python[@]}" scripts/ci/evidence_report.py record --gate "$1" --package "$2" --seconds "$3" || true
+        fi
+    }
+
     cell_runs_here() {
         [[ -z "${plan_in}" ]] && return 0
         [[ $'\n'"${running_cells}" == *$'\n'"$1/$2"$'\n'* ]]
@@ -1192,8 +1199,10 @@ ci-local *args="":
         if (( run_check == 1 )) && [[ " ${gates} " == " check " ]]; then
             check_args="$(jq -r '.check_args' <<< "${record}")"
             check_argv="$(jq -cn --arg args "${check_args}" '["cargo", "check"] + ($args | split(" ") | map(select(. != "")))')"
+            check_started=${SECONDS}
             # shellcheck disable=SC2086
             if cargo check ${check_args}; then
+                record_time check "${package}" "$((SECONDS - check_started))"
                 passed+=("check ${package} (check-only selection)")
                 record_command check "${package}" success "${check_argv}"
             else
@@ -1214,7 +1223,9 @@ ci-local *args="":
             if (( proof_staging == 1 )); then
                 lint_env=(env "RUSTFLAGS=${lint_rustflags}")
             fi
+            lint_started=${SECONDS}
             if ${lint_env[@]+"${lint_env[@]}"} just _lint "${package}"; then
+                record_time lint "${package}" "$((SECONDS - lint_started))"
                 passed+=("lint ${package}")
                 run_companions lint "${package}"
                 run_maintenance lint "${package}"
@@ -1391,8 +1402,9 @@ test-ci-local-only:
 
 # show, as a table, which checks each package needs and which already have a saved passing result
 #
-# Runs no check. `--all` or package names list those packages instead of the
-# ones this branch changed; `--verbose` adds every reason and the changed files.
+# Runs no check. By default it lists the packages this branch changed. Package
+# names list those instead, and `--all` lists every package in the repository,
+# changed or not. `--verbose` (`-v`) adds every reason and the changed files.
 # Usage: just test-evidence [--all | <package>...] [--verbose] [--base <ref>]
 test-evidence *args:
     @just ci-local --plan {{ args }}
