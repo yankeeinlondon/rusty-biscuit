@@ -399,7 +399,7 @@ Publication stays advisory and never changes the hook's exit status:
 | --- | --- |
 | Submitted | the cell count, and the inbox ref and commit it now holds (`submitted`, not yet stored) |
 | Inbox submission failed | the bundle is retained locally with its path and the `evidence-client inbox submit --bundle <id>` retry; CI runs the cells |
-| The run could not be staged | no validation receipt, with the reason |
+| The run could not be staged | no validation receipt, with the reason; a lint of the same run is submitted in a bundle of its own |
 | `paused` | the run is retained locally as a pending bundle and not uploaded |
 | Activation `refused` | no validation receipt: nothing new is recorded or published |
 
@@ -678,9 +678,14 @@ post-merge run contains only Windows and WSL2 tests. Linux still compiles the
 programs WSL2 runs. If the pull request was behind `main`, the run contains
 Linux too. A condition that cannot be checked counts as not met.
 
-A pull request's run may do only part of a package's Linux work. The push then
-puts back the Linux work of exactly those packages, and still leaves out the
-rest.
+Two kinds of package are exceptions, and the push still leaves out the rest:
+
+- The pull request's run did only part of the package's Linux work. The push
+  does all of it.
+- The package's code differs between Linux and macOS or Windows, for example
+  because it has a `#[cfg(target_os = "linux")]` function, so
+  [no other system's lint can stand for Linux's](../cicd/evidence.md#a-lint-you-already-ran).
+  The push runs its Linux lint again, and nothing else of it on Linux.
 
 The pull request's run records what it tested in a **run receipt**: an artifact
 named `ci-validation-v2-<tree>-<base>-<head>`, kept for seven days. The name
@@ -696,29 +701,34 @@ says what the run left out:
   "run_id": 1234567890,
   "attempt": 1,
   "reduced_packages": ["biscuit-hash"],
+  "lint_packages": ["biscuit-file"],
   "digest": "<SHA-256 of the rest of this document>"
 }
 ```
 
-`reduced_packages` lists the packages whose Linux work was only partly done, including each one
-whose Linux lint a Mac's or Windows machine's lint satisfied. An
-empty list means all of it was done. What the push does depends on what it
-finds:
+`reduced_packages` lists the packages whose Linux work was only partly done,
+including each one whose Linux lint a Mac's or Windows machine's lint
+satisfied. `lint_packages` lists the packages of the second kind above whose
+lint this run did on Linux. A package is never in both: all of its Linux work
+includes its lint. An empty list means there are none. What the push does
+depends on what it finds:
 
 | The push finds | Linux work in the post-merge run |
 |---|---|
-| A matching receipt with an empty list | None |
-| A matching receipt listing `biscuit-hash` | Everything the push would plan for `biscuit-hash`, and nothing for other packages |
-| No receipt, one of version 1, or one that is damaged, edited, or from another run | All of it |
+| A matching receipt with two empty lists | None |
+| A matching receipt with `biscuit-hash` in `reduced_packages` | Everything the push would plan for `biscuit-hash` |
+| A matching receipt with `biscuit-file` in `lint_packages` | The lint of `biscuit-file` |
+| No receipt, one of version 1, or one that is damaged, edited, missing a list, or from another run | All of it |
 | A receipt the planner cannot use, for example because a listed package no longer exists | All of it, with a warning on the run |
 
 The push looks for the receipt with `scripts/ci/reuse_validation.py check`,
 waiting up to 10 minutes for jobs that finish after `ci-gate`. The "PR
 validation reuse" section of the run's summary gives the result, including why
 a receipt was refused. The planner then receives the proof as
-`--proven-event pull_request` and the listed packages as
-`--reduced-packages-file`. The "CI scope" table says "less Linux" when Linux
-was left out and names any restored packages. A re-check and a full run never
+`--proven-event pull_request`, and the two lists as `--reduced-packages-file`
+and `--lint-packages-file`. The "CI scope" table says "less Linux" when Linux
+was left out and names any restored packages, with "(lint only)" beside each one
+the push only lints. A re-check and a full run never
 skip Linux this way.
 
 #### Request a re-check or a full run
@@ -1187,11 +1197,14 @@ and companion suites — lives in each package's `[package.metadata.ci]`; enviro
 live in `.github/ci/environments.json`. Non-source files select no package jobs by suffix alone,
 and `workflow_dispatch` remains the explicit full-workspace path. A file compiled code reads is
 an input: embedded into shipped code it
-is that package's source, and read by a test it schedules one Linux L1 cell narrowed to exactly
-those tests. That narrowed cell can reuse an exact-tree run with the identical filter from any
+is that package's source, whichever directory it is in and whatever the event, and read by a test it
+schedules one Linux L1 cell narrowed to exactly those tests. A Rust file that several packages
+compile selects all of them
+([example](../cicd/test-inputs.md#a-file-that-a-package-compiles)).
+That narrowed cell can reuse an exact-tree run with the identical filter from any
 host, and the run's report lists it under
-[Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source is eligible only when the reader declares it in
-`[package.metadata.ci.tests] source-inputs`; for example,
+[Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source
+that a test opens while it runs is eligible only when the reader declares it in `[package.metadata.ci.tests] source-inputs`; for example,
 `source-inputs = ["scripts/kache-host.sh"]`. A test that examines only some recipes of a Just
 file declares them in `just-recipes`, and an edit elsewhere in the file does not run it
 ([example](../cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)). Internal prompt
@@ -2231,8 +2244,10 @@ selections (advisory)**. A change to shipped code runs every test of its
 package; this section asks whether running only the tests that use the change
 would have caught the same failures. The scope job searches for those tests
 after it has published the plan and uploads the answer as the
-`ci-candidate-selection` artifact. `ci-rollup summarize` compares it with the
-failed tests in the area slices:
+`ci-candidate-selection` artifact. `ci-rollup summarize` first lists what the
+search proposes (for each package and tier, the tests it named, what would run,
+and why), whatever the run's results are. It then compares that with the failed
+tests in the area slices:
 
 ```sh
 ci-rollup summarize --plan resolved-plan.json --results ci-results-alpha.json \
@@ -2242,8 +2257,9 @@ ci-rollup summarize --plan resolved-plan.json --results ci-results-alpha.json \
 
 Neither the search nor the comparison can fail the run or change what it
 schedules, and `ci-gate` does not depend on either. When there is nothing to
-compare, the section says `Not compared:` and why. What each state means, and
-how to review a possible miss, is in
+compare, the section says `Not compared:` and why, and lists no proposal. How
+to read the proposals, what each state means, and how to review a possible
+miss are in
 [Candidate selections](../../ci-planner/docs/operations.md#candidate-selections).
 
 A version 14, 12, or 10 plan states no requirements. With no evidence flag its report is

@@ -268,13 +268,32 @@ flowchart TD
 | `beta` has `#[cfg(target_os = "linux")]` code and you lint on a Mac | runs it; the plan names the file and condition |
 | the lint cell also runs the archive-path guard or a script syntax check | runs those checks, without Clippy |
 | the evidence authority is `paused` | runs it |
-| you merge a pull request whose Linux lint came from a Mac | the push to `main` lints that package on Linux |
+| you merge a pull request whose Linux lint came from a Mac | the push to `main` does all of that package's Linux work, lint included |
+| you merge the pull request that changed `beta`, whose Linux lint CI ran | the push to `main` lints `beta` on Linux again, and runs nothing else of it there |
 
 The record always says where the lint really ran. A Mac's lint never counts as
 Linux's own, for a push, a full run, or a release.
 
-Every test already proved means there is no receipt to publish. While the
-authority is `notes`, such a push records no lint, and CI runs it.
+The last row applies to every package that `just lint-portability` refuses for
+macOS or for Windows, whether or not you linted it yourself. The hook does not
+record a lint that CI could not use, so CI cannot tell your unusable lint from
+no lint, and treats both the same. A package that both systems may lint for
+Linux, and whose lint CI ran on Linux, is not linted again. Neither is one whose
+Linux lint came from a recorded lint on a Linux machine.
+[When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux) shows
+how the push learns which packages to lint.
+
+A lint does not need a test beside it. Suppose every test of `alpha` was
+already proved, so your push runs only its lint. The hook still records the
+result, passed or failed, and prints what it published:
+
+```text
+Published 1 macos-latest lint or check result(s) for 4f0c2ab19 (base 9d31e7705). Reports retained under …
+```
+
+The same holds when the tests ran but could not be recorded, for example
+because a report is unreadable. The hook says the tests are not recorded, CI
+runs them again, and the lint counts on its own.
 
 ## Worked examples
 

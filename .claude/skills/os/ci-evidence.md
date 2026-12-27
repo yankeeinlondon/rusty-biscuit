@@ -72,7 +72,8 @@ reused.
   lint satisfies Linux's for a package `just lint-portability` lists as
   eligible (10 and 9 of 86 on 2026-12-26; `biscuit-file`'s
   `cfg!(target_os = "macos")` alone refuses 25). WSL2 never supplies one. The
-  record keeps its own environment, and the merge's push still lints on Linux.
+  record keeps its own environment, and the merge's push still lints on Linux,
+  for a refused package as well.
 - The hook records no browser proof, so browser cells always come from CI.
   Its `lint` and `check` commands and the cell's companion suites are
   recorded with the capture; a bound capture's private worktree has no

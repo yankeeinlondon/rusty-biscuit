@@ -183,8 +183,10 @@ own tests or backend.
   required there: which cells the plan narrowed (`state: "filtered"`) or left
   out (`"omitted"`) because of what changed, each with its `reasons`, and the
   packages among them on `ubuntu-latest`. Both are empty when nothing was.
-  The optional `restored[]` names packages whose Linux work a push plans again
-  because their pull request ran only part of it.
+  The optional `restored[]` names packages whose Linux work a push plans
+  again: all of it when their pull request ran only part, and only the lint
+  when no other system's lint may stand for Linux's. The package's
+  `ubuntu-latest` cells say which.
 - `native_lint` on a cell — **versions 14 and 15 only**, optional, and only on
   a pull request's `ubuntu-latest` lint cell: for `macos-latest` and
   `windows-latest`, whether a lint there checks the same code as Linux's

@@ -50,7 +50,8 @@ successful run on the same tree and base and the previous merge's run finished
 (`--proven-event pull_request` beside `--full-recovery-anchors`). The run
 receipt (`ci-validation-v2-…`, `docs/topics/ci-cd.md`) lists the packages whose
 Linux work that run did only in part, and the push restores them
-(`--reduced-packages-file`); a receipt or planner that refuses means Linux in
+(`--reduced-packages-file`); its `lint_packages` lists those it only lints on
+Linux again (`--lint-packages-file`); a receipt or planner that refuses means Linux in
 full. A scoped request carries coverage forward from each environment's R2
 anchor, keeps a same-input qualifying failure as a `known-failure` cell
 instead of executing it again, and ends with the advisory `post-merge-record`
@@ -494,6 +495,14 @@ Reusable lessons from closing a "docs change ran no test" gap
   changed test code) may be any test tier and environment and is proved only
   in its own. Compare both, never the text alone: an absent `filter_kind` is
   `test-input`, and it is written only for `test-code`.
+- **Who compiles a changed file is asked on every incremental plan.**
+  `Selector::compiled` classifies a change over both sides' routes for every
+  event and each anchored base; the answer only adds packages to directory
+  ownership. Narrowing (next item) is the only pull-request-only part, so never
+  put a consumer lookup behind its restrictions. An unreadable side withholds
+  the selection. A `Tools` that wraps `ProcessTools` must forward `source_tree`
+  and `files`. See
+  [`docs/cicd/test-inputs.md`](docs/cicd/test-inputs.md#a-file-that-a-package-compiles).
 - **A pull request's test-only change is narrowed; nothing else is.**
   `selection/changes.rs` classifies (shipped > unknown > test-only, over both
   sides), `selection/test_code.rs` selects, `test_code_selection` builds the
@@ -507,7 +516,9 @@ Reusable lessons from closing a "docs change ran no test" gap
 - **A narrowed plan must say what it left out.** `reductions` compares the
   final cells with the package's ordinary ones; `reduced_packages` feeds the
   run receipt, and the push restores those packages
-  (`--reduced-packages-file`, a `Group` with `packages`). The restored
+  (`--reduced-packages-file`, a `Group` with `packages`; `lint_only` in it for
+  `--lint-packages-file`). Never put a lint-only package in the plan's
+  `reduced_packages`: validators derive that list from `reductions`. The restored
   environment's anchor row still lists every package's requirements, so it
   cannot certify from one package's run.
 - **A search that fails or times out must not be shared.**
@@ -588,8 +599,12 @@ changing it:
   the gate. A companion-only cell runs no Cargo work and its `completion.py`
   verdict is the gate; a narrowed reader sharing the cell gets one combined
   verdict under proof staging. Other environments' attachments print as
-  OUTSTANDING. Staged case results count as a recordable report for the
-  hook (`EmptyManifest` needs neither a manifest nor them). A bound capture
+  OUTSTANDING. The hook decides tests and commands apart (`evidence.rs`,
+  `Staged`): a manifest record or an L1/L2/browser attachment's case results
+  make a receipt, and a lint (or, off `notes`, a check) is published without
+  one. `EmptyManifest` means neither was staged. Refused or unpublishable
+  tests never cost the lint: `stage_bundle` finishes the session again with
+  the commands alone. A bound capture
   passes `--install-node`, so `companion_suites.py` runs `pnpm install
   --frozen-lockfile` once in the private worktree before a Node suite
   (never in the author's checkout); a missing pnpm or failed install
@@ -711,7 +726,10 @@ semantics:
   needs a pull-request plan of generation 14 or 15 whose Linux lint cell's
   `native_lint` says `eligible` (`selection/portability.rs`); the evidence then
   carries `supplied_by`, and `reuse_validation.py` adds the package to the run
-  receipt's `reduced_packages` so the merge's push lints it on Linux. Never
+  receipt's `reduced_packages` so the merge's push lints it on Linux. A Linux
+  lint that ran in CI and is `refused` for either system goes to the receipt's
+  `lint_packages`, so the push lints it too. The verdict decides, because the
+  hook never records a refused lint (`scripts/ci-push/capture.rs`). Never
   rewrite the record's environment, and never write `native_lint` for another
   event. See [`docs/cicd/evidence.md`](docs/cicd/evidence.md#a-lint-you-already-ran).
 - Once the activation is `active`, the environment is the one the attempt
@@ -1597,8 +1615,11 @@ none; a missing or invalid artifact shows `artifact-missing` /
 `artifact-invalid`, and nothing in it reaches `ci-gate`
 ([run report](../../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report)).
 
-On a pull request it also gets `## Candidate selections (advisory)`: which
-failed tests a search for the tests of a *shipped* change would have run. The
+On a pull request it also gets `## Candidate selections (advisory)`: what a
+search for the tests of a *shipped* change proposes
+(`### Proposed selections`, from the document alone, so it never depends on
+the results), then which failed tests that would have run
+(`### Compared with this run's failures`). The
 scope job's `Describe the candidate selections` step (after the plan upload,
 `continue-on-error`, PR only) runs `ci-planner select --candidate-out …
 --candidate-plan resolved-plan.json`; `ci-rollup summarize

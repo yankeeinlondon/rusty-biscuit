@@ -42,7 +42,8 @@
   from the evidence available when
   scope resolves (while the authority is `notes`, a push also omits Linux when
   its pull request's run passed on the identical tree and base, except for
-  the packages whose Linux work that run did only in part), carries
+  the packages whose Linux work that run did only in part, and except for
+  the Linux lint of the packages no other OS may lint for it), carries
   unproved coverage forward from each environment's anchor, and certifies
   each environment on its own results on R2. Explicit `mode: full`
   validates the selected revision in full, without reuse. Windows and WSL2
@@ -81,11 +82,13 @@
   path: embedded into shipped code it is that package's source; read by a
   test, directly or through a document that transcludes it with `::file`, it
   adds one `{package, ubuntu-latest, L1}` cell narrowed to exactly those
-  tests. Another package's source file gets the same narrowed cell only
-  for a package that declares it in `[package.metadata.ci.tests]
-  source-inputs`. A test that examines only some recipes of a Just file
-  declares them in `just-recipes` and runs only when what they do changes.
-  Spell a test's repository reads in the forms the
+  tests. A changed file selects every package that compiles it (`mod`,
+  `#[path]`, `include!`, an embed), not only the one whose directory holds it,
+  on every event. Another package's source file that a test only opens while
+  it runs gets the narrowed cell only for a package that declares it in
+  `[package.metadata.ci.tests] source-inputs`. A test that examines only some
+  recipes of a Just file declares them in `just-recipes` and runs only when
+  what they do changes. Spell a test's repository reads in the forms the
   `rust-testing` skill lists. See `docs/cicd/test-inputs.md`.
 - **A pull request that changes only test code runs only the tests that use
   it.** A Rust file that only test builds compile, on both sides of the change,
@@ -192,8 +195,9 @@ those figures no longer apply. Refresh the figures with `gh run list
   exact-tree run carrying the same filter from any host
   (`docs/cicd/test-inputs.md`); and on a pull request the Linux lint of a
   package whose code compiles the same on both systems (`just
-  lint-portability`) is satisfied by a recorded macOS or Windows lint, which
-  the push that merges it runs again on Linux (`docs/cicd/evidence.md`).
+  lint-portability`) is satisfied by a recorded macOS or Windows lint. The
+  push that merges it lints it on Linux, as it does a package that check
+  refuses (`docs/cicd/evidence.md`).
 
 ## Just Runner
 

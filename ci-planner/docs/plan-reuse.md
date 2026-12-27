@@ -146,7 +146,7 @@ One more reason is known only once the selection is calculated:
 
 | Reason | When |
 | --- | --- |
-| `analysis-unavailable` | the search for affected tests ran out of time or could not read a commit's files, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it |
+| `analysis-unavailable` | the search for affected tests ran out of time, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it; or a commit's files could not be read, so [a package that compiles a changed file](docs/cicd/test-inputs.md#a-file-that-a-package-compiles) may be missing where another host would find it |
 
 Such a request keeps its key and may still reuse a recorded selection, but its
 own result is not published: `Outcome::withheld` is set, `selection_claim`
@@ -367,6 +367,7 @@ It takes every `select` option except `--plan-out`, plus:
 | `--repository-id N`, `--integration-ref REF` | the forge's verified repository identity (required) |
 | `--request-mode recheck\|full` | an admitted manual request's mode |
 | `--whole-run-proof SHA256` | the verified whole-run proof's digest; given exactly when `--proven-event` is. `--proven-event` combines with `--full-recovery-anchors`, which then plans no fallback for the proven environments, but not with `--anchors` |
+| `--reduced-packages-file FILE`, `--lint-packages-file FILE` | the packages whose Linux work, or only whose Linux lint, is planned although Linux is proven ([restoring](overview.md#restoring-what-a-pull-request-left-out)). Only with the proof, whose digest covers both lists |
 | `--partial-paths` | the change list is a partial list, so the request never shares |
 | `--context-out FILE` | where to write the `ci_planning_context` document (required) |
 

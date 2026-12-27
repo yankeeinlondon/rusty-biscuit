@@ -207,8 +207,9 @@ artifact renders as unavailable with the scope job's reason code (or
 `artifact-missing`) and leaves the rest of the report intact. See
 [Evidence coverage in the run report](../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report).
 
-On a pull request, Mode 1 also compares the `ci-candidate-selection` artifact
-with the failed tests of this run. It labels the misses reviewed in
+On a pull request, Mode 1 also lists the test selections proposed in the
+`ci-candidate-selection` artifact, whatever this run's results are, and compares
+them with the tests that failed. It labels the misses reviewed in
 [`candidate-misses.toml`](candidate-misses.toml), which nothing else reads.
 See [Candidate selections](../../ci-planner/docs/operations.md#candidate-selections).
 

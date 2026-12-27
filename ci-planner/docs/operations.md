@@ -191,9 +191,13 @@ The planner reports the miss in three places:
 When that line ends with `it is not shared (analysis-unavailable)`, the search
 for affected tests did not finish and
 [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows)
-was planned. The line before it says why. Nothing is wrong with the plan; the
-run only does more than it had to. If it repeats, look at the scope job's
-duration, or at whether its checkout has the base commit.
+was planned. The line before it says why. Usually nothing is wrong with the
+plan, and the run only does more than it had to. The exception is a line that
+begins `not every package that compiles a changed file is known`: Git could not
+supply a commit's files, so a package that
+[compiles a changed file from another directory](docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+may be missing. Fetch the base commit and plan again. If either repeats, look at
+the scope job's duration, or at whether its checkout has the base commit.
 
 Every code, what it means, and the order the planner checks them in is in
 [Miss reasons](plan-reuse.md#miss-reasons). Most misses are normal and need
@@ -532,8 +536,41 @@ flowchart LR
 ### Read the report
 
 A pull request's run report (the `Report CI results (advisory)` job's
-summary) ends with a **Candidate selections (advisory)** section. Each failed
-test of a changed package lands in one state:
+summary) ends with a **Candidate selections (advisory)** section. It has two
+parts: what the search proposes, and how that compares with what failed.
+
+**Proposed selections** says which tests would run if only the proposed ones
+did. It is there for every run, including one where every test passed or a
+build failed, because it comes from the search alone. For example, a pull
+request edits `half()` in a package `alpha`:
+
+| package | tier | environments | tests the search named | what would run after widening | why |
+| --- | --- | --- | --- | --- | --- |
+| alpha | L1 | macos-latest, ubuntu-latest | `alpha::l1` `cases::halves` | every test in `alpha`<br>`alpha::l1` `cases::halves` | every L1 test of alpha: no test of it was found that uses \`half\` (alpha/lib/src/lib.rs:8)<br>tests of alpha::l1 use \`half\` (alpha/lib/src/lib.rs:8) |
+| alpha | L2 | macos-latest, ubuntu-latest | no test | every L2 test (whole tier) | the whole L2 tier: no test of it was found that uses \`half\` (alpha/lib/src/lib.rs:8), and no L2 test of alpha is certain to run in every environment |
+| alpha | browser | macos-latest, ubuntu-latest | no test | no test | no change was found to reach this tier |
+
+Read a test as its test binary followed by its name: `alpha::l1`
+`cases::halves` is the test `cases::halves` in the package's `l1` test
+binary, and `alpha` alone is the library's own unit tests.
+
+**Widening** is the safety margin. When the search cannot follow part of a
+change, the proposal grows from single tests to a whole test binary, or to
+every test of the tier. The last column says why, widest first. A change to a
+manifest, `Cargo.lock`, or a shipped file that is not Rust always proposes the
+whole tier. So does an edit no test was found for. A proposal with too many
+tests for one test filter names their whole binaries instead, and says so.
+
+The lines above the table name each package that could not be searched, with
+the reason (the search has 120 seconds for the whole change), and each package
+whose search was limited. A package that could not be searched has no row. The
+sentence before the table names the revision and the plan the proposals are
+for, and the artifact that holds all of them: a cell lists 10 tests and the
+table 40 rows before the rest become a count. When no shipped code changed,
+one sentence says so and both parts are absent.
+
+**Compared with this run's failures** puts each failed test of a changed
+package in one state:
 
 | State | What it says about running fewer tests |
 | --- | --- |
@@ -543,13 +580,7 @@ test of a changed package lands in one state:
 | confirmed miss | a possible miss that a review attributed to the change |
 | not comparable | there is no result to compare: a test report is missing, a build failed, a test left no result, the environment cannot run the tier, or this run reused the cell |
 
-**Widening** is the safety margin. When the search cannot follow part of a
-change, the proposal grows from single tests to a whole test binary, or to
-every test of the tier. A change to a manifest, `Cargo.lock`, or a shipped file
-that is not Rust always proposes the whole tier.
-
-For example, suppose a pull request edits `half()` in a package `alpha`, and
-three tests fail:
+For example, suppose three tests fail after the edit to `half()`:
 
 ```text
 | possible miss      | alpha/ubuntu-latest/L1 | alpha::l1::other::fails    | not reviewed |
@@ -557,9 +588,7 @@ three tests fail:
 | inside candidates  | alpha/ubuntu-latest/L1 | alpha::l1::cases::halves   |              |
 ```
 
-Only the first needs attention. The section also names each package that could
-not be searched, with the reason (the search has 120 seconds for the whole
-change), and each package whose search was limited.
+Only the first needs attention.
 
 A run with no failed test is evidence too, but weak evidence: it shows only
 that nothing was missed because nothing failed.
@@ -641,7 +670,7 @@ The document lists, for each package whose shipped code changed:
 | `tiers[].gate`, `tiers[].environments` | the plan's cells the proposal is for |
 | `tiers[].candidates` | the tests the search named |
 | `tiers[].whole_tier`, `tiers[].selection` | what would run after widening: every test of the tier, or these |
-| `tiers[].reasons` | why each part was chosen |
+| `tiers[].reasons` | why each part was chosen, the widest first: whole tiers, then whole binaries, then single tests. The first 12 are listed and the rest counted |
 
 `plan_sha256` and `head` tie the document to one plan. The report refuses a
 document that names another.

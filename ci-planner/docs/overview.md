@@ -118,27 +118,46 @@ let decisions = verify_selection(&selection, &context, &|request| decide(request
 let applied = apply_evidence(&selection, &context, &decisions, today)?;
 ```
 
+## Finding the packages that compile a changed file
+
+A changed file selects the package whose directory holds it. It must also
+select any other package that compiles it: if `beta`'s library embeds
+`docs/guide.md`, an edit of that document changes `beta`. `select` answers
+this for every plan that compares two commits, whatever the event.
+[A file that a package compiles](docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+shows what a developer sees.
+
+1. **Read both sides.** `Tools::source_tree` gives the files of the base commit
+   and of the checkout, with an index of which Cargo targets compile each file.
+   When the checkout has uncommitted changes, they are laid over the head
+   commit. Each side is read once per plan. Anchored environments each compare
+   with their own base.
+2. **Classify.** `selection::changes` decides what each changed file is to each
+   package that compiles it: shipped, unknown, or test-only. Shipped or unknown
+   gives the package ordinary selection. A file that is not Rust and that only
+   tests embed becomes a test input.
+3. **Keep the owners.** Selection by directory still applies. The step above
+   only adds packages, so an unreadable commit loses the added ones and
+   nothing else; the plan is then withheld from sharing.
+
+`Tools::source_tree` answers `None` by default. A test or a replay that does
+not override it therefore gets selection by directory alone. An implementation
+that wraps `ProcessTools`, as the pre-push hook does, must forward `source_tree`
+*and* `files`, or it plans less than CI would.
+
 ## Narrowing a change to its tests
 
 For a pull request that changes only test code, `select` plans just the tests
 that use the change. What that means for a developer, with an example of each
 outcome, is in
 [When only test code changed](../../docs/cicd/test-inputs.md#when-only-test-code-changed).
-Inside the planner it takes three steps, before any cell exists:
+It starts from the classification above, before any cell exists:
 
-1. **Read both sides.** `Tools::source_tree` gives the files of the base commit
-   and of the checkout, with an index of which Cargo targets compile each file.
-   When the checkout has uncommitted changes, they are laid over the head
-   commit. If a file differs between the two sides and is not in the caller's
-   list, nothing is narrowed.
-2. **Classify.** `selection::changes` decides, for each package that uses a
-   changed Rust file, whether it is shipped, unknown, or test-only. The first
-   two give the package ordinary selection.
-3. **Search.** `selection::test_code` asks Tree Hugger which tests each edit
-   reaches, and turns the answer into selectors for each tier.
-
-`Tools::source_tree` answers `None` by default. A test or a replay that does
-not override it therefore gets ordinary scope.
+1. **Check the list.** If a file differs between the two sides and is not in
+   the caller's list, or a side cannot be read, nothing is narrowed.
+2. **Search.** For each package whose changed Rust files are all test-only,
+   `selection::test_code` asks Tree Hugger which tests each edit reaches, and
+   turns the answer into selectors for each tier.
 
 ### Searching a shipped change
 
@@ -161,10 +180,22 @@ ci-planner resolve … --event push --full-recovery-anchors policy-uncertified \
   --reduced-packages-file reduced-packages.json   # ["darkmatter"]
 ```
 
-The plan then names them in `restored`, and Linux is no longer among its
-`proven_environments`. A list that is malformed, out of order, or names a
-package the head does not have is an error that says which element is wrong;
-the caller plans again without the proof. An empty list restores nothing.
+`--lint-packages-file FILE` is a second list of the same shape, for packages
+that need only their Linux lint again because
+[no other system's lint can stand for it](#which-packages-lint-the-same-everywhere).
+Each gets its ordinary lint cell on Linux, with the cell's other checks, and no
+compile check or test there. For `["biscuit-file"]` the plan's only Linux cell
+is:
+
+```text
+biscuit-file/ubuntu-latest/lint  … restored after the merge: a lint on another system does not check all that Linux lint does
+```
+
+Either list alone brings Linux back. The plan then names the packages of both in
+`restored`, and Linux is no longer among its `proven_environments`. A list that
+is malformed, out of order, or names a package the head does not have is an
+error that says which element is wrong, and so is a package in both lists; the
+caller plans again without the proof. An empty list restores nothing.
 
 ## Which packages lint the same everywhere
 

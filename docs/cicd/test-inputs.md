@@ -21,9 +21,10 @@ The planner writes its decision as one JSON document, the **plan**, which every
 later CI job reads instead of deciding anything again.
 
 The planner selects packages by *source*: a changed `.rs` file (or another
-code suffix) selects the package that owns it, unless
+code suffix) selects the package whose directory holds it and
+[every other package that compiles it](#a-file-that-a-package-compiles), unless
 [only tests compile it](#when-only-test-code-changed). Everything else — docs,
-manifests, lockfiles, fixtures — selects nothing. That rule is what keeps CI
+manifests, lockfiles, fixtures — selects nothing, unless code reads it. That rule is what keeps CI
 affordable: a typo fix in a README does not rebuild and retest a package. A
 shell script inside a package's directory counts as source, so it selects that
 package's whole Rust workload unless it is
@@ -42,6 +43,50 @@ This was not rare. Replaying `main`'s history since 2026-08-01, 32 of 62
 merges changed a non-source file that some test of an unselected package
 reads. Those tests simply did not run.
 
+## A file that a package compiles
+
+A package's code is not always in the package's own directory. A test can
+include a helper module of another package, and a library can embed a Markdown
+document from `docs/`. When such a file changes, the package that compiles it
+can break, so the planner selects that package too.
+
+To find these packages, the planner follows every `mod`, `#[path]`,
+`include!`, `include_str!`, and `include_bytes!` from the first file of each
+Cargo target, both before and after the change
+([Which targets compile a file](evidence-client/docs/input-routes.md#which-targets-compile-a-file)).
+Both sides count, so removing an embed together with its file still tests the
+package that had it.
+
+Suppose the change is in the left column, and nothing else changed:
+
+| Changed file | Who compiles it | What is planned |
+|---|---|---|
+| `alpha/tests/common/mod.rs` | the tests of `alpha`, and those of `beta` with `#[path]` | on a pull request, [the tests that use it](#when-only-test-code-changed) in both; on a push, both packages whole |
+| `docs/guide.md` | the library of `beta`, with `include_str!` | `beta` as if its own source changed, on every event |
+| `docs/guide.md` | a file the library of `beta` pulls in with `include!` | the same |
+| `alpha/data/case.txt` | an example, benchmark, or build script of `alpha` | `alpha` as if its own source changed |
+| `alpha/data/case.txt` | one test binary of `beta` | [one narrowed Linux cell](#what-a-changed-test-input-schedules) for `beta` |
+| `README.md` | nobody | nothing |
+
+This does not depend on the event. A push, a dispatch, and a pull request
+find the same packages; only a pull request may then narrow the ones whose
+*tests* alone compile a Rust file. A push that tests environments from
+different earlier commits compares each environment with its own commit.
+A full run asks nothing, because it plans every package anyway.
+
+Some includes cannot be followed, because their path is computed:
+
+| Written in shipped code | A change to `alpha/data/table.txt` |
+|---|---|
+| `include_str!(concat!(env!("OUT_DIR"), "/table.txt"))` | selects `alpha`: the ending names a file like it |
+| `include_str!(env!("TABLE"))` | selects nothing by itself, or every document would select `alpha`; the planner names the include on stderr |
+
+If Git cannot supply the base commit's files, only the packages that compile
+the file after the change are found; if it cannot supply the changed commit's,
+only the package directories decide. Either way the planner says so on stderr and
+[does not share the plan](ci-planner/docs/plan-reuse.md#miss-reasons)
+with other runs.
+
 ## How the tests that read a file are found
 
 The planner derives the mapping from source code; nobody maintains it. The
@@ -58,6 +103,12 @@ string literals that name repository paths, in exactly these forms:
   directory counts as a read of every file under it.
 - **A full repository path** written as a literal (for example in a table of
   documents a test walks), in a file that reads through a root somewhere.
+
+An embed in a form this index does not read, such as
+`include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/data/case.txt"))` or one in
+a file pulled in with `include!`, is still found, because
+[the compiled files](#a-file-that-a-package-compiles) are followed separately.
+Which test uses it is then not known, so every L1 test of that binary runs.
 
 Everything else is ignored on purpose. Tests write thousands of fixture files
 into temporary directories using names like `.claude/skills/x/SKILL.md` or
@@ -131,9 +182,20 @@ change to the file it reads would not run.
 Only a reference an L1 test can reach gets a unit. Tier is read from the
 test's path (`level2_`, `level3_`, `browser_`, `real_`, and `slow_` markers on
 any segment), never from the binary's name: `biscuit-tui-cli::level2` holds
-L1 tests. A helper gets no unit only when its binary holds no L1 test at all.
+L1 tests. A helper gets no unit only when its binary can hold no L1 test.
 A target whose `required-features` the package's CI `features` do not
 enable gets no unit either, because the L1 cell never compiles it.
+
+Some binaries show no L1 test in their source because a macro writes the tests.
+The planner does not expand macros, so what a helper there selects depends on
+how sure it is that an L1 test exists:
+
+| The helper's binary holds | What runs | Why |
+|---|---|---|
+| a visible L1 test | the whole binary | the filter is sure to match something |
+| only visible L2 tests, and `rows!(reads);`, where every rule of the binary's own `rows!` writes a plain `#[test]` | the whole binary | the macro is sure to write an L1 test |
+| only visible L2 tests, and `other::cases!(reads);`, a macro from another crate | every L1 test of the package | the binary may hold no L1 test after all, and a filter that matches nothing fails its cell |
+| only visible L2 tests, and no macro that could write another | nothing | no L1 test can reach the helper |
 
 ### How changed paths reach the planner
 
@@ -142,9 +204,9 @@ Every caller gives the planner the same three lists, derived from one
 
 | List | Holds | Read for |
 |---|---|---|
-| changed | every path the diff names, a rename's destination included | source ownership and test inputs |
-| deleted | the removed paths, a subset of changed | the change inventory and the archive-path guard |
-| renamed from | a rename's old path, never in changed | tests that still name the file that moved away |
+| changed | every path the diff names, a rename's destination included | source ownership, the packages that compile it, and test inputs |
+| deleted | the removed paths, a subset of changed | the same, and the change inventory and the archive-path guard |
+| renamed from | a rename's old path, never in changed | the packages that compiled it, and tests that still name the file that moved away |
 
 For example, a commit that deletes `gone.rs` and renames `old.md` to
 `new.md` produces this NUL-delimited argument tail (`␀` marks each NUL):
@@ -235,9 +297,11 @@ Each edit is decided on its own, for each test binary that compiles the file,
 and the answers are joined afterwards. So finding the test for one edit never
 hides another edit nothing was found for.
 
-This applies only to a pull request's complete list of changes. A push, a full
-run, a release, and a list of paths that leaves out a changed file are always
-planned in the ordinary way.
+Running only some tests applies only to a pull request's complete list of
+changes. For a push, a full run, a release, and a list of paths that leaves out
+a changed file, a package whose tests compile a changed file is planned whole.
+For example, a push that changes a helper which the tests of `alpha` and `beta`
+both include plans all of `alpha` and all of `beta`.
 
 ### What each kind of edit selects
 
@@ -252,15 +316,76 @@ second one, `tests/level2/`, for terminal (L2) tests.
 | a test in `tests/level2/` | that test, in the L2 tier | the test's name and binary decide its tier |
 | a `use` line, a deleted test, or a moved file | every test of `alpha::l1` | no single function changed, so there is nothing to follow |
 | a helper no test is found to use | every test of `alpha::l1` | the search may have missed a caller |
+| a helper that an attribute may use, as in `#[serde(default = "helper")]` or `#[case(helper(1))]`, or a constant in a format string, `"{LIMIT}"`, even when a test also uses it directly | every test of `alpha::l1` | a macro uses it there, and the search cannot tell which tests that reaches ([below](#uses-in-an-attribute-or-a-format-string)) |
 | a test under `#[cfg(unix)]`, or one marked `#[ignore]` | every test of `alpha::l1` | naming a test that is not there would fail the cell on Windows |
+| a `use` line in a binary that also holds `rows!(level2_draws);` | every test of that binary, and every L2 test of `alpha` | the macro may write an L2 test ([below](#tests-that-a-macro-writes)) |
 | a file `beta`'s tests include with `#[path]` | the tests found in `alpha`, and every test of the binary in `beta` | the search covers one package's directory |
 | `src/lib.rs`, even just its `#[cfg(test)] mod tests { … }` | the whole package, and a compile check of its dependents | the file also holds code that ships |
 | a `.rs` fixture no target compiles | the whole package | nothing shows what it is for |
 | the last file of a test binary, deleted | the whole package | the binary that held its tests is gone |
 
-"Every test of `alpha::l1`" still leaves out the other tiers and the compile
-checks. A tier runs whole when the binary's tests in it are all conditional,
-because no filter is then sure to match something on every system.
+"Every test of `alpha::l1`" covers each tier the binary may hold a test of. It
+leaves out the other tiers and the compile checks. A tier runs whole when none
+of the binary's tests in it is certain to run on every system, for example
+because they all have a condition, or because only a macro may write one. A
+filter could then match nothing, which fails the cell.
+
+#### Uses in an attribute or a format string
+
+The search follows names written in code. A macro can also use a function that
+is named only in the text of an attribute:
+
+```rust
+struct Config {
+    #[serde(default = "default_count")]
+    count: u32,
+}
+```
+
+A test that parses a `Config` depends on `default_count()` without naming it.
+So when `default_count()` changes, or a helper it calls does, the planner runs
+every test of the binary, and the reason names the line:
+
+```text
+every L1 test of alpha::l1: the callers of `default_count` (alpha/lib/tests/l1/config.rs:3) are not all known: the attribute or format string at alpha/lib/tests/l1/config.rs:8 may use `default_count`
+```
+
+To run fewer tests, keep such helpers in the smallest test binary that needs
+them. Names are compared as text, so giving a helper a name that no attribute
+uses also avoids this. Which attributes are read, and the few uses that are still
+missed, is listed in
+[Deciding whether to trust a test list](../../tree-hugger/docs/blast-radius.md#deciding-whether-to-trust-a-test-list).
+
+#### Tests that a macro writes
+
+A macro can write tests, and the planner sees only the call:
+
+```rust
+macro_rules! rows {
+    ($name:ident) => { #[test] fn $name() { /* … */ } };
+}
+
+rows!(level2_draws);    // an L2 test, by its name
+```
+
+When every test of a binary has to run, the planner reads the binary's files for
+signs of such tests, and adds each tier they may be in. It only ever adds a tier
+the package declares in `tiers`.
+
+| In a file of the binary | Tiers added |
+|---|---|
+| a name or string starting with `level2_` or `browser_`, in the arguments of a macro called outside every function, or in the body of any `macro_rules!` | L2, or browser |
+| a module named `level2_…` or `browser_…` | L2, or browser |
+| a call, outside every function, of a macro this binary does not define, such as `other::cases!(one);` | L2 and browser, and L1 by the next row |
+| a call of a macro that may write a test, outside every function and every module named for another tier | L1 |
+| a test the search does not list: in a file from `include!` or from outside the package's directory, or with an attribute it does not know, such as `#[wasm_bindgen_test]` | the tier of its name |
+| an `include!` or a module that cannot be followed | every declared tier |
+
+A macro called inside a function adds nothing, and neither does one known to
+write no test, such as `thread_local!`. The items inside `proptest!`, `cfg_if!`,
+and `paste!` are read as if they were written directly. Writing the marker on
+the module around a call, `mod level2_rows { rows!(draws); }`, keeps the macro
+from adding L1.
 
 ### When a package never narrows
 
@@ -292,8 +417,9 @@ Windows and WSL2 are planned whole, as for any merge. No push runs macOS, so a
 macOS failure outside the selected tests is found by the next ordinary run of
 the package there.
 
-A test the search does not see (one a macro writes, for example) is
-run by that push rather than by the pull request.
+The search does not list the tests a macro writes. The pull request runs them
+when an edit makes it run [every test of their binary](#tests-that-a-macro-writes).
+When an edit selects only named tests, this push is what runs the macro's.
 
 ### Preview it
 
@@ -315,13 +441,16 @@ Work narrowed for this change
 
 The index runs only for changed, deleted, or renamed-away files that are not
 source, plus any source file a package declares as a `source-inputs` entry
-(next section). For each reference it finds:
+(next section) or embeds in a test. For each reference it finds:
 
-- **In shipped code** (an embed outside tests): the file is compiled into the
-  product, so it is treated as that package's source and selected normally.
-  This is rare — once in 1,174 commits of history.
+- **In shipped code** (an embed outside tests, including in an example, a
+  benchmark, or a build script): the file is treated as that package's source
+  and selected normally, with its lint, L1, and compile checks. For example, a
+  change to an image that `src/lib.rs` embeds with `include_bytes!` plans the
+  same work as a change to `src/lib.rs`.
 - **In test code:** the package gets **one** L1 cell on `ubuntu-latest` whose
-  `test_filter` names exactly the tests that read the file. No lint, no compile
+  `test_filter` names exactly the tests that read the file, or that has no
+  filter when [only a macro may write them](#how-the-tests-that-read-a-file-are-found). No lint, no compile
   check, no other operating system, no dependent packages. If the plan already
   runs that package's whole L1 suite, nothing is added. If the package's own
   test code changed too, its Linux L1 cell runs the tests of both, and its
@@ -349,6 +478,10 @@ reading package names such files in its own manifest:
 [package.metadata.ci.tests]
 source-inputs = ["scripts/kache-config-merge.py", "scripts/kache-host.sh"]
 ```
+
+Declare only files a test opens *while it runs*. A test that compiles another
+package's file, with `#[path]`, `include!`, or `include_str!`, needs no entry:
+[the planner follows those](#a-file-that-a-package-compiles).
 
 A change to a declared path is scanned like a changed test input, and only the
 declaring package's references count. The declaration says *that* the
@@ -406,7 +539,10 @@ declared:
   such as `just {{ name }}`;
 - the plan has no base commit to compare with;
 - the declaration no longer matches the repository: the file, binary, or
-  recipe is gone. A test name that is gone runs its whole binary.
+  recipe is gone. A test name that is gone runs its whole binary. A test that
+  only a macro writes is not visible by name either, so it runs its binary, or
+  [every L1 test of the package](#how-the-tests-that-read-a-file-are-found)
+  when the binary may hold none.
 
 If Git cannot supply the files of one of the two commits, the test runs too,
 and that plan is not shared with other runs.
@@ -511,17 +647,24 @@ for, since the tests that use the others were not selected.
 ### What the run's report shows
 
 The run's report has a section **Work narrowed for this change**. It lists
-each narrowed cell with its kind, the tests it ran (the first ten, then a
-count), and the planner's reason, and each tier the planner left out entirely,
-which has no cell and so no result row of its own:
+each narrowed cell with its kind, the tests it ran, and the planner's reason,
+and each tier the planner left out entirely, which has no cell and so no result
+row of its own. A cell that both kinds of change narrowed gives both reasons. A
+row lists ten tests and counts the rest; the complete list is the cell's
+`selectors` in `resolved-plan.json`, which the run uploads as its resolved-plan
+artifact:
 
 | cell | what ran | affected tests | why |
 |---|---|---|---|
-| `sniff-cli/macos-latest/L2` | `test-code`: only the tests that use changed test code | `sniff-cli::l2` `level2_help_renders` | only test code changed |
-| `sniff-cli/macos-latest/browser` | left out: no test, build, or lint work was scheduled | none | no browser test uses the change |
+| `sniff-cli/macos-latest/L2` | `test-code`: only the tests that use changed test code | `sniff-cli::l2` `level2_help_renders` | tests of sniff-cli::l2 use \`render_help\` (sniff/cli/tests/l2/help.rs:12) |
+| `biscuit-icon-cli/ubuntu-latest/L1` | `test-input`: only the tests that read a changed file | `biscuit-icon-cli::cli` `recipes::install` | test input biscuit-icon/justfile changed; runs only the 1 test unit(s) of biscuit-icon-cli that read it |
+| `sniff-cli/macos-latest/browser` | left out: no test, build, or lint work was scheduled | none | no changed test code reaches the browser tier |
 
 Each area's own audit prints the same section for its packages. The section is
-absent when nothing was narrowed.
+absent when nothing was narrowed. A tier that a change makes run in full is not
+narrowed, so it has no row. The plan's reason for its package says what widened
+it: `only test code of alpha changed; runs all of L2, because …`. The scope
+job's summary shows that reason under **Packages**.
 
 ## When a local run stands in for CI
 
@@ -628,11 +771,14 @@ skill.
 ## Limits
 
 - Python and TypeScript test suites are not indexed.
-- A test reading another package's *source* file is selected only when the
-  reading package declares that file in `source-inputs`.
-- A file a build script embeds is not known to be source. A change to it runs
-  the tests that name it, or the directory it is in, and not the package's
-  ordinary work.
+- A test that opens another package's *source* file while it runs is selected
+  only when its package declares that file in `source-inputs`.
+- A file a build script opens while it runs (`fs::read("table.txt")`) is not
+  known to be source. A change to it runs the tests that name it, or the
+  directory it is in, and not the package's ordinary work. A file the build
+  script embeds with `include_str!` is known.
+- An include of shipped code whose whole path is computed names no file. The
+  planner reports it on stderr and selects nothing for it.
 - A path named inside a shared helper module (`tests/common/…`) schedules
   every L1 test in every binary that includes the module. Spell the path in
   the one binary that needs it, as the kache suites' `repo_inputs()` do.
@@ -848,6 +994,7 @@ it is scheduled. The full verifier rules and reason codes are in
 | Piece | File |
 |---|---|
 | The index | `ci-planner/lib/src/inputs/scan.rs` |
+| Tests that a macro may write | `ci-planner/lib/src/inputs/written.rs` |
 | Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
 | Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
 | Declared recipes | `just-recipes` in `[package.metadata.ci.tests]`; `validate_just_recipes` in `ci-planner/lib/src/policy/package.rs`, the comparison in `ci-planner/lib/src/inputs/recipes.rs`, what a recipe runs in `evidence-client/lib/src/git_inputs/just/` ([details](../../evidence-client/docs/input-routes.md#what-a-recipe-runs)) |

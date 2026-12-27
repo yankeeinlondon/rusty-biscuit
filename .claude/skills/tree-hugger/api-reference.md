@@ -548,6 +548,8 @@ analyze(SnapshotRequest { directory, base: &dyn SnapshotView, head: &dyn Snapsho
     -> Result<SnapshotReport { changes, limits, errors, tests }, SnapshotError>   // two committed trees, one Rust package
 // SnapshotChange { path, line, subject: ChangeSubject::{Declaration { name, kind, runnable_test }, FileLevel, Moved { from }},
 //     tests: Vec<SnapshotTest>, uncertainties: Vec<Uncertainty> }
+// Uncertainty::{NameOnly, UnexpandedHelper, UnfollowedNameOnlyHelper, OwnerlessUse, UnresolvedPlacement, UncertainCaller,
+//     FileFallback, UnplacedTest, TextUse { name, path, line }}   // Clone, not Copy; Display is the reason a plan prints
 // SnapshotTest { path, target: Option<SnapshotTarget { kind, name }>, name, unplaced, condition, ignored, expands }
 ```
 
