@@ -3,7 +3,7 @@ kind: plan
 total-phases: 7
 created: 2026-12-26
 status: planned
-phase: 6
+phase: 8
 agent: claude/opus
 yolo: 'true'
 source_files_during_phase_1:
@@ -184,6 +184,8 @@ packages:
     - test-toolkit
     - tree-hugger
     - '@rusty-biscuit/evidence-store'
+    - biscuit-icon-cli
+    - claudine
 source_files_during_phase_3:
     - .gitattributes
     - .github/ci/schemas/contract.json
@@ -522,6 +524,441 @@ docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
     - .claude/skills/os/ci-evidence.md
     - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+    - biscuit-icon/cli/tests/cli.rs
+    - ci-planner/cli/tests/l1/prebuilt_smoke.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/justfile
+    - ci-planner/lib/src/host.rs
+    - ci-planner/lib/src/inputs.rs
+    - ci-planner/lib/src/inputs/recipes.rs
+    - ci-planner/lib/src/inputs/scan.rs
+    - ci-planner/lib/src/maintenance.rs
+    - ci-planner/lib/src/maintenance/sync_recipe.rs
+    - ci-planner/lib/src/policy.rs
+    - ci-planner/lib/src/policy/package.rs
+    - ci-planner/lib/src/selection/release.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/src/tables.rs
+    - ci-planner/lib/tests/l1/inputs.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/maintenance.rs
+    - ci-planner/lib/tests/l1/policy.rs
+    - ci-planner/lib/tests/l1/recipes.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - ci-planner/lib/tests/l1/workspace_audit.rs
+    - ci-planner/tests/fixtures/example/case.json
+    - ci-planner/tests/fixtures/example/change.patch
+    - ci-planner/tests/fixtures/example/replay.py
+    - claudine/lib/build.rs
+    - claudine/lib/src/composition/inventory.rs
+    - claudine/lib/src/composition/inventory/tests.rs
+    - claudine/lib/src/composition/inventory/walk.rs
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/installed_registration.rs
+    - claudine/lib/tests/l1/tts_phase5_contract.rs
+    - scripts/Cargo.toml
+    - tools/test-toolkit/Cargo.toml
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+    - tools/test-toolkit/tests/just_recipes/main.rs
+    - tools/test-toolkit/tests/kache_recipe_contracts.rs
+docs_updated_during_phase_6:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - CLAUDE.md
+    - ci-planner/README.md
+    - ci-planner/docs/operations.md
+    - ci-planner/docs/overview.md
+    - docs/cicd/test-inputs.md
+    - docs/distribution.md
+    - docs/topics/ci-cd.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/just/SKILL.md
+    - .claude/skills/rust-devops/ci-cd.md
+    - .claude/skills/rust-testing/ci-execution.md
+source_files_during_phase_7:
+    - .github/ci/candidate-misses.toml
+    - .github/workflows/ci.yml
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/lib/src/adapter.rs
+    - ci-planner/lib/src/selection/test_code.rs
+    - ci-planner/lib/src/selection/test_code/shipped.rs
+    - ci-planner/lib/tests/l1/candidates.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - scripts/ci-rollup-candidates-tests.rs
+    - scripts/ci-rollup-candidates.rs
+    - scripts/ci-rollup-tests.rs
+    - scripts/ci-rollup.rs
+    - scripts/ci/fixtures/candidate-selection/candidate-selection.json
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_7:
+    - .github/ci/README.md
+    - CLAUDE.md
+    - ci-planner/docs/operations.md
+    - ci-planner/docs/overview.md
+    - docs/cicd/schema-versions.md
+    - docs/topics/ci-cd.md
+    - evidence-client/docs/input-validation.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+    - .claude/skills/os/ci-evidence.md
+    - .claude/skills/rust-devops/ci-cd.md
+source-code:
+    - .gitattributes
+    - .github/ci/candidate-misses.toml
+    - .github/ci/schemas/contract.json
+    - .github/workflows/_package-ci.yml
+    - .github/workflows/_wsl-ci.yml
+    - .github/workflows/ci.yml
+    - Cargo.lock
+    - Cargo.toml
+    - biscuit-icon/cli/tests/cli.rs
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/prebuilt_smoke.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/justfile
+    - ci-planner/lib/Cargo.toml
+    - ci-planner/lib/build.rs
+    - ci-planner/lib/src/adapter.rs
+    - ci-planner/lib/src/adapter/checkout.rs
+    - ci-planner/lib/src/adapter/resolve.rs
+    - ci-planner/lib/src/apply.rs
+    - ci-planner/lib/src/context.rs
+    - ci-planner/lib/src/context/framing.rs
+    - ci-planner/lib/src/decisions.rs
+    - ci-planner/lib/src/host.rs
+    - ci-planner/lib/src/inputs.rs
+    - ci-planner/lib/src/inputs/recipes.rs
+    - ci-planner/lib/src/inputs/scan.rs
+    - ci-planner/lib/src/lib.rs
+    - ci-planner/lib/src/maintenance.rs
+    - ci-planner/lib/src/maintenance/sync_recipe.rs
+    - ci-planner/lib/src/notes.rs
+    - ci-planner/lib/src/notes/command.rs
+    - ci-planner/lib/src/policy.rs
+    - ci-planner/lib/src/policy/package.rs
+    - ci-planner/lib/src/projection.rs
+    - ci-planner/lib/src/projection/outcome.rs
+    - ci-planner/lib/src/projection/owners.rs
+    - ci-planner/lib/src/request.rs
+    - ci-planner/lib/src/selection.rs
+    - ci-planner/lib/src/selection/anchors.rs
+    - ci-planner/lib/src/selection/builds.rs
+    - ci-planner/lib/src/selection/cells.rs
+    - ci-planner/lib/src/selection/changes.rs
+    - ci-planner/lib/src/selection/portability.rs
+    - ci-planner/lib/src/selection/readers.rs
+    - ci-planner/lib/src/selection/release.rs
+    - ci-planner/lib/src/selection/schedule.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/src/selection/test_code.rs
+    - ci-planner/lib/src/selection/test_code/shipped.rs
+    - ci-planner/lib/src/tables.rs
+    - ci-planner/lib/tests/l1/adapter.rs
+    - ci-planner/lib/tests/l1/admission.rs
+    - ci-planner/lib/tests/l1/candidates.rs
+    - ci-planner/lib/tests/l1/context.rs
+    - ci-planner/lib/tests/l1/decisions.rs
+    - ci-planner/lib/tests/l1/inputs.rs
+    - ci-planner/lib/tests/l1/lint_credit.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/maintenance.rs
+    - ci-planner/lib/tests/l1/notes.rs
+    - ci-planner/lib/tests/l1/policy.rs
+    - ci-planner/lib/tests/l1/portability.rs
+    - ci-planner/lib/tests/l1/projection.rs
+    - ci-planner/lib/tests/l1/recipes.rs
+    - ci-planner/lib/tests/l1/reference.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - ci-planner/lib/tests/l1/workspace_audit.rs
+    - ci-planner/tests/fixtures/example/case.json
+    - ci-planner/tests/fixtures/example/change.patch
+    - ci-planner/tests/fixtures/example/replay.py
+    - claudine/lib/build.rs
+    - claudine/lib/src/composition/inventory.rs
+    - claudine/lib/src/composition/inventory/tests.rs
+    - claudine/lib/src/composition/inventory/walk.rs
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/installed_registration.rs
+    - claudine/lib/tests/l1/tts_phase5_contract.rs
+    - evidence-client/cli/src/capture.rs
+    - evidence-client/cli/src/producers.rs
+    - evidence-client/cli/src/readers.rs
+    - evidence-client/cli/tests/l1/activation.rs
+    - evidence-client/cli/tests/l1/capture.rs
+    - evidence-client/cli/tests/l1/compatibility.rs
+    - evidence-client/justfile
+    - evidence-client/lib/src/activation.rs
+    - evidence-client/lib/src/contracts.rs
+    - evidence-client/lib/src/contracts/attempt_proof.rs
+    - evidence-client/lib/src/contracts/cell_record.rs
+    - evidence-client/lib/src/contracts/command.rs
+    - evidence-client/lib/src/contracts/command_record.rs
+    - evidence-client/lib/src/contracts/migration_journal.rs
+    - evidence-client/lib/src/contracts/original.rs
+    - evidence-client/lib/src/contracts/parse.rs
+    - evidence-client/lib/src/contracts/pointers.rs
+    - evidence-client/lib/src/contracts/promotion_boundary.rs
+    - evidence-client/lib/src/contracts/test_filter.rs
+    - evidence-client/lib/src/failure_reports/reconcile.rs
+    - evidence-client/lib/src/git_inputs/identity.rs
+    - evidence-client/lib/src/git_inputs/identity/v1.rs
+    - evidence-client/lib/src/git_inputs/just.rs
+    - evidence-client/lib/src/git_inputs/just/closure.rs
+    - evidence-client/lib/src/git_inputs/just/graph.rs
+    - evidence-client/lib/src/git_inputs/just/lexer.rs
+    - evidence-client/lib/src/git_inputs/just/model.rs
+    - evidence-client/lib/src/git_inputs/just/parse.rs
+    - evidence-client/lib/src/git_inputs/just/shell.rs
+    - evidence-client/lib/src/git_inputs/just/v1.rs
+    - evidence-client/lib/src/git_inputs/mod.rs
+    - evidence-client/lib/src/git_inputs/policy.rs
+    - evidence-client/lib/src/git_inputs/routes.rs
+    - evidence-client/lib/src/git_inputs/routes/cfg.rs
+    - evidence-client/lib/src/git_inputs/routes/facts.rs
+    - evidence-client/lib/src/git_inputs/routes/index.rs
+    - evidence-client/lib/src/git_inputs/routes/manifest.rs
+    - evidence-client/lib/src/git_inputs/routes/predicate.rs
+    - evidence-client/lib/src/git_inputs/routes/refine.rs
+    - evidence-client/lib/src/git_inputs/routes/tokens.rs
+    - evidence-client/lib/src/git_inputs/routes/tree.rs
+    - evidence-client/lib/src/hosted.rs
+    - evidence-client/lib/src/inbox/payload.rs
+    - evidence-client/lib/src/keys.rs
+    - evidence-client/lib/src/migration/export.rs
+    - evidence-client/lib/src/migration/import.rs
+    - evidence-client/lib/src/pending.rs
+    - evidence-client/lib/src/pending/manifest.rs
+    - evidence-client/lib/src/plan_contract.rs
+    - evidence-client/lib/src/plan_contract/cells.rs
+    - evidence-client/lib/src/plan_contract/fields.rs
+    - evidence-client/lib/src/plan_contract/maintenance.rs
+    - evidence-client/lib/src/plan_contract/refined.rs
+    - evidence-client/lib/src/plan_contract/reporting.rs
+    - evidence-client/lib/src/plan_contract/selectors.rs
+    - evidence-client/lib/src/plan_contract/support.rs
+    - evidence-client/lib/src/plan_contract/validate.rs
+    - evidence-client/lib/src/promotion.rs
+    - evidence-client/lib/src/qualification/commands.rs
+    - evidence-client/lib/src/qualification/decision.rs
+    - evidence-client/lib/src/qualification/execution.rs
+    - evidence-client/lib/src/qualification/lineage.rs
+    - evidence-client/lib/src/qualification/lookup.rs
+    - evidence-client/lib/src/qualification/maintenance.rs
+    - evidence-client/lib/src/qualification/mod.rs
+    - evidence-client/lib/src/qualification/plan.rs
+    - evidence-client/lib/src/qualification/plan/environment.rs
+    - evidence-client/lib/src/qualification/plan/reporting.rs
+    - evidence-client/lib/src/qualification/resolve.rs
+    - evidence-client/lib/src/recording.rs
+    - evidence-client/lib/src/recording/capture.rs
+    - evidence-client/lib/src/recording/capture/session.rs
+    - evidence-client/lib/src/recording/observe.rs
+    - evidence-client/lib/src/recording/public_proof.rs
+    - evidence-client/lib/src/recording/retry.rs
+    - evidence-client/lib/src/recording/staged.rs
+    - evidence-client/lib/src/retention/classify.rs
+    - evidence-client/lib/tests/l1/activation.rs
+    - evidence-client/lib/tests/l1/attempt_proofs.rs
+    - evidence-client/lib/tests/l1/capture.rs
+    - evidence-client/lib/tests/l1/certify_attempt.rs
+    - evidence-client/lib/tests/l1/command_records.rs
+    - evidence-client/lib/tests/l1/common/files.rs
+    - evidence-client/lib/tests/l1/common/mod.rs
+    - evidence-client/lib/tests/l1/differential.rs
+    - evidence-client/lib/tests/l1/evaluate.rs
+    - evidence-client/lib/tests/l1/execution.rs
+    - evidence-client/lib/tests/l1/failure_reports.rs
+    - evidence-client/lib/tests/l1/generations.rs
+    - evidence-client/lib/tests/l1/hosted.rs
+    - evidence-client/lib/tests/l1/inbox.rs
+    - evidence-client/lib/tests/l1/input_boundaries.rs
+    - evidence-client/lib/tests/l1/input_identity.rs
+    - evidence-client/lib/tests/l1/input_manifests.rs
+    - evidence-client/lib/tests/l1/input_routes.rs
+    - evidence-client/lib/tests/l1/just_closure.rs
+    - evidence-client/lib/tests/l1/just_recipes.rs
+    - evidence-client/lib/tests/l1/keys.rs
+    - evidence-client/lib/tests/l1/lint_credit.rs
+    - evidence-client/lib/tests/l1/main.rs
+    - evidence-client/lib/tests/l1/maintenance_evidence.rs
+    - evidence-client/lib/tests/l1/migration.rs
+    - evidence-client/lib/tests/l1/parity.rs
+    - evidence-client/lib/tests/l1/plan_contract.rs
+    - evidence-client/lib/tests/l1/plan_generations.rs
+    - evidence-client/lib/tests/l1/plan_transport.rs
+    - evidence-client/lib/tests/l1/promotion.rs
+    - evidence-client/lib/tests/l1/qualification.rs
+    - evidence-client/lib/tests/l1/qualified_observations.rs
+    - evidence-client/lib/tests/l1/recording.rs
+    - evidence-client/lib/tests/l1/release.rs
+    - evidence-client/lib/tests/l1/robustness.rs
+    - evidence-client/tests/fixtures/just/capture.py
+    - evidence-client/tests/fixtures/parity/manifest.json
+    - evidence-client/tests/fixtures/parity/v-cell-filter-kind-alone.json
+    - evidence-client/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-l2.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+    - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+    - evidence-client/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+    - evidence-client/tests/fixtures/parity_program.py
+    - evidence-client/tests/fixtures/policy/gate-input-policy-v1.json
+    - just/ci-local.just
+    - just/devops.just
+    - schemas/ci-evidence.yaml
+    - scripts/Cargo.toml
+    - scripts/ci-push-test-tool.rs
+    - scripts/ci-push/capture.rs
+    - scripts/ci-push/documents.rs
+    - scripts/ci-push/evidence.rs
+    - scripts/ci-push/integration/evidence_fixture.rs
+    - scripts/ci-push/integration/parity.rs
+    - scripts/ci-push/mod.rs
+    - scripts/ci-push/planner.rs
+    - scripts/ci-push/review.rs
+    - scripts/ci-push/tests/activation.rs
+    - scripts/ci-push/tests/capture.rs
+    - scripts/ci-push/tests/documents.rs
+    - scripts/ci-push/tests/orchestration.rs
+    - scripts/ci-rollup-advisory-tests.rs
+    - scripts/ci-rollup-candidates-tests.rs
+    - scripts/ci-rollup-candidates.rs
+    - scripts/ci-rollup-tests.rs
+    - scripts/ci-rollup.rs
+    - scripts/ci/cell_contract.py
+    - scripts/ci/completion.py
+    - scripts/ci/evidence_cutover.py
+    - scripts/ci/fixtures/candidate-selection/candidate-selection.json
+    - scripts/ci/fixtures/command-record/macos-lint.json
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-companion-only.json
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+    - scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+    - scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+    - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+    - scripts/ci/gate-input-policy.json
+    - scripts/ci/hosted_observations.py
+    - scripts/ci/local_evidence.py
+    - scripts/ci/observation_notes.py
+    - scripts/ci/plan-generation.sh
+    - scripts/ci/plan_fixtures.py
+    - scripts/ci/real_planner.py
+    - scripts/ci/reuse_validation.py
+    - scripts/ci/schema.py
+    - scripts/ci/seed.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_ci_planner_launcher.py
+    - scripts/ci/test_completion.py
+    - scripts/ci/test_cross_check.py
+    - scripts/ci/test_evidence_client.py
+    - scripts/ci/test_evidence_reuse.py
+    - scripts/ci/test_hosted_observations.py
+    - scripts/ci/test_local_evidence.py
+    - scripts/ci/test_resolved_plan.py
+    - scripts/ci/test_reuse_validation.py
+    - scripts/ci/test_schema.py
+    - scripts/ci/test_seed.py
+    - scripts/ci/test_setup_ci_planner.py
+    - scripts/cross-check.sh
+    - tools/evidence-store/api/openapi.yaml
+    - tools/evidence-store/cli/capture-parity.ts
+    - tools/evidence-store/cli/inventory.ts
+    - tools/evidence-store/src/contracts/evidence.ts
+    - tools/evidence-store/src/contracts/validate.ts
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+    - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+    - tools/evidence-store/tests/fixtures/parity/loader-trailing-whitespace.json
+    - tools/evidence-store/tests/fixtures/parity/loader-whitespace-only.txt
+    - tools/evidence-store/tests/fixtures/parity/manifest.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-alone.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+    - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+    - tools/evidence-store/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+    - tools/evidence-store/tests/node/contracts-robustness.test.ts
+    - tools/evidence-store/tests/node/inventory.test.ts
+    - tools/test-toolkit/Cargo.toml
+    - tools/test-toolkit/src/bin/backend-proof.rs
+    - tools/test-toolkit/src/evidence.rs
+    - tools/test-toolkit/src/lib.rs
+    - tools/test-toolkit/tests/backend_requirements.rs
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+    - tools/test-toolkit/tests/just_recipes/main.rs
+    - tools/test-toolkit/tests/kache_recipe_contracts.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/repository.rs
+    - tree-hugger/lib/src/blast_radius/snapshot.rs
+    - tree-hugger/lib/src/blast_radius/tests_report.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/rust/listing.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/test_walk.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/snapshot.rs
+documentation:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - CLAUDE.md
+    - ci-planner/README.md
+    - ci-planner/docs/dependencies.md
+    - ci-planner/docs/installation.md
+    - ci-planner/docs/operations.md
+    - ci-planner/docs/overview.md
+    - ci-planner/docs/plan-reuse.md
+    - docs/cicd/evidence.md
+    - docs/cicd/schema-versions.md
+    - docs/cicd/test-inputs.md
+    - docs/dependencies.md
+    - docs/distribution.md
+    - docs/topics/ci-cd.md
+    - evidence-client/README.md
+    - evidence-client/docs/anchors.md
+    - evidence-client/docs/cli.md
+    - evidence-client/docs/contracts.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/dependencies.md
+    - evidence-client/docs/failure-reports.md
+    - evidence-client/docs/fixtures.md
+    - evidence-client/docs/hosted.md
+    - evidence-client/docs/input-identity.md
+    - evidence-client/docs/input-routes.md
+    - evidence-client/docs/input-validation.md
+    - evidence-client/docs/overview.md
+    - evidence-client/docs/promotion.md
+    - evidence-client/docs/qualification.md
+    - evidence-client/docs/recording.md
+    - tools/evidence-store/docs/contract-inventory.md
+    - tree-hugger/docs/blast-radius.md
+completed-phase: 7
+implemented: true
 ---
 
 # Change-aware CI scope
@@ -923,26 +1360,26 @@ The planner still writes only today's Linux L1 `test-input` filters. This phase 
 
 #### Wave 1
 
-- [ ] **Owner triggers**
+- [x] **Owner triggers**
     - Extend `suite_owner_paths` and its call in `scope.rs`. Test a comment, group and doc edit (no trigger) and a command, dependency and attribute edit (trigger) for both files.
-- [ ] **Recipe declarations**
+- [x] **Recipe declarations**
     - Parse `just-recipes` in the package policy reader and apply it in the test-input scan, including a change in an imported file.
-- [ ] **Register script**
+- [x] **Register script**
     - Add the suite and claim together: `policy/suites.rs::ownership_problems` refuses every plan once the record file exists unclaimed. Add tests parallel to sweep's, leaving `repo_deps()` and its fixtures alone, and check `test_ci_local.py`'s sweep plans for the second lint attachment.
-- [ ] **Move text tests**
+- [x] **Move text tests**
     - Create the binary, move the tests, and delete each original in the same change. Add a negative test for the image flag in a comment.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Declare readers**
+- [x] **Declare readers**
     - Add the declarations to `tools/test-toolkit/Cargo.toml` and test that an unrelated recipe edit selects none, a declared one selects its test, and a deleted recipe selects it.
-- [ ] **Example replay**
+- [x] **Example replay**
     - Build the fixture and recipe, record the case, and assert the spec's acceptance bullets in code.
     - Write a per-cell table in the log explaining every difference from 22. A required check is never removed to reach the figure.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Phase documents**
+- [x] **Phase documents**
     - Update `docs/cicd/test-inputs.md` (roles, declarations, worked example), `.github/ci/README.md`, `.github/ci/schemas/README.md`, `ci-planner/docs/{overview,operations}.md`, and the `rust-testing`, `just` and `rust-devops` skills.
 
 ### Validation checkpoint
@@ -974,25 +1411,25 @@ The planner still writes only today's Linux L1 `test-input` filters. This phase 
 
 #### Wave 1
 
-- [ ] **Candidate document**
+- [x] **Candidate document**
     - Implement the option and writer. Test that enabling it leaves plan bytes identical, and that unavailable analysis is explicit.
-- [ ] **Miss ledger**
+- [x] **Miss ledger**
     - Implement the TOML reader in `ci-rollup.rs` with located errors. A malformed ledger prints its error in the report and suppresses "confirmed" labels only.
 
 #### Wave 2 (needs wave 1)
 
-- [ ] **Report section**
+- [x] **Report section**
     - Render the comparison after the evidence coverage section, with counts for each state and unavailable packages listed by name. Test every state, including a shipped edit with a failure outside the final selection.
-- [ ] **Workflow wiring**
+- [x] **Workflow wiring**
     - Add the option, artifact and summary argument to `ci.yml`, with contract tests for `continue-on-error` and for `ci-gate` having no dependency on it.
 
 #### Wave 3 (needs wave 2)
 
-- [ ] **Promotion conditions**
+- [x] **Promotion conditions**
     - Document in `ci-planner/docs/operations.md` what a future proposal must show: how silent gaps are found (a new function in `simplified-schema` at `5a62dca7d` reached no test and reported no limit), how callers in other packages are counted, and how macOS failures are covered when no post-merge run sees them. Name no feature or fix.
-- [ ] **Drift pass**
+- [x] **Drift pass**
     - Read each page listed in earlier phases against the code. Check comments and doc comments of every changed symbol. Confirm no `docs/` page names this feature, and run the caller-skill publication check for each area whose `docs/use-skills/` changed.
-- [ ] **Whole-change verification**
+- [x] **Whole-change verification**
     - In parallel groups: `just lint` and `just test` in `ci-planner/`, `evidence-client/`, `tree-hugger/`, `biscuit-icon/` and `claudine/`; `just _test repo-deps` and `just _test test-toolkit`; `tools/evidence-store` tests; all `scripts/ci/test_*.py` suites; `just reference-replay`; `just example-replay`.
     - Run `just cross-check ci-planner --os windows --mode native` the same for `evidence-client`, and both packages with `--os wsl`, the rig leg that supplies Linux evidence. A rig that cannot be reached is recorded in the log as unverified for that OS, with the command to run later.
     - Record `git show origin/main:.github/ci/ci-planner-pin.json` (absent at planning time) and the output of `evidence_client.py authority` for the deployment notes.

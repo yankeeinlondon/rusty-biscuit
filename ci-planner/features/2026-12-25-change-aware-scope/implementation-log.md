@@ -173,16 +173,47 @@ decisions-for-review:
   - |-
     **A package whose CI lint needs an extra tool that the local command does not run is never credited.**
     Today that is `zed-extension`. Its CI lint does more than the local one, so the local result proves less.
-message-to-agent: |-
-  Phase 5 made a recorded local lint count for the Linux lint. What Phases 6 and 7 should know:
-
-  - The rules are in one place, `decide_lint` in `evidence-client/lib/src/qualification/mod.rs`. Python asks it through `ci-planner notes-helper` with a `{"command":"lint",…}` request (`ci-planner/lib/src/notes/command.rs`) and holds no rule. Do not add one to `local_evidence.py`.
-  - A lint whose Clippy is proved but whose other checks are not becomes `companions_only: true` with `clippy_evidence`. The lint gate that Phase 6 registers for `scripts/sync-recipe.sh` is such a check: it always runs, and a recorded Clippy pass on `repo-deps` no longer removes the cell, only its Clippy. For `just example-replay`, a plan with no evidence is not affected.
-  - Pull-request plans of generation 14 and 15 now carry `native_lint` on every Linux lint cell, `lint_suppliers`, and `rust_toolchain` at the top. The files Phase 6 records for the example will contain them, and `native_lint` reasons quote file names and line numbers, so record cells by key and not whole plans.
-  - `native_lint` needs the head's files (`Tools::source_tree`). A fake `Tools` without them gets `refused` for every package and its selection is withheld.
-  - `scripts/ci/fixtures/command-record/macos-lint.json` is one plan and one real command record, read by the Rust and Python tests. If a field of the plan's lint cell changes, this file has to change with it.
-  - `BISCUIT_CI_STAGE_PUBLIC_PROOF` now takes `commands` (lints only, for Git notes) as well as `1`. If Phase 6 moves recipes out of `just/ci-local.just`, keep `record_command` and `run_companions` together.
-  - `scripts/ci/test_ci_local.py` takes about seven minutes when other suites run beside it, and `test_cross_check.py` must not be started with `&` from a script: the shell then ignores Ctrl-C for it, and its interrupt test fails.
+  - |-
+    **`claudine` now embeds its schema files as data instead of as generated code, so that a change to its tests alone is recognized as one.**
+    The plan did not list this. Without it the recorded example still planned a compile check, which the specification forbids, because `claudine`'s build script wrote Rust code and no one can tell what generated code uses. The build script now writes a text table that the library reads on first use. `inventory::members()` is no longer a `const fn`, and `CLAUDINE_TRIGGER_FILES` is a lazily built list.
+    Alternatives: treat code written by a build script as harmless (less work, but it trusts what the script writes), or accept the extra compile check. `ci-planner`, `playa` and `renderable` still ship generated code and are still never narrowed.
+    To undo it: restore the old writer in `claudine/lib/build.rs` and the `include!` in `inventory.rs`.
+  - |-
+    **The distribution recipes are compared as a person runs them, from the root `justfile`.**
+    The plan names `just/distribution.just`. That file is only ever imported, so its recipes also depend on settings and exported variables of the root file, and the comparison counts those.
+    To redo it: change the root file in `SUITE_OWNER_RECIPES`.
+  - |-
+    **The archive test is split in two, and its recipe half is declared on the root `justfile`, not on `just/devops.just`.**
+    The plan names `just/devops.just`. Its recipes call `just` again, which then finds a different root file, so the comparison could never be certain and the test would have run for every edit. The half that reads a workflow stayed where it was.
+    To redo it: edit the entry in `tools/test-toolkit/Cargo.toml`.
+  - |-
+    **When the planner cannot compare two versions of a recipe, the test runs.**
+    This covers a plan with no base commit, a file that does not parse, a recipe that calls another by a computed name, and a declaration that no longer matches anything. A declared test name that is gone runs its whole test binary. If Git cannot supply the files, the plan is also not shared with other runs. The alternative, refusing the plan, would block unrelated work over a stale declaration; a test in the planner's own suite reports stale ones instead.
+  - |-
+    **The example compares cells, not the date or the file trees.**
+    `case.json` records both, as the plan asks, but every later commit changes the tree, so comparing them would fail each time. The fixture's own directory is left out of the tree it is applied to, since a file cannot record a tree that contains itself. The policy date cannot be set from the command line and is the day of recording.
+  - |-
+    **The planner can also describe a plan it did not just calculate.**
+    The plan asked for one option, `--candidate-out`. The scope job edits its plan after selecting it, by applying recorded results, so a description made during selection would name a plan nobody runs. A second option, `--candidate-plan FILE`, describes the finished plan without selecting again.
+    Alternative: search during selection and accept a name that does not match. To redo it: remove the option from `ci-planner/cli/src/main.rs` and the step in `ci.yml`.
+  - |-
+    **The workflow passes the plan file's checksum to the report tool.**
+    `ci-rollup` is kept small and links no hashing library, so it cannot compute the checksum itself. `ci.yml` runs `sha256sum` and passes `--plan-sha256`. Without that value the report says the comparison was not made.
+    Alternative: add `biscuit-hash` to `ci-rollup`, which makes every area's audit build it.
+  - |-
+    **Only pull requests are searched.**
+    Pushes to `main` run everything that is due, so a smaller selection would never apply there. Any other request gets "unavailable" for each package. The cost is that failures first seen after a merge are not compared.
+  - |-
+    **A change to shipped code that the search cannot fully account for proposes every test of the tier.**
+    For test-only changes the planner falls back to the test programs that compile the file. Shipped code is also used by programs that only link it, so that fallback would be too small. A test program that compiles the changed code without any test found to use it is proposed whole.
+    In the measured change (153 files, 5 packages) every package ended with its whole L1 tier, so the proposal would have saved nothing there. That is a finding, not a defect: it says how far the search is from being useful for changes of that size.
+  - |-
+    **The search adds time to the scope job, and other jobs wait for it.**
+    Measured on this machine for that same change: 23 seconds. It runs after the plan is uploaded, has a 120-second budget and a 4-minute step limit, but GitHub starts the dependent jobs only when the whole scope job ends.
+    Alternative: a separate job, which the plan ruled out. To redo it: move the two steps in `ci.yml` to their own job that nothing needs.
+  - |-
+    **A review that clears a failure keeps the test listed as a possible miss, with the reviewer's reason.**
+    The plan defines only the "confirmed" label. Hiding cleared failures would make the count depend on reviews; showing the reason avoids a second review.
 source_files_during_phase_2:
   - .github/ci/schemas/contract.json
   - .github/workflows/_package-ci.yml
@@ -328,6 +359,8 @@ packages:
   - test-toolkit
   - tree-hugger
   - "@rusty-biscuit/evidence-store"
+  - biscuit-icon-cli
+  - claudine
 source_files_during_phase_3:
   - .gitattributes
   - .github/ci/schemas/contract.json
@@ -666,6 +699,441 @@ docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
   - .claude/skills/os/ci-evidence.md
   - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+  - biscuit-icon/cli/tests/cli.rs
+  - ci-planner/cli/tests/l1/prebuilt_smoke.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/justfile
+  - ci-planner/lib/src/host.rs
+  - ci-planner/lib/src/inputs.rs
+  - ci-planner/lib/src/inputs/recipes.rs
+  - ci-planner/lib/src/inputs/scan.rs
+  - ci-planner/lib/src/maintenance.rs
+  - ci-planner/lib/src/maintenance/sync_recipe.rs
+  - ci-planner/lib/src/policy.rs
+  - ci-planner/lib/src/policy/package.rs
+  - ci-planner/lib/src/selection/release.rs
+  - ci-planner/lib/src/selection/scope.rs
+  - ci-planner/lib/src/tables.rs
+  - ci-planner/lib/tests/l1/inputs.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/maintenance.rs
+  - ci-planner/lib/tests/l1/policy.rs
+  - ci-planner/lib/tests/l1/recipes.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - ci-planner/lib/tests/l1/test_code.rs
+  - ci-planner/lib/tests/l1/workspace_audit.rs
+  - ci-planner/tests/fixtures/example/case.json
+  - ci-planner/tests/fixtures/example/change.patch
+  - ci-planner/tests/fixtures/example/replay.py
+  - claudine/lib/build.rs
+  - claudine/lib/src/composition/inventory.rs
+  - claudine/lib/src/composition/inventory/tests.rs
+  - claudine/lib/src/composition/inventory/walk.rs
+  - claudine/lib/src/composition/schema/bundle.rs
+  - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+  - claudine/lib/tests/l1/installed_registration.rs
+  - claudine/lib/tests/l1/tts_phase5_contract.rs
+  - scripts/Cargo.toml
+  - tools/test-toolkit/Cargo.toml
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tools/test-toolkit/tests/just_recipes/main.rs
+  - tools/test-toolkit/tests/kache_recipe_contracts.rs
+docs_updated_during_phase_6:
+  - .github/ci/README.md
+  - .github/ci/schemas/README.md
+  - CLAUDE.md
+  - ci-planner/README.md
+  - ci-planner/docs/operations.md
+  - ci-planner/docs/overview.md
+  - docs/cicd/test-inputs.md
+  - docs/distribution.md
+  - docs/topics/ci-cd.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+  - .claude/skills/just/SKILL.md
+  - .claude/skills/rust-devops/ci-cd.md
+  - .claude/skills/rust-testing/ci-execution.md
+source_files_during_phase_7:
+  - .github/ci/candidate-misses.toml
+  - .github/workflows/ci.yml
+  - ci-planner/cli/src/main.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/lib/src/adapter.rs
+  - ci-planner/lib/src/selection/test_code.rs
+  - ci-planner/lib/src/selection/test_code/shipped.rs
+  - ci-planner/lib/tests/l1/candidates.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/test_code.rs
+  - scripts/ci-rollup-candidates-tests.rs
+  - scripts/ci-rollup-candidates.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/fixtures/candidate-selection/candidate-selection.json
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_7:
+  - .github/ci/README.md
+  - CLAUDE.md
+  - ci-planner/docs/operations.md
+  - ci-planner/docs/overview.md
+  - docs/cicd/schema-versions.md
+  - docs/topics/ci-cd.md
+  - evidence-client/docs/input-validation.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+  - .claude/skills/os/ci-evidence.md
+  - .claude/skills/rust-devops/ci-cd.md
+source-code:
+  - .gitattributes
+  - .github/ci/candidate-misses.toml
+  - .github/ci/schemas/contract.json
+  - .github/workflows/_package-ci.yml
+  - .github/workflows/_wsl-ci.yml
+  - .github/workflows/ci.yml
+  - Cargo.lock
+  - Cargo.toml
+  - biscuit-icon/cli/tests/cli.rs
+  - ci-planner/cli/src/main.rs
+  - ci-planner/cli/tests/l1/prebuilt_smoke.rs
+  - ci-planner/cli/tests/l1/wiring.rs
+  - ci-planner/justfile
+  - ci-planner/lib/Cargo.toml
+  - ci-planner/lib/build.rs
+  - ci-planner/lib/src/adapter.rs
+  - ci-planner/lib/src/adapter/checkout.rs
+  - ci-planner/lib/src/adapter/resolve.rs
+  - ci-planner/lib/src/apply.rs
+  - ci-planner/lib/src/context.rs
+  - ci-planner/lib/src/context/framing.rs
+  - ci-planner/lib/src/decisions.rs
+  - ci-planner/lib/src/host.rs
+  - ci-planner/lib/src/inputs.rs
+  - ci-planner/lib/src/inputs/recipes.rs
+  - ci-planner/lib/src/inputs/scan.rs
+  - ci-planner/lib/src/lib.rs
+  - ci-planner/lib/src/maintenance.rs
+  - ci-planner/lib/src/maintenance/sync_recipe.rs
+  - ci-planner/lib/src/notes.rs
+  - ci-planner/lib/src/notes/command.rs
+  - ci-planner/lib/src/policy.rs
+  - ci-planner/lib/src/policy/package.rs
+  - ci-planner/lib/src/projection.rs
+  - ci-planner/lib/src/projection/outcome.rs
+  - ci-planner/lib/src/projection/owners.rs
+  - ci-planner/lib/src/request.rs
+  - ci-planner/lib/src/selection.rs
+  - ci-planner/lib/src/selection/anchors.rs
+  - ci-planner/lib/src/selection/builds.rs
+  - ci-planner/lib/src/selection/cells.rs
+  - ci-planner/lib/src/selection/changes.rs
+  - ci-planner/lib/src/selection/portability.rs
+  - ci-planner/lib/src/selection/readers.rs
+  - ci-planner/lib/src/selection/release.rs
+  - ci-planner/lib/src/selection/schedule.rs
+  - ci-planner/lib/src/selection/scope.rs
+  - ci-planner/lib/src/selection/test_code.rs
+  - ci-planner/lib/src/selection/test_code/shipped.rs
+  - ci-planner/lib/src/tables.rs
+  - ci-planner/lib/tests/l1/adapter.rs
+  - ci-planner/lib/tests/l1/admission.rs
+  - ci-planner/lib/tests/l1/candidates.rs
+  - ci-planner/lib/tests/l1/context.rs
+  - ci-planner/lib/tests/l1/decisions.rs
+  - ci-planner/lib/tests/l1/inputs.rs
+  - ci-planner/lib/tests/l1/lint_credit.rs
+  - ci-planner/lib/tests/l1/main.rs
+  - ci-planner/lib/tests/l1/maintenance.rs
+  - ci-planner/lib/tests/l1/notes.rs
+  - ci-planner/lib/tests/l1/policy.rs
+  - ci-planner/lib/tests/l1/portability.rs
+  - ci-planner/lib/tests/l1/projection.rs
+  - ci-planner/lib/tests/l1/recipes.rs
+  - ci-planner/lib/tests/l1/reference.rs
+  - ci-planner/lib/tests/l1/selection.rs
+  - ci-planner/lib/tests/l1/test_code.rs
+  - ci-planner/lib/tests/l1/workspace_audit.rs
+  - ci-planner/tests/fixtures/example/case.json
+  - ci-planner/tests/fixtures/example/change.patch
+  - ci-planner/tests/fixtures/example/replay.py
+  - claudine/lib/build.rs
+  - claudine/lib/src/composition/inventory.rs
+  - claudine/lib/src/composition/inventory/tests.rs
+  - claudine/lib/src/composition/inventory/walk.rs
+  - claudine/lib/src/composition/schema/bundle.rs
+  - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+  - claudine/lib/tests/l1/installed_registration.rs
+  - claudine/lib/tests/l1/tts_phase5_contract.rs
+  - evidence-client/cli/src/capture.rs
+  - evidence-client/cli/src/producers.rs
+  - evidence-client/cli/src/readers.rs
+  - evidence-client/cli/tests/l1/activation.rs
+  - evidence-client/cli/tests/l1/capture.rs
+  - evidence-client/cli/tests/l1/compatibility.rs
+  - evidence-client/justfile
+  - evidence-client/lib/src/activation.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/attempt_proof.rs
+  - evidence-client/lib/src/contracts/cell_record.rs
+  - evidence-client/lib/src/contracts/command.rs
+  - evidence-client/lib/src/contracts/command_record.rs
+  - evidence-client/lib/src/contracts/migration_journal.rs
+  - evidence-client/lib/src/contracts/original.rs
+  - evidence-client/lib/src/contracts/parse.rs
+  - evidence-client/lib/src/contracts/pointers.rs
+  - evidence-client/lib/src/contracts/promotion_boundary.rs
+  - evidence-client/lib/src/contracts/test_filter.rs
+  - evidence-client/lib/src/failure_reports/reconcile.rs
+  - evidence-client/lib/src/git_inputs/identity.rs
+  - evidence-client/lib/src/git_inputs/identity/v1.rs
+  - evidence-client/lib/src/git_inputs/just.rs
+  - evidence-client/lib/src/git_inputs/just/closure.rs
+  - evidence-client/lib/src/git_inputs/just/graph.rs
+  - evidence-client/lib/src/git_inputs/just/lexer.rs
+  - evidence-client/lib/src/git_inputs/just/model.rs
+  - evidence-client/lib/src/git_inputs/just/parse.rs
+  - evidence-client/lib/src/git_inputs/just/shell.rs
+  - evidence-client/lib/src/git_inputs/just/v1.rs
+  - evidence-client/lib/src/git_inputs/mod.rs
+  - evidence-client/lib/src/git_inputs/policy.rs
+  - evidence-client/lib/src/git_inputs/routes.rs
+  - evidence-client/lib/src/git_inputs/routes/cfg.rs
+  - evidence-client/lib/src/git_inputs/routes/facts.rs
+  - evidence-client/lib/src/git_inputs/routes/index.rs
+  - evidence-client/lib/src/git_inputs/routes/manifest.rs
+  - evidence-client/lib/src/git_inputs/routes/predicate.rs
+  - evidence-client/lib/src/git_inputs/routes/refine.rs
+  - evidence-client/lib/src/git_inputs/routes/tokens.rs
+  - evidence-client/lib/src/git_inputs/routes/tree.rs
+  - evidence-client/lib/src/hosted.rs
+  - evidence-client/lib/src/inbox/payload.rs
+  - evidence-client/lib/src/keys.rs
+  - evidence-client/lib/src/migration/export.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/pending.rs
+  - evidence-client/lib/src/pending/manifest.rs
+  - evidence-client/lib/src/plan_contract.rs
+  - evidence-client/lib/src/plan_contract/cells.rs
+  - evidence-client/lib/src/plan_contract/fields.rs
+  - evidence-client/lib/src/plan_contract/maintenance.rs
+  - evidence-client/lib/src/plan_contract/refined.rs
+  - evidence-client/lib/src/plan_contract/reporting.rs
+  - evidence-client/lib/src/plan_contract/selectors.rs
+  - evidence-client/lib/src/plan_contract/support.rs
+  - evidence-client/lib/src/plan_contract/validate.rs
+  - evidence-client/lib/src/promotion.rs
+  - evidence-client/lib/src/qualification/commands.rs
+  - evidence-client/lib/src/qualification/decision.rs
+  - evidence-client/lib/src/qualification/execution.rs
+  - evidence-client/lib/src/qualification/lineage.rs
+  - evidence-client/lib/src/qualification/lookup.rs
+  - evidence-client/lib/src/qualification/maintenance.rs
+  - evidence-client/lib/src/qualification/mod.rs
+  - evidence-client/lib/src/qualification/plan.rs
+  - evidence-client/lib/src/qualification/plan/environment.rs
+  - evidence-client/lib/src/qualification/plan/reporting.rs
+  - evidence-client/lib/src/qualification/resolve.rs
+  - evidence-client/lib/src/recording.rs
+  - evidence-client/lib/src/recording/capture.rs
+  - evidence-client/lib/src/recording/capture/session.rs
+  - evidence-client/lib/src/recording/observe.rs
+  - evidence-client/lib/src/recording/public_proof.rs
+  - evidence-client/lib/src/recording/retry.rs
+  - evidence-client/lib/src/recording/staged.rs
+  - evidence-client/lib/src/retention/classify.rs
+  - evidence-client/lib/tests/l1/activation.rs
+  - evidence-client/lib/tests/l1/attempt_proofs.rs
+  - evidence-client/lib/tests/l1/capture.rs
+  - evidence-client/lib/tests/l1/certify_attempt.rs
+  - evidence-client/lib/tests/l1/command_records.rs
+  - evidence-client/lib/tests/l1/common/files.rs
+  - evidence-client/lib/tests/l1/common/mod.rs
+  - evidence-client/lib/tests/l1/differential.rs
+  - evidence-client/lib/tests/l1/evaluate.rs
+  - evidence-client/lib/tests/l1/execution.rs
+  - evidence-client/lib/tests/l1/failure_reports.rs
+  - evidence-client/lib/tests/l1/generations.rs
+  - evidence-client/lib/tests/l1/hosted.rs
+  - evidence-client/lib/tests/l1/inbox.rs
+  - evidence-client/lib/tests/l1/input_boundaries.rs
+  - evidence-client/lib/tests/l1/input_identity.rs
+  - evidence-client/lib/tests/l1/input_manifests.rs
+  - evidence-client/lib/tests/l1/input_routes.rs
+  - evidence-client/lib/tests/l1/just_closure.rs
+  - evidence-client/lib/tests/l1/just_recipes.rs
+  - evidence-client/lib/tests/l1/keys.rs
+  - evidence-client/lib/tests/l1/lint_credit.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/maintenance_evidence.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/lib/tests/l1/parity.rs
+  - evidence-client/lib/tests/l1/plan_contract.rs
+  - evidence-client/lib/tests/l1/plan_generations.rs
+  - evidence-client/lib/tests/l1/plan_transport.rs
+  - evidence-client/lib/tests/l1/promotion.rs
+  - evidence-client/lib/tests/l1/qualification.rs
+  - evidence-client/lib/tests/l1/qualified_observations.rs
+  - evidence-client/lib/tests/l1/recording.rs
+  - evidence-client/lib/tests/l1/release.rs
+  - evidence-client/lib/tests/l1/robustness.rs
+  - evidence-client/tests/fixtures/just/capture.py
+  - evidence-client/tests/fixtures/parity/manifest.json
+  - evidence-client/tests/fixtures/parity/v-cell-filter-kind-alone.json
+  - evidence-client/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-l2.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+  - evidence-client/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+  - evidence-client/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+  - evidence-client/tests/fixtures/parity_program.py
+  - evidence-client/tests/fixtures/policy/gate-input-policy-v1.json
+  - just/ci-local.just
+  - just/devops.just
+  - schemas/ci-evidence.yaml
+  - scripts/Cargo.toml
+  - scripts/ci-push-test-tool.rs
+  - scripts/ci-push/capture.rs
+  - scripts/ci-push/documents.rs
+  - scripts/ci-push/evidence.rs
+  - scripts/ci-push/integration/evidence_fixture.rs
+  - scripts/ci-push/integration/parity.rs
+  - scripts/ci-push/mod.rs
+  - scripts/ci-push/planner.rs
+  - scripts/ci-push/review.rs
+  - scripts/ci-push/tests/activation.rs
+  - scripts/ci-push/tests/capture.rs
+  - scripts/ci-push/tests/documents.rs
+  - scripts/ci-push/tests/orchestration.rs
+  - scripts/ci-rollup-advisory-tests.rs
+  - scripts/ci-rollup-candidates-tests.rs
+  - scripts/ci-rollup-candidates.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/cell_contract.py
+  - scripts/ci/completion.py
+  - scripts/ci/evidence_cutover.py
+  - scripts/ci/fixtures/candidate-selection/candidate-selection.json
+  - scripts/ci/fixtures/command-record/macos-lint.json
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-companion-only.json
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+  - scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+  - scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+  - scripts/ci/fixtures/resolved-plan/refined-plan-cases.json
+  - scripts/ci/gate-input-policy.json
+  - scripts/ci/hosted_observations.py
+  - scripts/ci/local_evidence.py
+  - scripts/ci/observation_notes.py
+  - scripts/ci/plan-generation.sh
+  - scripts/ci/plan_fixtures.py
+  - scripts/ci/real_planner.py
+  - scripts/ci/reuse_validation.py
+  - scripts/ci/schema.py
+  - scripts/ci/seed.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_ci_planner_launcher.py
+  - scripts/ci/test_completion.py
+  - scripts/ci/test_cross_check.py
+  - scripts/ci/test_evidence_client.py
+  - scripts/ci/test_evidence_reuse.py
+  - scripts/ci/test_hosted_observations.py
+  - scripts/ci/test_local_evidence.py
+  - scripts/ci/test_resolved_plan.py
+  - scripts/ci/test_reuse_validation.py
+  - scripts/ci/test_schema.py
+  - scripts/ci/test_seed.py
+  - scripts/ci/test_setup_ci_planner.py
+  - scripts/cross-check.sh
+  - tools/evidence-store/api/openapi.yaml
+  - tools/evidence-store/cli/capture-parity.ts
+  - tools/evidence-store/cli/inventory.ts
+  - tools/evidence-store/src/contracts/evidence.ts
+  - tools/evidence-store/src/contracts/validate.ts
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+  - tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+  - tools/evidence-store/tests/fixtures/parity/loader-trailing-whitespace.json
+  - tools/evidence-store/tests/fixtures/parity/loader-whitespace-only.txt
+  - tools/evidence-store/tests/fixtures/parity/manifest.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-alone.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-filter-kind-unknown.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-browser.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l1.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-code-lint.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-browser.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l1.json
+  - tools/evidence-store/tests/fixtures/parity/v-cell-test-filter-test-input-l2.json
+  - tools/evidence-store/tests/fixtures/parity/v-graph-retry-across-filter-kind.json
+  - tools/evidence-store/tests/node/contracts-robustness.test.ts
+  - tools/evidence-store/tests/node/inventory.test.ts
+  - tools/test-toolkit/Cargo.toml
+  - tools/test-toolkit/src/bin/backend-proof.rs
+  - tools/test-toolkit/src/evidence.rs
+  - tools/test-toolkit/src/lib.rs
+  - tools/test-toolkit/tests/backend_requirements.rs
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tools/test-toolkit/tests/just_recipes/main.rs
+  - tools/test-toolkit/tests/kache_recipe_contracts.rs
+  - tree-hugger/lib/src/blast_radius/mod.rs
+  - tree-hugger/lib/src/blast_radius/repository.rs
+  - tree-hugger/lib/src/blast_radius/snapshot.rs
+  - tree-hugger/lib/src/blast_radius/tests_report.rs
+  - tree-hugger/lib/src/change/compare.rs
+  - tree-hugger/lib/src/package/references/config.rs
+  - tree-hugger/lib/src/package/references/inventory.rs
+  - tree-hugger/lib/src/package/references/mod.rs
+  - tree-hugger/lib/src/package/references/resolver.rs
+  - tree-hugger/lib/src/package/references/rust.rs
+  - tree-hugger/lib/src/package/references/rust/facts.rs
+  - tree-hugger/lib/src/package/references/rust/listing.rs
+  - tree-hugger/lib/src/package/references/rust/placement.rs
+  - tree-hugger/lib/src/package/references/test_walk.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/resolution_rust.rs
+  - tree-hugger/lib/tests/l1/snapshot.rs
+documentation:
+  - .github/ci/README.md
+  - .github/ci/schemas/README.md
+  - CLAUDE.md
+  - ci-planner/README.md
+  - ci-planner/docs/dependencies.md
+  - ci-planner/docs/installation.md
+  - ci-planner/docs/operations.md
+  - ci-planner/docs/overview.md
+  - ci-planner/docs/plan-reuse.md
+  - docs/cicd/evidence.md
+  - docs/cicd/schema-versions.md
+  - docs/cicd/test-inputs.md
+  - docs/dependencies.md
+  - docs/distribution.md
+  - docs/topics/ci-cd.md
+  - evidence-client/README.md
+  - evidence-client/docs/anchors.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/contracts.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/dependencies.md
+  - evidence-client/docs/failure-reports.md
+  - evidence-client/docs/fixtures.md
+  - evidence-client/docs/hosted.md
+  - evidence-client/docs/input-identity.md
+  - evidence-client/docs/input-routes.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/promotion.md
+  - evidence-client/docs/qualification.md
+  - evidence-client/docs/recording.md
+  - tools/evidence-store/docs/contract-inventory.md
+  - tree-hugger/docs/blast-radius.md
+completed-phase: 7
+implemented: true
 ---
 
 # Implementation Log for 2026-12-25-change-aware-scope (7 phases)
@@ -1107,3 +1575,197 @@ This phase records lints on Windows and writes new files in the hook, so `just c
 - No real Mac lint has been credited by a hosted run yet. That needs a push, which this phase does not make. The hook test covers the path from a push to a satisfied plan with real notes and the real planner.
 - A push whose every test was already proved records no lint (see the decisions above).
 - WSL2 supplies no lint, by the plan.
+
+## Phase 6
+
+### What changed
+
+- **Just files select by recipe.** A test can declare which recipes it examines (`just-recipes`), and the two Just files that start an owner's suites do so only when the suite's recipes change what they run. The comparison is `ci-planner/lib/src/inputs/recipes.rs`; anything it cannot compare selects as before.
+- **`scripts/sync-recipe.sh` is a registered maintenance script** with one Linux syntax check. A change to it alone plans one checks-only lint cell and no Cargo work (`a_sync_recipe_only_change_plans_one_syntax_check`).
+- **Recipe text tests moved** to `tools/test-toolkit/tests/just_recipes/main.rs`, read recipes through `just --dump`, and are declared. The original tests are gone.
+- **The example is recorded** in `ci-planner/tests/fixtures/example/` and replayed by `just example-replay`.
+
+### Departures from the plan
+
+- `claudine`'s build script writes its embedded schema table as data and not as Rust. Without this the example planned a `claudine` compile check, because generated code could compile any file. The planner's safety rule is unchanged.
+- The archive-path test is declared on the root `justfile`; `just/devops.just` cannot be compared as a root because its recipes call `just`.
+
+### The example, cell by cell
+
+The planner at `d16b27b5d`, given the same patch, reproduces the original figures: 32 cells, 29 executing, 3 accepted gaps. Today's plan has 21 cells, all executing. That is one below the estimate of 22, and no required check was removed to get there.
+
+Cells that are gone (8 executing, 3 gaps):
+
+| Cell | Why it is no longer planned |
+| --- | --- |
+| `biscuit-icon-cli`, Linux, L1 | its one recipe test moved to `test-toolkit`, whose cell was already planned. This is the likely difference from 22, which predates the move |
+| `claudine`, Linux, check | only test code changed |
+| `claudine-gen`, Linux and macOS, L2 (2 cells) | the changed test is in L1 |
+| `darkmatter`, Linux, browser | no changed test is in that tier |
+| `darkmatter`, Linux, check | only test code changed |
+| `repo-deps`, macOS, L1 | the sync script is no longer its source; the distribution edits are descriptive |
+| `test-toolkit`, macOS, L1 | the test-audit edit is help text |
+| `darkmatter`, L2 on Linux and macOS, browser on macOS (3 accepted gaps) | the tiers are not required, so there is no gap to accept |
+
+Cells that remain (21):
+
+| Cell | What it runs now | Before |
+| --- | --- | --- |
+| `claudine`, Linux and macOS, L1 | the unit-test and `l1` binaries | all of L1 |
+| `claudine-cli`, Linux and macOS, L1 and L2 (4 cells) | everything: a helper module every test includes changed | the same |
+| `claudine-gen`, Linux and macOS, L1 | one test | all of L1 |
+| `darkmatter`, Linux and macOS, L1 | the `l1` binary | all of L1 |
+| `claudine`, `claudine-cli`, `claudine-gen`, `darkmatter`, Linux, lint (4 cells) | Clippy, since test code is linted | the same |
+| `ci-planner`, `darkmatter-lsp`, `evidence-client`, Linux, L1 (3 cells) | the tests that read a changed file | the same kind of cell |
+| `repo-deps`, Linux, L1 | the 5 test units that read a changed Just file | all of L1 |
+| `repo-deps`, Linux, lint | `bash -n scripts/sync-recipe.sh` | Clippy and every companion suite |
+| `test-toolkit`, Linux, L1 | the 32 test units that read a changed file | all of L1 |
+| `test-toolkit`, Linux, lint | the archive-path guard | Clippy and the guard |
+
+### Requirements and their tests
+
+| Requirement | Test |
+| --- | --- |
+| Comments, groups and descriptions start no owner; a command, dependency or attribute does | `ci-planner/lib/tests/l1/recipes.rs` |
+| Declared, imported, deleted, stale and uncomparable recipes | the same file; `every_declared_recipe_reader_is_current_and_comparable` |
+| A malformed `just-recipes` entry is refused | the `policy` tests; `wiring::select_refuses_a_malformed_just_recipes_entry_and_writes_no_plan` through the command |
+| The sync script plans only its syntax check | `maintenance::a_sync_recipe_only_change_plans_one_syntax_check` |
+| The image flag counts only on the install command | `just_recipes`: `an_image_flag_anywhere_else_enables_nothing` |
+| The example's acceptance bullets | `unmet` in `ci-planner/tests/fixtures/example/replay.py` |
+| `claudine`'s embedded table is read back exactly, and refused when damaged | `composition::inventory::tests::the_embedded_table_…`; `the_embedded_inventory_is_a_fresh_walk_of_the_registration_folder` |
+
+### Checks
+
+macOS, complete suites: `ci-planner` 913 passed, `biscuit-icon` 229, `test-toolkit` passed, `repo-deps` 1,209, `claudine` 18,343 of 18,344. The one `claudine` failure was a wrong byte count in this phase's own new test; it was corrected and the test passes, and the complete suite was not run again. The first `repo-deps` run had two 30-second timeouts in tests that run real Cargo builds while other suites shared the machine; alone, all pass.
+
+Also passed: the selected blast-radius tests (109, 76 and 15), lint for all five packages, `check-tier-coverage`, `test_resolved_plan.py`, `test_schema.py`, `test_companion_suites.py`, `test_completion.py`, the maintenance and producer classes of `test_ci_local.py`, and `just example-replay` twice with identical output.
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `ci-planner` | 884 | 882 | 884 |
+| `ci-planner-cli` | 29 | 29 | 29 |
+| `test-toolkit` | 658 | 539 | 658 |
+| `biscuit-icon-cli` | 98 | 98 | 98 |
+| `claudine`, tests of the embedded schemas and the moved test's file | 620 | 618 | 620 |
+
+- Windows round 1 failed four `ci-planner-cli` smoke tests. A test stand-in that only Windows uses could not supply the files that recorded lints need, so its selection was withheld. This dates from Phase 5. The stand-in now reads the files, and its result equals the program's byte for byte.
+- WSL2 round 1 and 2 ran out of disk space on the rig, not on a test. Only this worktree's build output there was cleared. The disk is still 98% full, mostly `~/coding/ergonomic-phase7` (109 GB), which belongs to other work.
+
+Slow tests, none touched by this phase and all measured on a busy machine: `doctor::config::tests::a_broken_target_is_left_by_fix_and_an_aliased_darkmatter_file_is_judged_once` (8.3 s), `doctor::registration::tests::a_decorated_retired_entry_is_reported_with_an_accurate_layout_reason` (7.6 s), `doctor::registration::tests::only_a_valid_register_setting_admits_the_entry_repair` (6.1 s), and `registration_inventory::referenced_markdown_kinds_select_only_their_own_trigger` (5.3 s), all in `claudine` on macOS.
+
+## Phase 7
+
+### What changed
+
+- **A candidate document.** `ci-planner select --candidate-out FILE` writes which tests a pull request's change to shipped code reaches, and what would run after widening. The plan, its digest, and the command's output are the same with and without it. `--candidate-plan FILE` describes an existing plan.
+- **A comparison in the run report.** `ci-rollup summarize --candidate-selection FILE --plan-sha256 HEX` places each failed test in one of five states, after the evidence coverage section.
+- **A ledger of reviewed misses,** `.github/ci/candidate-misses.toml`, empty for now.
+- **Workflow wiring.** Two advisory steps in the scope job after the plan upload, one download step and the arguments in `ci-reporting`. No job was added.
+- **Documentation,** with the conditions a proposal to run fewer tests must meet, in `ci-planner/docs/operations.md`.
+
+### Requirements and their tests
+
+`candidates::` is `ci-planner/lib/tests/l1/candidates.rs`; `rollup::` is `scripts/ci-rollup-candidates-tests.rs`.
+
+| Requirement | Test |
+| --- | --- |
+| Plan bytes are the same with and without the option | `wiring::select_writes_the_candidate_selection_beside_an_unchanged_plan`; `candidates::the_document_names_its_plan_and_the_plan_does_not_name_it` |
+| An unavailable analysis says so for each package | `candidates::an_analysis_that_cannot_be_made_says_so_for_each_package` |
+| Widening | `candidates::an_edit_no_test_reaches_proposes_every_tier`, `an_edit_outside_every_declaration_proposes_every_tier`, `a_shipped_change_that_is_not_rust_code_proposes_every_tier`, `a_widened_proposal_keeps_the_tests_the_search_named` |
+| Writer and reader agree on the document | `candidates::a_binary_that_compiles_the_edit_without_a_test_of_it_is_proposed` produces the fixture every `rollup::` test reads |
+| Every state, including a shipped edit with a failure outside the final selection | `rollup::a_failed_test_is_placed_by_the_proposal_that_would_have_run_it`, `only_a_matching_review_confirms_a_miss`, `a_cell_without_every_result_is_not_comparable`, `a_cell_this_run_did_not_execute_is_not_comparable`, `an_unavailable_package_is_named_with_its_reason_and_never_counts_as_a_miss` |
+| A malformed ledger withholds only the confirmation | `rollup::a_malformed_ledger_is_reported_and_withholds_only_the_confirmation` |
+| Ledger input matrix | `rollup::the_control_ledger_and_the_shipped_ledger_are_accepted`, `every_ledger_field_is_required_and_typed`, `a_ledger_of_another_shape_is_refused`, `a_ledger_entry_is_refused_where_it_is_wrong`, `an_inline_or_quoted_entry_equals_the_ordinary_form`, `a_ledger_that_is_not_utf8_or_is_too_large_is_refused` |
+| The section's place and wording | `rollup::the_comparison_follows_the_evidence_coverage_and_makes_no_merge_claim` |
+| Advisory by construction, and `ci-gate` does not depend on it | `ci_workflow_contracts::candidate_selections_are_described_after_the_plan_and_read_only_by_the_report` |
+
+One matrix cell has no test: a dotted key in the ledger. No entry field is a table, so a dotted key has no ordinary form to equal. In the changed readers, the only defaults are an absent `miss` list (an empty ledger) and the four package members of which exactly one form must be present; a null or wrong type is refused for each.
+
+### The specification's boundary table
+
+| Case | Proof |
+| --- | --- |
+| Mixed-use file, new target, deleted test, rename across packages | `test_code::a_file_of_shipped_code_and_tests_is_shipped`, `a_removed_test_target_leaves_its_package_ordinary`, `a_test_file_moved_to_another_package_affects_both`; `input_routes::a_test_target_no_tier_enables_is_marked` |
+| Helper, document reader and maintenance check in one cell | `test_code::one_cell_keeps_a_helper_a_document_reader_and_a_maintenance_check` |
+| Each widening condition; a timeout | `test_code::one_unresolved_edit_is_not_hidden_by_a_resolved_one`, `an_edit_the_search_cannot_place_runs_its_binary`, `an_unavailable_analysis_plans_ordinary_scope_and_shares_nothing` |
+| Filtered L1, L2 and browser runs | `test_completion.py`: `test_an_{l1,l2}_cell_…`, `test_a_browser_cell_…` (runs and completes, one missing selector, selects nothing); `ci_workflow_contracts::an_archive_consumer_takes_its_workspace_spelling_from_verification` |
+| Partial evidence asked for by a full or different cell | `execution::a_whole_cell_takes_a_whole_pass_and_no_narrowed_one`, `a_narrowed_pass_satisfies_only_the_same_tests_for_the_same_reason`; `promotion::a_narrowed_pass_is_never_promoted_to_a_whole_cell` |
+| A narrowed pull request merges on the identical tree | `test_code::a_narrowed_packages_whole_linux_work_is_restored_beside_the_proven_rest`, `an_empty_or_absent_list_keeps_the_whole_shortcut`, `a_push_from_an_anchor_plans_changed_test_code_whole`; `test_reuse_validation.py::test_every_wrong_field_shape_is_refused_by_name` |
+| An isolated test edit, then a shared helper | `test_evidence_reuse.py`: `test_a_test_module_edit_costs_only_its_owner`, `test_a_helper_both_packages_tests_compile_costs_both` |
+| A test file becomes shipped; an embedded image; a missing object | `test_code::a_test_file_that_becomes_shipped_is_shipped`; `test_evidence_reuse.py::test_an_embedded_image_costs_every_package_that_builds_it`; `just_closure::a_missing_blob_is_reported_by_its_id` |
+| The example's Just edits, then an execution change | `just_closure::edits_that_change_nothing_a_gate_runs_are_ignored`, `edits_that_can_change_what_a_gate_runs_are_kept` |
+| Linux lint, other flags, failed companion, archive guard | `lint_credit::a_passing_linux_lint_with_the_planned_command_satisfies_the_cell`, `a_lint_that_differs_from_the_planned_command_in_one_setting_is_refused`, `a_companion_is_credited_only_with_its_own_passing_result`, `the_archive_guard_always_executes` |
+| Mac lint, portable or not; the merge | `lint_credit::an_eligible_macos_lint_supplies_the_linux_cell_and_says_so`, `the_push_that_merges_a_credited_lint_runs_it_on_linux`; `portability::a_linux_condition_is_refused_by_file_line_and_predicate`, `a_dependency_of_one_system_is_refused` |
+| A shipped edit with a failed test outside the proposal | `rollup::a_failed_test_is_placed_by_the_proposal_that_would_have_run_it` |
+
+### The plan's definition of done
+
+| Bullet | Proof |
+| --- | --- |
+| Test-only changes plan the affected tests, and the plan says why | the first three rows above; `test_code::an_edited_assertion_runs_its_test_and_linux_lint_alone` |
+| A filtered result satisfies only its own cell | the fifth row above; `test_code::only_a_pull_requests_complete_comparison_is_narrowed` |
+| The merge restores Linux | the sixth row above |
+| Python and Rust agree on identities | `notes::a_conversation_answers_each_line_with_the_librarys_identity`; Python asks the planner and computes nothing itself |
+| Lint credit | the tenth and eleventh rows above; `lint_credit::a_maintenance_suite_always_executes` |
+| `just example-replay` | exit 0, 21 required, 21 executing, 0 accepted gaps, run again after the last documentation edit |
+| `just reference-replay` | 25 of 25 passed |
+| Documentation describes the behavior | the drift pass below |
+
+### Drift pass
+
+A script checked every file path, flag, code name and local link in the text this feature added to the 39 changed pages and skills. I also searched those pages for plan generation numbers. I did not re-read every page line by line. Found and corrected:
+
+- `docs/topics/ci-cd.md` still gave the plan generations as 8/9 and 12/13; the code writes 14 and 15. The same kind of error was in `CLAUDE.md`, the `os` skill and `evidence-client/docs/input-validation.md`.
+- `docs/cicd/test-inputs.md` named `_resolve_narrowed`, which no longer exists.
+
+No `docs/` page names this feature. No area's `docs/use-skills/` changed, so there was nothing to publish.
+
+### Measurements
+
+A release build, on five commits of this branch (153 files, 5 shipped packages): `select` took 4.6 s, with `--candidate-out` 24.4 s, and `--candidate-plan` alone 23.0 s. The plan and the printed output were byte-identical with and without the option. All five packages ended with their whole L1 tier proposed.
+
+### Checks on macOS
+
+| Suite | Result |
+| --- | --- |
+| `just test`: `ci-planner`, `evidence-client`, `tree-hugger`, `biscuit-icon`, `claudine` | 925, 1,513, 7,533, 229 and 18,344 passed |
+| `just _test`: `repo-deps`, `test-toolkit` | 1,280 and 660 passed |
+| `just lint` for all seven | passed |
+| `tools/evidence-store`: `just check` | 997 of 999; two tests passed their 5-second limit while other suites ran, and pass in a run of those two files (48 of 48) |
+| `scripts/ci/test_*.py`, 31 suites | all pass. `test_distribution.py` needs `scripts/ci/requirements-distribution.txt`. One test of `test_cross_check.py` sends an interrupt and fails when its shell was started in the background, which ignores interrupts; it passes in the foreground |
+| `just check-tier-coverage` | passed |
+
+**Test-scope brackets.** Bracket 1 (`select-tests --base HEAD`) named only `repo-deps` and `test-toolkit` tests, all included in bracket 2, so it had no run of its own. Bracket 2 is the table above. Bracket 3 was skipped: the three exported declarations whose shape changed (`suite_owner_paths`, `test_input_references`, `inventory::members`) are used by packages bracket 2 ran in full, and everything else exported is an addition. The base includes Phase 6, which was not committed when this phase began.
+
+**Slow tests.** 261 `claudine` tests took 5 seconds or more in a run that shared the machine with the other suites. The slowest group, `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events` (six cases), took 11 to 15 s there and 6.9 to 7.3 s in a second run on a quieter machine. This phase touches none of them. Eight `repo-deps` tests that run real Cargo builds took 5.0 to 8.8 s. The full list is `target/slow-tests/current.md`.
+
+### For deployment
+
+- `git show origin/main:.github/ci/ci-planner-pin.json`: the file does not exist on `main`, so hosted CI builds the planner from each checkout and the new step works as soon as this merges. Once a pin exists, the pinned release must include `--candidate-out`; an older one only costs the report its comparison.
+- `python3 scripts/ci/evidence_client.py authority`: `notes`.
+- No hosted run was started, and no pin, authority or release was changed.
+
+### Other operating systems
+
+Complete L1 suites through `just cross-check`, tests passed:
+
+| Package | Linux | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `ci-planner` | 895 | 893 (native) | 895 |
+| `ci-planner-cli` | 30 | 30 | 30 |
+| `evidence-client` | 1,419 | 1,418 (native) | 1,419 (see below) |
+| `evidence-client-cli` | 94 | 93 | 94 (see below) |
+| `repo-deps` | 1,280 | 1,260 of 1,265 (see below) | 1,280 |
+| `test-toolkit` | 659 | 540 | 659 |
+| `biscuit-icon-cli` | 98 | 98 | not verified |
+| `tree-hugger` | 4,549 | 4,543 | 4,549 (see below) |
+| `claudine` | 8,400 | 8,301 | not verified |
+
+`@rusty-biscuit/evidence-store` is a TypeScript package that `cross-check` does not cover; it ran on macOS only.
+
+- **`repo-deps` on Windows:** the same five `drift` tests as in every earlier phase, because `C:\Cargo.toml` (2026-12-02) is still on that host. `scripts/drift.rs` is unchanged on this branch, and all five passed when this run's test binary was started with its temp directory on `B:`. The command itself stays red until someone removes that file.
+- **WSL2 ran out of disk space.** For `evidence-client`, `evidence-client-cli` and `tree-hugger` every test passed, and the command then failed while building its timing tool, so it reported a failure. `biscuit-icon-cli` never finished compiling in three attempts, and the full `claudine` suite was not started because it could not fit. No test failed there. Neither package has changed since Phase 6, when WSL2 passed `biscuit-icon-cli` (98) and the affected `claudine` tests (620).
+- Only this worktree's own build output was removed from that host. It has 10 GB free. The largest item is `~/coding/ergonomic-phase7` (109 GB), which has commits that exist nowhere else and belongs to other work.
+- To finish once there is room: `just cross-check biscuit-icon-cli --os wsl` and `just cross-check claudine --os wsl`.
+- `os-failing` is not set on the specification: no test fails on any system because of this code.
+- The first start of all three runs was wasted: `--no-fail-fast` must not be given to `cross-check`, which already passes it.
