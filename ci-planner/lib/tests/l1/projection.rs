@@ -749,7 +749,7 @@ fn area_records_group_sort_and_state_the_row_path() {
         ("nested-core", "alpha/nested"),
         ("alpha-cli", "alpha"),
     ]);
-    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[])).unwrap();
+    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[]), &names(&[])).unwrap();
     assert_eq!(
         compact(&Json::Array(areas.into_iter().map(Json::Object).collect())),
         concat!(
@@ -764,6 +764,19 @@ fn area_records_group_sort_and_state_the_row_path() {
 }
 
 #[test]
+fn an_area_only_test_code_selects_says_so() {
+    let reason = |owners: &[&str], readers: &[&str], test_code: &[&str]| {
+        let entries = records(&[("b", "x"), ("a", "x")]);
+        let areas = area_records(&entries, false, &names(owners), &names(readers), &names(test_code), &names(&[])).unwrap();
+        areas[0].get("selection_reason").unwrap().as_str().unwrap().to_owned()
+    };
+    assert_eq!(reason(&[], &[], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&["a"], &[], &["b"]), "changed suite input, test input, or test code of package(s) a, b");
+    assert_eq!(reason(&[], &["a"], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&[], &[], &["b"]), "source change in package(s) a, b", "`a` changed its source");
+}
+
+#[test]
 fn area_records_name_why_an_area_was_selected() {
     let reason = |members: &[(&str, &str)],
                   owners: &[&str],
@@ -775,6 +788,7 @@ fn area_records_name_why_an_area_was_selected() {
             full,
             &names(owners),
             &names(readers),
+            &names(&[]),
             &names(candidates),
         )
         .unwrap();

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
 use sniff::SniffError;
-use sniff::filesystem::git::{ChangedBase, GitRepo};
+use sniff::filesystem::git::{ChangedBase, EolConversion, GitPath, GitRepo};
 
 use crate::context::POLICY_INPUTS;
 use crate::error::{PlanError, Result};
@@ -113,6 +113,62 @@ pub fn checkout_departure(repository: &Path, head: &str) -> Result<Option<String
         [only] => Some(format!("it has an uncommitted change to {only}")),
         [first, rest @ ..] => Some(format!("it has uncommitted changes to {first} and {} other path(s)", rest.len())),
     })
+}
+
+/// A path and the contents Git would store there, `None` for a file that is
+/// gone.
+pub type UncommittedChange = (String, Option<Vec<u8>>);
+
+/// Every uncommitted change at `repository`; `None` when
+/// the checkout's `HEAD` is not `head` or its status cannot vouch for every
+/// tracked file. A clean checkout has no change. Submodules and nested
+/// repositories are left as `head` has them.
+///
+/// # Errors
+///
+/// A runtime error when the repository or a changed file cannot be read.
+pub fn uncommitted_changes(repository: &Path, head: &str) -> Result<Option<Vec<UncommittedChange>>> {
+    let Some(_) = checkout_departure(repository, head)? else { return Ok(Some(Vec::new())) };
+    let failed = |error: &dyn std::fmt::Display| {
+        PlanError::runtime(format!("could not read the changes at {}: {error}", repository.display()))
+    };
+    let opened = gix::open(repository).map_err(|error| failed(&error))?;
+    if opened.head_id().ok().map(|id| id.to_hex().to_string()).as_deref() != Some(head) {
+        return Ok(None);
+    }
+    if hidden_departure(repository)?.is_some() {
+        return Ok(None);
+    }
+    let Some(repo) = GitRepo::discover(repository).map_err(|error| failed(&error))? else { return Ok(None) };
+    let Ok(changed) = repo.changed_paths(ChangedBase::Omitted) else { return Ok(None) };
+    let eol = repo.eol_reader().map_err(|error| failed(&error))?;
+    let mut changes = Vec::new();
+    for path in changed {
+        let (native, spelled) = (repo.repo_root().join(&path), git_spelling(&path));
+        let kind = match native.symlink_metadata() {
+            Ok(metadata) => metadata.file_type(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                changes.push((spelled, None));
+                continue;
+            }
+            Err(error) => return Err(failed(&error)),
+        };
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            // A symlink's target is another file's contents.
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&native).map_err(|error| failed(&error))?;
+        let git_path = GitPath::new(spelled.clone().into_bytes()).map_err(|error| failed(&error))?;
+        let stored = match eol.to_git(&git_path, &bytes).map_err(|error| failed(&error))? {
+            EolConversion::Converted(converted) => converted,
+            _ => bytes,
+        };
+        changes.push((spelled, Some(stored)));
+    }
+    Ok(Some(changes))
 }
 
 /// Why the index hides a file on disk at `repository` from status, when it

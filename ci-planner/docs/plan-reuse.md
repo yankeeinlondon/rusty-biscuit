@@ -9,7 +9,8 @@ calculates the selection itself.
 
 The pre-push hook publishes the selections CI looks up: after a successful
 review it submits the selection it calculated as a selection-only inbox
-submission, unless the context is unpublishable, the evidence authority is
+submission, unless the context is unpublishable, the selection was withheld
+([`analysis-unavailable`](#requests-that-never-share)), the evidence authority is
 not `r2`, or the activation does not write. A push to `main` hands its
 selection to protected ingestion as well. On a pull request with the `r2`
 authority, the `ci.yml` scope job runs `context`, collects candidates with
@@ -85,7 +86,10 @@ selection reads:
    contract (`evidence-client/lib/src/plan_contract.rs` and
    `plan_contract/`), the canonical JSON code
    (`evidence-client/lib/src/canonical.rs` and `canonical/`), and
-   `biscuit-hash/lib/src/xx.rs`. Line endings are normalized to LF, so a
+   `biscuit-hash/lib/src/xx.rs`. It also covers the search for affected tests:
+   `evidence-client`'s `git_inputs`, all of `tree-hugger/lib/src/` and its
+   grammar queries, and the locked versions of `tree-sitter` and its Rust
+   grammar. Line endings are normalized to LF, so a
    Windows checkout and a Linux checkout of the same source embed the same
    digest. `ci-planner compatibility --json` prints it.
 2. Each fixed policy input, by its exact bytes (`ci_planner::context::POLICY_INPUTS`):
@@ -137,6 +141,18 @@ Some requests calculate on their own and never look anything up or publish:
 | `release` | release readiness or a release comparison |
 | `manual-full` | an explicit manual `full` run |
 | `unbound-paths` | change paths given with a diff kind whose key does not include them |
+
+One more reason is known only once the selection is calculated:
+
+| Reason | When |
+| --- | --- |
+| `analysis-unavailable` | the search for affected tests ran out of time or could not read a commit's files, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it |
+
+Such a request keeps its key and may still reuse a recorded selection, but its
+own result is not published: `Outcome::withheld` is set, `selection_claim`
+returns `None`, and `resolve` ends its stderr line with
+`it is not shared (analysis-unavailable)`. The plan itself does not mention the
+cause, so no plan depends on how fast a host is.
 
 Such a request still gets a local digest for evidence verification
 (`PreparedContext::verification_context`), different from any shared key.

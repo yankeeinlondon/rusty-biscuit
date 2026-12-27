@@ -9,10 +9,15 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
 
 use evidence_client::EvidenceError;
-use evidence_client::git_inputs::routes::Refinement;
-use evidence_client::git_inputs::{GixObjects, ObjectId, read_now, refined_inputs};
+use evidence_client::git_inputs::routes::{
+    GitTreeView, Refinement, RouteIndex, TreeFile, TreeRead, Workspace as Manifests,
+};
+use evidence_client::git_inputs::{GixObjects, ObjectId, committed_routes, read_now, refined_inputs};
+use tree_hugger::blast_radius::snapshot::SnapshotView;
 
 use crate::error::{PlanError, Result};
 
@@ -90,6 +95,78 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
+/// How long the search for changed test code may take over every package.
+pub const ANALYSIS_BUDGET: Duration = Duration::from_secs(240);
+
+/// Which files a [`SourceTree`] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revision<'a> {
+    /// A commit's.
+    Commit(&'a str),
+    /// The checkout's, whose `HEAD` is this commit: the commit's own files
+    /// when the checkout is clean, and otherwise those with every uncommitted
+    /// change, nonignored untracked files included.
+    Checkout(&'a str),
+}
+
+/// One side of a change: its files, and which Cargo targets compile each.
+pub struct SourceTree {
+    view: GitTreeView<'static>,
+    routes: Arc<RouteIndex>,
+}
+
+impl SourceTree {
+    /// Index `view`; `None` when it lacks a file the index has to read.
+    ///
+    /// # Errors
+    ///
+    /// When the repository behind `view` cannot answer.
+    pub fn index(view: GitTreeView<'static>) -> Result<Option<Self>> {
+        let routes = read_now(RouteIndex::build(&view)).map_err(|error| PlanError::runtime(error.to_string()))?;
+        let Some(routes) = routes.ok().filter(|routes| routes.missing_objects().is_empty()) else { return Ok(None) };
+        Ok(Some(Self { view, routes: Arc::new(routes) }))
+    }
+
+    pub fn routes(&self) -> &RouteIndex {
+        &self.routes
+    }
+
+    /// Every file, symlink, and submodule, sorted by path.
+    pub fn files(&self) -> impl Iterator<Item = (&str, &TreeFile)> {
+        self.view.files()
+    }
+
+    pub fn is_file(&self, path: &str) -> bool {
+        self.view.is_file(path)
+    }
+
+    /// What the manifests say; `None` when one is not available.
+    ///
+    /// # Errors
+    ///
+    /// When the repository cannot answer.
+    pub fn manifests(&self) -> Result<Option<Manifests>> {
+        let manifests = read_now(Manifests::load(&self.view)).map_err(|error| PlanError::runtime(error.to_string()))?;
+        Ok(manifests.ok())
+    }
+}
+
+impl SnapshotView for SourceTree {
+    fn files_under(&self, directory: &str) -> Vec<String> {
+        let under = |path: &str| if directory.is_empty() { path.to_owned() } else { format!("{directory}/{path}") };
+        self.view.under(directory).map(under).filter(|path| self.is_file(path)).collect()
+    }
+
+    fn read(&self, path: &str) -> std::result::Result<Option<Vec<u8>>, String> {
+        match read_now(self.view.read(path)) {
+            Ok(TreeRead::Found(bytes)) => Ok(Some(bytes.to_vec())),
+            Ok(TreeRead::Absent) => Ok(None),
+            Ok(TreeRead::MissingObject(id)) => Err(format!("the repository does not have its contents ({})", id.0)),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 /// Every external tool the reference planner runs.
 ///
 /// Each method mirrors one reference subprocess, so the corpus replay can
@@ -116,6 +193,23 @@ pub trait Tools {
     fn refined_inputs(&self, root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
         let _ = (root, commit, package, input_paths);
         Ok(None)
+    }
+
+    /// The files of `revision` in the repository at `root`; `None` when they
+    /// are not all available, which is also what a host without a repository
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// When the repository is there and cannot be read.
+    fn source_tree(&self, root: &Path, revision: Revision<'_>) -> Result<Option<SourceTree>> {
+        let _ = (root, revision);
+        Ok(None)
+    }
+
+    /// [`ANALYSIS_BUDGET`], unless a test needs it spent.
+    fn analysis_budget(&self) -> Duration {
+        ANALYSIS_BUDGET
     }
 
     /// An environment variable the reference reads
@@ -259,6 +353,29 @@ impl Tools for ProcessTools {
         let git = GixObjects::open(root).map_err(failed)?;
         let refined = read_now(refined_inputs(&git, &ObjectId(commit.to_owned()), package, input_paths)).map_err(failed)?;
         Ok(refined.ok().flatten())
+    }
+
+    fn source_tree(&self, root: &Path, revision: Revision<'_>) -> Result<Option<SourceTree>> {
+        let failed = |error: EvidenceError| PlanError::runtime(error.to_string());
+        let (commit, changes) = match revision {
+            Revision::Commit(commit) => (commit, Vec::new()),
+            Revision::Checkout(head) => match crate::adapter::uncommitted_changes(root, head)? {
+                Some(changes) => (head, changes),
+                None => return Ok(None),
+            },
+        };
+        let commit = ObjectId(commit.to_owned());
+        let git = GixObjects::open(root).map_err(failed)?;
+        if changes.is_empty() {
+            let Ok(routes) = read_now(committed_routes(&git, &commit)).map_err(failed)? else { return Ok(None) };
+            let view = read_now(GitTreeView::open_owned(Box::new(git), &commit)).map_err(failed)?;
+            return Ok(view.ok().map(|view| SourceTree { view, routes }));
+        }
+        let Ok(mut view) = read_now(GitTreeView::open_owned(Box::new(git), &commit)).map_err(failed)? else {
+            return Ok(None);
+        };
+        view.overlay(changes);
+        SourceTree::index(view)
     }
 
     fn env(&self, name: &str) -> Option<String> {

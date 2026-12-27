@@ -28,7 +28,7 @@ mod checkout;
 mod resolve;
 mod verification;
 
-pub use checkout::{checkout_departure, hidden_departure};
+pub use checkout::{UncommittedChange, checkout_departure, hidden_departure, uncommitted_changes};
 pub use resolve::{
     LOOKUP_SNAPSHOT_KIND, LOOKUP_SNAPSHOT_VERSION, ResolutionReport, Resolved, lookup_snapshot_text,
     read_lookup_snapshot, resolve,
@@ -76,6 +76,7 @@ pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
     value("--integration-ref"),
     value("--request-mode"),
     value("--whole-run-proof"),
+    value("--reduced-packages-file"),
     flag("--partial-paths"),
 ];
 
@@ -205,6 +206,20 @@ impl ContextFlags {
             whole_run_proof,
             partial_paths: split.flag("--partial-paths"),
         })
+    }
+
+    /// `--reduced-packages-file`, given only with the verified proof whose
+    /// digest covers the list.
+    ///
+    /// # Errors
+    ///
+    /// A usage error when `--whole-run-proof` is not given with it.
+    pub fn reduced_packages_file<'s>(&self, split: &'s SplitArgs) -> Result<Option<&'s str>> {
+        let file = split.value("--reduced-packages-file");
+        if file.is_some() && self.whole_run_proof.is_none() {
+            return Err(PlanError::usage("argument --reduced-packages-file: requires --proven-event and --whole-run-proof"));
+        }
+        Ok(file)
     }
 }
 

@@ -115,6 +115,20 @@ opt-level = 3
 [profile.dev.package.zlib-rs]
 opt-level = 3
 
+# The same planner searches a package with changed test code, which took 25 s
+# unoptimized for `darkmatter`. The levels are the test profile's below, so the
+# two share one build here too.
+[profile.dev.package.tree-hugger]
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.package.tree-sitter]
+opt-level = 2
+
+[profile.dev.package.tree-sitter-rust]
+opt-level = 2
+
 [profile.dev.package.sha1dc]
 opt-level = 3
 

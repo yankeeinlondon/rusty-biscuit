@@ -1257,7 +1257,7 @@ mod cells {
             assert!(!cell.contains("requires_node"), "no suite needs Node");
         }
         assert_eq!(cells[&key("wsl2-ubuntu", "L1")].str_of("compile_coverage_from"), Some("ubuntu-latest archive build"));
-        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         assert!(!cells[&key("ubuntu-latest", "lint")].contains("profile"));
     }
 
@@ -1499,9 +1499,11 @@ mod cells {
     #[test]
     fn the_reporting_generation_takes_lint_and_check_from_the_verifier() {
         let record = policy_record("a");
+        let before = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], 12).expect("cells"));
+        assert_eq!(before[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false), "no note carried a lint yet");
         let old = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], COMPATIBLE).expect("cells"));
         let new = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], REPORTING).expect("cells"));
-        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true), "from a note's lint");
         assert_eq!(new[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         let l1 = obj! { "origin" => "local" };
         let lint = obj! { "origin" => "local", "outcome" => "pass" };
@@ -2293,12 +2295,12 @@ pub(crate) mod scope {
     use ci_planner::apply::{AppliedEvidence, apply_accepted_cells};
     use ci_planner::doc::{Json, Object, ObjectExt, strings};
     use ci_planner::error::Result;
-    use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
+    use ci_planner::host::{Entry, EntryKind, Output, Revision, SourceTree, Tools, Workspace};
     use ci_planner::obj;
     use ci_planner::projection::legacy_scope_document;
     use ci_planner::request::SelectRequest;
     use ci_planner::selection::scope::{ScopeInputs, calculate_scope};
-    use evidence_client::git_inputs::routes::Refinement;
+    use evidence_client::git_inputs::routes::{GitTreeView, Refinement};
     use evidence_client::plan_contract::{PolicyDate, REPORTING_PLAN_SCHEMA_VERSION};
 
     pub(crate) const ROOT: &str = "/ws";
@@ -2550,8 +2552,8 @@ pub(crate) mod scope {
         pub(crate) fn scope(&self, inputs: &ScopeInputs) -> Result<(Object, Vec<String>)> {
             let (metadata, table, policy) = self.facts();
             let mut diagnostics = Vec::new();
-            let plan = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
-            Ok((plan, diagnostics))
+            let scope = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
+            Ok((scope.plan, diagnostics))
         }
 
         pub(crate) fn plan(&self, inputs: &ScopeInputs) -> Object {
@@ -2602,6 +2604,11 @@ pub(crate) mod scope {
     }
 
     impl Tools for Fixture {
+        /// The checkout, on both sides: these tests name what changed.
+        fn source_tree(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<SourceTree>> {
+            SourceTree::index(GitTreeView::of_files(self.files.clone()))
+        }
+
         fn refined_inputs(&self, _root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
             self.record(["refined_inputs", commit, package].into_iter().map(str::to_owned).chain(input_paths.iter().cloned()).collect());
             match &self.refinement {
@@ -3161,7 +3168,8 @@ pub(crate) mod scope {
         with_evidence.accepted_cells = accepted.clone();
         let evidence = AppliedEvidence { accepted_cells: &accepted, ..AppliedEvidence::default() };
         let applied = apply_accepted_cells(&Json::Object(resolved), &evidence, None, today()).expect("applied");
-        assert_eq!(applied, Json::Object(fixture.plan(&with_evidence)));
+        let resolved = Json::Object(fixture.plan(&with_evidence));
+        assert_eq!(ci_planner::doc::canonical(&applied), ci_planner::doc::canonical(&resolved));
     }
 
     #[test]
@@ -3172,8 +3180,10 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn applying_lint_evidence_equals_resolving_with_it_in_the_reporting_generation() {
-        apply_equals_resolve(REPORTING_PLAN_SCHEMA_VERSION, &|cell| cell.str_of("gate") == Some("lint"));
+    fn applying_lint_evidence_equals_resolving_with_it() {
+        for generation in [evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION] {
+            apply_equals_resolve(generation, &|cell| cell.str_of("gate") == Some("lint"));
+        }
     }
 
     #[test]
@@ -3663,12 +3673,12 @@ mod anchors {
         let table = every_environment_after_merge();
         let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
             .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
+        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, None, "bootstrap-no-run").expect("an input");
         let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
         let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
         assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
         assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
+        let error = full_recovery_anchor_input(&environments, None, None, None, "because").expect_err("refused").to_string();
         assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
     }
 

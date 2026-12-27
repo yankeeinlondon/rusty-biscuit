@@ -9,15 +9,19 @@
 pub mod anchors;
 pub mod builds;
 pub mod cells;
+pub mod changes;
+pub mod portability;
 pub mod readers;
 pub mod release;
 pub mod schedule;
 pub mod scope;
+pub mod test_code;
 
 use std::collections::BTreeSet;
 
 use evidence_client::plan_contract::{RESOLVED_PLAN_SCHEMA_VERSION, validate_resolved_plan};
 
+use crate::context::Unpublishable;
 use crate::diff::{ChangedPaths, git_changes};
 use crate::discovery::{load_metadata, validate_no_shadow_workspaces, workspace_packages};
 use crate::doc::{Json, ObjectExt};
@@ -27,9 +31,10 @@ use crate::policy::{ENVIRONMENTS_TABLE, load_environments, package_ci_policy, re
 use crate::projection::legacy_scope_document;
 use crate::request::{Outcome, SelectRequest};
 use crate::selection::anchors::{coverage_anchor_groups, full_recovery_anchor_input};
-use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_release_packages};
+use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_reduced_packages, read_release_packages};
 use crate::selection::release::{ComparisonRequest, Narrowed, release_comparison, release_diff};
-use crate::selection::scope::{ScopeInputs, calculate_scope};
+use crate::selection::scope::{ScopeInputs, ScopePlan, calculate_scope};
+use crate::tables::TEST_INPUT_ENVIRONMENT;
 
 /// Resolves the plan a selection request asks for: `main`'s branch without
 /// `--apply-to` (an [`crate::request::Request::Apply`] goes to
@@ -77,6 +82,7 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     let accepted_cells = request.accepted_cells.as_deref().map(read_accepted_cells).transpose()?.unwrap_or_default();
     let evidence_rejections =
         request.evidence_rejections.as_deref().map(read_evidence_rejections).transpose()?.unwrap_or_default();
+    let restored = request.reduced_packages.as_deref().map(read_reduced_packages).transpose()?.unwrap_or_default();
 
     let environments = load_environments(workspace, ENVIRONMENTS_TABLE, today)?;
     let runner_labels: BTreeSet<String> =
@@ -95,6 +101,7 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
                 &environments,
                 request.event.as_deref(),
                 request.proven_event.as_deref(),
+                (!restored.is_empty()).then_some(TEST_INPUT_ENVIRONMENT),
                 request.full_recovery_anchors.as_deref().unwrap_or_default(),
             )?,
         };
@@ -158,8 +165,10 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
         plan_generation: request.plan_generation.unwrap_or(RESOLVED_PLAN_SCHEMA_VERSION),
         selected_environments: (!request.environments.is_empty()).then(|| request.environments.clone()),
         inventory_changes: comparison.as_ref().map(|_| untrimmed),
+        restored,
     };
-    let mut plan = calculate_scope(&inputs, today, &metadata, &environments, &policy, workspace, tools, &mut diagnostics)?;
+    let ScopePlan { mut plan, withheld } =
+        calculate_scope(&inputs, today, &metadata, &environments, &policy, workspace, tools, &mut diagnostics)?;
     if let Some(mut comparison) = comparison {
         let planned: BTreeSet<String> = plan
             .array_of("environments")
@@ -186,7 +195,8 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     } else {
         Json::Object(legacy_scope_document(&plan)?)
     };
-    Ok(Outcome { plan: Json::Object(plan), stdout, diagnostics, exclusion_expiries })
+    let withheld = withheld.map(|_| Unpublishable::AnalysisUnavailable);
+    Ok(Outcome { plan: Json::Object(plan), stdout, diagnostics, exclusion_expiries, withheld })
 }
 
 /// `parse_args`' combination checks.

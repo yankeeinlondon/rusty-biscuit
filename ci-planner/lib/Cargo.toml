@@ -24,6 +24,9 @@ biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, feat
 # `package_area_from_manifest_dir`: the area grouping CI fans out by; and
 # `GitRepo::changed_paths`, the checkout guard's status walk.
 sniff = { path = "../../sniff/lib" }
+# Which tests a change to test-only Rust code reaches, from two committed
+# trees; only the Rust grammar, so the planner carries no other.
+tree-hugger = { path = "../../tree-hugger/lib", default-features = false, features = ["lang-rust"] }
 # Committed diffs for anchors and release comparisons, read from the object
 # database, and the HEAD and index the checkout guard compares (its status
 # walk is `sniff`'s); pinned with `sniff`, `evidence-client`, and `repo-deps`.
@@ -49,6 +52,8 @@ biscuit-test-harness = { path = "../../biscuit-test-harness" }
 # `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
 test-toolkit = { path = "../../tools/test-toolkit" }
 tempfile = "3"
+# `canonicalize_simplified`: a fixture checkout's root as the CLI resolves it.
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false }
 # Edited `notes-helper` requests, built and read by a reader of its own.
 serde_json = "1"
 

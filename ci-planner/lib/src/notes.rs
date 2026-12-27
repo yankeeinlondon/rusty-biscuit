@@ -1,8 +1,9 @@
-//! `ci-planner notes-helper`: gate-input identities for the Git-note scripts.
+//! `ci-planner notes-helper`: gate-input identities and lint decisions for the
+//! Git-note scripts.
 //!
-//! The Python evidence scripts compute no identity of their own. They start
-//! one helper, write it one JSON request per line, and read one answer per
-//! line. A question the repository cannot answer is an answer (`unproved`); a
+//! The Python evidence scripts compute no identity of their own and hold no
+//! rule about what a command record proves. They start one helper, write it
+//! one JSON request per line, and read one answer per line. A question the repository cannot answer is an answer (`unproved`); a
 //! question the helper cannot read ends the process, so a caller never takes
 //! silence or a guess for an identity. The protocol is documented in
 //! `ci-planner/docs/overview.md`.
@@ -21,11 +22,49 @@ use crate::doc::{Json, Object, compact};
 use crate::error::{PlanError, Result};
 use crate::obj;
 
+pub use command::CommandRequest;
+
+mod command;
+
 /// Largest request line, in bytes. A request carries one package's paths.
 pub const REQUEST_LIMIT: usize = 8 * 1024 * 1024;
 
-/// The members of a request, every one of them required.
+/// The members of an identity request, every one of them required.
 const MEMBERS: &[&str] = &["additions", "commit", "exclusions", "gate", "package", "paths", "plan_digest"];
+
+/// One line of the conversation. A request with a `command` member is a
+/// [`CommandRequest`]; any other object is judged as an [`IdentityRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Identity(IdentityRequest),
+    Command(CommandRequest),
+}
+
+impl Request {
+    /// Parses one request line.
+    ///
+    /// # Errors
+    ///
+    /// One located [`Problem`]: a line that is not exactly one JSON object, a
+    /// missing, unknown, or null member, a value of the wrong type, or
+    /// members that do not belong together.
+    pub fn parse(line: &[u8]) -> std::result::Result<Self, Problem> {
+        let document = load_strict(line, REQUEST_LIMIT)?;
+        let request = document.as_object().ok_or_else(|| invalid("", "must be an object"))?;
+        if request.contains("command") {
+            CommandRequest::read(request).map(Self::Command)
+        } else {
+            IdentityRequest::read(request).map(Self::Identity)
+        }
+    }
+
+    fn answer(&self, git: &dyn GitObjects) -> Object {
+        match self {
+            Self::Identity(request) => request.answer(git),
+            Self::Command(request) => request.answer(git),
+        }
+    }
+}
 
 /// One question: the identity of some inputs at one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,16 +81,7 @@ enum Inputs {
 }
 
 impl IdentityRequest {
-    /// Parses one request line.
-    ///
-    /// # Errors
-    ///
-    /// One located [`Problem`]: a line that is not exactly one JSON object, a
-    /// missing, unknown, or null member, a value of the wrong type, or
-    /// members that do not belong together.
-    pub fn parse(line: &[u8]) -> std::result::Result<Self, Problem> {
-        let document = load_strict(line, REQUEST_LIMIT)?;
-        let request = document.as_object().ok_or_else(|| invalid("", "must be an object"))?;
+    fn read(request: &Object) -> std::result::Result<Self, Problem> {
         for key in request.keys() {
             let name = key.to_string_lossy();
             if !MEMBERS.contains(&name.as_str()) {
@@ -107,7 +137,7 @@ impl IdentityRequest {
 
     /// The identity, or why there is none. A repository that cannot be read
     /// proves nothing either, so it is an answer and not a failure.
-    pub fn answer(&self, git: &dyn GitObjects) -> Object {
+    fn answer(&self, git: &dyn GitObjects) -> Object {
         let identity = match &self.inputs {
             Inputs::Cell { inputs, .. } => read_now(gate_input_identity(git, &self.commit, inputs)),
             Inputs::Paths(paths) => read_now(path_identity(git, &self.commit, paths)),
@@ -136,7 +166,7 @@ impl IdentityRequest {
 /// checkout has no repository or a pipe fails.
 pub fn serve(root: &Path, mut requests: impl BufRead, mut answers: impl Write) -> Result<()> {
     let git = GixObjects::open(root).map_err(|error| PlanError::runtime(error.to_string()))?;
-    let piped = |error: std::io::Error| PlanError::runtime(format!("the identity conversation broke: {error}"));
+    let piped = |error: std::io::Error| PlanError::runtime(format!("the conversation broke: {error}"));
     let mut line = Vec::new();
     for number in 1_u64.. {
         line.clear();
@@ -145,7 +175,7 @@ pub fn serve(root: &Path, mut requests: impl BufRead, mut answers: impl Write) -
             break;
         }
         let request = line.strip_suffix(b"\n").unwrap_or(&line);
-        let request = IdentityRequest::parse(request).map_err(|problem| {
+        let request = Request::parse(request).map_err(|problem| {
             let at = if problem.pointer.is_empty() { "the request" } else { &problem.pointer };
             PlanError::usage(format!("line {number}: {at}: {}", problem.message))
         })?;

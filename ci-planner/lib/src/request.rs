@@ -86,6 +86,10 @@ pub struct SelectRequest {
     pub evidence_rejections: Option<Vec<u8>>,
     /// `--artifact-repo OWNER/NAME`.
     pub artifact_repo: Option<String>,
+    /// `--reduced-packages-file FILE`, as bytes
+    /// ([`readers::read_reduced_packages`]). Only the adapter's commands
+    /// offer it, because only a planning context binds the proof it is from.
+    pub reduced_packages: Option<Vec<u8>>,
 }
 
 /// One evidence application to a carried plan (`--apply-to`).
@@ -123,6 +127,9 @@ pub struct Outcome {
     /// sorted by package: the snapshot a selection claim carries. Only
     /// [`crate::select`] fills it; it is in neither the plan nor stdout.
     pub exclusion_expiries: Vec<evidence_client::plan_contract::transport::ExclusionExpiry>,
+    /// Why this selection may not be shared although its request may be:
+    /// something the request does not bind decided it.
+    pub withheld: Option<crate::context::Unpublishable>,
 }
 
 impl SelectRequest {
@@ -523,6 +530,7 @@ pub fn parse_legacy_argv(
             accepted_environments,
             evidence_rejections,
             artifact_repo: text("--artifact-repo"),
+            reduced_packages: None,
         }),
     })
 }

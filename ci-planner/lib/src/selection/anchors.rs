@@ -35,7 +35,7 @@ use crate::selection::cells::{
     never_reusable, package_cells, seam_native, sorted_strings, string_list,
 };
 use crate::selection::readers::repr_str;
-use crate::selection::schedule::schedule_environments;
+use crate::selection::schedule::{restore_environment, schedule_environments};
 use crate::selection::scope::Selection;
 use crate::tables::{ARCHIVE_GUARD_SUITE, FULL_RECOVERY_REASONS};
 
@@ -62,6 +62,8 @@ pub struct Group {
     /// The untrimmed `(files, deleted)` the inventory reports when the
     /// group's diff was narrowed by a release comparison.
     pub inventory: Option<(Vec<String>, Vec<String>)>,
+    /// The only packages a `full` group plans; `None` for every one.
+    pub packages: Option<BTreeSet<String>>,
 }
 
 /// Why each would-be inherited cell must execute, keyed by cell.
@@ -150,9 +152,11 @@ pub fn merge_selections(selections: &[Selection]) -> Result<Selection> {
         source_ids,
         suite_ids,
         input_ids,
+        test_code_ids: union(|selection| &selection.test_code_ids),
+        reductions: selections.iter().flat_map(|selection| selection.reductions.iter().cloned()).collect(),
         reverse_ids,
         full_scope: all_full,
-        full_gates: all_full && first.full_gates,
+        full_gates: all_full && selections.iter().any(|selection| selection.full_gates),
         inventory: described.inventory.clone(),
         // Only the group planning the lint host can select the guard owner.
         guard_reason: selections.iter().find_map(|selection| selection.guard_reason.clone()),
@@ -1346,7 +1350,8 @@ pub fn coverage_anchor_groups(document: &Json, head: &str, root: &Path, tools: &
 /// An anchor input holding one full-scope fallback per environment `event`
 /// schedules (`full_recovery_anchor_input`), standing in for an anchor read
 /// that failed or an unavailable evidence authority. An environment a
-/// `proven_event` run validated owes nothing, so it gets no fallback.
+/// `proven_event` run validated owes nothing, so it gets no fallback, unless
+/// it is `restored`.
 /// Unvalidated here; [`coverage_anchor_groups`] validates it as it validates a
 /// read document.
 ///
@@ -1358,6 +1363,7 @@ pub fn full_recovery_anchor_input(
     environments: &[Object],
     event: Option<&str>,
     proven_event: Option<&str>,
+    restored: Option<&str>,
     reason: &str,
 ) -> Result<Json> {
     if !FULL_RECOVERY_REASONS.contains(&reason) {
@@ -1375,7 +1381,11 @@ pub fn full_recovery_anchor_input(
         "source" => crate::obj! { "kind" => "none", "run_id" => Json::Null, "head" => Json::Null },
         "covered_cells" => Json::Null,
     };
-    let scheduled = schedule_environments(environments, event, false, proven_event, None)?.scheduled;
+    let mut schedule = schedule_environments(environments, event, false, proven_event, None)?;
+    if let Some(restored) = restored {
+        restore_environment(&mut schedule, environments, restored)?;
+    }
+    let scheduled = schedule.scheduled;
     let mut anchors = Vec::with_capacity(scheduled.len());
     for environment in &scheduled {
         let mut entry = Object::new();

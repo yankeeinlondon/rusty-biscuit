@@ -59,6 +59,7 @@ that install it fail at the install step
 | Re-project an existing plan onto workflow rows | `ci_planner::project_workflow` | `ci-planner project --plan FILE` |
 | Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
 | Ask what a cell reads at a commit, one JSON line at a time | `ci_planner::notes::serve` | `ci-planner notes-helper` |
+| Ask whether linting a package on macOS or Windows checks what linting it on Linux does | `ci_planner::selection::portability::Portability` | `ci-planner lint-portability` |
 | Print what an install check pins (the `ci_planner_compatibility` report) | — | `ci-planner compatibility --json` |
 
 `select` and `apply` take the same flags the retired Python planner
@@ -115,6 +116,97 @@ let context = VerificationContext { repository, scope, head, context_digest };
 let decisions = verify_selection(&selection, &context, &|request| decide(request))?;
 let applied = apply_evidence(&selection, &context, &decisions, today)?;
 ```
+
+## Narrowing a change to its tests
+
+For a pull request that changes only test code, `select` plans just the tests
+that use the change. What that means for a developer, with an example of each
+outcome, is in
+[When only test code changed](../../docs/cicd/test-inputs.md#when-only-test-code-changed).
+Inside the planner it takes three steps, before any cell exists:
+
+1. **Read both sides.** `Tools::source_tree` gives the files of the base commit
+   and of the checkout, with an index of which Cargo targets compile each file.
+   When the checkout has uncommitted changes, they are laid over the head
+   commit. If a file differs between the two sides and is not in the caller's
+   list, nothing is narrowed.
+2. **Classify.** `selection::changes` decides, for each package that uses a
+   changed Rust file, whether it is shipped, unknown, or test-only. The first
+   two give the package ordinary selection.
+3. **Search.** `selection::test_code` asks Tree Hugger which tests each edit
+   reaches, and turns the answer into selectors for each tier.
+
+`Tools::source_tree` answers `None` by default. A test or a replay that does
+not override it therefore gets ordinary scope.
+
+### Restoring what a pull request left out
+
+`context` and `resolve` accept `--reduced-packages-file FILE`, a JSON array of
+package names, together with `--proven-event` and `--whole-run-proof`. The
+proven event excuses Linux; the listed packages get their full Linux cells back:
+
+```sh
+ci-planner resolve … --event push --full-recovery-anchors policy-uncertified \
+  --proven-event pull_request --whole-run-proof <sha256> \
+  --reduced-packages-file reduced-packages.json   # ["darkmatter"]
+```
+
+The plan then names them in `restored`, and Linux is no longer among its
+`proven_environments`. A list that is malformed, out of order, or names a
+package the head does not have is an error that says which element is wrong;
+the caller plans again without the proof. An empty list restores nothing.
+
+## Which packages lint the same everywhere
+
+Clippy sees only the code that the current system compiles. For a package
+with a `#[cfg(target_os = "linux")]` function, a clean lint on a Mac says
+nothing about that function. For a package without such conditions, a Mac and
+Linux lint the same code. That package is *portable*. To list the portable
+packages, and what stops each other one:
+
+```sh
+just lint-portability
+```
+
+```text
+macos-latest: 2 of 4 packages portable
+  alpha: eligible
+  beta: beta/lib/src/open.rs:12: cfg(target_os = "linux") is true on Linux and false on macOS
+  delta: eligible
+  gamma: beta (a workspace dependency): beta/lib/src/open.rs:12: cfg(target_os = "linux") is true on Linux and false on macOS
+```
+
+The report covers macOS and then Windows, and includes your uncommitted
+changes. Each package shows only the first thing found, so fixing it can
+reveal another. The planner reads the package's files, tests included, and the
+library code of the workspace packages it depends on:
+
+| In the code or manifest | On macOS | On Windows |
+| --- | --- | --- |
+| `#[cfg(unix)]`, `cfg!(unix)`, `[target.'cfg(unix)'.dependencies]` | portable | refused |
+| `#[cfg(target_os = "linux")]` | refused | refused |
+| `#[cfg(windows)]` | portable, since neither system compiles it | refused |
+| `#[cfg(feature = "x")]`, `#[cfg(test)]` | portable | portable |
+| a custom condition, such as `#[cfg(tokio_unstable)]` | refused | refused |
+| a build script, a procedural macro, or code the planner cannot follow | refused | refused |
+
+Crates from the registry are not read. Both systems use the version in
+`Cargo.lock`, and a manifest that selects one for only one system is refused.
+
+On a pull request, the plan states this answer for each package it lints, in
+the Linux lint cell's `native_lint`:
+
+```json
+{"package": "alpha", "environment": "ubuntu-latest", "gate": "lint",
+ "native_lint": {"macos-latest": {"state": "eligible"},
+                 "windows-latest": {"state": "refused", "reason": "alpha/lib/src/lib.rs:5: cfg(windows) is false on Linux and true on Windows"}}}
+```
+
+A recorded lint from an `eligible` system then satisfies the Linux lint, so CI
+does not run Clippy again. The
+[evidence guide](docs/cicd/evidence.md#a-lint-you-already-ran) shows what
+you see when that happens. A push, a full run, and a release never state it:
+only Linux's own lint counts there.
 
 ## Rules for applying evidence
 
@@ -176,7 +268,7 @@ EOF
 {"identity":"77de…"}
 ```
 
-Every member is required in every request:
+Every member is required in every identity request:
 
 | Member | Meaning |
 | --- | --- |
@@ -191,6 +283,34 @@ Every member is required in every request:
 | the identity can be computed | `{"identity":"<64 hex>"}` |
 | a commit, tree, or file is not in this repository, or the plan's lists are not what its head has | `{"unproved":true,"reason":"…"}`: the older result is not reused |
 | a line that is not one valid request (unknown member, wrong type, two values, over 8 MiB) | no answer; the process prints the line number and member on stderr and exits with status 2 |
+
+### Ask whether recorded lints satisfy the plan
+
+A Git note can also hold **command records**: what a developer's machine
+recorded when it ran `just _lint`. The same helper decides which lint cells
+they satisfy, so no rule about a lint is written in Python. One request covers
+every lint cell of a plan:
+
+```json
+{"command":"lint","plan":"/tmp/resolved-plan.json","head":"5033ec8e5…","notes":[{"environment":"macos-latest","commit":"5033ec8e5…","blob":"9ab1…"}]}
+```
+
+`notes` names each note by the environment it was published for, the commit it
+is attached to, and the Git blob that holds it. The answer has one entry per
+lint cell the notes say something about:
+
+```json
+{"cells":[{"package":"alpha","environment":"ubuntu-latest","gate":"lint","state":"accepted","evidence":{"outcome":"pass","supplied_by":"macos-latest"},"blocking":null,"reasons":[]}],"rejections":[]}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `evidence` | what the planner's `apply --accepted-cells` reads, or `null`. An `outcome` of `command-pass` proves Clippy alone, and `remaining_companions` names the checks the cell still has to run |
+| `blocking` | the newest failed lint, or results that disagree and have no order: the cell runs whatever else passed |
+| `reasons`, `rejections` | why a record, or a whole note, was not used |
+
+An unreadable plan or note is an answer with a rejection, not an error, and
+credits nothing.
 
 A caller must treat a crash, a missing answer, or a nonzero exit like
 `unproved`. `scripts/ci/local_evidence.py` does this. It uses the binary
@@ -227,12 +347,12 @@ order instead, as Python's `json.dumps` does without `sort_keys`.
 | `inputs` | path ownership, change inventory, test-input scanning |
 | `maintenance` | maintenance-script registrations: their exact triggers, the paths removed from directory ownership, the checks they attach, and the check that refuses a plan when a bound file is missing ([details](../../docs/cicd/test-inputs.md#registered-maintenance-scripts)) |
 | `policy` | the environment table, skip baseline, sidecars, package CI policy, and the suite ownership check that refuses a plan when a companion or maintenance suite is not claimed exactly once, by its owner |
-| `selection` | cells, scheduling, post-merge anchors, release readiness, builds |
+| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`); whether a lint on another system checks the same code (`portability`) |
 | `decisions` | validated selections and decisions bound to them |
 | `context` | planning contexts, the implementation and policy digests, approval state, selection claims |
 | `admission` | lookup admission, named misses, `resolve_selection` |
 | `adapter` | the `context`, `resolve`, and bound `apply` steps: context files, lookup snapshot files, decision documents |
-| `notes` | the `notes-helper` conversation: request reading and answers |
+| `notes` | the `notes-helper` conversation: request reading and answers, and which lint cells the command records of a note satisfy |
 | `apply` | the evidence overlay shared by both apply paths |
 | `projection` | rows, preflight, owner matrix, slices, the legacy scope document |
 
@@ -251,7 +371,8 @@ paths as Python's `repr` does, so a Windows path shows doubled backslashes.
 | --- | --- |
 | `evidence-client` | the JSON model, the shared plan contract, and verification types |
 | `biscuit-hash` (`xx_hash`, `sha256`) | planned build keys; the context's policy and approval digests, and (as a build dependency) the embedded implementation digest |
-| `sniff` | the package-area name of a manifest directory |
+| `sniff` | the package-area name of a manifest directory; uncommitted changes and their line endings |
+| `tree-hugger` (`lang-rust` only) | which tests a change to test code reaches |
 | `gix` | committed diffs without running `git` |
 | `toml` | manifests, Cargo configuration, `release-plz.toml` |
 | `regex` | test-input scanning |

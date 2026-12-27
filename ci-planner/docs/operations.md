@@ -185,6 +185,13 @@ The planner reports the miss in three places:
 - the scope job's summary, whose scope-source row ends with
   `selection calculated (<detail>)` or `selection reused from <source>`.
 
+When that line ends with `it is not shared (analysis-unavailable)`, the search
+for affected tests did not finish and
+[ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows)
+was planned. The line before it says why. Nothing is wrong with the plan; the
+run only does more than it had to. If it repeats, look at the scope job's
+duration, or at whether its checkout has the base commit.
+
 Every code, what it means, and the order the planner checks them in is in
 [Miss reasons](plan-reuse.md#miss-reasons). Most misses are normal and need
 nothing from you:
@@ -333,6 +340,9 @@ The hook **withholds** the submission, and prints one line saying why
 - the authority is `r2` but the activation decision does not write;
 - the planning context is unpublishable, which for the hook means the remote
   is not this repository on GitHub (`anonymous`);
+- the search for the tests a change affects ran out of time or could not read a
+  commit, so another host might plan less
+  (`its selection may differ on another host (analysis-unavailable)`);
 - the selection's claim cannot be built;
 - the checkout was planned in place and changed while it was planned (an
   edit may have reached the selection), for example

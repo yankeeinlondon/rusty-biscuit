@@ -19,8 +19,8 @@ use crate::projection::{
 use crate::request::{ApplyRequest, Outcome};
 use crate::selection::builds::prune_build_records;
 use crate::selection::cells::{
-    CellKey, accepted_passes, cell_evidence, cell_key, mark_known_failure, mark_reused, narrowing_of,
-    whole_environment_evidence,
+    Accepted, CellKey, accepted_passes, cell_evidence, cell_key, credit_clippy, direct_lint_evidence, mark_known_failure,
+    mark_reused, narrowing_of, partial_lints, whole_environment_evidence,
 };
 use crate::selection::readers::{
     load_input, read_accepted_cells, read_blocking_evidence, read_evidence_rejections, read_known_failures,
@@ -30,7 +30,8 @@ use crate::selection::readers::{
 /// against the carried plan by the request readers.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AppliedEvidence<'a> {
-    /// `read_accepted_cells`; only `outcome: "pass"` entries satisfy a cell.
+    /// `read_accepted_cells`; only `outcome: "pass"` entries satisfy a cell,
+    /// and a `command-pass` entry its Clippy alone ([`credit_clippy`]).
     pub accepted_cells: &'a [Json],
     /// `read_evidence_rejections`; recorded as the plan's
     /// `evidence_rejections`, replacing the carried ones.
@@ -51,7 +52,9 @@ pub struct AppliedEvidence<'a> {
 /// `known-failure`, kind `conflict` leaves an executing cell executing with
 /// the disposition attached. Then a known failure carrying the cell's own
 /// `test_filter` omits it, and otherwise passing evidence under the plan's
-/// generation reuses it ([`cell_evidence`]). The builds are pruned, then
+/// generation reuses it ([`cell_evidence`]). A lint cell that no disposition
+/// blocks and whose Clippy alone is proved keeps only its other suites
+/// ([`credit_clippy`]), reusable or not. The builds are pruned, then
 /// `rows`, the outcome fields, and the guard-owner accounting are recomputed,
 /// in that order. `plan` is not modified.
 ///
@@ -68,7 +71,8 @@ pub fn apply_accepted_cells(
 ) -> Result<Json> {
     let accepted = accepted_passes(evidence.accepted_cells)?;
     let whole_environments = whole_environment_evidence(evidence.accepted_environments);
-    overlay(plan, evidence, plan_generation, today, &|cell, generation| {
+    let partial = partial_lints(evidence.accepted_cells.iter().filter_map(Json::as_object));
+    overlay(plan, evidence, &partial, plan_generation, today, &|cell, generation| {
         cell_evidence(cell, &accepted, Some(&whole_environments), generation)
     })
 }
@@ -77,11 +81,13 @@ pub fn apply_accepted_cells(
 /// or `None` when the cell keeps its execution.
 pub(crate) type ReuseSource<'a> = dyn Fn(&Object, u32) -> Result<Option<Object>> + 'a;
 
-/// [`apply_accepted_cells`] with the reuse decision supplied by `reuse`;
-/// `evidence.accepted_cells` and `accepted_environments` are not read here.
+/// [`apply_accepted_cells`] with the reuse decision supplied by `reuse` and
+/// the [`partial_lints`] by `partial`; `evidence.accepted_cells` and
+/// `accepted_environments` are not read here.
 pub(crate) fn overlay(
     plan: &Json,
     evidence: &AppliedEvidence<'_>,
+    partial: &Accepted,
     plan_generation: Option<u32>,
     today: PolicyDate,
     reuse: &ReuseSource<'_>,
@@ -110,6 +116,13 @@ pub(crate) fn overlay(
 
     let mut cells = objects_of(&applied, "cells")?;
     for cell in &mut cells {
+        if direct_lint_evidence(generation)
+            && let key = cell_key(cell)?
+            && let Some(credit) = partial.get(&key).filter(|_| !blocking.contains_key(&key))
+            && credit_clippy(cell, credit)?
+        {
+            continue;
+        }
         if !truthy(field(cell, "reusable")?) || !matches!(field(cell, "state")?.as_str(), Some("pending" | "prohibited")) {
             continue;
         }
@@ -248,5 +261,5 @@ pub fn apply_carried_evidence(request: &ApplyRequest) -> Result<Outcome> {
         let object = plan.as_object().ok_or_else(|| PlanError::runtime("the applied plan is not an object"))?;
         Json::Object(legacy_scope_document(object)?)
     };
-    Ok(Outcome { plan, stdout, diagnostics: Vec::new(), exclusion_expiries: Vec::new() })
+    Ok(Outcome { plan, stdout, diagnostics: Vec::new(), exclusion_expiries: Vec::new(), withheld: None })
 }

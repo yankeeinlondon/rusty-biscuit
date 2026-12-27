@@ -17,6 +17,7 @@ use std::path::Path;
 use evidence_client::plan_contract::selectors::{Match, Selector, fitted, selector_filter};
 use evidence_client::plan_contract::{REFINED_PLAN_SCHEMA_VERSIONS, is_reporting_generation};
 use evidence_client::plan_contract::fields::{BUILD_GATES, CI_PROFILE, GATES as SCHEMA_GATES};
+use evidence_client::qualification::COMMAND_PASS;
 
 use crate::discovery::{MemberGraph, Packages, build_closure, declared_target_kinds, manifest_directory};
 use crate::doc::{Json, Object, ObjectExt, strings};
@@ -25,11 +26,18 @@ use crate::inputs::Reference;
 use crate::policy::{
     backend_hostable, capability, capability_gap, companion_records, native_environments, package_area, truthy,
 };
-use crate::projection::{field, str_field};
+use crate::projection::{field, str_field, update};
+use crate::selection::test_code::PackageTests;
 use crate::tables::{
     ARCHIVE_GUARD_SUITE, CHECK_ENVIRONMENT, CHECK_SELECTORS, DEPENDENT_SELECTORS, DEPENDENTS_ENVIRONMENT,
     L1_TARGET_KINDS, LINT_ENVIRONMENT, POLICY_LINK, TARGET_KINDS, TEST_INPUT_ENVIRONMENT, suite_registry,
 };
+
+/// The members that narrow a cell to some of its tier's tests.
+const FILTER_MEMBERS: &[&str] = &["test_filter", "filter_kind", "selectors"];
+
+/// The tiers a package record may name, in gate order.
+const TIER_ORDER: &[&str] = &["L1", "L2", "browser"];
 
 /// A cell's identity: `(package, environment, gate)`.
 pub type CellKey = (String, String, String);
@@ -308,6 +316,12 @@ pub fn direct_command_evidence(generation: u32) -> bool {
     is_reporting_generation(generation)
 }
 
+/// Whether a lint cell of `generation` takes the evidence of its own command.
+/// Before the generations that record it, lint always executes.
+pub fn direct_lint_evidence(generation: u32) -> bool {
+    REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation) || direct_command_evidence(generation)
+}
+
 /// The clause a check cell's selection reason carries for its compiled seam
 /// (`dependent_seam_reason`). `reconcile_selected_dependents` finds and
 /// rewrites this exact clause, so both build it here.
@@ -361,8 +375,9 @@ pub fn never_reusable(cell: &Object) -> Result<bool> {
 /// The verified evidence that satisfies `cell`, or `None` (`cell_evidence`).
 ///
 /// A per-cell acceptance wins over a whole-environment one. Before the
-/// reporting generation a `check` takes [`check_evidence`]; from it on, lint
-/// and check accept only their own per-cell result. A narrowed cell
+/// reporting generation a `check` takes [`check_evidence`]; from it on, it
+/// accepts only its own per-cell result, as a lint does wherever
+/// [`direct_lint_evidence`] holds. A narrowed cell
 /// (`test_filter`) takes only `local` evidence carrying the same filter of
 /// the same kind, and an unnarrowed cell refuses narrowed evidence. Which
 /// environments may prove a filter is the verifier's decision: an accepted
@@ -382,7 +397,12 @@ pub fn cell_evidence(
     }
     let key = cell_key(cell)?;
     let gate = key.2.as_str();
-    let evidence = if direct_command_evidence(generation) && matches!(gate, "lint" | "check") {
+    let direct = match gate {
+        "lint" => direct_lint_evidence(generation),
+        "check" => direct_command_evidence(generation),
+        _ => false,
+    };
+    let evidence = if direct {
         accepted.get(&key).cloned()
     } else if gate == "check" {
         return check_evidence(cell, accepted);
@@ -461,6 +481,64 @@ pub fn mark_reused(cell: &mut Object, evidence: &Object) {
     }
 }
 
+/// The entries of an accepted-cells document that prove a lint cell's Clippy
+/// and not all of its companions, keyed by cell.
+pub fn partial_lints<'a>(entries: impl IntoIterator<Item = &'a Object>) -> Accepted {
+    entries
+        .into_iter()
+        .filter(|entry| entry.str_of("outcome") == Some(COMMAND_PASS) && entry.str_of("gate") == Some("lint"))
+        .filter_map(|entry| Some((cell_key(entry).ok()?, entry.clone())))
+        .collect()
+}
+
+/// Leaves an executing lint `cell` only the companion suites `partial` does
+/// not prove, in place: its Clippy is satisfied, and `clippy_evidence` says by
+/// what. `false`, and no change, when the cell is not one that runs Clippy or
+/// `partial` names a suite the cell does not carry.
+///
+/// # Errors
+///
+/// A `KeyError` when the cell lacks a member read here.
+pub fn credit_clippy(cell: &mut Object, partial: &Object) -> Result<bool> {
+    let executes = cell.str_of("execution") == Some("execute") && cell.str_of("state") == Some("pending");
+    if !executes || cell.get("companions_only").is_some_and(truthy) {
+        return Ok(false);
+    }
+    let remaining = string_list(partial, "remaining_companions")?;
+    let companions: Vec<Json> = cell
+        .array_of("companions")
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| {
+            let name = entry.as_object().and_then(|entry| entry.str_of("name"));
+            name.is_some_and(|name| remaining.iter().any(|left| left == name))
+        })
+        .cloned()
+        .collect();
+    if companions.is_empty() || companions.len() != remaining.len() {
+        return Ok(false);
+    }
+    let mut evidence = partial.clone();
+    evidence.remove("remaining_companions");
+    evidence.insert("outcome", "pass");
+    let supplier = match partial.str_of("supplied_by") {
+        Some(environment) => format!("satisfied by {environment} (local)"),
+        None => "satisfied by a local run".to_owned(),
+    };
+    let reason = format!(
+        "{}; Clippy is {supplier}, so this cell runs only {}",
+        str_field(cell, "selection_reason")?,
+        remaining.join(", ")
+    );
+    cell.insert("companions", Json::Array(companions));
+    cell.insert("companions_only", true);
+    cell.insert("target_kinds", Json::Array(Vec::new()));
+    cell.insert("reusable", false);
+    cell.insert("selection_reason", reason);
+    cell.insert("clippy_evidence", evidence);
+    Ok(true)
+}
+
 /// Omits `cell` as a known failure the verifier's `blocking` disposition
 /// names, in place (`mark_known_failure`). `blocking` must carry `reason`.
 ///
@@ -483,7 +561,7 @@ pub fn mark_known_failure(cell: &mut Object, blocking: &Object) -> Result<()> {
 /// Resolves one selected cell's execution against evidence, then
 /// constraints, in place (`project_cell`). Evidence comes first because a
 /// constraint stops an execution, never a satisfied cell; a prohibited cell
-/// stays a cell and sheds its execution inputs and `test_filter`.
+/// stays a cell and sheds its execution inputs and filter.
 ///
 /// # Errors
 ///
@@ -505,7 +583,7 @@ pub fn project_cell(cell: &mut Object, overlay: &Overlay<'_>, generation: u32) -
         cell.insert("origin", "none");
         cell.insert("state", "prohibited");
         cell.insert("prohibition", constraint);
-        for name in ["profile", "requires_node", "backends", "test_filter", "filter_kind", "selectors"] {
+        for name in ["profile", "requires_node", "backends"].iter().chain(FILTER_MEMBERS) {
             cell.remove(name);
         }
     }
@@ -625,7 +703,8 @@ pub fn package_cells(
         if let Some(cargo_gap) = spec.cargo_gap {
             cell.insert("cargo_gap", cargo_gap);
         }
-        if direct_command_evidence(generation) && spec.gap.is_none() {
+        let direct = direct_command_evidence(generation) || (spec.gate == "lint" && direct_lint_evidence(generation));
+        if direct && spec.gap.is_none() {
             let reusable = !never_reusable(&cell)?;
             cell.insert("reusable", reusable);
         }
@@ -1055,6 +1134,10 @@ pub fn maintenance_only_selection(
         cell.insert("selection_reason", reason);
         cell.insert("compile_coverage_from", "");
         cell.insert("companions_only", true);
+        // Recorded lints prove Clippy, which this cell does not run.
+        if cell.str_of("gate") == Some("lint") {
+            cell.insert("reusable", false);
+        }
         for name in ["profile", "requires_node"] {
             cell.remove(name);
         }
@@ -1122,20 +1205,21 @@ pub fn select_test_inputs(
     environments: &[Object],
     generation: u32,
 ) -> Result<BTreeSet<String>> {
-    // A package whose only L1 cells are companion-only runs no Cargo test,
-    // so its L1 gate covers no test reader.
-    let companions_only_l1 = |package: &str| {
+    // A package whose L1 cells all run no Cargo test, or only the ones a
+    // test-code change selects, covers no test reader with its L1 gate.
+    let partial_l1 = |package: &str| {
         let l1: Vec<&Object> = cells
             .iter()
             .filter(|cell| cell.str_of("package") == Some(package) && cell.str_of("gate") == Some("L1"))
             .collect();
-        !l1.is_empty() && l1.iter().all(|cell| cell.get("companions_only").is_some_and(truthy))
+        !l1.is_empty()
+            && l1.iter().all(|cell| cell.get("companions_only").is_some_and(truthy) || cell.contains("test_filter"))
     };
     let covered: BTreeSet<String> = package_records
         .iter()
         .filter(|entry| entry.array_of("gates").unwrap_or_default().iter().any(|gate| gate.as_str() == Some("L1")))
         .filter_map(|entry| entry.str_of("package").map(str::to_owned))
-        .filter(|package| !companions_only_l1(package))
+        .filter(|package| !partial_l1(package))
         .collect();
     let mut units: BTreeMap<&str, BTreeMap<&Selector, BTreeSet<&str>>> = BTreeMap::new();
     for reference in references {
@@ -1178,6 +1262,7 @@ pub fn select_test_inputs(
             match cells.iter_mut().find(|cell| cell_key(cell).is_ok_and(|existing| existing == key)) {
                 // The narrowed Cargo reader joins the companion-only cell of
                 // the same identity: one cell executes both components.
+                Some(existing) if existing.contains("test_filter") => merge_filters(existing, &narrowed)?,
                 Some(existing) => merge_narrowed_reader(existing, narrowed)?,
                 None => cells.push(narrowed),
             }
@@ -1191,8 +1276,11 @@ pub fn select_test_inputs(
                 .copied()
                 .filter(|gate| *gate == "L1" || held.iter().any(|existing| existing == gate))
                 .collect();
+            let tiers = existing.strings_of("tiers").unwrap_or_default();
+            let tiers: Vec<&str> =
+                TIER_ORDER.iter().copied().filter(|tier| *tier == "L1" || tiers.iter().any(|held| held == tier)).collect();
             existing.insert("gates", strings(&gates));
-            existing.insert("tiers", strings(["L1"]));
+            existing.insert("tiers", strings(&tiers));
             existing.insert("test_args", test_args);
             let previous = str_field(existing, "selection_reason")?.to_owned();
             existing.insert("selection_reason", format!("{previous}; {reason}"));
@@ -1219,6 +1307,146 @@ pub fn select_test_inputs(
         });
     }
     Ok(selected)
+}
+
+/// The package record and cells of a package whose only changes are test
+/// code: its ordinary lint cell, one cell per environment for each tier in
+/// `tests`, filtered to the selected tests, and no compile check, because
+/// nothing it ships and nothing that depends on it compiles the change.
+///
+/// `record` is the package's CI policy record, `reason` the whole selection
+/// reason.
+///
+/// # Errors
+///
+/// As [`package_cells`].
+#[allow(clippy::too_many_arguments)]
+pub fn test_code_selection(
+    record: &Object,
+    area: &str,
+    target_kinds: &[String],
+    environments: &[Object],
+    tests: &PackageTests,
+    reason: &str,
+    native: Object,
+    input_paths: &[String],
+    generation: u32,
+) -> Result<(Object, Vec<Object>)> {
+    let tiers: Vec<String> =
+        string_list(record, "tiers")?.into_iter().filter(|tier| tests.tiers.contains_key(tier.as_str())).collect();
+    let mut reduced = record.clone();
+    reduced.insert("tiers", strings(&tiers));
+    let mut cells: Vec<Object> = package_cells(&reduced, area, target_kinds, environments, &Overlay::default(), &[], generation)?
+        .into_iter()
+        .filter(|cell| cell.str_of("gate") != Some("check"))
+        .collect();
+    for cell in &mut cells {
+        let Some(tier) = cell.str_of("gate").and_then(|gate| tests.tiers.get(gate)) else { continue };
+        let earlier = str_field(cell, "selection_reason")?;
+        cell.insert("selection_reason", format!("{reason}; {earlier}"));
+        let runs_tests = cell.str_of("execution") == Some("execute") && !cell.get("companions_only").is_some_and(truthy);
+        if let Some(selectors) = tier.selectors.as_ref().filter(|_| runs_tests) {
+            update(cell, narrowing(selectors, "test-code", generation));
+        }
+    }
+    let package = str_field(record, "package")?;
+    let features = feature_args(record)?;
+    let gates: Vec<&str> = SCHEMA_GATES
+        .iter()
+        .copied()
+        .filter(|gate| cells.iter().any(|cell| cell.str_of("gate") == Some(gate)))
+        .collect();
+    let package_record = crate::obj! {
+        "package" => package,
+        "area" => area,
+        "selection_reason" => reason,
+        "gates" => strings(&gates),
+        "targets" => strings(target_kinds),
+        "tiers" => strings(&tiers),
+        "test_args" => features.as_str(),
+        "check_args" => check_arguments(package, target_kinds, &features),
+        "l2_backends" => field(record, "l2_backends")?.clone(),
+        "runner_tools" => field(record, "runner_tools")?.clone(),
+        "companion_suites" => field(record, "companion_suites")?.clone(),
+        "archive_includes" => field(record, "archive_includes")?.clone(),
+        "sidecars" => field(record, "sidecars")?.clone(),
+        "l1_include_slow" => field(record, "l1_include_slow")?.clone(),
+        "requires_toolchain" => field(record, "requires_toolchain")?.clone(),
+        "native" => native,
+        "input_paths" => strings(input_paths),
+    };
+    Ok((package_record, cells))
+}
+
+/// Adds a [`test_code_selection`] to a plan that may already carry its
+/// package for its registered checks alone, whose companions then join the
+/// new cells.
+///
+/// # Errors
+///
+/// A `KeyError` for a member read here.
+pub fn add_test_code(
+    (record, owned): (Object, Vec<Object>),
+    package_records: &mut Vec<Object>,
+    cells: &mut Vec<Object>,
+) -> Result<()> {
+    for cell in owned {
+        let key = cell_key(&cell)?;
+        match cells.iter_mut().find(|held| cell_key(held).is_ok_and(|held| held == key)) {
+            Some(held) => {
+                let companions = joined_companions(&cell, held);
+                merge_narrowed_reader(held, cell)?;
+                held.insert("companions", companions);
+            }
+            None => cells.push(cell),
+        }
+    }
+    let package = str_field(&record, "package")?.to_owned();
+    let Some(held) = package_records.iter_mut().find(|held| held.str_of("package") == Some(package.as_str())) else {
+        package_records.push(record);
+        return Ok(());
+    };
+    let earlier = std::mem::replace(held, record);
+    for (name, order) in [("gates", SCHEMA_GATES), ("tiers", TIER_ORDER)] {
+        let both = [string_list(&earlier, name)?, string_list(held, name)?].concat();
+        let joined: Vec<&str> = order.iter().copied().filter(|item| both.iter().any(|held| held == item)).collect();
+        held.insert(name, strings(&joined));
+    }
+    let reason = format!("{}; {}", str_field(&earlier, "selection_reason")?, str_field(held, "selection_reason")?);
+    held.insert("selection_reason", reason);
+    Ok(())
+}
+
+/// The companions of two cells of one identity, once each, by name.
+fn joined_companions(left: &Object, right: &Object) -> Json {
+    let named = |cell: &Object| -> Vec<Json> { cell.array_of("companions").unwrap_or_default().to_vec() };
+    let companions: BTreeMap<String, Json> = named(right)
+        .into_iter()
+        .chain(named(left))
+        .filter_map(|companion| Some((companion.as_object()?.str_of("name")?.to_owned(), companion)))
+        .collect();
+    Json::Array(companions.into_values().collect())
+}
+
+/// Folds the tests a changed test input selects into a cell that test-code
+/// changes already narrow, in place. The kind stays `test-code`, the stricter
+/// of the two; a selection too long to name leaves the whole tier.
+fn merge_filters(existing: &mut Object, narrowed: &Object) -> Result<()> {
+    let reason = format!("{}; {}", str_field(existing, "selection_reason")?, str_field(narrowed, "selection_reason")?);
+    let selectors = |cell: &Object| -> Result<Option<Vec<Selector>>> {
+        let Some(listed) = cell.array_of("selectors") else { return Ok(None) };
+        let read = listed.iter().map(Selector::from_json).collect::<std::result::Result<Vec<_>, _>>();
+        read.map(Some).map_err(|problems| PlanError::Runtime(problems.join("; ")))
+    };
+    let both = selectors(existing)?.zip(selectors(narrowed)?);
+    for name in FILTER_MEMBERS {
+        existing.remove(name);
+    }
+    if let Some((left, right)) = both {
+        update(existing, narrowing(left.iter().chain(&right), "test-code", evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION));
+    }
+    existing.insert("selection_reason", reason);
+    Ok(())
 }
 
 /// Folds a narrowed reader's L1 cell into the companion-only cell of the same
@@ -1286,9 +1514,7 @@ pub fn test_input_only_cells<'u>(
     for cell in &mut owned {
         cell.insert("selection_reason", reason);
         if cell.str_of("execution") == Some("execute") {
-            for (name, value) in filter.iter() {
-                cell.insert(&name.to_string_lossy(), value.clone());
-            }
+            update(cell, filter.clone());
         }
     }
     Ok(owned)

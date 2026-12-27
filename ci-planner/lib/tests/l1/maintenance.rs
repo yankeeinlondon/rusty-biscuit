@@ -728,7 +728,7 @@ fn a_mixed_push_counts_the_wsl2_bash_cell_once_and_builds_nothing_for_it() {
 }
 
 #[test]
-fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_lint_never_is() {
+fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_a_lint_of_them_never_is() {
     let table = every_environment_after_merge();
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
@@ -740,7 +740,7 @@ fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_lint_never_
         assert_eq!(l1.bool_of("reusable"), Some(true), "{environment}: its Bash proof is environment-bound");
     }
     let lint = cell(&focused, "repo-deps", "ubuntu-latest", "lint").expect("lint");
-    assert_eq!(lint.bool_of("reusable"), Some(false), "a lint cell is never reused for scheduling");
+    assert_eq!(lint.bool_of("reusable"), Some(false), "a recorded lint proves Clippy, which this cell does not run");
 
     let mixed = fixture.plan(&inputs(&[SWEEP_SCRIPT, "docs/guide.md"], Some("push")));
     let shared = cell(&mixed, "repo-deps", "ubuntu-latest", "L1").expect("the shared cell");

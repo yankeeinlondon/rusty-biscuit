@@ -442,6 +442,38 @@ fn context_writes_the_planning_context_and_prints_its_key() {
 }
 
 #[test]
+fn reduced_packages_file_loader() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let out = scratch.path().join("context.json");
+    let list = write(scratch.path(), "reduced.json", r#"["alpha", "beta"]"#);
+    let shared = context_args(repository.path(), &base, &head, "push");
+    let proof = "a".repeat(64);
+    let proven = ["--proven-event", "pull_request", "--whole-run-proof", &proof];
+    let run = |command: &str, proven: &[&str], list: &Path| {
+        let mut args = vec![command];
+        args.extend(&shared);
+        args.extend(proven);
+        args.extend(["--reduced-packages-file", path(list), "--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let output = run("context", &proven, &list);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&out).expect("remove the context file");
+
+    let unproven = run("context", &[], &list);
+    assert_refused(&unproven, 2, "argument --reduced-packages-file: requires --proven-event and --whole-run-proof", &out);
+    let unsorted = write(scratch.path(), "unsorted.json", r#"["beta", "alpha"]"#);
+    assert_refused(&run("context", &proven, &unsorted), 1, "unsorted.json: reduced packages: [1] 'alpha' is out of order", &out);
+    let absent = scratch.path().join("absent.json");
+    assert_refused(&run("context", &proven, &absent), 1, "absent.json", &out);
+    // `select` binds no proof, so it does not offer the list.
+    let output = ci_planner(&["select", "--reduced-packages-file", path(&list), "--resolved-plan", "--all"]);
+    assert_refused(&output, 2, "--reduced-packages-file", &out);
+}
+
+#[test]
 fn resolve_reads_its_context_and_candidates_before_planning() {
     let repository = tempfile::tempdir().expect("a repository");
     let (base, head) = planning_repository(repository.path());
@@ -856,4 +888,26 @@ fn the_notes_helper_answers_on_stdout_and_refuses_a_bad_line() {
         assert_eq!(stdout.matches("\"unproved\":true").count(), answers, "{stdout}");
         assert_eq!(stderr.contains("line 2: /additions"), code == 2, "{stderr}");
     }
+}
+
+#[test]
+fn lint_portability_reports_every_package_for_every_supplier() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let repository = scratch.path();
+    std::fs::create_dir_all(repository.join("src")).expect("create src");
+    write(repository, "Cargo.toml", "[package]\nname = \"app\"\nedition = \"2024\"\n");
+    write(&repository.join("src"), "lib.rs", "pub fn a() {}\n");
+    git(repository, &["init", "-q"]);
+    git(repository, &["config", "core.autocrlf", "false"]);
+    git(repository, &["add", "-A"]);
+    git(repository, &["commit", "-q", "-m", "base"]);
+    // Not committed: the report is about the checkout.
+    write(&repository.join("src"), "lib.rs", "#[cfg(unix)]\npub fn a() {}\n");
+    let output = ci_planner(&["lint-portability", "--repo", path(repository)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "macos-latest: 1 of 1 packages portable\n  app: eligible\n\
+         windows-latest: 0 of 1 packages portable\n  app: src/lib.rs:1: cfg(unix) is true on Linux and false on Windows\n"
+    );
 }
