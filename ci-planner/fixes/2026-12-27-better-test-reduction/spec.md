@@ -1,8 +1,33 @@
 ---
+$schema:
+    status: |-
+        enum(
+            draft-spec,
+            finalized-spec,
+            planned,
+            implemented,
+            review-findings,
+            human-in-the-loop,
+            completed,
+            on-hold,
+            abandoned
+        ) -> an indicator of progress for this specification
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 kind: fix
 created: 2026-12-27
-status: draft-spec
+status: finalized-spec
 area: ci-planner
+reviewed: true
+reviewed-by: claude/opus
+reviewed-on: 2026-12-27
+review-iterations: 0
+needs-rulings: false
 related:
     - 2026-12-25-change-aware-scope
     - 2026-12-04-blast-radius
@@ -17,33 +42,68 @@ The change adds **zero** symbols, consumers, tests, lint or compile checks
 to the plan and invalidates no otherwise eligible evidence. If the developer
 also fixes one function, the impact must match that of the fix alone.
 
-A prompt author should eventually be able to ask which functions and tests
-that fix reaches and get the same findings the planner used. This draft
-defines the shared analysis and its first CI consumer. The prompt integration
-is planned follow-up work.
+A source edit counts as formatting only where it has no observable effect
+on the input. For example, a test that reads the file as text still runs.
+If a program embeds the text, the program's shipped data has changed.
+
+Phases 1 and 2 exclude formatting and extend symbol analysis across packages.
+Phase 3 measures whether that analysis could safely narrow tests of shipped
+code. It leaves those tests required. Phase 4 is planned follow-up work so
+prompt authors can use the same findings. This spec is complete after Phase 3.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Plan | The one list of work `ci-planner` produces for a change: lint, compile checks and tests, per package and system |
+| Evidence | A stored passing result that lets CI skip work already done |
+| Gate-input identity | A fingerprint of modeled inputs used to check whether evidence qualifies ([details](../../../evidence-client/docs/input-identity.md)) |
+| Shipped code | Code that a library or program contains, as opposed to code only its tests compile |
+| Narrowing | Running some of a package's tests rather than all of them |
+| L1, L2 | The fast in-process tests, and the tests that drive a real terminal |
 
 ## Starting point
 
 [Current state](current-state.md) records the 29 to 21 executing cells in
-the previous replay. That example changed no shipped Rust code. The one
-recorded production analysis proposed full L1 for all five packages. Neither
-result predicts savings from production symbol selection.
+the previous replay, where a cell is one check of one package on one system.
+That example changed no shipped Rust code. The one recorded analysis of shipped
+code took about 23 seconds and proposed every L1 test for all five packages.
+Neither result predicts savings from selecting tests by symbol.
 
-[Tree Hugger](../../../tree-hugger/docs/blast-radius.md) already compares
-declarations, distinguishes signature, body, documentation and formatting
-edits, and follows references to Rust tests within a package. Its syntax
-analysis has limits. A package boundary or a search depth limit can hide a
-caller. Today [CI narrows test-only Rust changes](../../../docs/cicd/test-inputs.md#when-only-test-code-changed)
-and reports production candidates separately. Extend these paths together.
+The replay predates `2026-12-26-test-once`. Treat its merge and lint behavior
+as a historical baseline. Extend the existing analysis paths below.
+
+| Exists today | What is missing |
+|---|---|
+| [`hug blast-radius`](../../../tree-hugger/docs/blast-radius.md) classifies each changed declaration as `signature`, `body`, `docs` or `formatting`, and finds the tests it reaches in one package | Several edits `rustfmt` makes are classified as real changes |
+| [Repository facts](../../../tree-hugger/docs/repository-facts.md) follow a change into the tests of dependent packages | They compare the files on disk with a commit. CI needs to compare two commits |
+| [`snapshot::analyze`](../../../tree-hugger/docs/blast-radius.md#analyzing-two-committed-revisions) compares two commits and is what the planner calls | It searches one package, and it selects a test when only its formatting changed |
+| [CI narrows test-only Rust changes](../../../docs/cicd/test-inputs.md#when-only-test-code-changed) | A formatting edit to a shipped file still selects the whole package |
+| The [candidate report](../../../ci-planner/docs/operations.md#candidate-selections) proposes a smaller test list for shipped code and compares it with real failures, without affecting CI | It sees only tests in the changed package |
+| Darkmatter's [`blast_radius()` function](../../../darkmatter/docs/topics/blast-radius-report.md) gives prompts a report of changed declarations, tests and documents | It cannot list formatting edits |
+
+## Order with the "test once" fix
+
+Under the [planned rollout](../../../fixes/2026-12-26-test-once/plan.md),
+the pushing machine computes a common list for all four systems. The merge
+will no longer restore suites narrowed on the PR. A missed test could remain
+undetected until a later change or release. This is why Phase 3 stays advisory.
+
+Phases 1 and 2 can proceed independently. Evaluate Phase 3 against the common
+list once available locally. Coordinate the identity change with the R2
+cutover if possible. Results tied to the previous algorithm cannot satisfy
+the new identity. Measure the one-time loss of reuse separately from ongoing
+savings. Do not change storage authority as part of this work.
 
 ## Who decides what
 
 | Owner | Responsibility |
 |---|---|
 | `tree-hugger` | Compare source snapshots, classify changes, trace consumers and tests, explain potential effects and gaps. Provide reusable Rust rules through the library and `hug`. |
-| `ci-planner` | Supply the comparison and repository scope. Combine findings with file readers, package policy, gates, environments, evidence and merge obligations. Emit the only resolved CI plan. |
-| Darkmatter | Eventually expose the shared findings as structured, request-scoped context for prompt authors. |
-| Claudine | Use that context through prompt composition. |
+| `evidence-client` | Compute the gate-input identity, using Tree Hugger's answer to "do these two files mean the same?" |
+| `ci-planner` | Supply the comparison and repository scope. Combine findings with file readers, package policy, gates, environments and evidence. Emit the only resolved CI plan. |
+| Darkmatter | Expose the shared findings to prompt authors through `blast_radius()`. |
+| Claudine | Use that function through prompt composition. |
 
 A rule about which callers a signature change may break belongs in Tree
 Hugger. A rule requiring Linux compilation or a particular L2 backend belongs
@@ -51,33 +111,145 @@ in the planner. A prompt can use partial findings to guide investigation
 even when CI must retain the whole suite. Tree Hugger must remain usable
 without this repository's policies or a dependency on the planner.
 
+`evidence-client` gains a dependency on `tree-hugger`, with only the Rust
+grammar enabled, as `ci-planner` already has. The alternative, a second Rust
+comparison inside `evidence-client`, could disagree with the planner about what
+changed.
+
 ## Phase 1 — Exclude formatting before following references
 
-Compare the actual base and head snapshots. Use the same classification for
-the working tree and committed diffs given equivalent inputs. Never infer
-equivalence from the command name, commit message or a whitespace-stripped
-text comparison.
+### Share a formatting comparison
 
-1. Identify formatting independently in each edited region, including
-   regions outside declarations. Ignore layout and ordinary comment changes
-   wherever they have no observable effect. Preserve the original locations
-   for reporting. A line shift alone cannot change symbol identity.
-2. Keep meaningful edits in mixed files. Account for changes to literals,
-   doc comments, attributes, macro input, token grouping and ordering.
-   A formatter can change syntax such as import order or trailing commas.
-   Only discard such edits when the applicable Rust rule establishes that
-   they preserve meaning. Record why any remaining edit needs analysis.
-3. Check for consumers that observe source bytes or locations, including
-   embedded source, source-reading tests, build scripts and line-sensitive
-   macros. An observable input change has its own impact even if the Rust
-   declaration is unchanged. Preserve that route without inventing callers
-   of an unchanged symbol. If observability cannot be resolved, retain the
-   affected ordinary scope and explain why.
-4. Feed equivalent inputs into selection and gate-input identity together.
-   Reuse the shared classification in evidence handling. Keep actual commit
-   and tree identifiers, provenance, environment and eligibility checks
-   intact. Never rewrite a receipt. Version any changed identity contract
-   and prevent incompatible readers from accepting an unverified match.
+Tree Hugger computes a deterministic digest of normalized Rust syntax from
+the file bytes. For a modified file at the same path and mode, matching
+digests establish equivalence under the rules below. They do not establish
+that every consumer sees identical inputs. The planner and evidence client
+must share both the normalization and the rules for when raw bytes matter.
+
+```mermaid
+flowchart TD
+    A[Changed Rust file] --> B{Matching normalized digests?}
+    B -->|No or unavailable| C[Analyze changed code]
+    B -->|Yes| D[Report formatting and omit symbol impact]
+    A --> E[Check source readers and observable locations]
+    E --> F[Preserve affected inputs and their checks]
+    C --> G[Combine requirements]
+    D --> G
+    F --> G
+```
+
+The digest is independent of the base, commit message, command and installed
+`rustfmt`. Parse failure or recovery yields no digest. Preserve raw identity
+and ordinary scope for unresolved changes. Never discard additions, removals,
+renames or mode changes solely because content matches.
+
+Use the same classification for the working tree and for committed diffs. Files
+on disk are compared after Git's line-ending conversion, as Tree Hugger does
+now, so a Windows checkout with CRLF gives the same result.
+
+### What the digest ignores
+
+`rustfmt` can also change tokens. The table lists cases to support in
+ordinary Rust syntax. Apply a rule only in syntax contexts where it preserves
+meaning. Keep all other tokens and boundaries, including punctuation
+jointness. Macro and attribute restrictions below take precedence.
+
+| Edit | Before | After | When it is ignored |
+|---|---|---|---|
+| Layout, and any edit to an ordinary comment | `x+1 // add` | `x + 1 // add one` | Always, outside literals and the macro cases below |
+| Trailing comma in a list | `f(a, b)` | `f(a, b,)` over several lines | Only for optional separators in recognized lists. Preserve tuple arity and variadic syntax |
+| Order of imports | `use b; use a;` | `use a; use b;` | Within one group of plain imports when bindings and attributes are unaffected |
+| Order of `mod` lines | `mod b; mod a;` | `mod a; mod b;` | Only when module and macro resolution are known to be order independent. Keep order if this requires facts outside the file |
+| Adjacent derives | `#[derive(A)] #[derive(B)]` | `#[derive(A, B)]` | Only for known built-in derives without an observing attribute. Preserve trait order |
+| Doubled parentheses | `((x))` | `(x)` | Only in the ordinary syntax shown, subject to the exclusions below |
+| Braces around a match arm's single expression | `0 => { "a" }` | `0 => "a",` | When the block holds one expression and no attribute or statement |
+| Semicolon after a final `return`, `break` or `continue` | `{ return 1 }` | `{ return 1; }` | Only in the ordinary syntax shown, subject to the exclusions below |
+| Default ABI | `extern fn` | `extern "C" fn` | Only in the ordinary syntax shown, subject to the exclusions below |
+
+Each row is one rule with its own test. An edit that no rule covers is a real
+change, and the report says which edit it was. If a new `rustfmt` version adds
+a rewrite, the cost is extra testing until a rule is added, never a skipped test.
+
+### What the digest keeps
+
+- The text of every string, byte and character literal.
+- Documentation comments and `#[doc]`, because documentation tests compile them.
+- Every other attribute and its position.
+- The order of fields, variants, statements and all other items. Reordering
+  enum variants can change comparisons and serialized data.
+- Macro definitions and calls, including `stringify!`, can observe token
+  structure. A name like `vec!` alone cannot establish which macro runs.
+  Preserve input unless a rule proves the rewrite safe for the resolved
+  macro. Treat unknown procedural attribute and derive inputs as observable.
+- Preserve relevant positions for `line!`, `column!` and other known
+  location-sensitive uses. Check column shifts even on the same line.
+  If observation cannot be ruled out for an identified use, keep raw identity.
+
+Incidental locations in backtraces and layout-only lint diagnostics are
+outside the formatting guarantee. A manual layout edit might therefore
+introduce a lint warning that appears only on the next ordinary lint run.
+Preserve explicit tests of diagnostic text and source locations.
+
+### Mixed files
+
+Classify each edited region independently, including regions outside
+declarations. Keep meaningful edits in mixed files and drop only the formatting
+around them. A line shift alone cannot change a symbol's identity. Preserve the
+original locations for reporting.
+
+The digest decides whether a file changed. The declaration comparison then
+explains how. If the digest differs but no declaration or file-level edit
+explains it, keep the ordinary scope for the package and say so. This case is
+real: reordering an enum's variants is reported as no change today.
+
+### Files that are read as text
+
+Several packages have tests that scan Rust source, such as Darkmatter's
+`path_lookup_guard`. Others embed a source file with `include_str!`. For these,
+formatting is a change to a test's input:
+
+- The planner treats a reformatted file as a changed test input and
+  [selects the tests that read it](../../../docs/cicd/test-inputs.md#what-a-changed-test-input-schedules).
+  Check both snapshots and include mixed edits. A meaningful edit in one
+  package must never hide a text reader in another.
+- A test that reads a directory reads every file under it. For this search,
+  also accept a single top-level directory such as `src`, which the ordinary
+  search ignores as too coarse.
+- If a file is embedded in shipped code, its text ships, so the ordinary scope
+  of the embedding package applies.
+- For build scripts or generators that consume the bytes, retain the owning
+  build's ordinary scope. If a test reader cannot be narrowed, widen to its
+  possible binaries and tiers, then the package if necessary.
+- Record unresolved reads and retain scope for plausible consumers. Support
+  explicit input declarations for dynamic paths. A failed scan cannot prove
+  that a file is unread.
+
+### Evidence
+
+Apply the same rules when computing the gate-input identity.
+
+- For a Rust file, hash its path, mode and normalized digest in place of its Git
+  object ID. Keep the object ID for a file without a digest, for a file that a
+  consumer of that gate observes as text, embeds or uses by location, and for
+  every file that is not Rust. A pass from before the edit then cannot stand in
+  for a test that would now read different text. Keep the raw identity for unresolved reads too.
+  Include observed inputs even when they live outside the owning package.
+- Raise `identity_algorithm` from 2 to 3 in
+  `scripts/ci/gate-input-policy.json`, and the first hashed line to
+  `gate-input/v3`. Older readers then refuse the new rules and cannot
+  mistake one kind of digest for the other.
+- Any later change to the digest's rules changes the identity as well, so it
+  needs a new `identity_algorithm`. A test with frozen digests must fail when a
+  rule or grammar update alters one.
+- Keep commit and tree identifiers, provenance, environment and eligibility
+  checks intact. Never rewrite a stored result.
+- Results keyed by exact tree, such as those of a narrowed run, still match
+  only that tree. Measure reuse only for evidence eligible across trees.
+
+The identity covers thousands of Rust files per commit, and one evaluation may
+read a few dozen commits. Compute each digest once per Git object ID and share
+it across commits in the process. Note the time of one `just test-evidence`
+run before and after, on one machine, in the implementation log.
 
 A formatting report is informational. Existing requirements independent of
 the diff still apply. No new CI job is needed to report formatting.
@@ -92,16 +264,41 @@ imports, conditional compilation and module wiring when they affect binding.
 
 For each change, expose the package, qualified symbol, kind, visibility,
 base and head locations where present, and all applicable change classes.
-Distinguish additions, removals, moves, renames, visibility, signatures,
-attributes, documentation and implementation edits. Use removal plus
-addition when correspondence is ambiguous. Preserve existing CLI output
-contracts or explicitly version changes.
+Distinguish additions, removals, moves and renames. Use removal plus
+addition when correspondence is ambiguous.
+
+Three changes to today's comparison are needed:
+
+- **Two new classes, `visibility` and `attributes`.** Both are part of
+  `signature` today, so a reader cannot tell a newly public function from one
+  with a new parameter. Take them out of `signature`.
+- **Reordered members are a change.** Report reordered fields or variants as a
+  `body` edit of the type. Reordering methods in an `impl` stays invisible.
+- **A formatting-only edit never selects a test**, including the edited test.
+  `snapshot::analyze` selects it today.
+
+These alter published output. Raise `report_schema_version` of
+`hug blast-radius` from 2 to 3 and the version of Darkmatter's repository
+report from 1 to 2, and update their readers in the same change. No compatibility layer is
+needed. Anything that asks "did the interface change?" must keep treating
+visibility and attribute edits as it does now. `hug blast-radius --class
+signature` returns fewer entries. Say so in the release notes.
+
+### Tracing
 
 Trace from both revisions so deleted references and former consumers remain
 visible. Follow callers, reexports, implementations and downstream workspace
 consumers within the requested scope. Deduplicate cycles and tests while
 retaining the reasons each was reached. Identify runnable tests by package,
 target and test name. Distinguish tests removed at head from runnable tests.
+
+Extend `snapshot::analyze` to accept several packages of one workspace, and
+follow uses between them with the same code repository facts use. The planner
+passes the changed package and the workspace packages that depend on it. Both
+sides still come only from the two commits, never from the checkout, ignore
+files or a cache. Keep the planner's search depth of three steps. The advisory
+candidate search keeps its 120-second limit for the whole change, and a package it cannot finish
+in that time is reported as not searched.
 
 Expose direct changes separately from transitive effects. Return the scope
 searched, supporting reference paths and completeness by affected region.
@@ -116,7 +313,7 @@ establish that no tests are affected.
 | Function or method body | Behavioral callers and their tests, including callers through a public API |
 | Signature, visibility, removal or rename | Former and current users, potential compilation failures and behavioral effects |
 | Added declaration | New tests and possible changes to name or method resolution |
-| Struct field or enum variant | Construction, matching, layout, derived behavior and serialization |
+| Struct field or enum variant, including its order | Construction, matching, layout, derived behavior and serialization |
 | Trait or implementation | Implementors, bounds and dispatch sites, including unresolved calls |
 | Constant, macro or attribute | Uses, expansions, generated behavior and configuration-dependent consumers |
 | Documentation | Doctests and other documentation readers |
@@ -127,9 +324,9 @@ with an unchanged signature can still break its behavioral contract.
 
 ## Phase 3 — Evaluate CI reductions against ordinary runs
 
-Use the existing candidate report to compare proposed production selections
-with required execution. Keep ordinary production coverage during evaluation.
-Apply the formatting rule independently once its equivalence checks pass.
+Extend the existing candidate report to compare the smaller test lists proposed
+for shipped code with what must run. Preserve the ordinary plan and evidence
+rules for shipped changes. Phase 1 formatting exclusions apply independently.
 
 For each package, combine all changed symbols and independent file inputs.
 Decide lint, compilation, downstream checks and each test tier separately.
@@ -137,66 +334,136 @@ Incomplete analysis widens the affected scope even if another edit produced
 a precise match. Never drop a requirement because a search found zero tests.
 Keep existing test-only narrowing, empty-filter failures and evidence rules.
 
-Replay representative small fixes, broad refactors, formatting-only and mixed
-diffs against the same baseline. Record tests, binaries, tiers and compile
-checks omitted, analysis time, fallback reasons and failures outside the
-proposed selection. Use existing run data for elapsed time and runner minutes.
-Count work restored at merge separately. Label estimates and report the
-sample size. Do not extrapolate test counts directly to CI cost.
+The report gains tests found in dependent packages. Raise its version from 1
+to 2 and update its reader, `ci-rollup`. Compare against actual test results
+by package, target, test and environment. A dependent package can run for an
+independent reason. Count observed failures omitted by the proposal as
+possible misses. Mark tests without execution evidence as unobserved and
+exclude them from both successes and misses.
 
-Before enforcing a production rule, document its supported cases, replay
-results, missed failures and fallback behavior. Keep any rule with an
-unexplained miss advisory. Promotion requires an explicit policy decision
-covering evidence, merge restoration and release coverage. A narrowed pass
-proves only what ran. Preserve `ci-gate` and the existing OS schedule.
+Replay representative small fixes, broad refactors, formatting-only and mixed
+diffs against the same baseline, locally on one machine. Record tests,
+binaries, tiers and compile checks omitted, analysis time, fallback reasons and
+failures outside the proposed selection. Use existing run data for elapsed time
+and runner minutes. Label estimates and report the sample size. Do not
+extrapolate test counts directly to CI cost.
+
+### What skipping tests of shipped code would require
+
+No phase of this spec skips them. A later proposal must document its supported
+cases, replay results, missed failures and fallback behavior, and answer the
+three questions in
+[What a proposal to run fewer tests must show](../../../ci-planner/docs/operations.md#what-a-proposal-to-run-fewer-tests-must-show):
+how silent gaps are found, how callers in other packages are counted, and how
+macOS failures are covered. That page still assumes a merge reruns the omitted
+tests. Correct it: under "test once" the gap now applies to every system.
+
+Keep any rule with an unexplained miss advisory. The author decides on
+promotion, including what will catch a test the search missed. A narrowed pass
+proves only what ran and never counts toward a release. Preserve `ci-gate`, and
+the schedule in which pull requests complete Linux and macOS and merges
+complete Windows and WSL2.
 
 ## Phase 4 — Planned prompt integration
 
-Proposed Darkmatter properties use the same comparison and analysis result.
+Extend Darkmatter's existing `blast_radius()` with formatting and dependent
+details. Preserve its base and depth options. Keep `ctx.docs_blast_radius` and existing prompts working.
+The function provides the structured data originally proposed for
+`ctx.blast_radius_symbols` and `ctx.blast_radius_tests`. Dedicated shorthand
+properties can remain a separate usability decision.
 
-| Property | Value |
+| A prompt author wants | Where it is |
 |---|---|
-| `ctx.changed_symbols` | Direct declaration changes and classifications |
-| `ctx.changed_tests` | Directly edited tests, including removals |
-| `ctx.formatting_changes` | Informational formatting edits |
-| `ctx.blast_radius_symbols` | Affected symbols with paths back to the changes |
-| `ctx.blast_radius_tests` | Relevant runnable tests and the reasons they were selected |
-| `ctx.blast_radius_files` and `ctx.blast_radius_packages` | Affected files and packages |
-| `ctx.blast_radius_public_api` | Affected public declarations and potential compatibility effects |
-| `ctx.blast_radius_confidence` | Search scope, completeness and unresolved cases |
+| Changed symbols and their classes | `report.changes[].declarations` |
+| Edited tests, including removed ones | The same, where `test` is true |
+| Tests a change reaches, with the path to each | `report.brackets[].candidates` |
+| Public API changes | The same declarations, where `interface_changed` is true |
+| What was searched, and what was not | `report.coverage` |
+| Formatting-only edits | **New:** a `formatting: true` option, which adds them to `changes` |
+| Affected symbols that are not tests, with the path to each | **New:** a `dependents` list on each changed declaration |
 
 For example, a review prompt could include the following.
 
 ```md
-Review {{ ctx.changed_symbols }} against callers in {{ ctx.blast_radius_symbols }}.
-Check which behaviors {{ ctx.blast_radius_tests }} covers.
-Explain any gaps identified by {{ ctx.blast_radius_confidence }}.
+---
+report: "{{ blast_radius({base: 'default', formatting: true}) }}"
+---
+
+Review {{ as_json(report.changes) }} against the callers listed with each change.
+Check which behaviors {{ as_json(report.brackets) }} covers.
+Explain any gaps listed in {{ as_json(report.coverage) }}.
 ```
 
-Resolve lazily, at most once per comparison in a composition request. Reuse
+Resolve at most once per comparison in a composition request. Reuse
 the captured repository context and access policy. Distinguish unavailable
 analysis from a successful empty result. Preserve the separate meaning of
 existing `blast-radius` frontmatter. A prompt author needs no CI configuration.
+
+The report and the planner share Tree Hugger's findings, not their conclusions.
+The report compares the files on disk and searches two steps by default. The
+planner compares two commits and searches three. Given the same files, scope
+and depth, the findings must match.
 
 ## Acceptance cases
 
 Verify locally with paired snapshots and existing replay tools.
 
-- Compare an unchanged tree with a clean branch after `cargo fmt --all`.
-  Include a fixture with a nonempty formatting diff. For formatting alone,
-  only the informational report and actual revision metadata may differ.
-  Verify evidence reuse as well as the selected work.
+**Phase 1**
+
+- Compare an unchanged tree with the same tree after `cargo fmt --all`, using
+  a fixture with a nonempty diff limited to supported formatting rules.
+  Only the informational report and actual revision metadata may differ.
+  Verify reuse of eligible evidence as well as the selected work.
+- For each normalization rule, pair a positive fixture with a similar edit
+  that changes meaning, such as `(x,)` to `(x)`, and show that the second is a real change.
 - Format a file containing two functions and edit one body. Compare with
   the body edit alone. Both reach the same symbols, tests and gates.
-- Change whitespace inside a string, a doctest, a macro-sensitive token or
-  a file embedded as text. Preserve each observable effect.
+- Change whitespace inside a string, a doctest, or the arguments of a macro
+  outside the standard library. Preserve each observable effect.
+- Format a file that a source-scanning test reads. Only that test is selected,
+  and a pass recorded before the edit does not satisfy it.
+- Combine a meaningful edit with a formatted source read by a different
+  package. Preserve both routes. Verify a build script, shipped embed,
+  shadowed macro, column shift and unresolved reader each retain coverage.
+- Compute the digest of one file with LF and with CRLF line endings on disk.
+  The planner reaches the same result.
+
+**Phase 2**
+
 - Change a private helper reached through a public method in another
   package. Show the downstream test and reference path. Change the public
   signature separately and show the additional compatibility risk.
 - Remove a variant and move a method. Preserve former consumers and avoid
   conflating same-named methods on different types.
+- Reorder two enum variants. The enum is reported as changed.
+- Make a private function public, and add an attribute to another. Each gets
+  its own class, and both still count as interface changes where they did before.
+
+**Phase 3**
+
 - Combine a known caller with unresolved trait dispatch or a depth limit.
   Report the known match and the gap. CI retains sufficient ordinary scope.
 - Compare the library, CLI and planner candidate report for identical
-  snapshots and scope. They must agree on findings. When prompt support
+  snapshots, scope and depth. They must agree on findings. When prompt support
   lands, verify the same agreement through Darkmatter and Claudine.
+- Show that the plan for a change to shipped code is the same with and without
+  the candidate report.
+
+## Documentation to update
+
+- `tree-hugger/docs/blast-radius.md` and
+  `tree-hugger/docs/symbol-reports/changed-files.md`: the formatting rules, the
+  new classes, and analysis across packages.
+- `docs/cicd/test-inputs.md`: formatting-only changes and tests that read source.
+- `evidence-client/docs/input-identity.md`: how a Rust file is hashed.
+- `docs/cicd/schema-versions.md`: every version raised above.
+- `ci-planner/docs/operations.md`: the candidate report and its three questions.
+- `darkmatter/docs/topics/blast-radius-report.md` for the report schema and,
+  in follow-up work, the prompt options.
+- `docs/dependencies.md` and `evidence-client/docs/dependencies.md`: the new
+  dependency on `tree-hugger`.
+
+## Open Questions
+
+None. Whether to skip tests of shipped code is left to a later proposal, and
+nothing here depends on the answer.
