@@ -408,10 +408,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup show
-          generation_args=()
-          if [[ "${PLAN_GENERATION:-}" == "13" ]]; then
-            generation_args=(--plan-generation "$PLAN_GENERATION")
-          fi
+          plan_generation="$(bash scripts/ci/plan-generation.sh "$BISCUIT_CI_PLANNER" "${PLAN_GENERATION:-}")"
+          generation_args=(--plan-generation "$plan_generation")
           "$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}" \
             --base 0000000000000000000000000000000000000000 --head "$HEAD" \
             --plan-out promotion-plan.json > /dev/null
@@ -742,13 +740,6 @@ jobs:
             notes|paused|r2) ;;
             *) AUTHORITY=paused ;;
           esac
-          # Generation 13 is asked of the planner and the overlay only when
-          # the activation decision is `active`. Otherwise nothing is passed:
-          # generation 12 is the planner's default.
-          generation_args=()
-          if [[ "${PLAN_GENERATION:-}" == "13" ]]; then
-            generation_args=(--plan-generation "$PLAN_GENERATION")
-          fi
           scope_args=()
           planner_event="$EVENT_NAME"
           scoped=0
@@ -839,6 +830,11 @@ jobs:
             echo "::error title=CI scope::no ci-planner was set up (BISCUIT_CI_PLANNER is unset); no plan is emitted"
             exit 1
           fi
+          # The activation decides the generation: 15 when it is `active`,
+          # otherwise 14. A pinned planner too old to write it is asked for
+          # the one before, 13 or 12.
+          plan_generation="$(bash scripts/ci/plan-generation.sh "$planner" "${PLAN_GENERATION:-}")"
+          generation_args=(--plan-generation "$plan_generation")
           release_args=()
           if [[ -f "$RUNNER_TEMP/release-comparison.json" ]]; then
             release_args=(--release-comparison "$RUNNER_TEMP/release-comparison.json" --release-guard "$RUNNER_TEMP/release-trusted/target/debug/release-guard")
@@ -997,10 +993,10 @@ jobs:
                 scope_label="prs/${PR_NUMBER}"
               fi
               # The advisory comes from the same evaluation. It is asked for
-              # only when the written plan is generation 13, the one plan
-              # `--advisory` accepts, and verify's exit never depends on
+              # only when the written plan is of a reporting generation, which
+              # `--advisory` needs, and verify's exit never depends on
               # writing it, so asking cannot change what is scheduled.
-              if jq -e '.schema_version == 13' resolved-plan.json >/dev/null 2>&1; then
+              if jq -e '.schema_version == 13 or .schema_version == 15' resolved-plan.json >/dev/null 2>&1; then
                 advisory_args=(--advisory evidence-advisory.json)
               fi
               evidence-client verify \
@@ -1197,7 +1193,7 @@ jobs:
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
             echo "| scope source | ${scope_source//|/\\|} |"
-            echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${PLAN_GENERATION:-12}: ${ACTIVATION_DETAIL//|/\\|} |"
+            echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${plan_generation}: ${ACTIVATION_DETAIL//|/\\|} |"
             echo "| evidence advisory | ${advisory_row} |"
             if [[ -n "$evidence_failure" ]]; then
               echo "| evidence processing | ${evidence_failure}; no cell reused |"
@@ -1221,6 +1217,20 @@ jobs:
             echo "| expanded job estimate | $(jq -r '.job_estimate' <<<"$scope_json") |"
             echo "| toolchain | $(grep '^channel' rust-toolchain.toml | cut -d'"' -f2) |"
           } >>"$GITHUB_STEP_SUMMARY"
+      # The gate-input identity of every planned cell, for the producers and the
+      # publisher: they record it, and neither has a planner to compute it with
+      # (`docs/cicd/evidence.md`). It names the plan it was computed for, so it
+      # is written after the evidence overlay. Best effort: without it the run
+      # tests everything it planned and records no observation.
+      - name: Write the plan's gate-input identities
+        if: steps.activation.outputs.evidence_writes == 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/hosted_observations.py identities \
+            --plan resolved-plan.json \
+            --out gate-input-identities.json
       # The policy artifact the rollup reads. Small, and retention is short:
       # it describes one run's scope, nothing else.
       - name: Upload the resolved package policy
@@ -1270,7 +1280,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.names.outputs.plan_artifact }}
-          path: resolved-plan.json
+          path: |
+            resolved-plan.json
+            gate-input-identities.json
           retention-days: 3
           if-no-files-found: error
 
@@ -2245,6 +2257,12 @@ jobs:
         with:
           ref: ${{ needs.scope.outputs.head }}
           fetch-depth: 0
+      - name: Download the plan and its gate-input identities
+        if: needs.scope.outputs.evidence_writes == 'true'
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.scope.outputs.plan_artifact }}
+          path: ci-artifacts/ci-resolved-plan
       # `git notes` needs a committer. This is the workflow's own identity, not
       # an author's: nothing here is a commit anyone wrote.
       - name: Publish this run's observations
@@ -2260,7 +2278,8 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py publish \
             --repository "$GITHUB_REPOSITORY" \
-            --run-id "$GITHUB_RUN_ID"
+            --run-id "$GITHUB_RUN_ID" \
+            --identities ci-artifacts/ci-resolved-plan/gate-input-identities.json
 
   # The run's reader-facing account of itself, in exactly two modes
   # (specification section 6): a successful scope, or an admission or scope

@@ -1859,7 +1859,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         self.assertIn("--head", verify)
         self.assertTrue(self.overlaid(calls), calls)
         self.assertEqual([False, False, False], self.planned_generations(calls),
-                         "a legacy decision plans, keys, and overlays generation 10")
+                         "a legacy decision plans, keys, and overlays the default generation")
 
     def test_an_active_decision_previews_the_reporting_generation_with_reuse(self) -> None:
         result, calls = self.preview("r2", activation="active")
@@ -2340,7 +2340,7 @@ argv = sys.argv[1:]
 with open(os.environ["TEST_HELPER_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({"helper": name, "args": argv, "cwd": os.getcwd()}) + "\\n")
 mode = os.environ.get("TEST_" + name.split(".")[0].upper() + "_MODE", "")
-if name == "completion.py" and mode == "pass":
+if name == "completion.py" and mode == "pass" and argv[0] != "selectors":
     out = Path(argv[argv.index("--out") + 1])
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"complete": True}))
@@ -2411,8 +2411,13 @@ class MaintenanceRoutingTests(unittest.TestCase):
         runner_mode: str = "",
         completion_mode: str = "",
         staging: bool = False,
+        arguments: tuple[str, ...] = (),
+        ban: str = "",
     ) -> dict:
-        """`just ci-local --plan-in` over `plan` on a `host`-identified machine."""
+        """`just ci-local --plan-in` over `plan` on a `host`-identified machine.
+
+        `ban` names a gate a recorded constraint forbids on that host.
+        """
         with tempfile.TemporaryDirectory(prefix="ci-local-maintenance-") as temporary:
             root = Path(temporary).resolve()
             bin_dir = root / "bin"
@@ -2447,12 +2452,21 @@ class MaintenanceRoutingTests(unittest.TestCase):
                 ),
                 "just": (
                     "import json, os, sys\n"
-                    "assert sys.argv[1] in ('_lint', '_test', '_test_l2', '_expected_manifest'), sys.argv\n"
+                    "assert sys.argv[1] in ('_lint', '_test', '_test_l2', '_test_l2_threads', '_expected_manifest'), sys.argv\n"
+                    "if sys.argv[1] == '_test_l2_threads':\n"
+                    "    print(4)\n"
+                    "    raise SystemExit(0)\n"
                     "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
                     "    log.write(json.dumps({'args': sys.argv[1:], 'narrow': os.environ.get('BISCUIT_TEST_NARROW'),"
-                    " 'stage': os.environ.get('BISCUIT_JUNIT_STAGE_DIR')}) + '\\n')\n"
+                    " 'selectors': os.environ.get('BISCUIT_TEST_SELECTORS'), 'stage': os.environ.get('BISCUIT_JUNIT_STAGE_DIR')}) + '\\n')\n"
                     "if sys.argv[1] == '_expected_manifest':\n"
-                    "    open(os.environ['BISCUIT_CI_EXPECTED_OUTPUT'], 'w').write('{}')\n"
+                    # Every selected binary exists here but one named `…-renamed`.
+                    "    selectors = json.loads(os.environ.get('BISCUIT_TEST_SELECTORS') or '[]')\n"
+                    "    binaries = [selector['binary_id'] for selector in selectors]\n"
+                    "    tests = [f\"{selector['binary_id']}::{selector['test']}\" for selector in selectors if 'test' in selector]\n"
+                    "    listing = {'tests': tests, 'ignored': [], 'binaries': [name for name in binaries if not name.endswith('-renamed')]}\n"
+                    "    with open(os.environ['BISCUIT_CI_EXPECTED_OUTPUT'], 'w') as out:\n"
+                    "        json.dump({'packages': {sys.argv[3]: listing}}, out)\n"
                 ),
                 "cargo": (
                     "import json, os, sys\n"
@@ -2463,6 +2477,8 @@ class MaintenanceRoutingTests(unittest.TestCase):
                     "    log.write(json.dumps({'args': ['cargo', *sys.argv[1:]]}) + '\\n')\n"
                     "raise SystemExit('Rust builds are forbidden in this test')\n"
                 ),
+                # Only its presence is read: no terminal is ever started.
+                "tmux": "raise SystemExit('a terminal is forbidden in this test')\n",
                 "rustc": "print('rustc 1.97.1 (stub)\\nhost: aarch64-apple-darwin\\nrelease: 1.97.1')\n",
             }
             for name, body in stubs.items():
@@ -2496,8 +2512,15 @@ class MaintenanceRoutingTests(unittest.TestCase):
             if staging:
                 environment["BISCUIT_CI_STAGE_PUBLIC_PROOF"] = "1"
                 environment["BISCUIT_CI_RUN_ID"] = "f" * 64
+            if ban:
+                (root / "constraints").mkdir()
+                (root / "constraints" / "ban.json").write_text(json.dumps({
+                    "environment": host, "gates": [ban], "reason": "a fixture ban", "owner": "@fixture",
+                    "expiry": "2099-01-01",
+                }), encoding="utf-8")
+                environment["BISCUIT_CI_CONSTRAINTS_DIR"] = str(root / "constraints")
             result = subprocess.run(
-                [JUST, "--justfile", str(root / "justfile"), "ci-local"],
+                [JUST, "--justfile", str(root / "justfile"), "ci-local", *arguments],
                 cwd=root, env=environment, capture_output=True, text=True, timeout=120,
             )
 
@@ -2607,7 +2630,7 @@ class MaintenanceRoutingTests(unittest.TestCase):
         self.assertEqual(1, len(runs), run["helpers"])
         self.assertEqual(Path(run["reports"]), Path(self.flag(runs[0], "--stage")), "one stage for both components")
         verdicts = [arguments for arguments in self.helper_calls(run, "completion.py")
-                    if self.flag(arguments, "--cell") == "repo-deps/ubuntu-latest/L1"]
+                    if arguments[0] != "selectors" and self.flag(arguments, "--cell") == "repo-deps/ubuntu-latest/L1"]
         self.assertEqual(1, len(verdicts), run["helpers"])
         self.assertEqual(Path(run["reports"]), Path(self.flag(verdicts[0], "--artifacts")))
         self.assertEqual(
@@ -2646,6 +2669,162 @@ class MaintenanceRoutingTests(unittest.TestCase):
                          "outside proof staging only the attachment runs; ordinary companions keep their rule")
         self.assertIn("checks repo-deps/macos-latest/L1 (sweep)", run["output"])
         self.assertEqual([], run["suites"])
+
+
+@requires_tools("just", "jq", "git", enforced_by=CI_TOOLING)
+class NarrowedCellRoutingTests(unittest.TestCase):
+    """A fed plan's narrowed cells: which run on this host, and with whose filter.
+
+    The planner writes no `test-code` filter yet, so each plan is the real
+    planner's with filters set by hand (`narrowed`).
+    """
+
+    cell = MaintenanceRoutingTests.cell
+    PACKAGE = "content-policy-cli"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
+        head = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        cls.selected: dict[str, dict] = {}
+        for name, event, path in (
+            ("pull_request", "pull_request", "content-policy/cli/src/main.rs"),
+            # Plans no macOS cell, so a macOS host has none of its own.
+            ("push", "push", "content-policy/cli/src/main.rs"),
+            ("browser", "pull_request", "biscuit-terminal/lib/src/lib.rs"),
+        ):
+            with tempfile.TemporaryDirectory(prefix="ci-local-narrowed-plan-") as temporary:
+                out = Path(temporary) / "plan.json"
+                subprocess.run(
+                    [str(cls.planner), "select", "--repo", str(ROOT), "--event", event, "--resolved-plan",
+                     "--base", head, "--head", head, "--plan-out", str(out), "--", path],
+                    check=True, capture_output=True, text=True,
+                )
+                cls.selected[name] = json.loads(out.read_text(encoding="utf-8"))
+
+    def setUp(self) -> None:
+        self.plans = copy.deepcopy(self.selected)
+
+    def narrowed(self, plan: str, environment: str, gate: str, kind: str, package: str = PACKAGE) -> str:
+        """Narrow one planned cell, and return its filter, unlike every other cell's."""
+        selectors = [{"binary_id": f"{package}::{environment}-{gate}", "match": "binary"}]
+        cell = self.cell(plan, package, environment, gate)
+        cell.update({"test_filter": schema.selector_filter(selectors), "filter_kind": kind, "selectors": selectors})
+        self.assertEqual([], schema.validate_resolved_plan(self.plans[plan]))
+        return cell["test_filter"]
+
+    def run_plan(self, plan: str, **options: object) -> dict:
+        """The test tiers alone: a stand-in checkout cannot pass the lint's archive guard."""
+        return MaintenanceRoutingTests.run_plan(self, plan, arguments=("--test-only", "--l2"), **options)
+
+    def gates(self, run: dict) -> list[tuple[str, str | None]]:
+        """The test recipes the run launched, each with the filter it was given."""
+        self.assertEqual(0, run["result"].returncode, run["output"])
+        return [(call["args"][0], call["narrow"]) for call in run["calls"] if call["args"][0] in ("_test", "_test_l2")]
+
+    def test_each_tier_runs_and_lists_its_own_cells_filter(self) -> None:
+        for environment in ("ubuntu-latest", "macos-latest"):
+            for gate in ("L1", "L2"):
+                self.narrowed("pull_request", environment, gate, "test-code")
+        run = self.run_plan("pull_request", staging=True)
+        own = {gate: self.cell("pull_request", self.PACKAGE, "macos-latest", gate) for gate in ("L1", "L2")}
+        self.assertEqual(
+            [("_test", own["L1"]["test_filter"]), ("_test_l2", own["L2"]["test_filter"])], self.gates(run)
+        )
+        listings = {call["args"][1]: call for call in run["calls"] if call["args"][0] == "_expected_manifest"}
+        for gate, cell in own.items():
+            self.assertEqual(cell["test_filter"], listings[gate]["narrow"], gate)
+            self.assertEqual(cell["selectors"], json.loads(listings[gate]["selectors"]), gate)
+        self.assertIn(f"run    {self.PACKAGE}/L2  (only the tests that use changed test code)", run["output"])
+        self.assertIn(f"L2 {self.PACKAGE} (tmux) — only the tests that use changed test code", run["output"])
+
+    def test_a_selected_test_missing_here_fails_its_gate_unrun(self) -> None:
+        """The other half of the filter would pass and be recorded as the cell's result."""
+        for gate, others in (("L1", [("_test_l2", None)]), ("L2", [("_test", None)])):
+            with self.subTest(gate):
+                self.plans = copy.deepcopy(self.selected)
+                self.narrowed("pull_request", "macos-latest", gate, "test-code")
+                cell = self.cell("pull_request", self.PACKAGE, "macos-latest", gate)
+                cell["selectors"].append({"binary_id": f"{self.PACKAGE}::z-renamed", "match": "binary"})
+                cell["test_filter"] = schema.selector_filter(cell["selectors"])
+                self.assertEqual([], schema.validate_resolved_plan(self.plans["pull_request"]))
+                run = self.run_plan("pull_request", staging=True)
+                self.assertEqual(1, run["result"].returncode, run["output"])
+                self.assertIn(f"completion-selector-unmatched: the plan selected any test of {self.PACKAGE}::z-renamed", run["output"])
+                ran = [(call["args"][0], call["narrow"]) for call in run["calls"] if call["args"][0] in ("_test", "_test_l2")]
+                self.assertEqual(others, ran, "a refused cell leaves no report")
+
+    def test_narrowing_one_tier_leaves_the_other_whole(self) -> None:
+        for narrowed, expected in (
+            ("L1", lambda narrow: [("_test", narrow), ("_test_l2", None)]),
+            ("L2", lambda narrow: [("_test", None), ("_test_l2", narrow)]),
+        ):
+            with self.subTest(narrowed):
+                self.plans = copy.deepcopy(self.selected)
+                narrow = self.narrowed("pull_request", "macos-latest", narrowed, "test-code")
+                run = self.run_plan("pull_request")
+                self.assertEqual(expected(narrow), self.gates(run))
+
+    def test_a_linux_cell_runs_here_only_for_the_readers_of_a_changed_file(self) -> None:
+        for plan, kind, runs in (("push", "test-input", True), ("push", "test-code", False),
+                                 ("pull_request", "test-input", False)):
+            with self.subTest(plan=plan, kind=kind):
+                self.plans = copy.deepcopy(self.selected)
+                narrow = self.narrowed(plan, "ubuntu-latest", "L1", kind)
+                run = self.run_plan(plan)
+                own = [("_test", None), ("_test_l2", None)] if plan == "pull_request" else []
+                self.assertEqual([("_test", narrow)] if runs else own, self.gates(run))
+                line = f"run    {self.PACKAGE}/L1  (for ubuntu-latest)  (only the tests that read a changed file)"
+                self.assertEqual(runs, line in run["output"], run["output"])
+
+    def test_a_narrowed_failure_is_rerun_and_a_pass_is_not(self) -> None:
+        for outcome in ("fail", "pass"):
+            with self.subTest(outcome):
+                self.plans = copy.deepcopy(self.selected)
+                narrow = self.narrowed("pull_request", "macos-latest", "L1", "test-code")
+                self.reuse("macos-latest", "L1", outcome)
+                run = self.run_plan("pull_request")
+                self.assertEqual(
+                    [*([("_test", narrow)] if outcome == "fail" else []), ("_test_l2", None)], self.gates(run)
+                )
+
+    def reuse(self, environment: str, gate: str, outcome: str) -> None:
+        """Satisfy a planned cell with prior evidence of `outcome`."""
+        plan = self.plans["pull_request"]
+        cell = self.cell("pull_request", self.PACKAGE, environment, gate)
+        del cell["profile"]
+        key = cell.pop("build")
+        for build in plan["builds"]:
+            if (build["package"], build["key"]) == (self.PACKAGE, key):
+                build["consumers"].remove({"environment": environment, "gate": gate})
+        cell.update({
+            "execution": "reuse", "target_kinds": [], "compile_coverage_from": "", "origin": "local", "state": "reused",
+            "evidence": {"outcome": outcome, "commit": plan["head"]},
+        })
+
+    def test_a_browser_cell_is_named_and_not_run(self) -> None:
+        self.narrowed("browser", "ubuntu-latest", "browser", "test-code", package="biscuit-terminal")
+        run = self.run_plan("browser", host="ubuntu-latest")
+        self.assertEqual([("_test", None)], self.gates(run))
+        self.assertIn(
+            "skip   biscuit-terminal/browser  (not run locally; CI runs it)  (only the tests that use changed test code)",
+            run["output"],
+        )
+
+    def test_a_ban_on_this_host_stops_a_narrowed_run_before_any_gate(self) -> None:
+        for plan, environment, gate, kind in (
+            ("pull_request", "macos-latest", "L2", "test-code"),
+            ("push", "ubuntu-latest", "L1", "test-input"),
+        ):
+            with self.subTest(gate):
+                self.plans = copy.deepcopy(self.selected)
+                self.narrowed(plan, environment, gate, kind)
+                run = self.run_plan(plan, ban=gate)
+                self.assertEqual(1, run["result"].returncode, run["output"])
+                self.assertIn("a recorded execution constraint forbids", run["output"])
+                self.assertEqual([], run["calls"])
 
 
 @requires_tools("just", "jq", "git", enforced_by=CI_TOOLING)
@@ -3372,6 +3551,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             shutil.copyfile(
                 ROOT / "scripts" / "ci" / "diff_scope.py", scripts / "diff_scope.py"
             )
+            shutil.copyfile(ROOT / "scripts" / "ci" / "plan-generation.sh", scripts / "plan-generation.sh")
             call_log = root / "tool-calls.log"
             # The activation step's launcher, unchanged: these tests read the
             # `notes` authority (or none, which the step reads as `paused`),
@@ -5345,6 +5525,13 @@ class ProducerJoinTests(unittest.TestCase):
         store = self.root / "artifacts"
         (store / "ci-resolved-plan").mkdir(parents=True)
         (store / "ci-resolved-plan" / "resolved-plan.json").write_text(json.dumps(self.plan), encoding="utf-8")
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci" / "hosted_observations.py"), "identities",
+             "--plan", str(store / "ci-resolved-plan" / "resolved-plan.json"),
+             "--out", str(store / "ci-resolved-plan" / "gate-input-identities.json")],
+            cwd=workspace, check=True, capture_output=True, timeout=120,
+            env={**os.environ, "BISCUIT_CI_PLANNER": str(real_planner(enforced_by="ProducerJoinTests"))},
+        )
         runner_temp = self.root / "runner-temp"
         runner_temp.mkdir()
 

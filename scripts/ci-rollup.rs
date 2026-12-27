@@ -13,7 +13,7 @@
 //!   non-zero when the run must not merge. It must run even when every producer
 //!   job failed.
 //! - `summarize` folds several area result documents into one reader-facing
-//!   view and, for a version 11 plan, renders the scope job's evidence
+//!   view and, for a reporting plan, renders the scope job's evidence
 //!   advisory. It applies no policy at all.
 //!
 //! The split is observation versus judgement. `rollup` never consults the
@@ -108,7 +108,7 @@ const COMPANION_REPORT_FILE: &str = "companions.json";
 
 /// The resolved-plan generation the planner writes by default
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 12;
+const PLAN_SCHEMA_VERSION: u32 = 14;
 
 /// The plan generation that adds the reporting arrays
 /// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
@@ -118,17 +118,26 @@ const PLAN_SCHEMA_VERSION: u32 = 12;
 /// generation does. Generations 8 and 9 are their predecessors with the
 /// retired top-level `archive_guard`; [`load_plan`] refuses them like any
 /// other generation.
-const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 15;
 
-/// The generations 12 and 13 succeed, still read
+/// The generations 14 and 15 succeed, still read
 /// (`scripts/ci/schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION` and
 /// `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`): the same shapes without the
-/// maintenance ones, which `schema.validate_resolved_plan` refuses in them.
-const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
-const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+/// change-aware members, which `schema.validate_resolved_plan` refuses in
+/// them.
+const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 12;
+const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generations before those, also without the maintenance shapes
+/// (`scripts/ci/schema.py::EARLIER_PLAN_SCHEMA_VERSION` and
+/// `EARLIER_REPORTING_PLAN_SCHEMA_VERSION`).
+const EARLIER_PLAN_SCHEMA_VERSION: u32 = 10;
+const EARLIER_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// `scripts/ci/schema.py::READABLE_PLAN_SCHEMA_VERSIONS`.
-const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
+const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 6] = [
+    EARLIER_PLAN_SCHEMA_VERSION,
+    EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
     PREDECESSOR_PLAN_SCHEMA_VERSION,
     PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
     PLAN_SCHEMA_VERSION,
@@ -138,7 +147,8 @@ const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
 /// Whether `version` is a readable generation that carries the reporting
 /// arrays (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSIONS`).
 fn reports(version: u32) -> bool {
-    version == REPORTING_PLAN_SCHEMA_VERSION || version == PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+    [EARLIER_REPORTING_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION]
+        .contains(&version)
 }
 
 /// The readable generations as a message lists them.
@@ -1641,6 +1651,31 @@ struct ResolvedPlan {
     reporting_environments: Vec<PlanEnvironmentName>,
     #[serde(default)]
     reporting_requirements: Vec<ReportingRequirement>,
+    /// The work the planner narrowed or left out for this change. An omitted
+    /// tier has no cell, so this is the only place a report can name it.
+    /// Required from version 14 by the planner's own validators; defaulted
+    /// here for an earlier plan, which narrows nothing this way.
+    #[serde(default)]
+    reductions: Vec<Reduction>,
+}
+
+/// One `{package, environment, gate}` that runs less than its whole tier.
+#[derive(Clone, Debug, Deserialize)]
+struct Reduction {
+    package: String,
+    environment: String,
+    gate: String,
+    state: ReductionState,
+    reasons: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ReductionState {
+    /// The plan's cell carries a `test_filter`.
+    Filtered,
+    /// The plan carries no Cargo work for it, and usually no cell at all.
+    Omitted,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1648,7 +1683,7 @@ struct PlanEnvironmentName {
     name: String,
 }
 
-/// One `{package, environment, gate}` a version 11 plan requires evidence for.
+/// One `{package, environment, gate}` a reporting plan requires evidence for.
 #[derive(Clone, Debug, Deserialize)]
 struct ReportingRequirement {
     package: String,
@@ -1674,12 +1709,14 @@ struct CoverageAnchor {
     reopened_cells: Vec<serde_json::Value>,
 }
 
-/// A package the plan selected. Only the name is read here: the area travels on
-/// every cell, and a `gates = false` package's governance stays in the policy
+/// A package the plan selected. The area also travels on every cell; a `gates = false` package's governance stays in the policy
 /// document, which is the only place that carries its owner and expiry.
 #[derive(Clone, Debug, Deserialize)]
 struct PlanPackage {
     package: String,
+    /// Read only to place a tier the plan left out, which has no cell.
+    #[serde(default)]
+    area: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1712,10 +1749,19 @@ struct PlanCell {
     /// only meaning `default` supplies: a present `null` is refused.
     #[serde(default, deserialize_with = "present")]
     blocking_evidence: Option<PlanBlockingEvidence>,
-    /// The filterset narrowing an L1 cell to the tests a changed input names.
-    /// Absent means the whole tier; a present `null` is refused.
+    /// The filterset narrowing an L1, L2, or browser cell to the tests this
+    /// change affects. Absent means the whole tier; a present `null` is
+    /// refused.
     #[serde(default, deserialize_with = "present")]
     test_filter: Option<String>,
+    /// Why the cell is narrowed. Absent on a filter written before the field
+    /// existed, which is always [`FilterKind::TestInput`].
+    #[serde(default, deserialize_with = "present")]
+    filter_kind: Option<FilterKind>,
+    /// The decision `test_filter` was derived from, one entry per test binary,
+    /// test, or test family. Absent on a filter from an earlier plan.
+    #[serde(default, deserialize_with = "present")]
+    selectors: Option<Vec<PlanSelector>>,
     #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
@@ -1733,6 +1779,53 @@ struct PlanCell {
     /// companion, which is the distinction the diagnostic has to draw.
     #[serde(default)]
     companions_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum FilterKind {
+    #[default]
+    TestInput,
+    TestCode,
+}
+
+impl FilterKind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::TestInput => "`test-input`: only the tests that read a changed file",
+            Self::TestCode => "`test-code`: only the tests that use changed test code",
+        }
+    }
+}
+
+/// The tests of one test binary a narrowed cell runs.
+#[derive(Clone, Debug, Deserialize)]
+struct PlanSelector {
+    binary_id: String,
+    #[serde(rename = "match")]
+    matcher: SelectorMatch,
+    /// Present unless the whole binary is selected.
+    #[serde(default, deserialize_with = "present")]
+    test: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum SelectorMatch {
+    Binary,
+    Exact,
+    Family,
+}
+
+impl PlanSelector {
+    fn describe(&self) -> String {
+        let test = self.test.as_deref().unwrap_or_default();
+        match self.matcher {
+            SelectorMatch::Binary => format!("every test in `{}`", self.binary_id),
+            SelectorMatch::Exact => format!("`{}` `{test}`", self.binary_id),
+            SelectorMatch::Family => format!("`{}` `{test}` and its cases", self.binary_id),
+        }
+    }
 }
 
 /// Deserialize a field that may be absent but, when present, is never `null`.
@@ -2063,13 +2156,15 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
     };
     let reporting = reports(version);
     // The reporting generation a message names: the one paired with this
-    // plan's (13 for 12, 11 for 10).
+    // plan's.
     let partner = if reporting {
         version
-    } else if version == PLAN_SCHEMA_VERSION {
-        REPORTING_PLAN_SCHEMA_VERSION
     } else {
-        PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+        match version {
+            EARLIER_PLAN_SCHEMA_VERSION => EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
+            PREDECESSOR_PLAN_SCHEMA_VERSION => PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+            _ => REPORTING_PLAN_SCHEMA_VERSION,
+        }
     };
     for name in REPORTING_PLAN_FIELDS {
         match (reporting, value.get(name)) {
@@ -4456,8 +4551,8 @@ fn skip_findings(
 enum Disposition {
     /// `PASS` with no blocking finding, on a whole-tier cell.
     Proven,
-    /// `PASS` with no blocking finding, on an L1 cell narrowed by
-    /// `test_filter`: it proves the narrowed selection, never the whole tier.
+    /// `PASS` with no blocking finding, on an L1, L2, or browser cell narrowed
+    /// by `test_filter`: it proves the narrowed selection, never the whole tier.
     ProvenNarrowed,
     /// `FAIL`, including an omitted known failure.
     Failed,
@@ -5361,7 +5456,7 @@ struct Advisory {
     outcomes: Vec<(AdvisoryCell, &'static str)>,
 }
 
-/// What a version 11 plan requires evidence for, in the order its advisory
+/// What a reporting plan requires evidence for, in the order its advisory
 /// reports it: the dispatch cells in plan order, then the other reporting
 /// requirements in requirement order
 /// (`evidence_client::qualification::Plan::evaluation_plan`).
@@ -6159,7 +6254,7 @@ SUMMARIZE OPTIONS:
 
   One of --plan or --results is required.
 
-  A version 11 plan, or any evidence flag, adds the evidence coverage section:
+  A reporting plan, or any evidence flag, adds the evidence coverage section:
   per reporting environment, the required count and the verifier's outcome
   counts, each evidence source's availability, and the consulted R2 index
   versions and inbox refs. Its problems never fail the command.
@@ -6451,7 +6546,10 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         )?;
     }
 
-    let markdown = render_grid(&rollup);
+    let mut markdown = render_grid(&rollup);
+    if let Some(plan) = &plan {
+        markdown.push_str(&render_partial_coverage(plan, &areas));
+    }
     append_summary(args, &markdown)?;
     print!("{markdown}");
 
@@ -6674,6 +6772,7 @@ fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: 
     let mut out = String::new();
     if let Some(plan) = plan {
         out.push_str(&render_change_report(plan));
+        out.push_str(&render_partial_coverage(plan, &[]));
     }
     if !slices.is_empty() {
         out.push_str(&render_combined_summary(slices));
@@ -6760,6 +6859,73 @@ fn render_change_report(plan: &ResolvedPlan) -> String {
         }
         out.push('\n');
     }
+    out
+}
+
+/// The narrowed tests one cell lists by name before the rest become a count: a
+/// filter may hold hundreds, and a step summary has a size limit.
+const LISTED_SELECTORS: usize = 10;
+
+/// What this run did not run in full, and why: every narrowed cell, and every
+/// tier the plan left out. Empty when the plan narrowed nothing in `areas`
+/// (every area when `areas` is empty).
+///
+/// A left-out tier usually has no cell, so its area is read from the package's
+/// record or from its other cells.
+fn render_partial_coverage(plan: &ResolvedPlan, areas: &[String]) -> String {
+    let in_scope = |package: &str| {
+        areas.is_empty()
+            || plan.cells.iter().any(|cell| cell.package == package && areas.contains(&cell.area))
+            || plan
+                .packages
+                .iter()
+                .any(|known| known.package == package && known.area.as_ref().is_some_and(|area| areas.contains(area)))
+    };
+    let mut rows: BTreeMap<(&str, &str, &str), (String, String, String)> = BTreeMap::new();
+    for cell in plan.cells.iter().filter(|cell| in_scope(&cell.package)) {
+        let Some(filter) = &cell.test_filter else { continue };
+        let tests = match cell.selectors.as_deref() {
+            Some(selectors) if !selectors.is_empty() => {
+                let mut listed: Vec<String> =
+                    selectors.iter().take(LISTED_SELECTORS).map(PlanSelector::describe).collect();
+                if selectors.len() > LISTED_SELECTORS {
+                    listed.push(format!("and {} more", selectors.len() - LISTED_SELECTORS));
+                }
+                listed.join("<br>")
+            }
+            _ => format!("`{filter}`"),
+        };
+        rows.insert(
+            (&cell.package, &cell.environment, &cell.gate),
+            (cell.filter_kind.unwrap_or_default().describe().to_owned(), tests, String::new()),
+        );
+    }
+    for entry in plan.reductions.iter().filter(|entry| in_scope(&entry.package)) {
+        let row = rows.entry((&entry.package, &entry.environment, &entry.gate)).or_default();
+        row.2 = entry.reasons.join("; ");
+        if entry.state == ReductionState::Omitted {
+            row.0 = "left out: no test, build, or lint work was scheduled".to_owned();
+            row.1 = "none".to_owned();
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "## Work narrowed for this change\n\n\
+         These cells ran less than their whole tier, so a pass covers only the tests listed.\n\n\
+         | cell | what ran | affected tests | why |\n| --- | --- | --- | --- |\n",
+    );
+    for ((package, environment, gate), (ran, tests, why)) in rows {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} |\n",
+            cell_text(&format!("{package}/{environment}/{gate}")),
+            cell_text(&ran),
+            cell_text(&tests),
+            cell_text(if why.is_empty() { "not recorded" } else { &why }),
+        ));
+    }
+    out.push('\n');
     out
 }
 

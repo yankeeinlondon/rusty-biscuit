@@ -160,6 +160,41 @@ large diff outgrows what one command line can carry. `just ci-local` diffs
 the working tree against the merge base and adds untracked files to the
 changed list; they are never deletions.
 
+## Two reasons to run only some tests
+
+A plan can limit a test cell to some of its tests for one of two reasons, and
+the cell's `filter_kind` says which:
+
+| `filter_kind` | Why only some tests run | Where such a cell may be planned | Whose run satisfies it |
+|---|---|---|---|
+| `test-input` | a file that is not source changed, and these tests read it | L1 on `ubuntu-latest` | a run on any host (see [below](#when-a-local-run-stands-in-for-ci)) |
+| `test-code` (**planned**) | only test code changed, and these tests use it | L1, L2, or browser, on any environment | a run in the cell's own environment only |
+
+The planner writes only `test-input` cells today. Everything that runs a cell
+or judges its result already accepts both, so a plan that holds a `test-code`
+cell runs and is checked correctly.
+
+The kinds differ in whose run counts because they ask different questions.
+"Does this document still say what the test expects?" has one answer on every
+operating system. "Does this changed test pass?" does not: the test is new
+code, and it can behave differently on each one.
+
+For example, this cell runs one test and every generated case of another in
+the L2 tier on macOS:
+
+```json
+{"package": "sniff-cli", "environment": "macos-latest", "gate": "L2",
+ "filter_kind": "test-code",
+ "selectors": [
+   {"binary_id": "sniff-cli::l2", "match": "exact", "test": "level2_help_renders"},
+   {"binary_id": "sniff-cli::l2", "match": "family", "test": "level2_table_widths"}],
+ "test_filter": "(binary_id(=sniff-cli::l2) & test(=level2_help_renders)) | (binary_id(=sniff-cli::l2) & (test(=level2_table_widths) | test(/^level2_table_widths::/)))"}
+```
+
+`selectors` is the decision and `test_filter` is the same decision spelled for
+nextest. The three ways to select are described in
+[Filter selectors](../../.github/ci/schemas/README.md#filter-selectors).
+
 ## What gets scheduled
 
 The index runs only for changed, deleted, or renamed-away files that are not
@@ -208,12 +243,58 @@ A whole-workspace audit in the planner's L1 suite
 is not spelled by at least one of the declarer's L1 tests, so a declaration
 that no test reads is caught.
 
-The test job intersects the filter with the tier's own selection
-(`BISCUIT_TEST_NARROW` in `just/devops.just`), so it can only narrow, never
-widen. It runs with `--no-tests=fail`: a filter that no longer matches anything
-fails instead of passing having run nothing. The completion check
-(`scripts/ci/completion.py`) accepts exactly that one extra narrowing and
+## How a narrowed cell runs and is checked
+
+The producer of a cell hands its selection to the tier's recipe (`_test`,
+`_test_l2`, or `_test_browser` in `just/devops.just`) in two variables:
+
+| Variable | Holds | Used for |
+|---|---|---|
+| `BISCUIT_TEST_NARROW` | the cell's `test_filter` | selecting the tests |
+| `BISCUIT_TEST_SELECTORS` | the cell's `selectors`, as JSON | recording in the test listing what was asked for |
+
+The recipe intersects the filter with the tier's own selection, so it can only
+narrow, never widen: an L2 cell's filter can never pull in an L1 test. It runs
+with `--no-tests=fail`, so a filter that matches nothing fails instead of
+passing having run nothing.
+
+That alone would miss a partly stale filter. Suppose a filter names two tests
+and one of them was renamed. nextest runs the other and passes. So the
+completion check (`scripts/ci/completion.py`) looks up **every selector** in
+the listing the recipe wrote before the run, and fails the cell when one of
+them names a test that is not there:
+
+```text
+completion-selector-unmatched: the plan selected sniff-cli::l2::level2_table_widths or a case of it and the listing
+selects no such test; the tests that did match do not stand in for it
+```
+
+`just ci-local` and the pre-push hook ask the same question before they start a
+narrowed cell. A stale selector fails the gate and the cell is not run, so no
+partial pass can be recorded.
+
+A selected test marked `#[ignore]` fails the same way, because it would be
+listed and never run. The check accepts exactly the plan's own narrowing and
 nothing else.
+
+An L2 cell must also prove that the terminal programs it needs were really
+used. A narrowed L2 cell has to prove only the ones its selected tests asked
+for, since the tests that use the others were not selected.
+
+### What the run's report shows
+
+The run's report has a section **Work narrowed for this change**. It lists
+each narrowed cell with its kind, the tests it ran (the first ten, then a
+count), and the planner's reason, and each tier the planner left out entirely,
+which has no cell and so no result row of its own:
+
+| cell | what ran | affected tests | why |
+|---|---|---|---|
+| `sniff-cli/macos-latest/L2` | `test-code`: only the tests that use changed test code | `sniff-cli::l2` `level2_help_renders` | only test code changed |
+| `sniff-cli/macos-latest/browser` | left out: no test, build, or lint work was scheduled | none | no browser test uses the change |
+
+Each area's own audit prints the same section for its packages. The section is
+absent when nothing was narrowed.
 
 ## When a local run stands in for CI
 
@@ -222,14 +303,31 @@ the cells for their own machine, and publishes the results as a **receipt** (a
 Git note). CI then skips any cell a qualifying receipt already proves.
 
 The general rule is that a receipt only counts for its own operating system: a
-macOS run never stands in for Linux. **Narrowed test-input cells are the one
-exception.** A narrowed cell run on any machine satisfies the planned
+macOS run never stands in for Linux. **Narrowed `test-input` cells are the one
+exception.** Such a cell run on any machine satisfies the planned
 `ubuntu-latest` cell, if and only if:
 
-1. the receipt's cell carries the **identical** `test_filter`, and
-2. the receipt was recorded on the head's **exact** file tree.
+1. the receipt's cell carries the **identical** `test_filter`,
+2. for the same reason (`filter_kind`), and
+3. the receipt was recorded on the head's **exact** file tree.
 
-The second condition matters because an ordinary receipt may be reused on a
+A `test-code` cell keeps the general rule: conditions 1 to 3 hold for it too,
+and the run must also come from the cell's own environment. For WSL2 that
+means a test archive built elsewhere and unpacked there, for either kind.
+
+| The plan asks for | The run was | Satisfied? |
+|---|---|---|
+| `test-input`, Linux L1, filter F | macOS L1, `test-input`, F, same tree | yes |
+| `test-input`, Linux L1, filter F | macOS L1, `test-code`, F, same tree | no: another reason |
+| `test-code`, macOS L2, filter F | macOS L2, `test-code`, F, same tree | yes |
+| `test-code`, macOS L2, filter F | Linux L2, `test-code`, F, same tree | no: another environment |
+| any narrowed cell | the whole tier | no: another selection |
+| a whole tier, or a compile check | any narrowed run | no: a part never becomes the whole |
+
+A receipt written before `filter_kind` existed carries none and is read as
+`test-input`, the only reason there was.
+
+The exact tree matters because an ordinary receipt may be reused on a
 later commit when the package's compiled inputs are unchanged. A document is
 not a compiled input, so that equivalence would vouch for a run against the
 old wording. Only the exact tree counts.
@@ -237,7 +335,19 @@ old wording. Only the exact tree counts.
 The receipt stays honest about where it ran: its evidence names the host's
 notes ref (for example `refs/notes/ci-local/macos-latest`), and the report says
 "narrowed, on macos-latest". A narrowed receipt never stands in for any
-machine's whole test suite. If no qualifying receipt exists — the push skipped
+machine's whole test suite.
+
+When a machine's own plan already has a cell for that package and tier, that
+cell decides what the machine ran: a macOS host with a macOS L1 cell runs and
+records *its* selection, and the Linux cell is left to CI. The pre-push hook
+runs the Linux `test-input` tests only where the host has no such cell. It
+prints them as
+
+```text
+run    darkmatter/L1  (for ubuntu-latest)  (only the tests that read a changed file)
+```
+
+Browser cells never run in the hook, narrowed or not. If no qualifying receipt exists — the push skipped
 the hook, or the tree differs — CI runs the cell on Linux as usual.
 
 ### Why this is safe without classifying tests
@@ -506,10 +616,13 @@ it is scheduled. The full verifier rules and reason codes are in
 | Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
 | Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
 | Rename sources | `scripts/ci/diff_scope.py` (`--renamed-from`) |
-| Narrowing in the test run | `_tier_filter` and `_test` in `just/devops.just` |
-| Completion check | `without_narrowing` in `scripts/ci/completion.py` |
-| Receipts and verification | `record_cells`, `_resolve_narrowed` in `scripts/ci/local_evidence.py` |
-| Field contracts | `.github/ci/schemas/README.md` (`test_filter`) |
+| Narrowing in the test run | `_tier_filter`, `_test`, `_test_l2`, `_test_browser`, and `_expected_manifest` in `just/devops.just` |
+| What a hosted job is handed | `scripts/ci/cell_contract.py` (`test_filter`, `filter_kind`, `selectors`) |
+| Local runs | `just/ci-local.just`; what the hook records, `scripts/ci-push/capture.rs` |
+| Completion check | `without_narrowing` and `selector_problems` in `scripts/ci/completion.py` |
+| Report section | `render_partial_coverage` in `scripts/ci-rollup.rs` |
+| Receipts and verification | `record_cells`, `_resolve_narrowed` in `scripts/ci/local_evidence.py`; `evidence-client/lib/src/contracts/test_filter.rs` |
+| Field contracts | `.github/ci/schemas/README.md` (`test_filter`, `filter_kind`, `selectors`) |
 | Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
 | Maintenance registrations | `ci-planner/lib/src/maintenance.rs` (types, triggers, snapshot check), one file per script under `ci-planner/lib/src/maintenance/` |
 | Maintenance selection | `maintenance_only_selection` in `ci-planner/lib/src/selection/cells.rs`, wired in `ci-planner/lib/src/selection/scope.rs` |

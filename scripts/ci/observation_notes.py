@@ -207,9 +207,9 @@ def collection_of(
     return document
 
 
-def _cell_identity(observation: dict[str, Any]) -> tuple[str, str, str]:
+def _cell_identity(observation: dict[str, Any]) -> tuple[str, str, tuple[str, str] | None]:
     cell = observation["cell"]
-    return (cell["package"], cell["gate"], cell.get("test_filter", ""))
+    return (cell["package"], cell["gate"], schema.narrowing_of(cell))
 
 
 def _same_run(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -309,7 +309,7 @@ def retry_predecessor(
         collection = _collection_from_note(text, environment, commit, repo)
     except PublicationError:
         return None
-    peers = [o for o in collection["observations"] if _cell_identity(o) == (package, gate, "")]
+    peers = [o for o in collection["observations"] if _cell_identity(o) == (package, gate, None)]
     retried = {o.get("retry_of") for o in peers}
     heads = [o["observation_id"] for o in peers if o["observation_id"] not in retried]
     return heads[0] if len(heads) == 1 else None

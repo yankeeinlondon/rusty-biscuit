@@ -82,7 +82,10 @@ types:
             Planned key and realized digest of the build archive used for this cell. Omitted when the cell compiled in place.
         test_filter: |-
             string(pattern('\\S')) ->
-            Non-empty nextest filter selecting a narrowed set of L1 tests. The result proves only those tests on the exact tree, never the whole tier.
+            Non-empty nextest filter selecting some of an `L1`, `L2`, or `browser` tier's tests. The result proves only those tests on the exact tree, never the whole tier.
+        filter_kind: |-
+            enum(test-input,test-code) ->
+            Why the tests in `test_filter` were selected: `test-input` for tests that read a changed file, `test-code` for tests whose own code changed. Never present without `test_filter`; a filter without a kind is a `test-input` filter, which only an `L1` cell can carry.
         cargo_reports: |-
             string[](min(1)) ->
             Receipt cells only. The JUnit XML reports of a mixed cell's nextest tests, whose `report` names its maintenance case results. The receipt adapter cites each of them beside `report` and leaves this field out of the observation's cell, so an observation's cell never carries it.

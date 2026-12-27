@@ -205,6 +205,7 @@ fn as_the_recipe_reads(plan: &Value, package: &str, environment: &str) -> Value 
         "commit": cell["evidence"]["evidence"]["commit"],
         "build": cell["build"],
         "test_filter": cell["test_filter"],
+        "filter_kind": cell["filter_kind"],
     })
 }
 

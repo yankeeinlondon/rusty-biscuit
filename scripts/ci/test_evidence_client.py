@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import evidence_client  # noqa: E402
+import schema  # noqa: E402
 from evidence_client import EvidenceClientError  # noqa: E402
 
 #: Prints `FAKE_STDOUT`, writes `FAKE_STDERR`, logs argv to `FAKE_LOG`, and
@@ -251,12 +252,14 @@ class VerifyTests(FakeBinary):
         self.assertEqual(7, raised.exception.exit_code)
 
 
+ORDINARY = schema.RESOLVED_PLAN_SCHEMA_VERSION
+REPORTING = schema.REPORTING_PLAN_SCHEMA_VERSION
 ACTIVE = {"state": "active", "reason": "enabled", "detail": "enabled", "authority": "r2",
-          "plan_generation": 13, "proof_writes": "attempt-proof", "envelope_version": 2,
+          "plan_generation": REPORTING, "proof_writes": "attempt-proof", "envelope_version": 2,
           "credit": True, "writes": True}
-REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": 12,
+REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": ORDINARY,
            "proof_writes": "legacy", "envelope_version": 1, "credit": False, "writes": False}
-LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 12,
+LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": ORDINARY,
           "proof_writes": "legacy", "envelope_version": 1}
 
 
@@ -267,7 +270,7 @@ class ActivationTests(FakeBinary):
     def assert_fallback(self, decided: dict, authority: str = "paused", *, legacy: bool = False) -> None:
         """The `client-unavailable` decision: `refused` unless the rule needs no binary."""
         self.assertEqual({"state": "legacy" if legacy else "refused", "reason": "client-unavailable",
-                          "authority": authority, "plan_generation": 12, "proof_writes": "legacy",
+                          "authority": authority, "plan_generation": ORDINARY, "proof_writes": "legacy",
                           "envelope_version": 1, "credit": legacy, "writes": legacy},
                          {key: value for key, value in decided.items() if key != "detail"})
         self.assertTrue(decided["detail"])
@@ -296,13 +299,13 @@ class ActivationTests(FakeBinary):
         "unknown authority": json.dumps({**ACTIVE, "authority": "git"}),
         "empty reason": json.dumps({**ACTIVE, "reason": ""}),
         "detail not a string": json.dumps({**ACTIVE, "detail": None}),
-        "quoted generation": json.dumps({**ACTIVE, "plan_generation": "13"}),
+        "quoted generation": json.dumps({**ACTIVE, "plan_generation": str(REPORTING)}),
         "boolean generation": json.dumps({**REFUSED, "envelope_version": True}),
-        "float generation": json.dumps({**ACTIVE, "plan_generation": 13.0}),
+        "float generation": json.dumps({**ACTIVE, "plan_generation": float(REPORTING)}),
         "credit not a boolean": json.dumps({**ACTIVE, "credit": 1}),
         "writes not a boolean": json.dumps({**ACTIVE, "writes": "true"}),
-        "active on the old plan": json.dumps({**ACTIVE, "plan_generation": 12}),
-        "active on the predecessor reporting plan": json.dumps({**ACTIVE, "plan_generation": 11}),
+        "active on the old plan": json.dumps({**ACTIVE, "plan_generation": ORDINARY}),
+        "active on the predecessor reporting plan": json.dumps({**ACTIVE, "plan_generation": REPORTING - 2}),
         "active on the retired reporting plan": json.dumps({**ACTIVE, "plan_generation": 9}),
         "legacy on the retired plan": json.dumps({**LEGACY, "plan_generation": 8}),
         "refused with writes": json.dumps({**REFUSED, "writes": True}),
@@ -374,7 +377,7 @@ class ScopeActivationTests(FakeBinary):
         self.assertEqual(json.loads(stdout.getvalue())["state"], projected["activation_state"])
         return projected
 
-    def expect(self, projected: dict[str, str], state: str, reason: str, *, generation: str = "12",
+    def expect(self, projected: dict[str, str], state: str, reason: str, *, generation: str = str(ORDINARY),
                proof: str = "legacy", credit: str = "true") -> None:
         self.assertEqual(
             {"plan_generation": generation, "evidence_proof": proof, "evidence_credit": credit,
@@ -395,9 +398,9 @@ class ScopeActivationTests(FakeBinary):
         (call,) = self.calls()
         self.assertEqual(["activation", "--authority", "r2", "--pin"], call[:4])
 
-    def test_an_active_deployment_plans_generation_9_and_writes_attempt_proofs(self) -> None:
+    def test_an_active_deployment_plans_the_reporting_generation_and_writes_attempt_proofs(self) -> None:
         self.answer(json.dumps(ACTIVE))
-        self.expect(self.project("r2", pin=True), "active", "enabled", generation="13", proof="attempt-proof")
+        self.expect(self.project("r2", pin=True), "active", "enabled", generation=str(REPORTING), proof="attempt-proof")
 
     def test_a_client_missing_an_enabled_generation_reuses_and_writes_nothing(self) -> None:
         self.answer(json.dumps(REFUSED))

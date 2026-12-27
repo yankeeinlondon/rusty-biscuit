@@ -8,7 +8,7 @@ fixtures were written to hold, so none of them is pending any more.
 The two entry points they pin:
 
     verify_cells(plan_path, base, head) -> (accepted_cells, rejection_reasons)
-    gate_input_identity(paths, ref) -> str
+    gate_input_identity(plan, package, gate, commit) -> str
 
 `verify_cells` supersedes `verified_environment()`, which returns the *first*
 matching environment as a bare name and so can never combine two hosts. The
@@ -39,7 +39,7 @@ import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import test_completion  # noqa: E402
-from real_planner import real_planner  # noqa: E402
+from real_planner import install as install_planner, real_planner  # noqa: E402
 from local_evidence import NOTES_PREFIX, verified_environment  # noqa: E402
 from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 
@@ -76,6 +76,10 @@ def target(name: str):
     return function
 
 
+def setUpModule() -> None:
+    install_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
+
+
 class EvidenceFixture(unittest.TestCase):
     """A two-package repository with a resolved plan and writable notes."""
 
@@ -100,6 +104,7 @@ class EvidenceFixture(unittest.TestCase):
         self.plan_path.write_text(schema.canonical(self.plan()), encoding="utf-8")
 
     def tearDown(self) -> None:
+        local_evidence.close_helpers()
         os.chdir(self.previous_cwd)
         self.temporary_directory.cleanup()
 
@@ -354,17 +359,17 @@ class GateInputIdentityTests(EvidenceFixture):
         self.git("commit", "-q", "-am", f"touch {relative}")
         return self.git("rev-parse", "HEAD")
 
+    def identity(self, commit: str) -> str:
+        return target("gate_input_identity")(self.plan(), "alpha", "L1", commit)
+
     def test_an_unrelated_change_leaves_the_identity_equal(self) -> None:
-        identity = target("gate_input_identity")
-        before = identity(["pkg/alpha"], self.head)
-        after_head = self.advance("docs/unrelated.md", "more prose\n")
-        self.assertEqual(before, identity(["pkg/alpha"], after_head))
+        before = self.identity(self.head)
+        self.assertEqual(before, self.identity(self.advance("docs/unrelated.md", "more prose\n")))
 
     def test_a_change_inside_the_closure_changes_the_identity(self) -> None:
-        identity = target("gate_input_identity")
-        before = identity(["pkg/alpha"], self.head)
+        before = self.identity(self.head)
         after_head = self.advance("pkg/alpha/src/lib.rs", "pub fn alpha() { /* v2 */ }\n")
-        self.assertNotEqual(before, identity(["pkg/alpha"], after_head))
+        self.assertNotEqual(before, self.identity(after_head))
 
     def test_an_older_receipt_is_reused_when_its_inputs_did_not_change(self) -> None:
         old_head = self.head
@@ -402,143 +407,225 @@ class GateInputIdentityTests(EvidenceFixture):
         self.assertIn("gate-inputs-changed", schema.REJECTIONS)
 
 
-class JustRecipeIdentityTests(EvidenceFixture):
-    """Just files enter a cell's identity by recipe, exactly as they enter
-    selection (fixes/2026-09-19-just-recipe-identity).
+#: The recipes every gate's CI jobs start from (`gate-input-policy.json`), so
+#: a closure over the fixture's justfile resolves.
+CI_RECIPES = "".join(
+    f"{name} package='':\n    echo {name}\n\n"
+    for name in ("_test_l2", "_test_browser", "_expected_manifest", "_ensure-native-libs")
+)
+JUSTFILE = (
+    "import 'just/devops.just'\n\n"
+    "_test package='':\n    cargo nextest run -p {{ package }}\n    just _tier\n\n"
+    "_lint package='':\n    cargo clippy -p {{ package }}\n\n"
+    + CI_RECIPES
+    + "pre-push:\n    just ci-local --l2\n"
+)
+DEVOPS = "_tier:\n    echo L1\n\nnotify message:\n    echo {{ message }}\n"
 
-    The fixture's justfile has one recipe per CI gate, a helper the test gate
-    reaches through a `just <name>` call inside a module, and two recipes CI
-    never runs. Every case asserts which planner gates (`lint`, `check`,
-    `test`) the identity moves for one edit.
+
+def manifest(name: str, extra: str = "") -> str:
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{extra}'
+
+
+class DelegatedIdentityTests(EvidenceFixture):
+    """The note verifier's answer to one committed edit, through the real
+    `ci-planner notes-helper`: which of the two packages' older L1 receipts
+    it still credits. `beta` depends on `alpha`.
+
+    `evidence-client/lib/tests/l1/input_boundaries.rs` holds the same edits
+    against the Rust reader.
     """
 
-    JUSTFILE = (
-        "import 'just/devops.just'\n"
-        "set shell := ['bash', '-cu']\n"
-        "\n"
-        "# CI's test gate\n"
-        "_test pkg *args='':\n"
-        "    cargo nextest run -p {{ pkg }} -E \"$(just _tier_filter sanity)\" {{ args }}\n"
-        "\n"
-        "_lint pkg:\n"
-        "    cargo fmt --check -p {{ pkg }}\n"
-        "    cargo clippy -p {{ pkg }} -- -D warnings\n"
-        "\n"
-        "pre-push:\n"
-        "    just ci-local --l2\n"
-    )
-    DEVOPS = (
-        "_tier_filter tier:\n"
-        "    echo 'test(/(^|::)level2_/)'\n"
-        "\n"
-        "notify message:\n"
-        "    echo {{ message }}\n"
-    )
+    TREE = {
+        "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["pkg/alpha", "pkg/beta"]\n',
+        "Cargo.lock": "version = 4\n",
+        "pkg/alpha/Cargo.toml": manifest("alpha"),
+        "pkg/alpha/src/lib.rs": "pub const LOGO: &[u8] = include_bytes!(\"../assets/logo.png\");\n#[cfg(test)]\nmod tests;\n",
+        "pkg/alpha/src/tests.rs": "#[test]\nfn one() {}\n",
+        "pkg/alpha/src/spare.rs": "",
+        "pkg/alpha/assets/logo.png": "logo",
+        "pkg/alpha/tests/api.rs": '#[path = "support/helper.rs"]\nmod helper;\n',
+        "pkg/alpha/tests/support/helper.rs": "pub fn help() {}\n",
+        "pkg/beta/Cargo.toml": manifest("beta", '[dependencies]\nalpha = { path = "../alpha" }\n'),
+        "pkg/beta/src/lib.rs": "pub fn beta() {}\n",
+        "pkg/beta/tests/api.rs": '#[path = "../../alpha/tests/support/helper.rs"]\nmod helper;\n',
+        "justfile": JUSTFILE,
+        "just/devops.just": DEVOPS,
+    }
 
     def setUp(self) -> None:
         super().setUp()
-        self.write("justfile", self.JUSTFILE)
-        self.write("just/devops.just", self.DEVOPS)
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "just files")
-        self.head = self.git("rev-parse", "HEAD")
-        self.plan_path.write_text(schema.canonical(self.plan()), encoding="utf-8")
+        for path, text in self.TREE.items():
+            self.write(path, text)
+        self.head = self.commit("workspace")
+        self.add_note(
+            "macos-latest",
+            self.receipt("macos-latest", [self.receipt_cell("alpha"), self.receipt_cell("beta")]),
+        )
 
-    def edit(self, relative: str, text: str) -> str:
-        self.write(relative, text)
-        self.git("commit", "-q", "-am", f"edit {relative}")
+    def commit(self, message: str) -> str:
+        self.git("add", "-A", "--", "Cargo.toml", "Cargo.lock", "pkg", "just", "justfile")
+        self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def identities(self, ref: str) -> dict[str, str]:
-        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
-        return {
-            gate: local_evidence.gate_input_identity(
-                local_evidence.cell_input_paths(plan, "alpha", gate), ref, gate
-            )
-            for gate in schema.GATES
-        }
+    def plan(self) -> dict:
+        document = super().plan()
+        for entry in document["packages"]:
+            if entry["package"] == "beta":
+                entry["input_paths"] = ["pkg/alpha", "pkg/beta"]
+        return document
 
-    def moved(self, before: str, after: str) -> set[str]:
-        """The planner gates whose identity differs between two revisions."""
-        earlier, later = self.identities(before), self.identities(after)
-        return {
-            local_evidence.planner_gate_of(gate)
-            for gate in schema.GATES
-            if earlier[gate] != later[gate]
-        }
-
-    def test_a_recipe_no_gate_reaches_moves_nothing(self) -> None:
-        before = self.head
-        after = self.edit("just/devops.just", self.DEVOPS.replace("echo {{ message }}", "say {{ message }}"))
-        self.assertEqual(set(), self.moved(before, after))
-
-        after_root = self.edit("justfile", self.JUSTFILE.replace("just ci-local --l2", "just ci-local"))
-        self.assertEqual(set(), self.moved(before, after_root))
-
-    def test_a_helper_the_test_gate_calls_moves_only_the_test_tiers(self) -> None:
-        # `_tier_filter` is reached from `_test` through a `just` call in a
-        # module, never named in `CI_RECIPES_BY_GATE` itself.
-        before = self.head
-        after = self.edit("just/devops.just", self.DEVOPS.replace("level2_", "browser_"))
-        self.assertEqual({"test"}, self.moved(before, after))
-
-    def test_the_lint_recipe_moves_only_lint(self) -> None:
-        before = self.head
-        after = self.edit("justfile", self.JUSTFILE.replace("-D warnings", "-W warnings"))
-        self.assertEqual({"lint"}, self.moved(before, after))
-
-    def test_text_outside_every_recipe_moves_every_gate(self) -> None:
-        before = self.head
-        after = self.edit("justfile", self.JUSTFILE.replace("'bash', '-cu'", "'bash', '-eu'"))
-        self.assertEqual({"lint", "check", "test"}, self.moved(before, after))
-
-    def test_a_comment_only_edit_moves_nothing(self) -> None:
-        before = self.head
-        after = self.edit("justfile", self.JUSTFILE.replace("# CI's test gate", "# the L1 gate"))
-        self.assertEqual(set(), self.moved(before, after))
-
-    def test_command_order_inside_a_recipe_is_part_of_the_identity(self) -> None:
-        before = self.head
-        swapped = self.JUSTFILE.replace(
-            "    cargo fmt --check -p {{ pkg }}\n    cargo clippy -p {{ pkg }} -- -D warnings\n",
-            "    cargo clippy -p {{ pkg }} -- -D warnings\n    cargo fmt --check -p {{ pkg }}\n",
-        )
-        self.assertNotEqual(self.JUSTFILE, swapped)
-        after = self.edit("justfile", swapped)
-        self.assertEqual({"lint"}, self.moved(before, after))
-
-    def test_an_older_receipt_survives_an_edit_to_a_recipe_no_gate_reaches(self) -> None:
-        old_head = self.head
-        self.add_note(
-            "macos-latest",
-            self.receipt("macos-latest", [self.receipt_cell("alpha")]),
-            commit=old_head,
-        )
-        self.head = self.edit("just/devops.just", self.DEVOPS.replace("echo {{ message }}", "say {{ message }}"))
+    def verify(self) -> tuple[list[str], list[str]]:
         self.plan_path.write_text(schema.canonical(self.plan()), encoding="utf-8")
         accepted, rejections = target("verify_cells")(str(self.plan_path), self.base, self.head)
-        self.assertEqual(["alpha/macos-latest/L1"], self.keys(accepted))
+        return [key.split("/")[0] for key in self.keys(accepted)], rejections
+
+    def credited_after(self, **edits: str) -> list[str]:
+        for path, text in edits.items():
+            self.write(path, text)
+        self.head = self.commit("edit")
+        return self.verify()[0]
+
+    def test_an_edit_no_gate_reads_keeps_both_receipts(self) -> None:
+        self.assertEqual(["alpha", "beta"], self.credited_after(**{
+            "just/devops.just": DEVOPS.replace("echo {{ message }}", "say {{ message }}"),
+            "justfile": JUSTFILE.replace("just ci-local --l2", "just ci-local"),
+        }))
+
+    def test_a_test_module_edit_costs_only_its_owner(self) -> None:
+        self.assertEqual(["beta"], self.credited_after(**{"pkg/alpha/src/tests.rs": "#[test]\nfn two() {}\n"}))
+
+    def test_a_helper_both_packages_tests_compile_costs_both(self) -> None:
+        self.assertEqual([], self.credited_after(**{"pkg/alpha/tests/support/helper.rs": "pub fn more() {}\n"}))
+
+    def test_an_embedded_image_costs_every_package_that_builds_it(self) -> None:
+        self.assertEqual([], self.credited_after(**{"pkg/alpha/assets/logo.png": "new"}))
+
+    def test_a_recipe_the_test_gate_calls_costs_both(self) -> None:
+        self.assertEqual([], self.credited_after(**{"just/devops.just": DEVOPS.replace("echo L1", "echo all")}))
+
+    def test_a_lint_only_recipe_keeps_the_test_receipts(self) -> None:
+        self.assertEqual(
+            ["alpha", "beta"],
+            self.credited_after(justfile=JUSTFILE.replace("cargo clippy", "cargo clippy --release")),
+        )
+
+    def test_a_plan_whose_refined_inputs_are_not_its_heads_is_refused(self) -> None:
+        self.write("docs/unrelated.md", "more prose\n")
+        self.git("commit", "-q", "-am", "prose")
+        self.head = self.git("rev-parse", "HEAD")
+        true_lists = {"alpha": ([], []), "beta": (["pkg/alpha/src/tests.rs", "pkg/alpha/tests/api.rs"], [])}
+
+        def verify(lists: dict) -> tuple[list[str], list[str]]:
+            plan = self.plan()
+            for entry in plan["packages"]:
+                entry["input_exclusions"], entry["input_additions"] = lists[entry["package"]]
+            self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
+            accepted, rejections = target("verify_cells")(str(self.plan_path), self.base, self.head)
+            return [key.split("/")[0] for key in self.keys(accepted)], rejections
+
+        self.assertEqual((["alpha", "beta"], []), verify(true_lists))
+        accepted, rejections = verify(true_lists | {"beta": (["pkg/alpha/src/tests.rs"], [])})
+        self.assertEqual(["alpha"], accepted)
+        self.assertEqual(1, len(rejections), rejections)
+        self.assertIn("the plan's refined inputs for beta are not the ones its head commit has", rejections[0])
+
+
+class HelperFailureTests(EvidenceFixture):
+    """A helper that does not answer proves nothing, and exact-tree evidence
+    never asks it."""
+
+    GOOD = json.dumps({"identity": "a" * 64})
+
+    def helper(self, body: str) -> None:
+        """Make `BISCUIT_CI_PLANNER` a stub that records its start."""
+        stub = self.root / "stub-planner"
+        stub.write_text(f"#!/bin/sh\necho started >>'{self.root}/starts'\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+        patch = unittest.mock.patch.dict(os.environ, {"BISCUIT_CI_PLANNER": str(stub)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def starts(self) -> int:
+        started = self.root / "starts"
+        return len(started.read_text().splitlines()) if started.exists() else 0
+
+    def verify_older(self) -> tuple[list[str], list[str]]:
+        """Verify both packages' receipts from the commit before the head."""
+        self.add_note(
+            "macos-latest", self.receipt("macos-latest", [self.receipt_cell("alpha"), self.receipt_cell("beta")])
+        )
+        self.write("docs/unrelated.md", "more prose\n")
+        self.git("commit", "-q", "-am", "prose")
+        self.head = self.git("rev-parse", "HEAD")
+        self.plan_path.write_text(schema.canonical(self.plan()), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            accepted, rejections = target("verify_cells")(str(self.plan_path), self.base, self.head)
+        return self.keys(accepted), rejections
+
+    def test_one_helper_answers_a_whole_verification(self) -> None:
+        self.helper(f"while read -r line; do echo '{self.GOOD}'; done")
+        accepted, rejections = self.verify_older()
+        self.assertEqual(["alpha/macos-latest/L1", "beta/macos-latest/L1"], accepted)
         self.assertEqual([], rejections)
+        self.assertEqual(1, self.starts())
 
-    def test_an_older_receipt_is_rejected_when_the_test_recipe_changed(self) -> None:
-        old_head = self.head
-        self.add_note(
-            "macos-latest",
-            self.receipt("macos-latest", [self.receipt_cell("alpha")]),
-            commit=old_head,
+    def refused(self, body: str, reason: str) -> None:
+        self.helper(body)
+        accepted, rejections = self.verify_older()
+        self.assertEqual([], accepted)
+        self.assertEqual(2, len(rejections), rejections)
+        for rejection in rejections:
+            self.assertTrue(rejection.startswith("gate-inputs-changed:"), rejection)
+            self.assertIn(reason, rejection)
+        self.assertEqual(1, self.starts(), "a failed helper is not started again")
+
+    def test_a_crashed_helper_proves_nothing(self) -> None:
+        self.refused("exit 3", "notes-helper")
+
+    def test_a_helper_that_ends_without_answering_proves_nothing(self) -> None:
+        self.refused("read -r line; exit 0", "gave no answer")
+
+    def test_a_cut_off_answer_proves_nothing(self) -> None:
+        self.refused(f"read -r line; printf '%s' '{self.GOOD}'", "unreadable answer")
+
+    def test_an_answer_of_another_shape_proves_nothing(self) -> None:
+        self.refused("while read -r line; do echo '{\"identity\": null}'; done", "unreadable answer")
+
+    def test_an_unproved_answer_is_reported_with_its_reason(self) -> None:
+        self.refused(
+            "while read -r line; do echo '{\"unproved\": true, \"reason\": \"object x is absent\"}'; done",
+            "object x is absent",
         )
-        self.head = self.edit("just/devops.just", self.DEVOPS.replace("level2_", "browser_"))
-        self.plan_path.write_text(schema.canonical(self.plan()), encoding="utf-8")
+
+    def test_exact_tree_evidence_needs_no_helper(self) -> None:
+        self.helper("exit 3")
+        self.add_note("macos-latest", self.receipt("macos-latest", [self.receipt_cell("alpha")]))
         accepted, rejections = target("verify_cells")(str(self.plan_path), self.base, self.head)
-        self.assertEqual([], self.keys(accepted))
-        self.assertTrue(
-            any(reason.startswith("gate-inputs-changed:") for reason in rejections), rejections
-        )
+        self.assertEqual((["alpha/macos-latest/L1"], []), (self.keys(accepted), rejections))
+        self.assertEqual(0, self.starts())
 
-    def test_a_tree_with_no_just_files_still_has_an_identity(self) -> None:
-        # The fixture's base commit predates the justfile. An older receipt
-        # there must compare, not crash, and it must differ from the head's.
-        self.assertNotEqual(self.identities(self.base)["L1"], self.identities(self.head)["L1"])
+
+class GateInputPolicyTests(unittest.TestCase):
+    """The policy file is read strictly, at one version."""
+
+    def load(self, text: str) -> dict:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gate-input-policy.json"
+            path.write_text(text, encoding="utf-8")
+            with unittest.mock.patch.object(local_evidence, "GATE_INPUT_POLICY_PATH", path):
+                return local_evidence.gate_input_policy()
+
+    def test_only_version_2_is_read(self) -> None:
+        shipped = local_evidence.gate_input_policy()
+        self.assertEqual(shipped, self.load(json.dumps(shipped)))
+        for value in (1, 3, None, "2", 2.0, True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "schema_version is"):
+                self.load(json.dumps(shipped | {"schema_version": value}))
+        with self.assertRaisesRegex(ValueError, "schema_version is None"):
+            self.load("[]")
+        with self.assertRaisesRegex(ValueError, "duplicate key"):
+            self.load('{"schema_version": 2, "schema_version": 2}')
 
 
 class NoteAttachmentTests(EvidenceFixture):
@@ -1023,17 +1110,18 @@ class NarrowedEvidenceTests(EvidenceFixture):
     be the head's exact tree.
     """
 
-    NARROW = "(binary_id(alpha::l1) & test(=docs::guide_wording_holds))"
+    SELECTORS = [{"binary_id": "alpha::l1", "match": "exact", "test": "docs::guide_wording_holds"}]
+    NARROW = schema.selector_filter(SELECTORS)
 
     def setUp(self) -> None:
         super().setUp()
         self.write_narrowed_plan()
 
-    def write_narrowed_plan(self) -> None:
+    def write_narrowed_plan(self, kind: str = "test-input") -> None:
         plan = self.plan()
         for cell in plan["cells"]:
             if (cell["package"], cell["environment"], cell["gate"]) == ("alpha", "ubuntu-latest", "L1"):
-                cell["test_filter"] = self.NARROW
+                cell.update(test_filter=self.NARROW, filter_kind=kind, selectors=self.SELECTORS)
         self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
 
     def verify(self) -> tuple[dict[str, dict], list[str]]:
@@ -1053,6 +1141,20 @@ class NarrowedEvidenceTests(EvidenceFixture):
         self.assertEqual(("local", self.NARROW), (cell["origin"], cell["test_filter"]))
         self.assertEqual(f"{NOTES_PREFIX}/macos-latest", cell["evidence"]["ref"])
         self.assertIn("on macos-latest", cell["measurements"])
+
+    def test_a_test_code_filter_is_satisfied_only_by_its_own_environment_and_kind(self) -> None:
+        self.write_narrowed_plan("test-code")
+        code = {"test_filter": self.NARROW, "filter_kind": "test-code"}
+        for environment, cell, satisfied in (
+            ("ubuntu-latest", code, ["alpha/ubuntu-latest/L1"]),
+            ("macos-latest", code, []),
+            ("ubuntu-latest", {"test_filter": self.NARROW}, []),
+        ):
+            with self.subTest(environment=environment, cell=cell):
+                self.add_note(environment, self.receipt(environment, [self.receipt_cell("alpha", **cell)]))
+                accepted, _ = self.verify()
+                self.assertEqual(satisfied, [name for name in sorted(accepted) if name == "alpha/ubuntu-latest/L1"])
+                self.git("update-ref", "-d", f"{NOTES_PREFIX}/{environment}")
 
     def test_it_never_stands_in_for_the_hosts_own_whole_tier(self) -> None:
         self.add_note(
@@ -1201,13 +1303,42 @@ class ReceiptRecordingTests(EvidenceFixture):
     def test_a_narrowed_test_input_run_is_recorded_with_its_filter(self) -> None:
         # docs/cicd/test-inputs.md: the narrowed cell is planned on
         # ubuntu-latest, run here on macOS, and recorded WITH its filter so it
-        # can never read as this host's whole tier.
-        narrow = "(binary_id(alpha::l1) & test(=docs::t))"
+        # can never read as this host's whole tier. The planner gives such a
+        # package no other cell.
+        narrow = self.narrow_alpha("ubuntu-latest", "test-input", only=True)
+        self.assertEqual(
+            {"alpha": (narrow, None), "beta": (None, None)}, self.recorded_on_macos()
+        )
+
+    def test_a_test_code_run_is_recorded_with_its_kind_on_its_own_environment_only(self) -> None:
+        narrow = self.narrow_alpha("macos-latest", "test-code")
+        self.assertEqual((narrow, "test-code"), self.recorded_on_macos()["alpha"])
+
+    def test_this_hosts_own_cell_decides_what_its_run_was(self) -> None:
+        # Linux runs selected tests and macOS the whole tier, whichever kind
+        # the Linux filter is: the macOS run is of the macOS cell.
+        for kind in ("test-input", "test-code"):
+            with self.subTest(kind):
+                self.narrow_alpha("ubuntu-latest", kind)
+                self.assertEqual((None, None), self.recorded_on_macos()["alpha"])
+
+    def narrow_alpha(self, environment: str, kind: str, *, only: bool = False) -> str:
+        """Narrow alpha's L1 cell on `environment`; `only` drops its others."""
+        selectors = [{"binary_id": "alpha::l1", "match": "exact", "test": "docs::t"}]
+        narrow = schema.selector_filter(selectors)
         plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
-        for cell in plan["cells"]:
-            if (cell["package"], cell["environment"], cell["gate"]) == ("alpha", "ubuntu-latest", "L1"):
-                cell["test_filter"] = narrow
+        for cell in list(plan["cells"]):
+            if (cell["package"], cell["gate"]) != ("alpha", "L1"):
+                continue
+            if cell["environment"] == environment:
+                cell.update(test_filter=narrow, filter_kind=kind, selectors=selectors)
+            elif only and cell["environment"] == "macos-latest":
+                plan["cells"].remove(cell)
+                plan["builds"] = [record for record in plan["builds"] if record["key"] != cell["build"]]
         self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
+        return narrow
+
+    def recorded_on_macos(self) -> dict[str, tuple[str | None, str | None]]:
         alpha, beta = self.staged("alpha"), self.staged("beta")
         directory = self.stage(alpha, beta)
         self.report(directory, alpha)
@@ -1223,10 +1354,9 @@ class ReceiptRecordingTests(EvidenceFixture):
             )
         )
         self.assertEqual([], schema.validate_receipt(document))
-        self.assertEqual(
-            {"alpha": narrow, "beta": None},
-            {cell["package"]: cell.get("test_filter") for cell in document["cells"]},
-        )
+        return {
+            cell["package"]: (cell.get("test_filter"), cell.get("filter_kind")) for cell in document["cells"]
+        }
 
     def test_a_passing_run_publishes_measured_cells_that_verify_back(self) -> None:
         record = self.staged("alpha")
@@ -1672,7 +1802,7 @@ class GateGlobalInputTests(EvidenceFixture):
                 self.assertEqual(set(), inputs & orchestration)
                 # And the inputs that DO change a local gate's product stay.
                 self.assertLessEqual({"Cargo.lock", "rust-toolchain.toml"}, inputs)
-                # The Just files are read by recipe (`JustRecipeIdentityTests`),
+                # The Just files are read by recipe (`DelegatedIdentityTests`),
                 # never as whole paths: as paths they made every edit under
                 # `just/` invalidate every published cell.
                 self.assertEqual(set(), inputs & {"justfile", "just"})
@@ -1689,24 +1819,20 @@ class GateGlobalInputTests(EvidenceFixture):
         )
         self.assertIn(".config/nextest.toml", local_evidence.gate_global_inputs("L1"))
 
-    def test_a_lockfile_change_invalidates_an_older_receipt(self) -> None:
-        paths = local_evidence.cell_input_paths(
-            json.loads(self.plan_path.read_text(encoding="utf-8")), "alpha", "L1"
-        )
-        before = local_evidence.gate_input_identity(paths, self.head)
-        self.write("Cargo.lock", 'version = 4\n')
+    def test_a_lockfile_change_moves_the_identity(self) -> None:
+        before = local_evidence.gate_input_identity(self.plan(), "alpha", "L1", self.head)
+        self.write("Cargo.lock", "version = 4\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "lockfile")
-        self.assertNotEqual(
-            before,
-            local_evidence.gate_input_identity(paths, self.git("rev-parse", "HEAD")),
-        )
+        after = local_evidence.gate_input_identity(self.plan(), "alpha", "L1", self.git("rev-parse", "HEAD"))
+        self.assertNotEqual(before, after)
 
     def test_a_package_with_no_declared_closure_has_no_input_paths(self) -> None:
         plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        self.assertEqual(["pkg/alpha"], local_evidence.cell_input_paths(plan, "alpha"))
         for entry in plan["packages"]:
             entry.pop("input_paths", None)
-        self.assertIsNone(local_evidence.cell_input_paths(plan, "alpha", "L1"))
+        self.assertIsNone(local_evidence.cell_input_paths(plan, "alpha"))
 
 
 class ObservationFixture(EvidenceFixture):

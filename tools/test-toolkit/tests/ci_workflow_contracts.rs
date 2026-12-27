@@ -3149,8 +3149,14 @@ fn run_notes_group(suite: &Path, sources: &[PathBuf], group: &str) {
     for source in sources {
         assert!(source.is_file(), "{} must exist", source.display());
     }
+    // A Node built without TypeScript support accepts the flag and fails only
+    // when it loads a `.ts` file, so the probe loads one.
+    let probe_dir = tempfile::tempdir().expect("a probe directory");
+    let probe_file = probe_dir.path().join("probe.ts");
+    std::fs::write(&probe_file, "const probe: number = 1;\n").expect("the probe is written");
     let usable = Command::new("node")
-        .args(["--experimental-strip-types", "-e", ""])
+        .arg("--experimental-strip-types")
+        .arg(&probe_file)
         .output()
         .is_ok_and(|probe| probe.status.success());
     if !usable {
@@ -7704,6 +7710,44 @@ fn skippable_jobs_with_expression_names() -> Vec<String> {
     offenders
 }
 
+/// Every tier's cell runs through the same steps of `_package-ci.yml`, so the
+/// one wiring here narrows L1, L2, and browser cells alike.
+#[test]
+fn both_producers_list_capture_and_run_the_planned_selection() {
+    let filter = "${{ steps.cell.outputs.test_filter }}";
+    let selectors = "${{ steps.cell.outputs.selectors }}";
+    let wsl = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    let native = steps(&job_block("_package-ci.yml", "  test:"));
+    let step = |steps: &[String], name: &str| {
+        step_named(steps, name).unwrap_or_else(|| panic!("a producer must define `{name}`")).clone()
+    };
+    let list = step_env(&step(&native, "List this cell's expected tests"));
+    assert!(list.contains(&("BISCUIT_TEST_NARROW".to_owned(), filter.to_owned())), "{list:?}");
+    assert!(list.contains(&("BISCUIT_TEST_SELECTORS".to_owned(), selectors.to_owned())), "{list:?}");
+    let capture = step_env(&step(&native, "Begin this cell's attempt capture"));
+    assert!(capture.contains(&("TEST_FILTER".to_owned(), filter.to_owned())), "{capture:?}");
+    let run = step_env(&step(&native, "Run planned tests"));
+    assert!(run.contains(&("BISCUIT_TEST_NARROW".to_owned(), filter.to_owned())), "{run:?}");
+    let guest_list = step(&wsl, "List this cell's expected tests");
+    assert!(step_script(&guest_list).contains(&format!("export BISCUIT_TEST_SELECTORS='{selectors}'")));
+}
+
+/// A narrowed L2 run asks `backend-proof` only about the backends its selected
+/// tests use, and no recipe leaves the filter in its tests' environment, where
+/// a nested `just _test` would narrow itself to it.
+#[test]
+fn each_tier_recipe_consumes_its_filter_and_fails_on_an_empty_selection() {
+    let devops = read("just/devops.just");
+    for recipe in ["_test", "_test_l2", "_test_browser"] {
+        let start = devops.find(&format!("\n{recipe} pkg")).unwrap_or_else(|| panic!("just/devops.just must define `{recipe}`"));
+        let body = &devops[start + 1..];
+        let body = &body[..body.find("\n# ").unwrap_or(body.len())];
+        assert!(body.contains("no_tests=fail"), "`{recipe}` must fail a narrowed run that selects nothing");
+        assert!(body.contains("unset BISCUIT_TEST_NARROW"), "`{recipe}` must not hand its filter to the tests");
+        assert_eq!(body.contains("--narrowed"), recipe == "_test_l2", "{recipe}");
+    }
+}
+
 /// AC10.
 #[test]
 fn no_skippable_job_is_labelled_with_an_unresolved_expression() {
@@ -8727,8 +8771,8 @@ fn the_resolved_plan_is_uploaded_for_review() {
         .clone();
     assert!(
         upload.contains("name: ${{ steps.names.outputs.plan_artifact }}")
-            && upload.contains("path: resolved-plan.json"),
-        "the resolved plan must be uploaded for the rollup and for reviewers"
+            && upload.contains("path: |\n            resolved-plan.json\n            gate-input-identities.json\n"),
+        "the resolved plan must be uploaded for the rollup and for reviewers, with its identities beside it"
     );
     // A scoped request binds the plan and policy names to the attempt that
     // planned it; every other event keeps the historical names.
@@ -12002,6 +12046,8 @@ fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
         "ref: ${{ needs.scope.outputs.head }}",
         "scripts/ci/hosted_observations.py publish",
         r#"--run-id "$GITHUB_RUN_ID""#,
+        "name: ${{ needs.scope.outputs.plan_artifact }}",
+        "--identities ci-artifacts/ci-resolved-plan/gate-input-identities.json",
     ] {
         assert!(body.contains(required), "publish-observations must carry `{required}`");
     }
@@ -12039,6 +12085,36 @@ fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
     );
 }
 
+/// Producers and the publisher have no planner, so the scope job computes
+/// every recorded identity: from the plan as the evidence overlay left it, and
+/// before the upload that hands both files on. A failure there loses the
+/// observations and never the plan.
+#[test]
+fn the_scope_job_supplies_every_recorded_gate_input_identity() {
+    let scope = steps(&named_job("ci.yml", "scope"));
+    let position = |name: &str| {
+        scope.iter().position(|step| step_name(step) == name).unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
+    };
+    let write = position("Write the plan's gate-input identities");
+    assert!(position("Calculate package and area scope") < write && write < position("Upload the resolved execution plan"));
+    let step = executable_lines(&scope[write]);
+    for required in [
+        "if: steps.activation.outputs.evidence_writes == 'true'",
+        "continue-on-error: true",
+        "hosted_observations.py identities",
+        "--plan resolved-plan.json",
+        "--out gate-input-identities.json",
+    ] {
+        assert!(step.contains(required), "the identities step must carry `{required}`");
+    }
+    for (file, plan) in [("_package-ci.yml", "ci-artifacts/ci-resolved-plan"), ("_wsl-ci.yml", "ci-resolved-plan")] {
+        let emit = format!(
+            "hosted_observations.py emit \\\n            --plan {plan}/resolved-plan.json \\\n            --identities {plan}/gate-input-identities.json \\\n"
+        );
+        assert!(executable_lines(&workflow(file)).contains(&emit), "{file}: the recorder reads the scope job's identities");
+    }
+}
+
 /// A run whose publication never happened leaves its finished cells as
 /// artifacts. On the R2 path the next scoped request's protected `promote`
 /// ingests the newest completed runs before it promotes; the scope job
@@ -12048,7 +12124,9 @@ fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
 fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_credential() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
-        !scope.contains("hosted_observations.py") && !scope.contains("hosted ingest"),
+        !scope.contains("hosted_observations.py publish")
+            && !scope.contains("hosted_observations.py emit")
+            && !scope.contains("hosted ingest"),
         "the scope job reads evidence and writes nothing, recovered or not"
     );
 
@@ -14468,9 +14546,9 @@ fn the_scope_job_decides_activation_once_before_planning() {
     );
 }
 
-/// Generation 13 reaches every planner command (context, resolve, and the
-/// overlay) only through the activation output; otherwise no flag is passed
-/// at all.
+/// Every planner command (context, resolve, and the overlay) is asked for the
+/// one generation `plan-generation.sh` derives from the activation output and
+/// what the installed planner can write.
 #[test]
 fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     let (scope, _, plan) = scope_steps();
@@ -14479,10 +14557,10 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     assert_eq!(
         1,
         calculate.matches("--plan-generation").count(),
-        "the flag is spelled once, in the activation-guarded assignment:\n{calculate}"
+        "the flag is spelled once, in the assignment from the activation:\n{calculate}"
     );
     assert!(calculate.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
+        "plan_generation=\"$(bash scripts/ci/plan-generation.sh \"$planner\" \"${PLAN_GENERATION:-}\")\"\n          generation_args=(--plan-generation \"$plan_generation\")"
     ));
     for reader in [
         r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
@@ -14501,7 +14579,7 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
 
 /// The promotion plan is resolved before the scope job runs, so `promote`
 /// makes the same activation decision itself and takes the generation only
-/// from it; an empty output plans the previous generation.
+/// from it, as the scope job does.
 #[test]
 fn the_promotion_plan_takes_its_generation_from_the_activation() {
     let promote = steps(&named_job("ci.yml", "promote"));
@@ -14524,7 +14602,7 @@ fn the_promotion_plan_takes_its_generation_from_the_activation() {
     assert!(promotion.contains("PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}"));
     assert_eq!(1, promotion.matches("--plan-generation").count(), "{promotion}");
     assert!(promotion.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
+        "plan_generation=\"$(bash scripts/ci/plan-generation.sh \"$BISCUIT_CI_PLANNER\" \"${PLAN_GENERATION:-}\")\"\n          generation_args=(--plan-generation \"$plan_generation\")"
     ));
     assert!(promotion.contains(r#""$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}""#));
     assert!(!promotion.contains("affected_scope.py"), "the promotion plan comes from the pinned planner");
@@ -14548,7 +14626,7 @@ fn refused_evidence_credit_runs_no_verifier() {
     assert!(calculate.contains("EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}"));
 }
 
-/// The advisory rides on the r2 verification of a generation 13 plan, is
+/// The advisory rides on the r2 verification of a reporting-generation plan, is
 /// uploaded by its own best-effort step, and the overlay takes the client's
 /// whole decision, which the planner binds to the selection, never a raw
 /// accepted list.
@@ -14557,7 +14635,7 @@ fn the_evidence_advisory_is_a_separate_best_effort_upload() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
     assert!(calculate.contains(
-        "if jq -e '.schema_version == 13' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
+        "if jq -e '.schema_version == 13 or .schema_version == 15' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
     ));
     assert!(
         calculate.contains("--verification evidence-decision.json --scope \"$scope_label\")")

@@ -1,22 +1,27 @@
 {
   "resolved_plan": {
-    "schema_version": 12,
-    "reporting_schema_version": 13,
-    "predecessor_schema_version": 10,
-    "predecessor_reporting_schema_version": 11,
+    "schema_version": 14,
+    "reporting_schema_version": 15,
+    "predecessor_schema_version": 12,
+    "predecessor_reporting_schema_version": 13,
     "readable_schema_versions": [
       10,
       11,
       12,
-      13
+      13,
+      14,
+      15
     ],
     "reporting_schema_versions": [
       11,
-      13
+      13,
+      15
     ],
     "maintenance_schema_versions": [
       12,
-      13
+      13,
+      14,
+      15
     ],
     "maintenance_shapes": {
       "cell": [
@@ -37,6 +42,35 @@
         "components"
       ]
     },
+    "refined_schema_versions": [
+      14,
+      15
+    ],
+    "refined_shapes": {
+      "document": [
+        "reductions",
+        "reduced_packages",
+        "restored"
+      ],
+      "package": [
+        "input_exclusions",
+        "input_additions"
+      ],
+      "cell": [
+        "filter_kind",
+        "selectors",
+        "native_lint"
+      ],
+      "cell_evidence": [
+        "supplied_by"
+      ],
+      "reporting_coverage": [
+        "filter_kind",
+        "selectors"
+      ]
+    },
+    "earlier_schema_version": 10,
+    "earlier_reporting_schema_version": 11,
     "historical_schema_versions": [
       7,
       8,
@@ -85,6 +119,53 @@
       "reporting_requirements": true,
       "fresh_output_guards": true
     },
+    "refined_document": {
+      "reductions": true,
+      "reduced_packages": true,
+      "restored": false
+    },
+    "selector": {
+      "binary_id": true,
+      "match": true,
+      "test": false
+    },
+    "selector_matches": [
+      "exact",
+      "family",
+      "binary"
+    ],
+    "filter_kinds": [
+      "test-input",
+      "test-code"
+    ],
+    "test_input_cell": {
+      "environment": "ubuntu-latest",
+      "gate": "L1"
+    },
+    "test_filter_limit": 16384,
+    "reduction": {
+      "package": true,
+      "environment": true,
+      "gate": true,
+      "state": true,
+      "reasons": true
+    },
+    "reduction_states": [
+      "filtered",
+      "omitted"
+    ],
+    "native_lint": {
+      "state": true,
+      "reason": false
+    },
+    "native_lint_environments": [
+      "macos-latest",
+      "windows-latest"
+    ],
+    "native_lint_states": [
+      "eligible",
+      "refused"
+    ],
     "reporting_requirement": {
       "package": true,
       "area": true,
@@ -101,6 +182,8 @@
       "gap": true,
       "profile": false,
       "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
       "backends": false,
       "dependents": false,
       "companions_only": false,
@@ -145,6 +228,8 @@
       "requires_toolchain": false,
       "exclusion": false,
       "input_paths": false,
+      "input_exclusions": false,
+      "input_additions": false,
       "dependent_seam": false,
       "unimplemented": false,
       "reporting_only": false
@@ -174,7 +259,10 @@
       "profile": false,
       "requires_node": false,
       "backends": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
+      "native_lint": false
     },
     "build": {
       "key": true,
@@ -419,7 +507,8 @@
       "failed_tests": false,
       "failure_detail_truncated": false,
       "build": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false
     },
     "cell_build": {
       "key": true,
@@ -516,12 +605,14 @@
     "selection": {
       "filter": true,
       "profile": true,
-      "test_args": true
+      "test_args": true,
+      "selectors": false
     },
     "package": {
       "tests": true,
       "ignored": true,
-      "excluded": true
+      "excluded": true,
+      "binaries": false
     }
   },
   "completion_record": {

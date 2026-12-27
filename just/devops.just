@@ -1574,10 +1574,13 @@ _test_local_all specs *args="": _storage_preflight
         fi
         just _stage_junit_reset
         exit_code=0
+        narrowed="${BISCUIT_TEST_NARROW:-}"
+        # Consumed by `filter`; see `_test`.
+        unset BISCUIT_TEST_NARROW
         "${nextest_bin[@]}" run "${selected[@]}" -E "${filter}" --no-tests=pass \
             ${forwarded[@]+"${forwarded[@]}"} || exit_code=$?
         echo
-        if (( ${#package_names[@]} > 1 )) && [[ -z "${BISCUIT_TEST_NARROW:-}" ]]; then
+        if (( ${#package_names[@]} > 1 )) && [[ -z "${narrowed}" ]]; then
             just _summarize_packages || true
         fi
         just _record_slow_tests L1
@@ -1808,8 +1811,9 @@ _backend_proof command:
 # keeps `slow_` tests inside L1 instead of excluding them, which is darkmatter's
 # declared L1 contract (`l1-include-slow` in `[package.metadata.ci.tests]`).
 # The explicit `BISCUIT_TEST_FILTER` override wins over both.
-# `BISCUIT_TEST_NARROW` (a planned test-input cell's `test_filter`) is then
-# intersected with whichever of those applies; it never widens the tier.
+# `BISCUIT_TEST_NARROW` (a planned cell's `test_filter`) is then intersected
+# with whichever of those applies, and with the L2 and browser expressions; it
+# never widens a tier. A caller sets it for exactly one cell's run.
 #
 # ## A tier marker is a prefix, not a substring
 #
@@ -1834,23 +1838,21 @@ _tier_filter tier pkg="":
                 filter='!(test(/(^|::)level2_/) + test(/(^|::)level3_/) + test(/(^|::)browser_/) + test(/(^|::)real_/))'
             fi
             filter="${BISCUIT_TEST_FILTER:-${filter}}"
-            # A changed test input's cell runs only the tests that read it,
-            # intersected with — never replacing — the tier's own expression.
-            if [[ -n "${BISCUIT_TEST_NARROW:-}" ]]; then
-                filter="(${filter}) & (${BISCUIT_TEST_NARROW})"
-            fi
-            printf '%s\n' "${filter}"
             ;;
-        sanity)  printf '%s\n' "${base}" ;;
-        L2|l2)       printf '%s\n' 'test(/(^|::)level2_/)' ;;
-        L3|l3)       printf '%s\n' 'test(/(^|::)level3_/)' ;;
-        browser)     printf '%s\n' 'test(/(^|::)browser_/)' ;;
-        real)        printf '%s\n' 'test(/(^|::)real_/)' ;;
+        sanity)  printf '%s\n' "${base}"; exit 0 ;;
+        L2|l2)       filter='test(/(^|::)level2_/)' ;;
+        L3|l3)       printf '%s\n' 'test(/(^|::)level3_/)'; exit 0 ;;
+        browser)     filter='test(/(^|::)browser_/)' ;;
+        real)        printf '%s\n' 'test(/(^|::)real_/)'; exit 0 ;;
         *)
             echo "_tier_filter: unknown tier '{{ tier }}' (expected L1, L2, L3, browser, real, sanity)" >&2
             exit 1
             ;;
     esac
+    if [[ -n "${BISCUIT_TEST_NARROW:-}" ]]; then
+        filter="(${filter}) & (${BISCUIT_TEST_NARROW})"
+    fi
+    printf '%s\n' "${filter}"
 
 # Print the arguments that survive an archive-mode nextest invocation, one per
 # line; report the dropped ones on stderr.
@@ -2219,7 +2221,10 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
 # * `selection` — the expression, profile, and test arguments applied. An ad hoc
 #   `-E 'test(one_name)'` shrinks the expected and the observed sets together
 #   and is invisible to a set comparison; recording what was selected with is
-#   what lets `completion.py` refuse it.
+#   what lets `completion.py` refuse it. A narrowed cell's planned
+#   `selectors` (`$BISCUIT_TEST_SELECTORS`, a JSON array) are recorded there
+#   too: a filter that still matches something hides a selector that matches
+#   nothing, so `completion.py` looks each one up in the listing.
 # * `backends` / `companion_suites` — optional, and only what this job was TOLD
 #   to require (`$BISCUIT_TEST_REQUIRED_BACKENDS`,
 #   `$BISCUIT_CI_COMPANION_SUITES`). The plan remains the source of truth;
@@ -2376,12 +2381,14 @@ _expected_manifest tier specs *args="":
                 .["rust-suites"] | to_entries[] as $e
                 | select($e.value["package-name"] == $pkg)
                 | (($e.value.testcases) // {}) | to_entries[]
-                | { id: ((($e.value["binary-id"]) // $e.key) + "::" + .key),
+                | (($e.value["binary-id"]) // $e.key) as $binary
+                | { id: ($binary + "::" + .key), binary: $binary,
                     m: (.value["filter-match"]) };
             { ($pkg): {
                 tests:    ([ cases | select(.m.status == "matches") | .id ] | unique),
                 ignored:  ([ cases | select(.m.status != "matches" and .m.reason == "ignored") | .id ] | unique),
-                excluded: ([ cases | select(.m.status != "matches" and .m.reason != "ignored") | .id ] | unique) } }
+                excluded: ([ cases | select(.m.status != "matches" and .m.reason != "ignored") | .id ] | unique),
+                binaries: ([ cases | select(.m.status == "matches") | .binary ] | unique) } }
         ' "${listing}" >> "${parts_file}"
 
         if [[ -z "${target}" ]]; then
@@ -2424,6 +2431,14 @@ _expected_manifest tier specs *args="":
             | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | unique')"
     fi
 
+    # Read by `jq` from the environment: an argument is limited to 32,767
+    # characters on Windows, and the filter is already one.
+    export BISCUIT_TEST_SELECTORS="${BISCUIT_TEST_SELECTORS:-[]}"
+    if ! jq -en 'env.BISCUIT_TEST_SELECTORS | fromjson | type == "array"' >/dev/null 2>&1; then
+        echo "_expected_manifest: BISCUIT_TEST_SELECTORS must be a JSON array of the cell's planned selectors." >&2
+        exit 1
+    fi
+
     out="${BISCUIT_CI_EXPECTED_OUTPUT:-${stage}/expected-{{ tier }}.json}"
     jq -s \
         --arg environment "${environment}" \
@@ -2438,7 +2453,8 @@ _expected_manifest tier specs *args="":
         --argjson companion_suites "${companions_json}" \
         '{schema_version: 2, environment: $environment, tier: $tier, target: $target,
           nextest_version: $nextest_version, from_archive: $from_archive,
-          selection: {filter: $filter, profile: $profile, test_args: $test_args},
+          selection: ({filter: $filter, profile: $profile, test_args: $test_args}
+              + (env.BISCUIT_TEST_SELECTORS | fromjson | if length > 0 then {selectors: .} else {} end)),
           backends: $backends, companion_suites: $companion_suites,
           packages: (add // {})}' \
         "${parts_file}" > "${out}"
@@ -2907,6 +2923,15 @@ _test_l2 pkg *args="": _storage_preflight
     done
 
     filter="$(just _tier_filter L2)"
+    # A narrowed cell, as in `_test`: selecting nothing fails, and no child
+    # sees the variable.
+    no_tests=pass
+    proof_scope=""
+    if [[ -n "${BISCUIT_TEST_NARROW:-}" ]]; then
+        no_tests=fail
+        proof_scope=" --narrowed"
+    fi
+    unset BISCUIT_TEST_NARROW
     selection=(-p '{{ pkg }}')
     run_args=(${forwarded[@]+"${forwarded[@]}"})
     if (( archive_mode == 1 )); then
@@ -2958,7 +2983,7 @@ _test_l2 pkg *args="": _storage_preflight
         local code="${1}"
         if (( proof_owner == 1 )) && (( code != 130 )); then
             local proof_code=0
-            just _backend_proof verify || proof_code=$?
+            just _backend_proof "verify${proof_scope}" || proof_code=$?
             if (( proof_code != 0 )); then
                 echo
                 echo -e "❌ {{ red }}Level-2 backend proof failed{{ reset }} for {{ bold }}{{ pkg }}{{ reset }}"
@@ -2992,7 +3017,7 @@ _test_l2 pkg *args="": _storage_preflight
         echo -e "  {{ dim }}parallel self-spawn mode: -j ${l2_threads}, no shared pane{{ reset }}"
         echo
         exit_code=0
-        run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests=pass -j "${l2_threads}" ${run_args[@]+"${run_args[@]}"} || exit_code=$?
+        run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests="${no_tests}" -j "${l2_threads}" ${run_args[@]+"${run_args[@]}"} || exit_code=$?
         finish "${exit_code}"
     fi
 
@@ -3032,7 +3057,7 @@ _test_l2 pkg *args="": _storage_preflight
     if [[ -z "${broker}" || ! -x "${broker}" ]]; then
         echo -e "{{ yellow }}warning: ${broker:-no broker} not executable; falling back to per-test spawning{{ reset }}"
         exit_code=0
-        run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests=pass ${run_args[@]+"${run_args[@]}"} || exit_code=$?
+        run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests="${no_tests}" ${run_args[@]+"${run_args[@]}"} || exit_code=$?
         finish "${exit_code}"
     fi
 
@@ -3074,7 +3099,7 @@ _test_l2 pkg *args="": _storage_preflight
     fi
 
     exit_code=0
-    run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests=pass -j 1 ${run_args[@]+"${run_args[@]}"} || exit_code=$?
+    run_l2 "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -E "$filter" --no-tests="${no_tests}" -j 1 ${run_args[@]+"${run_args[@]}"} || exit_code=$?
     finish "${exit_code}"
 
 # Level 3 tier: OS keyboard/mouse injection tests. Always opt-in via
@@ -3168,6 +3193,12 @@ _test_browser pkg *args="": _storage_preflight
     done
 
     filter="$(just _tier_filter browser)"
+    # A narrowed cell, as in `_test`.
+    no_tests=pass
+    if [[ -n "${BISCUIT_TEST_NARROW:-}" ]]; then
+        no_tests=fail
+    fi
+    unset BISCUIT_TEST_NARROW
     selection=(-p '{{ pkg }}')
     run_args=(${forwarded[@]+"${forwarded[@]}"})
     if (( archive_mode == 1 )); then
@@ -3186,7 +3217,7 @@ _test_browser pkg *args="": _storage_preflight
         done < <(just _archive_drop_build_flags ${forwarded[@]+"${forwarded[@]}"})
     fi
 
-    "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -j 1 -E "$filter" --no-tests=pass ${run_args[@]+"${run_args[@]}"} || exit_code=$?
+    "${nextest_bin[@]}" run ${selection[@]+"${selection[@]}"} -j 1 -E "$filter" --no-tests="${no_tests}" ${run_args[@]+"${run_args[@]}"} || exit_code=$?
     just _stage_junit browser "{{ pkg }}" "${exit_code}" "${SECONDS}"
     exit "${exit_code}"
 

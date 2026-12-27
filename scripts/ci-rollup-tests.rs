@@ -4739,14 +4739,24 @@ fn plan_fields_match_the_frozen_contract() {
     for field in [
         "package", "area", "environment", "gate", "execution", "origin", "state",
         "target_kinds", "compile_coverage_from", "evidence", "failure_reason", "blocking_evidence",
-        "gap", "test_filter",
+        "gap", "test_filter", "filter_kind", "selectors",
     ] {
         assert!(
             plan["cell"].get(field).is_some(),
             "the plan cell contract has no `{field}`"
         );
     }
-    assert!(plan["package"].get("package").is_some());
+    for field in ["package", "area"] {
+        assert!(plan["package"].get(field).is_some(), "the plan package contract has no `{field}`");
+    }
+    assert_eq!(plan["selector_matches"], json!(["exact", "family", "binary"]));
+    for field in ["binary_id", "match", "test"] {
+        assert!(plan["selector"].get(field).is_some(), "the selector contract has no `{field}`");
+    }
+    assert_eq!(plan["reduction_states"], json!(["filtered", "omitted"]));
+    for field in ["package", "environment", "gate", "state", "reasons"] {
+        assert!(plan["reduction"].get(field).is_some(), "the reduction contract has no `{field}`");
+    }
     assert_eq!(
         plan["document"]["coverage_anchors"].as_bool(),
         Some(false),
@@ -7586,15 +7596,12 @@ fn a_version_four_result_document_is_refused_rather_than_read_as_legacy() {
 #[test]
 fn a_plan_from_another_schema_generation_is_refused_rather_than_audited() {
     assert!(plan_expected_cells(&plan_of(vec![])).is_ok());
-    let mut reporting = plan_of(vec![]);
-    reporting.schema_version = REPORTING_PLAN_SCHEMA_VERSION;
-    assert!(plan_expected_cells(&reporting).is_ok(), "version 13 is read alongside 12");
-    for version in [PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION] {
-        let mut predecessor = plan_of(vec![]);
-        predecessor.schema_version = version;
-        assert!(plan_expected_cells(&predecessor).is_ok(), "version {version} is still read");
+    for version in READABLE_PLAN_SCHEMA_VERSIONS {
+        let mut readable = plan_of(vec![]);
+        readable.schema_version = version;
+        assert!(plan_expected_cells(&readable).is_ok(), "version {version} is still read");
     }
-    for version in [8, PREDECESSOR_PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
+    for version in [8, EARLIER_PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
         let mut plan = plan_of(vec![]);
         plan.schema_version = version;
         let error = format!(
@@ -7973,7 +7980,7 @@ fn an_omitted_known_failure_keeps_the_area_audit_red() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan generations: version 11 is read beside 10, through one strict loader
+// Plan generations: each readable version, through one strict loader
 // ---------------------------------------------------------------------------
 
 const REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v11-reporting.json");
@@ -7999,8 +8006,8 @@ fn edited_plan(text: &str, edit: impl FnOnce(&mut serde_json::Map<String, serde_
 #[test]
 fn both_readable_plan_generations_load_and_audit() {
     let temp = TempDir::new("plan-generations");
-    // The fixtures are the predecessor generations 11 and 10; relabeled, the
-    // same bodies are the current 13 and 12.
+    // No field this audit reads differs between the generations, so the same
+    // bodies relabeled are plans of each.
     for (text, version) in [
         (REPORTING_FIXTURE, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION),
         (PLAIN_FIXTURE, PREDECESSOR_PLAN_SCHEMA_VERSION),
@@ -8013,8 +8020,8 @@ fn both_readable_plan_generations_load_and_audit() {
         assert_eq!(plan.schema_version, version);
         assert!(plan_expected_cells(&plan).is_ok());
     }
-    assert_eq!((PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION), (12, 13));
-    assert_eq!(READABLE_PLAN_SCHEMA_VERSIONS, [10, 11, 12, 13]);
+    assert_eq!((PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION), (14, 15));
+    assert_eq!(READABLE_PLAN_SCHEMA_VERSIONS, [10, 11, 12, 13, 14, 15]);
 }
 
 #[test]
@@ -8031,8 +8038,8 @@ fn the_reporting_arrays_follow_the_plan_generation() {
 
         let older = edited_plan(PLAIN_FIXTURE, |root| drop(root.insert(name.to_owned(), json!([]))));
         let (path, loaded) = load_plan_text(&temp, &older);
-        let error = format!("{:#}", loaded.expect_err("a version 12 plan carries none"));
-        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 13"), "{error}");
+        let error = format!("{:#}", loaded.expect_err("an ordinary plan carries none"));
+        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 15"), "{error}");
     }
 }
 
@@ -8370,6 +8377,152 @@ fn a_narrowed_l1_never_claims_the_whole_cell() {
     });
     assert_eq!(0, verdict);
     assert_eq!(Disposition::ProvenNarrowed, proof_cell(&proof, "ubuntu-latest", "L1").disposition);
+}
+
+/// The proof reads the filter's presence alone, so neither the tier nor the
+/// reason can turn a narrowed pass into a whole one.
+#[rstest]
+fn a_narrowed_pass_of_any_tier_and_kind_never_claims_the_whole_cell(
+    #[values("L1", "L2", "browser")] gate: &str,
+    #[values("test-input", "test-code")] kind: &str,
+) {
+    let key = cell_key("pkg", "ubuntu-latest", Tier::parse(gate));
+    let cell = Cell { state: CellState::Pass, scheduled: true, ..blank_cell(key.clone()) };
+    let empty = Baseline { schema_version: BASELINE_SCHEMA_VERSION, skip: Vec::new() };
+    let plan = narrowed_plan(gate, json!({"test_filter": "test(=a)", "filter_kind": kind}), json!([]));
+    let narrowed: BTreeSet<CellKey> =
+        plan.cells.iter().filter(|cell| cell.test_filter.is_some()).map(|_| key.clone()).collect();
+    let rollup = rollup_of(vec![cell], &["pkg"]);
+    let disposition = |narrowed: &BTreeSet<CellKey>| {
+        coverage_proof(&rollup, &empty, None, std::slice::from_ref(&key), narrowed, Vec::new()).cells[0].disposition
+    };
+    assert_eq!(Disposition::ProvenNarrowed, disposition(&narrowed));
+    assert_eq!(Disposition::Proven, disposition(&BTreeSet::new()), "the control");
+}
+
+/// `pkg` on Linux in `gate`, with `members` merged into its cell, beside the
+/// plan's `reductions`.
+fn narrowed_plan(gate: &str, members: serde_json::Value, reductions: serde_json::Value) -> ResolvedPlan {
+    let mut cell = json!({
+        "package": "pkg", "area": "pkgs", "environment": "ubuntu-latest", "gate": gate,
+        "execution": "execute", "origin": "ci", "state": "pending",
+    });
+    cell.as_object_mut().unwrap().extend(members.as_object().unwrap().clone());
+    let plan = json!({
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "packages": [{"package": "pkg", "area": "pkgs"}, {"package": "gone", "area": "others"}],
+        "cells": [cell],
+        "reductions": reductions,
+    });
+    serde_json::from_str(&plan.to_string()).expect("the plan parses")
+}
+
+#[test]
+fn the_report_names_a_narrowed_cells_kind_tests_and_reason() {
+    let selectors = json!([
+        {"binary_id": "pkg::l2", "match": "binary"},
+        {"binary_id": "pkg::other", "match": "exact", "test": "one"},
+        {"binary_id": "pkg::other", "match": "family", "test": "many|cases"},
+    ]);
+    let reductions = json!([{
+        "package": "pkg", "environment": "ubuntu-latest", "gate": "L2", "state": "filtered",
+        "reasons": ["only test code changed", "tests/other.rs"],
+    }]);
+    let plan = narrowed_plan(
+        "L2",
+        json!({"test_filter": "test(=one)", "filter_kind": "test-code", "selectors": selectors}),
+        reductions,
+    );
+    let markdown = render_report(Some(&plan), &[]);
+    assert!(
+        markdown.contains(
+            "| `pkg/ubuntu-latest/L2` | `test-code`: only the tests that use changed test code | every test in `pkg::l2`<br>\
+             `pkg::other` `one`<br>`pkg::other` `many\\|cases` and its cases | only test code changed; tests/other.rs |"
+        ),
+        "{markdown}"
+    );
+}
+
+/// A plan from before the kind and the selectors existed says as much as it
+/// can: its filter, and the one reason a filter could then have.
+#[test]
+fn the_report_reads_a_filter_without_kind_or_selectors_as_changed_input() {
+    let plan = narrowed_plan("L1", json!({"test_filter": "test(=one)"}), json!([]));
+    let markdown = render_report(Some(&plan), &[]);
+    assert!(
+        markdown.contains(
+            "| `pkg/ubuntu-latest/L1` | `test-input`: only the tests that read a changed file | `test(=one)` | not recorded |"
+        ),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn the_report_names_a_tier_the_plan_left_out_though_no_cell_remains() {
+    let reductions = json!([{
+        "package": "gone", "environment": "ubuntu-latest", "gate": "browser", "state": "omitted",
+        "reasons": ["no browser test can reach the change"],
+    }]);
+    let plan = narrowed_plan("L1", json!({}), reductions);
+    let row = "| `gone/ubuntu-latest/browser` | left out: no test, build, or lint work was scheduled | none | \
+               no browser test can reach the change |";
+    assert!(render_report(Some(&plan), &[]).contains(row));
+    assert!(render_partial_coverage(&plan, &["others".to_owned()]).contains(row), "its own area's audit names it");
+    assert_eq!("", render_partial_coverage(&plan, &["pkgs".to_owned()]), "another area's audit does not");
+}
+
+#[test]
+fn a_plan_that_narrows_nothing_adds_no_section() {
+    let plan = narrowed_plan("L1", json!({}), json!([]));
+    assert!(!render_report(Some(&plan), &[]).contains("narrowed"));
+}
+
+#[test]
+fn a_long_selection_is_listed_in_part_and_counted() {
+    let selectors: Vec<_> =
+        (0..LISTED_SELECTORS + 3).map(|index| json!({"binary_id": "pkg::l1", "match": "exact", "test": format!("t{index:02}")})).collect();
+    let plan = narrowed_plan(
+        "L1",
+        json!({"test_filter": "all()", "filter_kind": "test-code", "selectors": selectors}),
+        json!([]),
+    );
+    let markdown = render_report(Some(&plan), &[]);
+    assert!(markdown.contains("`t09`<br>and 3 more |"), "{markdown}");
+    assert!(!markdown.contains("`t10`"), "{markdown}");
+}
+
+/// The rollup prints the section under its own area's grid.
+#[test]
+fn an_areas_audit_prints_what_was_narrowed() {
+    let temp = TempDir::new("audit-narrowed");
+    let fixture = completion_fixture(&temp, Some(completion_record(json!({}))), None);
+    let mut plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(&fixture.plan).unwrap()).unwrap();
+    plan["cells"][0]["test_filter"] = json!("test(=claudine::a)");
+    plan["cells"][0]["filter_kind"] = json!("test-code");
+    fs::write(&fixture.plan, plan.to_string()).unwrap();
+    let baseline = fixture.baseline.to_str().unwrap().to_owned();
+    let (_, verdict, summary) = audit_of(&fixture, &temp, &["--baseline", &baseline], &[]);
+    assert_eq!(0, verdict, "{summary}");
+    assert!(summary.contains("| `claudine/ubuntu-latest/L1` | `test-code`"), "{summary}");
+}
+
+#[rstest]
+#[case::kind_null("filter_kind", json!(null))]
+#[case::kind_unknown("filter_kind", json!("Test-Code"))]
+#[case::kind_number("filter_kind", json!(1))]
+#[case::selectors_null("selectors", json!(null))]
+#[case::selectors_scalar("selectors", json!("pkg::l1"))]
+#[case::selector_match_unknown("selectors", json!([{"binary_id": "pkg::l1", "match": "prefix"}]))]
+fn a_malformed_narrowing_is_refused(#[case] member: &str, #[case] value: serde_json::Value) {
+    let temp = TempDir::new("narrowing-malformed");
+    let mut cell = json!({
+        "package": "pkg", "area": "pkgs", "environment": "ubuntu-latest", "gate": "L1",
+        "execution": "execute", "origin": "ci", "state": "pending", "test_filter": "test(=a)",
+    });
+    cell[member] = value;
+    let plan = json!({"schema_version": PLAN_SCHEMA_VERSION, "packages": [], "cells": [cell]});
+    let (_, loaded) = load_plan_text(&temp, &plan.to_string());
+    assert!(loaded.is_err(), "{member}");
 }
 
 #[rstest]

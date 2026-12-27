@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""`scripts/ci/ci-planner.sh`: which `ci-planner` binary each mode runs.
+"""`scripts/ci/ci-planner.sh`: which `ci-planner` binary each mode runs, and
+`scripts/ci/plan-generation.sh`: which plan generation it is asked for.
 
 Each test copies the launcher into a scratch tree, so its "checkout" is that
 tree and its `target/` holds only the fake binaries the test puts there. A
@@ -168,6 +169,43 @@ esac
         result = self.run_launcher("select", "--all")
         self.assertEqual(2, result.returncode)
         self.assertIn("usage: ci-planner.sh calc|carried", result.stderr)
+
+
+class PlanGenerationTests(unittest.TestCase):
+    """`plan-generation.sh`: the generation a hosted job asks its planner for."""
+
+    SCRIPT = LAUNCHER.with_name("plan-generation.sh")
+
+    def ask(self, writes: list[int], *wanted: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            planner = _executable(
+                Path(directory) / "ci-planner",
+                f"#!/usr/bin/env bash\n[[ \"$*\" == 'compatibility --json' ]] && echo '{json.dumps({'plan_write': writes})}'\n",
+            )
+            return subprocess.run(
+                ["bash", str(self.SCRIPT), str(planner), *wanted], capture_output=True, text=True, timeout=30
+            )
+
+    def test_a_planner_that_writes_the_wanted_generation_is_asked_for_it(self) -> None:
+        for wanted, answer in ((("14",), "14"), (("15",), "15"), ((), "14"), (("",), "14")):
+            with self.subTest(wanted=wanted):
+                self.assertEqual(answer, self.ask([14, 15], *wanted).stdout.strip())
+
+    def test_an_older_planner_is_asked_for_the_generation_before(self) -> None:
+        for wanted, answer in (("14", "12"), ("15", "13"), ("", "12")):
+            with self.subTest(wanted=wanted):
+                self.assertEqual(answer, self.ask([12, 13], wanted).stdout.strip())
+
+    def test_an_older_activation_keeps_its_own_generation(self) -> None:
+        for wanted in ("12", "13"):
+            self.assertEqual(wanted, self.ask([14, 15], wanted).stdout.strip())
+
+    def test_any_other_generation_is_refused(self) -> None:
+        for wanted in ("11", "16", "x"):
+            with self.subTest(wanted=wanted):
+                result = self.ask([14, 15], wanted)
+                self.assertEqual((2, ""), (result.returncode, result.stdout))
+                self.assertIn(wanted, result.stderr)
 
 
 if __name__ == "__main__":

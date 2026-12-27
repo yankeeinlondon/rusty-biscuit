@@ -12,7 +12,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 
 | Document | Version | Owner (writer and validator) | Mirrors that must move with it |
 |---|---|---|---|
-| [Resolved plan](#resolved-plan) | 12 (reads 10, 11, and 13; writes 13 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`, and 10 or 11 only when asked) | `evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION` (the default `ci-planner` writes), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request; the compatibility document advertises it as `resolved-plan`), and their predecessors `PREDECESSOR_PLAN_SCHEMA_VERSION` and `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION` | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`, `REPORTING_PLAN_SCHEMA_VERSION`, their `PREDECESSOR_*` pair, and `MAINTENANCE_PLAN_SCHEMA_VERSIONS` (the Python validator, which `ci_planner_pin.py` also reads), `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, and `scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json`. `scripts/ci-push/documents.rs` takes both versions from `evidence_client::contracts`, and the archive-path guard mirrors none |
+| [Resolved plan](#resolved-plan) | 14 (reads 10 through 15; writes 15 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`, and 10 through 13 only when asked) | `evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION` (the default `ci-planner` writes), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request; the compatibility document advertises it as `resolved-plan`), and their predecessors `PREDECESSOR_PLAN_SCHEMA_VERSION` and `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION` | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`, `REPORTING_PLAN_SCHEMA_VERSION`, their `PREDECESSOR_*` pair, and `MAINTENANCE_PLAN_SCHEMA_VERSIONS` (the Python validator, which `ci_planner_pin.py` also reads), `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, and `scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json`. `scripts/ci-push/documents.rs` takes both versions from `evidence_client::contracts`, and the archive-path guard mirrors none |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
 | [Coverage certification](#coverage-certification) | 2 (reads 1 as stored proof) | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
@@ -66,12 +66,12 @@ at a time.
 
 | Document | Generation | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 13 | `ci-planner --plan-generation 13`, called by the CI scope and promotion jobs, the pre-push hook, `just cross-check`, `just ci-seed`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push` (all also read 10, 11, and 12) |
+| Resolved plan | 15 | `ci-planner --plan-generation 15`, called by the CI scope and promotion jobs, the pre-push hook, `just cross-check`, `just ci-seed`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push` (all also read 10, 11, and 12) |
 | `cell_record` | 2 | `evidence-client capture finish --proof-writes attempt-proof` (the hook, a rig leg) and `hosted ingest` for a hosted group with proofs | the verifier, promotion, retention, and release readiness (all also read 1) |
 | `attempt_proof` | 1 | the same writers, inside a version-2 cell record | the same readers |
 | `inbox_submission` | 2 | the hook, a rig leg, and `inbox submit`, exactly when a staged record is a version-2 cell record | protected inbox ingestion and the verifier's open-inbox read (both also read 1) |
 | `hosted_observation_envelope` | 2 | `hosted emit --envelope-version 2` in a producer job whose `evidence-proof` input is `attempt-proof` | `hosted ingest` (also reads 1) |
-| `ci-evidence-advisory` | 1 | `evidence-client verify --advisory` in the CI scope job, for a version-11 plan under `r2` with credit allowed | `ci-rollup summarize --evidence-advisory`, for the run report only |
+| `ci-evidence-advisory` | 1 | `evidence-client verify --advisory` in the CI scope job, for a reporting plan (version 15) under `r2` with credit allowed | `ci-rollup summarize --evidence-advisory`, for the run report only |
 
 **One decision selects them.** `evidence-client activation` (or
 `python3 scripts/ci/evidence_client.py activation`) decides from two inputs
@@ -79,19 +79,19 @@ read at the same canonical `main` commit: the evidence authority
 (`notes`, `paused`, or `r2`) and the client pin
 `.github/ci/evidence-client-pin.json`. The decision is `active` only when the
 authority is `r2` and the pin's compatibility document advertises
-`resolved-plan` 13 under `existing` and `cell_record` 2, `attempt_proof` 1,
+`resolved-plan` 15 under `existing` and `cell_record` 2, `attempt_proof` 1,
 `inbox_submission` 2, and `hosted_observation_envelope` 2 under `introduced`,
-each at exactly that version. Otherwise it is `legacy` (plan 12, version-1
+each at exactly that version. Otherwise it is `legacy` (plan 14, version-1
 records and envelopes), or `refused` when main's pin cannot be read or enables
 generations this client lacks. The advisory has no switch of its own: it is
-written only for a version-11 plan. The full rule is in the
+written only for a reporting plan. The full rule is in the
 [cutover guide](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations).
 
 **Rollout order.** Readers ship first, then main's pin, then writers switch:
 
 ```mermaid
 flowchart LR
-    R["1. Readers: every reader accepts plan 10 and 11, record 1 and 2, inbox and envelope 1 and 2"] --> P["2. Pin: main commits a client pin that advertises the new generations"]
+    R["1. Readers: every reader accepts both plan generations, record 1 and 2, inbox and envelope 1 and 2"] --> P["2. Pin: main commits a client pin that advertises the new generations"]
     P --> W["3. Writers: the decision is active under r2, so planners, captures, and hosted jobs write the new generations"]
     W -. "rollback: pause the authority" .-> L["legacy writes; version-2 records stay readable"]
 ```
@@ -193,11 +193,8 @@ requirement rows, and the selected fresh-output guards — and the package flag
 Versions 10 and 11 are versions 8 and 9 without the `archive_guard` scan scope:
 the archive-path guard always scans the full eligible tree, and whether it runs
 is the `archive-path-guard` companion of an `ubuntu-latest` lint cell. Version
-11 is written only on request: `ci-planner --plan-generation 11` (the
-default stays 10), which every caller passes only when the
-[activation decision](#attempt-proof-generations-and-their-rollout) is
-`active`. Every current reader accepts both, so a pinned reader can read
-whichever one the planner writes, and refuses 7, 8, and 9 by version. A
+11 is the reporting partner of 10, as 9 was of 8. Every current reader accepts
+both and refuses 7, 8, and 9 by version. A
 version-10 plan that carries a reporting array is refused, and a version-11
 plan missing one is refused. A version-10 plan's reporting and fresh-output
 guard facts are unknown, never empty: a reader that needs the guard selection
@@ -207,14 +204,34 @@ Versions 7, 8, and 9 stay readable only as stored history.
 Versions 12 and 13 are versions 10 and 11 plus the maintenance shapes: a
 companion-only L1 cell or requirement row, a companion record's
 `maintenance` attachment, `cargo_gap`, and a coverage anchor's
-`component_coverage` and required-cell `components`. The planner writes 12 by
-default and 13 when the activation decision is `active`; 10 and 11 stay
-readable and are written only on request (`--plan-generation 10` or `11`). A
+`component_coverage` and required-cell `components`. Versions 10 to 13 stay
+readable and are written only on request (for example `--plan-generation 12`). A
 plan of any generation before 12, historical ones included, that carries a
 maintenance shape is refused by generation, naming the record that carries
 it, for example `malformed-receipt: resolved plan version 10 cell
-sniff/ubuntu-latest/L1 carries companions_only, which only versions 12 and 13
-define`.
+sniff/ubuntu-latest/L1 carries companions_only, which no version before 12
+defines`.
+
+Versions 14 and 15 are versions 12 and 13 plus the change-aware members. They
+let a plan say not only what runs but what it left out because of what
+changed:
+
+| Member | What it says | Written today |
+|---|---|---|
+| package `input_exclusions`, `input_additions` | the files a cell's [gate-input identity](../../evidence-client/docs/input-identity.md#the-packages-code) leaves out of, and adds to, `input_paths` | yes |
+| `filter_kind` and `selectors` on a filtered cell or requirement row | why it is filtered, and which tests of which test binary run; `test_filter` is the text built from them. Kind `test-input` is Linux L1 only; kind `test-code` is L1, L2, or browser on any environment | kind `test-input`; every reader accepts `test-code`, whose cells are **planned** |
+| top-level `reductions` and `reduced_packages` | which cells were narrowed or left out, and why | as empty lists; entries are **planned** |
+| top-level `restored` | packages returned to full Linux scope after an earlier run | **planned** |
+| lint cell `native_lint` and evidence `supplied_by` | a native lint that can stand in for Linux Clippy | **planned** |
+
+The planner writes 14 by default and 15 when the activation decision is
+`active`. Every earlier generation refuses these members, naming the record:
+`malformed-receipt: resolved plan version 12: package beta carries
+input_exclusions, which no version before 14 defines`.
+
+A hosted run asks its planner which generations it can write before it asks for
+one (`scripts/ci/plan-generation.sh`). A pinned planner older than 14 is asked
+for 12 or 13 instead, whose plans select the same work.
 
 The document that describes everything one run will do. Field contract:
 [`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#resolved-plan).
@@ -239,8 +256,11 @@ The document that describes everything one run will do. Field contract:
 | 10/11 (amended) | The optional per-cell `blocking_evidence: {kind, reason, references}`, the evidence verifier's typed disposition applied by the planner's `--blocking-evidence FILE` on a carried plan. Kind `failure` makes the cell an omitted `known-failure` with that disposition in place of the `evidence` locator (`failure_reason` equals its `reason`); kind `conflict` rides on a cell that still executes, as context. `references` is a nonempty, unique list of `{identifier, source}`. No bump: absence means exactly what every version-10 and -11 cell already meant, the Rust plan readers (`ci-rollup`, the evidence client) keep cell fields open, and `schema.py::CELL_FIELDS` and `.github/ci/schemas/contract.json` moved with the field. Historical 7, 8, and 9 refuse it. | — |
 | 10/11 (amended again) | Two optional members of each `coverage_anchors` row, so certification can verify an inherited cell: `source.certification_sha256` and `source.plan_sha256` (both or neither; `null` when the source kind is `none` or `nightly-legacy`, otherwise 64 lowercase hex), the exact certification and stored plan of the anchor the row was planned from; and `inherited_probe` `{packages, cells, builds}`, the would-be inherited candidates filtered to the row's final `inherited_cells` and the packages and builds they reference, which the certifier re-evaluates against durable evidence. The current planner always writes both (a full row has `null` digests and an empty probe). No bump: absence keeps today's meaning for every reader but the certifier, which blocks the inherited cells of a row that lacks them, so an older plan loads and its environments simply do not advance until a newer plan supplies them. Certification version 1 leaves both out of `anchors_used` (`schema.certification_anchor`). | — |
 | 10/11 (amended for releases) | The optional top-level `release_comparison` `{head, outcome, reason, applied_environments, pr?, base?, verdict?, path?}`, present only when the planner was given a release comparison (`ci-planner select --release-comparison FILE --release-guard GUARD`) that is not an ordinary change. `outcome` is `conforming` (reason `verified`), `rejected` (`guard-rejected`, `package-selection`, or `changelog-input`, which alone carries `path`, the changelog compiled code embeds or a test reads), or `unavailable` (the forge comparison's `record-missing`, `record-invalid`, `association-mismatch`, `stale-base`, or `tree-mismatch`, or the planner's `comparison-unavailable`). `conforming` and `rejected` carry `pr`, `base` (the tested commit H), and `verdict`, the `release-guard check` result with its packages sorted by name, its paths sorted, and its violations sorted; `unavailable` carries no verdict and omits `pr` when the comparison never identified one. `head` equals the plan's head, and `applied_environments` (sorted, all in the plan's table) names the environments whose selection read only the range before H, so it is non-empty only on `conforming`. The plan's `change_inventory` still reports the event's actual diff. A present `null` is invalid. A scope receipt whose plan carries the field is refused as `scope-malformed`, because only the trusted planner may project it; the `--apply-to` overlay keeps it unchanged. No bump: absence means an ordinary plan, every other plan is byte-identical, and `validate_resolved_plan` checks the field against the plan it rides in; `schema.py::RESOLVED_PLAN_FIELDS`, `RELEASE_COMPARISON_FIELDS`, `RELEASE_COMPARISON_REASONS`, and the `release_verdict` tables in `.github/ci/schemas/contract.json` moved with it. | — |
-| 12 | Version 10 plus the maintenance shapes. On an L1 cell, `companions_only: true` means the cell's required work is its companions and not the package's Cargo tests, so the cell carries no build, profile, filter, or target kinds; `cargo_gap` beside it is the governed Cargo capability gap its package's Cargo tests stand under on that environment. A companion record's `maintenance` (exactly `{cases, inputs}`) attaches a registered maintenance suite, whose result is bound to the listed inputs and must report exactly the listed cases: `inputs` are sorted, canonical repository paths (at least one), and `cases` are sorted, unique lowercase IDs, none on a lint cell and at least one on L1. `cargo_gap` is a governed, unexpired gap; it rides only on a companion-only L1 cell, executing or not, and never beside `gap`. A coverage anchor's required cell may carry `components` (component name to coverage digest, whose identity is the cell's `contract`), and the row a `component_coverage` list stating which components this plan's own cell runs and which its anchor proves. A bump rather than an amendment, because a reader that does not know these shapes would treat a companion-only L1 as a Cargo cell, or a component-bearing anchor as a whole-cell proof. The default writer generation; every reader was taught it with the writer. Every generation before it, historical ones included, refuses each shape by generation (`schema._maintenance_generation_problems`, `evidence_client::plan_contract::maintenance::generation_problems`); a companion-only lint cell is as old as version 7 and is not one. | — |
-| 13 | Version 11 plus the same maintenance shapes, with the requirement rows' `coverage` carrying `companions_only` and `cargo_gap` like their cells (a companion-only row's `mode` is `native` and it carries no `profile`). Written only under `--plan-generation 13`, which callers pass only when the activation decision is `active`; main's client pin must advertise `resolved-plan` 13 for the decision to be `active`. | — |
+| 12 | Version 10 plus the maintenance shapes. On an L1 cell, `companions_only: true` means the cell's required work is its companions and not the package's Cargo tests, so the cell carries no build, profile, filter, or target kinds; `cargo_gap` beside it is the governed Cargo capability gap its package's Cargo tests stand under on that environment. A companion record's `maintenance` (exactly `{cases, inputs}`) attaches a registered maintenance suite, whose result is bound to the listed inputs and must report exactly the listed cases: `inputs` are sorted, canonical repository paths (at least one), and `cases` are sorted, unique lowercase IDs, none on a lint cell and at least one on L1. `cargo_gap` is a governed, unexpired gap; it rides only on a companion-only L1 cell, executing or not, and never beside `gap`. A coverage anchor's required cell may carry `components` (component name to coverage digest, whose identity is the cell's `contract`), and the row a `component_coverage` list stating which components this plan's own cell runs and which its anchor proves. A bump rather than an amendment, because a reader that does not know these shapes would treat a companion-only L1 as a Cargo cell, or a component-bearing anchor as a whole-cell proof. The default writer generation until 14; every reader was taught it with the writer. Every generation before it, historical ones included, refuses each shape by generation (`schema._maintenance_generation_problems`, `evidence_client::plan_contract::maintenance::generation_problems`); a companion-only lint cell is as old as version 7 and is not one. | — |
+| 13 | Version 11 plus the same maintenance shapes, with the requirement rows' `coverage` carrying `companions_only` and `cargo_gap` like their cells (a companion-only row's `mode` is `native` and it carries no `profile`). Written when the activation decision was `active`, until 15 replaced it. | — |
+| 14 | Version 12 plus the change-aware members in the table above, and the default writer generation. `test_filter` is now derived text: a filtered cell must carry `selectors`, a validator rebuilds the filter from them, and a filter over 16,384 bytes is refused, because Windows limits a whole command line to 32,767 characters. `reductions` and `reduced_packages` are required, so an absent list can never be read as "nothing was reduced". A bump rather than an amendment, because an older reader would miss that a package was narrowed. The Python and Rust validators give the same message for each case of `scripts/ci/fixtures/resolved-plan/refined-plan-cases.json`. | — |
+| 14/15 (amended) | A `test-code` filter may ride on an L1, L2, or browser cell or requirement row, on any environment; `test-input` stays L1 on `ubuntu-latest`. No bump: no writer had written `test-code`, and the validators, recipes, completion check, and evidence readers that meet it moved together. | — |
+| 15 | Version 13 plus the same members, with `filter_kind` and `selectors` in the requirement rows' `coverage` like their cells. Written only under `--plan-generation 15`, which callers pass only when the activation decision is `active`; main's client pin must advertise `resolved-plan` 15 for the decision to be `active`. | — |
 
 The scope receipt validator refuses a receipt from any earlier generation as `scope-schema`.
 

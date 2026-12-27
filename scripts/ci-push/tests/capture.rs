@@ -385,19 +385,21 @@ fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
     }
 }
 
-/// The changed-input reader the narrowed fixture plan selects.
-const NARROWED: &str = "binary_id(alpha::l1)";
+/// The test binary the narrowed fixture plans select.
+const NARROWED: &str = "(binary_id(=alpha::l1))";
 
-/// [`with_lint`] with `alpha`'s macOS L1 narrowed to a changed test input's
-/// readers: one capture of a narrowed reader beside a whole-tier lint.
+/// [`with_lint`] with `alpha`'s macOS L1 narrowed to one changed test
+/// binary: one capture of a narrowed tier beside a whole lint.
 fn narrowed_with_lint() -> &'static str {
     let mut plan: serde_json::Value = serde_json::from_str(with_lint()).unwrap();
     plan["cells"][0]["test_filter"] = serde_json::json!(NARROWED);
+    plan["cells"][0]["filter_kind"] = serde_json::json!("test-code");
+    plan["cells"][0]["selectors"] = serde_json::json!([{ "binary_id": "alpha::l1", "match": "binary" }]);
     Box::leak(plan.to_string().into_boxed_str())
 }
 
 /// The hook binds each cell's own planned selection from the reviewed
-/// plan: the narrowed L1 reader's proof states its filter, the lint beside
+/// plan: the narrowed L1 cell's proof states its filter, the lint beside
 /// it is proved as the planned command, and neither selection is smoke.
 #[test]
 fn a_hook_capture_binds_each_planned_cells_own_filter() {
@@ -422,31 +424,74 @@ fn a_hook_capture_binds_each_planned_cells_own_filter() {
 
 /// The cells and filters the hook binds are exactly what `just ci-local`
 /// runs from the same plan: each narrowed cell with its own filter, and a
-/// reused failure rerun only for a whole-tier cell (a narrowed one is never
-/// rerun, so it is never captured).
+/// reused failure rerun whether or not it is narrowed.
 #[test]
 fn the_hook_selection_is_what_the_plan_runs_here_with_each_cells_filter() {
-    let cell = |package: &str, gate: &str, extra: serde_json::Value| {
-        let mut cell = serde_json::json!({"package": package, "environment": "macos-latest", "gate": gate, "execution": "execute"});
+    let failed = serde_json::json!({"execution": "reuse", "evidence": {"outcome": "fail"}});
+    let selected = selection_of(vec![
+        plan_cell("alpha", "macos-latest", "L1", serde_json::json!({"test_filter": NARROWED, "filter_kind": "test-code"})),
+        plan_cell("alpha", "macos-latest", "L2", serde_json::json!({"test_filter": "test(=level2)", "filter_kind": "test-code"})),
+        plan_cell("alpha", "macos-latest", "lint", serde_json::json!({})),
+        plan_cell("beta", "macos-latest", "L1", failed),
+        plan_cell("gamma", "macos-latest", "L1",
+            serde_json::json!({"test_filter": NARROWED, "filter_kind": "test-code", "execution": "reuse", "evidence": {"outcome": "fail"}})),
+        plan_cell("delta", "macos-latest", "L1", serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}})),
+        plan_cell("alpha", "ubuntu-latest", "L1", serde_json::json!({"test_filter": "test(=elsewhere)", "filter_kind": "test-code"})),
+    ]);
+    let key = |package: &str, gate: &str| cell_key(package, "macos-latest", gate);
+    assert_eq!(selected.head, HEAD);
+    assert_eq!(selected.cells, [key("alpha", "L1"), key("alpha", "L2"), key("alpha", "lint"), key("beta", "L1"), key("gamma", "L1")]);
+    assert_eq!(selected.filters, std::collections::BTreeMap::from([
+        (key("alpha", "L1"), NARROWED.to_owned()),
+        (key("alpha", "L2"), "test(=level2)".to_owned()),
+        (key("gamma", "L1"), NARROWED.to_owned()),
+    ]));
+}
+
+fn cell_key(package: &str, environment: &str, gate: &str) -> evidence_client::keys::CellKey {
+    evidence_client::keys::CellKey { package: package.into(), environment: environment.into(), gate: gate.into() }
+}
+
+/// A plan cell that executes unless `extra` says otherwise.
+fn plan_cell(package: &str, environment: &str, gate: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut cell = serde_json::json!({"package": package, "environment": environment, "gate": gate, "execution": "execute"});
+    cell.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    cell
+}
+
+/// What a macOS hook binds from a plan of `cells`.
+fn selection_of(cells: Vec<serde_json::Value>) -> crate::ci_push::capture::Selected {
+    let plan = serde_json::json!({"head": HEAD, "cells": cells});
+    crate::ci_push::capture::selection(plan.to_string().as_bytes(), "macos-latest").unwrap()
+}
+
+/// A Linux cell narrowed to a changed file's readers is bound here only
+/// where this host's run can satisfy it.
+#[test]
+fn another_environments_cell_is_bound_only_where_this_host_can_satisfy_it() {
+    let reader = |extra: serde_json::Value| {
+        let mut cell = plan_cell("alpha", "ubuntu-latest", "L1", serde_json::json!({"test_filter": NARROWED, "filter_kind": "test-input"}));
         cell.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         cell
     };
-    let failed = serde_json::json!({"execution": "reuse", "evidence": {"outcome": "fail"}});
-    let plan = serde_json::json!({"head": HEAD, "cells": [
-        cell("alpha", "L1", serde_json::json!({"test_filter": NARROWED})),
-        cell("alpha", "lint", serde_json::json!({})),
-        cell("beta", "L1", failed),
-        cell("gamma", "L1", serde_json::json!({"test_filter": NARROWED, "execution": "reuse", "evidence": {"outcome": "fail"}})),
-        cell("delta", "L1", serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}})),
-        {"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "execution": "execute", "test_filter": "test(=elsewhere)"},
-    ]});
-    let selected = crate::ci_push::capture::selection(plan.to_string().as_bytes(), "macos-latest").unwrap();
-    let key = |package: &str, gate: &str| evidence_client::keys::CellKey {
-        package: package.into(), environment: "macos-latest".into(), gate: gate.into(),
-    };
-    assert_eq!(selected.head, HEAD);
-    assert_eq!(selected.cells, [key("alpha", "L1"), key("alpha", "lint"), key("beta", "L1")]);
-    assert_eq!(selected.filters, std::collections::BTreeMap::from([(key("alpha", "L1"), NARROWED.to_owned())]));
+    let none = serde_json::json!({});
+    let bound = [cell_key("alpha", "ubuntu-latest", "L1")];
+    let mut unkinded = reader(none.clone());
+    unkinded.as_object_mut().unwrap().remove("filter_kind");
+    for (why, cells, expected) in [
+        ("the plan has no L1 cell here", vec![reader(none.clone())], &bound[..]),
+        ("a filter written before kinds existed", vec![unkinded], &bound[..]),
+        ("another package's cell here is no obstacle", vec![reader(none.clone()), plan_cell("beta", "macos-latest", "L1", serde_json::json!({"execution": "omitted"}))], &bound[..]),
+        ("this host's own cell decides, even when it does not run", vec![reader(none.clone()), plan_cell("alpha", "macos-latest", "L1", serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}}))], &[]),
+        ("changed test code proves its own environment", vec![reader(serde_json::json!({"filter_kind": "test-code"}))], &[]),
+        ("already satisfied", vec![reader(serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}}))], &[]),
+        ("maintenance checks prove their own environment", vec![reader(serde_json::json!({"companions": [{"name": "sweep", "maintenance": {"cases": []}}]}))], &[]),
+        ("the whole tier of another environment", vec![plan_cell("alpha", "ubuntu-latest", "L1", none.clone())], &[]),
+    ] {
+        let selected = selection_of(cells);
+        assert_eq!(selected.cells, expected, "{why}");
+        assert_eq!(selected.filters.len(), expected.len(), "{why}");
+    }
 }
 
 /// A Node companion suite installs its dependencies into the private

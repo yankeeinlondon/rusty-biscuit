@@ -502,12 +502,10 @@ pub(super) fn fixture_plan(
 }
 
 #[test]
-fn every_fixture_plan_meets_the_contract_in_every_generation() {
+fn every_fixture_plan_meets_the_contract_with_and_without_reporting() {
     let today = evidence_client::plan_contract::PolicyDate::new(2026, 11, 10).unwrap();
-    // A maintenance attachment exists from generation 12 on.
-    let fixtures = [(MACOS_EXECUTING, 11), (MACOS_COMPANION_ONLY, 13), (WSL_EXECUTING, 11), (WSL_REUSED, 11), (WSL_ABSENT, 11)];
-    for (fixture, reporting) in fixtures {
-        for plan_generation in [None, Some(reporting)] {
+    for fixture in [MACOS_EXECUTING, MACOS_COMPANION_ONLY, WSL_EXECUTING, WSL_REUSED, WSL_ABSENT] {
+        for plan_generation in [None, Some(15)] {
             let request = ci_planner::SelectRequest {
                 base: MAIN_TIP.to_owned(),
                 head: HEAD.to_owned(),

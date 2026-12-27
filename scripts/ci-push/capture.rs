@@ -126,6 +126,7 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
     let request = BeginRequest {
         plan: bytes,
         cells,
+        native_environment: Some(environment.clone()),
         mode: ExecutionMode::Native,
         checkout: root.to_path_buf(),
         isolation: Isolation::DisposableCheckout,
@@ -150,22 +151,39 @@ pub(super) struct Selected {
     pub(super) filters: BTreeMap<CellKey, String>,
 }
 
-/// The plan's head and the cells of `environment` this host runs: every
-/// cell left executing, and a whole-tier L1/L2 cell reused from a failure,
-/// which `just ci-local` reruns (it never reruns a narrowed one).
+/// The plan's head and the cells a host of `environment` runs, as
+/// `just ci-local` selects them: every executing cell of its own, an L1/L2
+/// cell reused from a failure, which is rerun, and another environment's executing `test-input` cell where the plan has no
+/// L1 cell of its own here. A cell whose maintenance checks prove only their
+/// own environment is not bound: its reader runs here as feedback.
 pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, String> {
     let plan: serde_json::Value = serde_json::from_slice(plan).map_err(|error| format!("the reviewed plan is not JSON: {error}"))?;
     let head = plan.get("head").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let text = |cell: &serde_json::Value, name: &str| cell.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let (mut cells, mut filters) = (Vec::new(), BTreeMap::new());
-    let planned = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten();
-    for cell in planned.filter(|cell| text(cell, "environment") == environment) {
+    let planned: Vec<&serde_json::Value> = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten().collect();
+    let own = |cell: &serde_json::Value| text(cell, "environment") == environment;
+    for cell in &planned {
         let filter = text(cell, "test_filter");
-        let rerun = matches!(text(cell, "gate").as_str(), "L1" | "L2")
-            && filter.is_empty()
-            && text(cell, "execution") == "reuse"
-            && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
-        if text(cell, "execution") != "execute" && !rerun {
+        let gate = text(cell, "gate");
+        let executes = text(cell, "execution") == "execute";
+        let runs = if own(cell) {
+            let rerun = matches!(gate.as_str(), "L1" | "L2")
+                && text(cell, "execution") == "reuse"
+                && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
+            executes || rerun
+        } else {
+            let maintenance = cell.get("companions").and_then(serde_json::Value::as_array).into_iter().flatten()
+                .any(|companion| companion.get("maintenance").is_some_and(|value| !value.is_null()));
+            // A plan written before filters had kinds holds only `test-input` ones.
+            executes
+                && gate == "L1"
+                && !filter.is_empty()
+                && matches!(text(cell, "filter_kind").as_str(), "" | "test-input")
+                && !maintenance
+                && !planned.iter().any(|other| own(other) && text(other, "gate") == "L1" && text(other, "package") == text(cell, "package"))
+        };
+        if !runs {
             continue;
         }
         let key = CellKey { package: text(cell, "package"), environment: text(cell, "environment"), gate: text(cell, "gate") };

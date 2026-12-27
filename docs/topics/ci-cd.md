@@ -1152,7 +1152,8 @@ and `workflow_dispatch` remains the explicit full-workspace path. A file compile
 an input: embedded into shipped code it
 is that package's source, and read by a test it schedules one Linux L1 cell narrowed to exactly
 those tests. That narrowed cell can reuse an exact-tree run with the identical filter from any
-host. Another package's source is eligible only when the reader declares it in
+host, and the run's report lists it under
+[Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source is eligible only when the reader declares it in
 `[package.metadata.ci.tests] source-inputs`; for example,
 `source-inputs = ["scripts/kache-host.sh"]`. Internal prompt directories schedule nothing.
 CI-suite ownership also selects the packages listed below. See
@@ -1827,7 +1828,7 @@ the slices into one view and applies no policy at all.
 
 The rollup step also writes `coverage-proof.json` beside the slice, before the verdict runs, so a
 slice whose verdict fails still says which cells it proved. Each plan cell of the area gets one
-disposition from the verdict's own rules — `proven`, `proven-narrowed` (an L1 narrowed by
+disposition from the verdict's own rules — `proven`, `proven-narrowed` (a test cell narrowed by
 `test_filter`, which never proves the whole tier), `failed`, `missing`, `accepted-gap`,
 `skipped-excused`, `nothing-to-run`, or `unproved` — with the rule codes behind it, and findings no
 cell owns (an unplanned completion record, an unreadable baseline) land in `global_findings`, which

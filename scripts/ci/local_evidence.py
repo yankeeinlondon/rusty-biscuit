@@ -24,6 +24,8 @@ recorders use `record_cells`, which writes a version-2 receipt that
 from __future__ import annotations
 
 import argparse
+import atexit
+import contextlib
 import hashlib
 import json
 import os
@@ -31,6 +33,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable
 from xml.etree import ElementTree
@@ -132,7 +135,7 @@ def revision(ref: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Gate-input identity (spec section 3.3, Design Decision 4)
+# Gate-input identity
 # ---------------------------------------------------------------------------
 
 #: The shared gate-input tables. The Rust planner and the evidence client's
@@ -140,37 +143,36 @@ def revision(ref: str) -> str:
 #: decision, so edit the JSON, never a copy here.
 GATE_INPUT_POLICY_PATH = Path(__file__).resolve().with_name("gate-input-policy.json")
 
+#: The one policy version this module reads.
+GATE_INPUT_POLICY_VERSION = 2
+
 
 def gate_input_policy() -> dict[str, Any]:
-    """The parsed `gate-input-policy.json`."""
-    return json.loads(GATE_INPUT_POLICY_PATH.read_text(encoding="utf-8"))
+    """The parsed `gate-input-policy.json`.
+
+    ## Errors
+
+    Raises ``ValueError`` for a file that is not strict JSON or states any
+    version but [`GATE_INPUT_POLICY_VERSION`].
+    """
+    policy = schema.loads_strict(GATE_INPUT_POLICY_PATH.read_text(encoding="utf-8"))
+    version = policy.get("schema_version") if isinstance(policy, dict) else None
+    if type(version) is not int or version != GATE_INPUT_POLICY_VERSION:
+        raise ValueError(
+            f"{GATE_INPUT_POLICY_PATH.name}: schema_version is {version!r}, and this reads only "
+            f"{GATE_INPUT_POLICY_VERSION}"
+        )
+    return policy
 
 
 def gate_global_inputs(gate: str) -> list[str]:
     """The global inputs that belong to `gate`, as repository-relative paths.
 
-    Derived from the planner's own per-gate classification rather than a second
-    table: Design Decision 4 is "one classification, two consumers". The cell
-    vocabulary (`L1`, `L2`, `browser`) collapses onto the planner's `test`
-    gate, which is the gate those tiers are scheduled under.
-
-    `Cargo.lock` is added here although the planner deliberately excludes it
-    from *selection* (a lockfile edit must not schedule every package). For
-    *equivalence* the opposite is true: a resolved dependency change makes an
-    older result describe a different build, so the lockfile has to move the
-    identity.
-
-    The planner's orchestration files (`ORCHESTRATION_PATHS`) are left out for
-    the opposite reason: they decide what CI runs, not what a local gate
-    produces, so an older result under a different workflow still describes
-    the same build.
-
-    The Just files are not paths here at all. They enter the identity by
-    recipe through [`just_gate_inputs`], exactly as they enter selection: the
-    root justfile and `just/` hold some 7,000 lines, and a whole-file identity
-    made an edit to a planning or notification recipe invalidate every
-    published cell while the planner, reading the same edit by recipe,
-    scheduled nothing.
+    The same table decides selection, with two differences. `Cargo.lock` is an
+    input here although a lockfile edit schedules no package by itself: a
+    resolved dependency change makes an older result describe a different
+    build. The planner's orchestration files are not, because they decide what
+    CI runs and never what a local gate produces.
     """
     planner_gate = planner_gate_of(gate)
     policy = gate_input_policy()
@@ -189,204 +191,179 @@ def planner_gate_of(gate: str) -> str:
     return gate if gate in ("lint", "check") else "test"
 
 
-# A recipe header: a name at column 0 followed by optional parameters and a
-# `:` that is not the `:=` of an assignment. Quiet recipes (`@name:`) are
-# matched after their `@` is stripped.
-JUST_HEADER = re.compile(r"^(?P<name>[A-Za-z_][\w-]*)(?:\s+[^:]*?)?\s*:(?!=)(?P<deps>.*)$")
-
-# `just <name>` at COMMAND position: the start of a command, or after a shell
-# operator or keyword. Not inside prose — "then re-run just init." in an echo
-# string is not a call, and treating it as one pulled `init` and every
-# `_ensure-*` helper into the lint closure.
-JUST_CALL = re.compile(
-    r"(?:^|&&|\|\||;|\||\(|`|\bif\b|\bthen\b|\belse\b|\bdo\b|!|--)"
-    r"\s*[@-]*just\s+(?P<name>[A-Za-z_][\w-]*)"
-)
+class IdentityUnproved(ValueError):
+    """An identity could not be computed. It is neither equal to nor different
+    from any other, so whatever depended on it executes."""
 
 
-def parse_just_recipes(text: str) -> tuple[dict[str, dict[str, Any]], list[str]]:
-    """Split a justfile into recipes and the text outside them.
+#: Builds this checkout's `ci-planner` unless `BISCUIT_CI_PLANNER` names one.
+PLANNER_LAUNCHER = Path(__file__).resolve().with_name("ci-planner.sh")
 
-    Must agree with evidence-client's `git_inputs::just::parse_just_recipes`,
-    which computes the same identity in Rust.
+#: Longest wait for one answer, in seconds. The first may build the planner.
+IDENTITY_TIMEOUT_S = 900
 
-    ## Returns
 
-    ``(recipes, other)``: ``recipes`` maps a name to ``{"lines", "deps",
-    "calls"}`` — its attribute, header, and body lines with comments and blank
-    lines dropped, the recipe names in its header dependencies, and the
-    recipe names it invokes at command position. ``other`` is every remaining
-    non-comment line (settings, imports, assignments), in order.
+class _NotesHelper:
+    """One `ci-planner notes-helper` process and the answers it has given.
+
+    Any failure ends the conversation for good: every later question that has
+    no answer yet is unproved too.
     """
-    recipes: dict[str, dict[str, Any]] = {}
-    other: list[str] = []
-    pending_attributes: list[str] = []
-    current: dict[str, Any] | None = None
 
-    for raw in text.splitlines():
-        stripped = raw.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if raw[0] in " \t":
-            if current is None:
-                other.append(stripped)
-            else:
-                current["lines"].append(stripped)
-                current["calls"].extend(match.group("name") for match in JUST_CALL.finditer(stripped))
-            continue
+    def __init__(self, directory: str) -> None:
+        planner = os.environ.get("BISCUIT_CI_PLANNER")
+        command = [planner] if planner else ["bash", str(PLANNER_LAUNCHER), "calc"]
+        self.answers: dict[str, dict[str, Any]] = {}
+        self.failure = ""
+        self.process: subprocess.Popen[bytes] | None = None
+        try:
+            self.process = subprocess.Popen(
+                [*command, "notes-helper"], cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            )
+        except OSError as error:
+            self.fail(f"ci-planner notes-helper could not start: {error}")
 
-        current = None
-        if stripped.startswith("["):
-            pending_attributes.append(stripped)
-            continue
-        header = JUST_HEADER.match(stripped.lstrip("@"))
-        if header is None:
-            other.extend(pending_attributes)
-            pending_attributes = []
-            other.append(stripped)
-            continue
-        deps = [
-            match.group(1)
-            for match in re.finditer(r"(?:^|[\s(])([A-Za-z_][\w-]*)", header.group("deps"))
-        ]
-        current = {
-            "lines": [*pending_attributes, stripped],
-            "deps": deps,
-            "calls": [],
-        }
-        pending_attributes = []
-        recipes[header.group("name")] = current
+    def fail(self, reason: str) -> None:
+        self.failure = reason
+        print(f"local_evidence: {reason}; no older result can be proven equivalent", file=sys.stderr)
+        self.close()
 
-    other.extend(pending_attributes)
-    return recipes, other
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        try:
+            status = process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            status = process.wait()
+        process.stdout.close()
+        if status and not self.failure:
+            self.failure = f"ci-planner notes-helper exited {status}"
+
+    def ask(self, request: dict[str, Any]) -> str:
+        line = schema.canonical(request)
+        answer = self.answers.get(line)
+        if answer is None:
+            if not self.failure:
+                answer = self._converse(line)
+            if self.failure:
+                raise IdentityUnproved(self.failure)
+            self.answers[line] = answer
+        if "identity" in answer:
+            return answer["identity"]
+        raise IdentityUnproved(answer["reason"])
+
+    def _converse(self, line: str) -> dict[str, Any]:
+        watchdog = threading.Timer(IDENTITY_TIMEOUT_S, self.process.kill)
+        watchdog.start()
+        try:
+            self.process.stdin.write(line.encode("utf-8") + b"\n")
+            self.process.stdin.flush()
+            text = self.process.stdout.readline()
+        except OSError as error:
+            self.fail(f"ci-planner notes-helper stopped answering: {error}")
+            return {}
+        finally:
+            watchdog.cancel()
+        try:
+            answer = schema.loads_strict(text.decode("utf-8")) if text.endswith(b"\n") else None
+        except ValueError:
+            answer = None
+        if isinstance(answer, dict):
+            if set(answer) == {"identity"} and _IDENTITY.fullmatch(str(answer["identity"])):
+                return answer
+            if set(answer) == {"unproved", "reason"} and answer["unproved"] is True and isinstance(answer["reason"], str):
+                return answer
+        self.fail("ci-planner notes-helper gave no answer" if not text else "ci-planner notes-helper gave an unreadable answer")
+        return {}
 
 
-def just_recipe_closure(recipes: dict[str, dict[str, Any]], entries: tuple[str, ...]) -> set[str]:
-    """Every recipe reachable from `entries` through dependencies and calls."""
-    reachable: set[str] = set()
-    queue = list(entries)
-    while queue:
-        name = queue.pop()
-        if name in reachable:
-            continue
-        reachable.add(name)
-        recipe = recipes.get(name)
-        if recipe is not None:
-            queue.extend(recipe["deps"])
-            queue.extend(recipe["calls"])
-    return reachable
+_IDENTITY = re.compile(r"[0-9a-f]{64}")
+
+#: The running helper of each repository this process asked about.
+_HELPERS: dict[str, _NotesHelper] = {}
 
 
-def just_sources_at_ref(ref: str) -> dict[str, str]:
-    """The root justfile and the `just/*.just` modules as they stand at `ref`.
+def close_helpers() -> None:
+    """End every running helper and forget its answers."""
+    while _HELPERS:
+        _HELPERS.popitem()[1].close()
 
-    The file set the planner reads from disk, taken from the tree instead so
-    two revisions can be compared without checking either out. A file absent at `ref` is absent from the result.
+
+atexit.register(close_helpers)
+
+
+def _ask(request: dict[str, Any]) -> str:
+    directory = _directory(None)
+    helper = _HELPERS.get(directory)
+    if helper is None:
+        helper = _HELPERS[directory] = _NotesHelper(directory)
+    return helper.ask(request)
+
+
+def path_identity(paths: list[str], commit: str) -> str:
+    """The identity of exactly `paths` as committed at `commit`: a maintenance
+    check's declared inputs.
+
+    ## Errors
+
+    Raises [`IdentityUnproved`].
     """
-    listing = git_optional("ls-tree", "-r", "--name-only", "--full-tree", ref, "--", "justfile", "just")
-    sources: dict[str, str] = {}
-    for path in sorted((listing or "").splitlines()):
-        path = path.strip()
-        is_module = path.startswith("just/") and path.endswith(".just") and path.count("/") == 1
-        if path != "justfile" and not is_module:
-            continue
-        text = git_optional("show", f"{ref}:{path}")
-        if text is not None:
-            sources[path] = text
-    return sources
+    return _ask({
+        "commit": commit, "package": None, "gate": None, "plan_digest": None,
+        "paths": sorted(paths), "additions": None, "exclusions": None,
+    })
 
 
-def just_gate_inputs(gate: str, ref: str) -> list[str]:
-    """The Just text that decides what `gate` executes, as it stands at `ref`.
+_LAST_PLAN: list[Any] = [None, ""]
 
-    One rule with evidence-client's `git_inputs::just`, read from the tree:
-    the recipes reachable from the gate's CI entry recipes (`ci_recipes_by_gate`
-    and `ci_recipes_all_gates` in the gate-input policy) through header dependencies and `just <name>`
-    calls, with comments and blank lines dropped, plus every line outside a
-    recipe (settings, imports, assignments), which is conservatively global to
-    every gate. A recipe nothing in CI reaches — `pre-push`, `cross-check`,
-    the whole of `just/plan.just` — contributes nothing, so editing it leaves
-    every published cell reusable.
 
-    Order is preserved inside a recipe: swapping two commands is a different
-    recipe, and a set would call it the same one.
+def _plan_digest(plan: dict[str, Any]) -> str:
+    # One verification asks about one plan hundreds of times, and only the
+    # helper's error text uses the digest.
+    if _LAST_PLAN[0] is not plan:
+        _LAST_PLAN[:] = [plan, schema.identity(schema.canonical(plan))]
+    return _LAST_PLAN[1]
+
+
+def gate_input_identity(plan: dict[str, Any], package: str, gate: str, commit: str) -> str:
+    """The identity of everything `package`'s `gate` compiles, reads, and
+    executes at `commit`, as `ci-planner notes-helper` computes it.
+
+    `commit` is a full object ID, and [`cell_input_paths`] must not be `None`.
+    At the plan's own head the helper also compares the refined inputs the
+    plan states with the ones it finds.
+
+    ## Errors
+
+    Raises [`IdentityUnproved`] when an object is missing, the plan's refined
+    inputs are not its head's, or the helper failed.
     """
-    recipes: dict[str, dict[str, Any]] = {}
-    entries: list[str] = []
-    for path, text in sorted(just_sources_at_ref(ref).items()):
-        parsed, other = parse_just_recipes(text)
-        recipes.update(parsed)
-        entries.extend(f"{path}: {line}" for line in other)
-    policy = gate_input_policy()
-    entries_recipes = (
-        *policy["ci_recipes_all_gates"],
-        *policy["ci_recipes_by_gate"][planner_gate_of(gate)],
-    )
-    for name in sorted(just_recipe_closure(recipes, entries_recipes)):
-        recipe = recipes.get(name)
-        if recipe is not None:
-            entries.extend(f"{name}: {line}" for line in recipe["lines"])
-    return entries
+    entry = next(entry for entry in plan["packages"] if entry["package"] == package)
+    stated = commit == plan["head"] and "input_exclusions" in entry
+    return _ask({
+        "commit": commit,
+        "package": package,
+        "gate": gate,
+        "plan_digest": _plan_digest(plan) if stated else None,
+        "paths": entry["input_paths"],
+        "additions": entry["input_additions"] if stated else None,
+        "exclusions": entry["input_exclusions"] if stated else None,
+    })
 
 
-#: Paths per `git ls-tree` in [`gate_input_identity`]: few enough that the
-#: command line stays far below Windows' 32 KiB limit.
-LS_TREE_BATCH = 64
+def cell_input_paths(plan: dict[str, Any], package: str) -> list[str] | None:
+    """The build closure the plan declares for `package`, or `None`.
 
-
-def gate_input_identity(
-    paths: list[str] | tuple[str, ...], ref: str, gate: str | None = None
-) -> str:
-    """The identity of `paths` as they stand at `ref`, plus the Just recipes
-    `gate` executes there when a gate is named.
-
-    Git's own hashing boundary is the rule for paths: the identity is over the
-    `git ls-tree` entries — mode, type, object ID, path — for each input, so
-    two trees agree exactly when Git says the content agrees. A path absent at
-    `ref` contributes nothing, which is what makes an input that exists on
-    neither side identical on both. The Just recipes are the one input read
-    finer than a file: see [`just_gate_inputs`].
-
-    ## Examples
-
-    ```python
-    before = gate_input_identity(["claudine/lib"], "HEAD~1", "L1")
-    after = gate_input_identity(["claudine/lib"], "HEAD", "L1")
-    ```
-    """
-    wanted = sorted({path for path in paths if path})
-    entries: list[str] = []
-    # One listing per batch of paths: Git lists the union of its pathspecs,
-    # which is the union the identity takes. A batch Git refuses is listed
-    # again path by path, so one unlistable path still drops only itself.
-    for start in range(0, len(wanted), LS_TREE_BATCH):
-        batch = wanted[start : start + LS_TREE_BATCH]
-        listing = git_optional("ls-tree", "-r", "--full-tree", ref, "--", *batch)
-        listings = [listing] if listing is not None else [
-            git_optional("ls-tree", "-r", "--full-tree", ref, "--", path) for path in batch
-        ]
-        for listed in listings:
-            if listed:
-                entries.extend(line for line in listed.splitlines() if line.strip())
-    ordered = sorted(set(entries))
-    if gate is not None:
-        ordered.extend(just_gate_inputs(gate, ref))
-    return schema.identity("\n".join(ordered))
-
-
-def cell_input_paths(plan: dict[str, Any], package: str, gate: str) -> list[str] | None:
-    """Every path a cell's gate-input identity covers, or `None` if unknowable.
-
-    `None` means the plan declared no build closure for the package, so no
-    older receipt can be proven equivalent and only exact-tree reuse remains.
+    `None` means no older receipt can be proven equivalent and only
+    exact-tree reuse remains.
     """
     for entry in plan["packages"]:
-        if entry["package"] != package:
-            continue
-        declared = entry.get("input_paths")
-        if not declared:
-            return None
-        return [*declared, *gate_global_inputs(gate)]
+        if entry["package"] == package:
+            return entry.get("input_paths") or None
     return None
 
 
@@ -525,6 +502,7 @@ class _Candidate:
             observation["observation_id"]
             if observation is not None
             else f"{commit}:{environment}:{cell['package']}/{cell['gate']}/{cell.get('test_filter', '')}"
+            + ("/test-code" if schema.filter_kind_of(cell) == "test-code" else "")
         )
         self.retries: set[str] = set()
 
@@ -1056,17 +1034,20 @@ def _plan_keys(
 ) -> list[tuple[tuple[str, str, str], bool]]:
     """The plan cells a candidate may stand in for, and whether it is narrowed.
 
-    A narrowed test-input cell is the one place a receipt stands in for another
-    environment (docs/cicd/test-inputs.md). It qualifies only for a plan cell
-    with the identical package, gate, and `test_filter`, and the accepted entry
-    is keyed by the PLAN's environment while its evidence names the host ref.
+    A narrowed result qualifies only for a plan cell with the identical
+    package, gate, `test_filter`, and kind. A `test-input` one is the one place
+    a receipt stands in for another environment (docs/cicd/test-inputs.md): the
+    accepted entry is keyed by the PLAN's environment while its evidence names
+    the host ref. A `test-code` one proves only the environment that ran it.
     """
     cell = candidate.cell
-    if cell.get("test_filter"):
+    narrowing = schema.narrowing_of(cell)
+    if narrowing:
         return [
             ((planned["package"], planned["environment"], planned["gate"]), True)
             for planned in plan["cells"]
-            if planned.get("test_filter") == cell["test_filter"]
+            if schema.narrowing_of(planned) == narrowing
+            and (narrowing[1] == "test-input" or planned["environment"] == candidate.environment)
             and planned["package"] == cell["package"]
             and planned["gate"] == cell["gate"]
             and (planned["package"], planned["environment"], planned["gate"]) in wanted
@@ -1088,24 +1069,33 @@ def _qualification(
     note_commit = candidate.commit
     if narrowed:
         if not exact:
+            code = schema.filter_kind_of(candidate.cell) == "test-code"
+            tests = "the tests its change compiles" if code else "its test inputs"
             return "local", (
-                f"gate-inputs-changed: {label} was narrowed to its test inputs on "
+                f"gate-inputs-changed: {label} was narrowed to {tests} on "
                 f"{note_commit[:9]}, and a narrowed run proves only its exact tree"
             )
         origin = "local"
     elif exact:
         origin = "local"
     else:
-        paths = cell_input_paths(plan, candidate.cell["package"], candidate.cell["gate"])
-        if paths is None:
+        package, gate = candidate.cell["package"], candidate.cell["gate"]
+        if cell_input_paths(plan, package) is None:
             return "prior-local", (
                 f"gate-inputs-changed: {label} was tested on {note_commit[:9]}, "
                 "and the plan declares no build closure for it, so equivalence "
                 "with this head cannot be established"
             )
-        if gate_input_identity(paths, note_commit, candidate.cell["gate"]) != gate_input_identity(
-            paths, head_sha, candidate.cell["gate"]
-        ):
+        try:
+            equivalent = gate_input_identity(plan, package, gate, note_commit) == gate_input_identity(
+                plan, package, gate, head_sha
+            )
+        except IdentityUnproved as why:
+            return "prior-local", (
+                f"gate-inputs-changed: {label} was tested on {note_commit[:9]}, "
+                f"and its gate inputs cannot be compared with this head's: {why}"
+            )
+        if not equivalent:
             return "prior-local", (
                 f"gate-inputs-changed: {label} was tested on {note_commit[:9]}, "
                 "whose gate inputs differ from this head's"
@@ -1134,9 +1124,12 @@ def _maintenance_refusal(
         return None
     import hosted_observations  # noqa: PLC0415  (it imports this module)
 
-    if cell.get("gate_input_identity") == hosted_observations.maintenance_gate_identity(plan, planned, head_sha):
-        return None
     names = ", ".join(sorted(entry["name"] for entry in planned["companions"] if "maintenance" in entry))
+    try:
+        if cell.get("gate_input_identity") == hosted_observations.maintenance_gate_identity(plan, planned, head_sha):
+            return None
+    except IdentityUnproved as why:
+        return f"gate-inputs-changed: {label}'s maintenance check(s) {names} cannot be compared with this head's: {why}"
     return f"gate-inputs-changed: {label} does not record the maintenance check(s) {names} at this head's inputs"
 
 
@@ -1417,8 +1410,10 @@ def receipt_cell(
     head: str,
     proven: set[str] | None = None,
     required: dict[tuple[str, str], list[str]] | None = None,
+    identity: str | None = None,
 ) -> dict[str, Any]:
-    """One measured cell of a local run.
+    """One measured cell of a local run. `identity` is its gate-input
+    identity when the caller already has it; a runner with no planner must.
 
     A gate whose report is missing or unreadable is recorded `partial`: the
     run has an exit code but no attributable outcome, so it must not stand in
@@ -1428,7 +1423,11 @@ def receipt_cell(
     """
     gate = record["tier"]
     package = record["package"]
-    paths = cell_input_paths(plan, package, gate)
+    if identity is None:
+        declared = cell_input_paths(plan, package) is not None
+        identity = (
+            gate_input_identity(plan, package, gate, head) if declared else schema.identity(f"{package}/{gate}")
+        )
     measured = junit_counts(stage / record.get("xml", ""))
     counts = {field: 0 for field in schema.COUNT_FIELDS}
     failing: list[str] = []
@@ -1453,9 +1452,7 @@ def receipt_cell(
         "completion": completion,
         "counts": counts,
         "duration_s": record.get("duration_s", 0),
-        "gate_input_identity": (
-            gate_input_identity(paths, head, gate) if paths else schema.identity(f"{package}/{gate}")
-        ),
+        "gate_input_identity": identity,
         "backends": backends,
         "report": record.get("xml", ""),
     }
@@ -1487,7 +1484,8 @@ def record_cells(
 
     ## Errors
 
-    Raises ``ValueError`` when a revision does not resolve, when the run
+    Raises ``ValueError`` when a revision does not resolve, when a cell's
+    gate-input identity cannot be computed, when the run
     staged no recordable gate, when `report_dir` is empty or does not retain
     every report a complete cell names, or when
     the assembled document would not validate — publishing an invalid receipt
@@ -1504,22 +1502,26 @@ def record_cells(
     stage = Path(stage_dir)
     proven = executed_backends(stage)
     required = required_backends(stage)
-    # A narrowed test-input cell may be planned on another environment than
-    # this host's: its question does not depend on the OS, so the run is
-    # recorded here WITH its filter, and verification credits it to the plan's
-    # cell only (docs/cicd/test-inputs.md). Without the filter it would read as
-    # this host's whole tier.
-    narrowed = {
-        (cell["package"], cell["gate"]): cell["test_filter"]
+    # This host's own cell decides what its run was. Where the plan has none
+    # here, or one that runs no Cargo tests, a `test-input` cell of another environment is what ran: its
+    # question does not depend on the OS, so the run is recorded WITH its
+    # filter, and verification credits it to the plan's cell only
+    # (docs/cicd/test-inputs.md). Without the filter it would read as this
+    # host's whole tier.
+    asked = {
+        (cell["package"], cell["gate"]): cell
         for cell in plan["cells"]
-        if cell.get("test_filter")
+        if cell["environment"] != environment and schema.filter_kind_of(cell) == "test-input"
     }
+    asked.update({
+        (cell["package"], cell["gate"]): cell
+        for cell in plan["cells"]
+        if cell["environment"] == environment and not cell.get("companions_only")
+    })
     cells = []
     for record in staged_records(stage):
         cell = receipt_cell(record, stage, plan, head_sha, proven, required)
-        narrow = narrowed.get((record["package"], record["tier"]))
-        if narrow:
-            cell["test_filter"] = narrow
+        schema.write_narrowing(cell, asked.get((record["package"], record["tier"]), {}))
         cells.append(cell)
     if not cells:
         raise ValueError(

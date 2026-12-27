@@ -208,6 +208,8 @@ class Cell:
     state: str
     status: str = "pending"
     detail: str = ""
+    #: Whether the plan narrows the cell to selected tests.
+    narrowed: bool = False
     #: The companion suites the plan attaches to the cell, which the seed
     #: never schedules.
     companions: tuple[str, ...] = ()
@@ -240,7 +242,8 @@ class Pass:
                 continue
             companions = tuple(sorted(entry["name"] for entry in cell.get("companions") or ()))
             self.cells.append(
-                Cell(cell["package"], cell["environment"], cell["gate"], cell["state"], companions=companions)
+                Cell(cell["package"], cell["environment"], cell["gate"], cell["state"],
+                     narrowed=bool(cell.get("test_filter")), companions=companions)
             )
         self.cells.sort(key=lambda cell: (cell.package, cell.environment, cell.gate))
 
@@ -259,6 +262,14 @@ class Pass:
                 cell.status, cell.detail = (
                     "unsupported",
                     f"the seed runs Level 1 only; this {cell.gate} cell stays for post-merge CI",
+                )
+            elif cell.narrowed:
+                # `cross-check.sh` resolves its own whole-workspace plan, so
+                # its leg proves the whole tier, which is another selection.
+                cell.status, cell.detail = (
+                    "unsupported",
+                    "the seed runs the whole Level 1 suite; this cell asks for selected tests, "
+                    "so it stays for post-merge CI",
                 )
             elif cell.companions:
                 # A rig leg runs the Rust suite alone; without the suites the
@@ -437,7 +448,7 @@ def render(seed: Pass, hosts: dict[str, str | None], out: Any = None) -> None:
     print(f"\n{len(seed.cells)} cell(s): {summary or 'none'}", file=out)
     if by_status.get("unsupported"):
         print(
-            f"{by_status['unsupported']} cell(s) need a gate other than Level 1 or a companion "
+            f"{by_status['unsupported']} cell(s) need a gate other than Level 1, a selection of tests, or a companion "
             "suite, which the seed cannot run; they stay unproved for post-merge CI",
             file=out,
         )

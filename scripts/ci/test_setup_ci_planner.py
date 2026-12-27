@@ -64,7 +64,7 @@ COMPATIBILITY = {
     "envelope_version": 1,
     "conflict_version": 1,
     "inbox_protocol": 2,
-    "gate_input_policy_version": 1,
+    "gate_input_policy_version": 2,
     "gate_input_policy_sha256": "22" * 32,
     "build_key_version": 1,
     "implementation_sha256": "73" * 32,

@@ -651,7 +651,10 @@ class CertificationTests(unittest.TestCase):
             c for c in missing["coverage_anchors"][0]["required_cells"] if c["package"] != "old"
         ]
         narrowed = self.plan()
-        next(c for c in narrowed["cells"] if c["package"] == "changed")["test_filter"] = "test(x)"
+        selectors = [{"binary_id": "changed::l1", "match": "exact", "test": "x"}]
+        next(c for c in narrowed["cells"] if c["package"] == "changed").update(
+            test_filter=schema.selector_filter(selectors), filter_kind="test-input", selectors=selectors
+        )
         for label, plan in (("inherited without a contract", missing), ("narrowed cell", narrowed)):
             with self.subTest(label), self.assertRaises(ValueError):
                 certification_document(

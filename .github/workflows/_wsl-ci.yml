@@ -600,6 +600,7 @@ jobs:
           # The planned narrowing, exactly as the capture's `--filter` records
           # it; `_tier_filter` intersects it with the tier, as on the host legs.
           export BISCUIT_TEST_NARROW='${{ steps.cell.outputs.test_filter }}'
+          export BISCUIT_TEST_SELECTORS='${{ steps.cell.outputs.selectors }}'
           export BISCUIT_NEXTEST_BIN='cargo-nextest nextest'
           export BISCUIT_JUNIT_WORKSPACE_ROOT="$guest_root"
           export BISCUIT_JUNIT_TARGET_DIR="$guest_root/target"
@@ -1198,6 +1199,7 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
             --plan ci-resolved-plan/resolved-plan.json \
+            --identities ci-resolved-plan/gate-input-identities.json \
             --cell "$CELL" \
             --stage wsl-junit \
             --completion wsl-completion/completion.json \

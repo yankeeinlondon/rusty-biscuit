@@ -13,6 +13,7 @@ from pathlib import Path
 import local_evidence  # noqa: E402
 import schema  # noqa: E402
 import test_evidence_reuse  # noqa: E402
+from real_planner import install as install_planner  # noqa: E402
 from local_evidence import (  # noqa: E402
     NOTES_PREFIX,
     gate_global_inputs,
@@ -20,6 +21,10 @@ from local_evidence import (  # noqa: E402
     verified_environment,
     verify_cells,
 )
+
+
+def setUpModule() -> None:
+    install_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
 
 
 class RepositoryFixture(unittest.TestCase):
@@ -67,6 +72,7 @@ class RepositoryFixture(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        local_evidence.close_helpers()
         os.chdir(self.previous_cwd)
         self.temporary_directory.cleanup()
 
@@ -329,46 +335,6 @@ class BatchedGitReadTests(RepositoryFixture):
         self.assertEqual([self.head], commits)
         listed = [call for call in calls if call[:1] == ("notes",)]
         self.assertEqual([("notes", "--ref", f"{NOTES_PREFIX}/ubuntu-latest", "list")], listed)
-
-    def per_path_identity(self, paths: list[str]) -> str:
-        entries: set[str] = set()
-        for path in paths:
-            listing = self.git("ls-tree", "-r", "--full-tree", self.head, "--", path)
-            entries.update(line for line in listing.splitlines() if line.strip())
-        return schema.identity("\n".join(sorted(entries)))
-
-    def test_a_batched_identity_is_the_union_of_per_path_listings(self) -> None:
-        for path in ("a/x", "a/nested/y", "b/z", "c", "alphabet/w"):
-            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / path).write_text(f"{path}\n", encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "-q", "-m", "inputs")
-        self.head = self.git("rev-parse", "HEAD")
-        paths = ["a", "b/z", "missing", "c", "alpha", "file"]
-        original_batch = local_evidence.LS_TREE_BATCH
-        self.addCleanup(setattr, local_evidence, "LS_TREE_BATCH", original_batch)
-        for batch in (1, 2, original_batch):
-            local_evidence.LS_TREE_BATCH = batch
-            self.assertEqual(
-                self.per_path_identity(paths),
-                local_evidence.gate_input_identity(paths, self.head),
-                batch,
-            )
-
-    def test_a_refused_batch_is_listed_path_by_path(self) -> None:
-        original = local_evidence.git_optional
-
-        def refuse_batches(*args: str) -> str | None:
-            if args[0] == "ls-tree" and len(args) > args.index("--") + 2:
-                return None
-            return original(*args)
-
-        local_evidence.git_optional = refuse_batches
-        self.addCleanup(setattr, local_evidence, "git_optional", original)
-        self.assertEqual(
-            self.per_path_identity(["file", "absent"]),
-            local_evidence.gate_input_identity(["file", "absent"], self.head),
-        )
 
 
 if __name__ == "__main__":

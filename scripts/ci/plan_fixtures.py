@@ -82,7 +82,7 @@ def finalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
 
     Build records and their per-cell references ([`attach_builds`]), the
     nextest profile on exactly the cells that run one, the area-level
-    execution path, and the skip-policy snapshot. Mutates and returns `plan`,
+    execution path, the skip-policy snapshot, and no reduction. Mutates and returns `plan`,
     and is idempotent: a fixture that resolves a cell to reuse or prohibition
     calls it again and watches the cell's derived fields disappear with the
     execution they described.
@@ -97,6 +97,8 @@ def finalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
     for area in plan.get("areas", ()):
         area.setdefault("execution_path", "rows")
     plan.setdefault("skip_policy", dict(EMPTY_SKIP_POLICY))
+    plan.setdefault("reductions", [])
+    plan.setdefault("reduced_packages", [])
     return plan
 
 

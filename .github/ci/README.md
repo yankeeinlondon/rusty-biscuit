@@ -146,9 +146,10 @@ than a property of GitHub's empty-matrix handling.
 `scope` reads the evidence client's activation decision once, before it plans,
 against `main`'s committed client pin. Its outputs `plan_generation`,
 `evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
-`activation_reason` carry that one answer: generation 13 is passed to the
+`activation_reason` carry that one answer: generation 15 is asked of the
 planner and the overlay only when the decision is
-`active`; `evidence_proof` becomes every producer's `evidence-proof` input
+`active`, and 14 otherwise
+(`scripts/ci/plan-generation.sh` asks an older pinned planner for 13 or 12); `evidence_proof` becomes every producer's `evidence-proof` input
 through `area-ci`; `evidence_writes` becomes every producer's required
 `evidence-writes` input, and when it is not `true` the scope job also uploads
 `ci-evidence-writes-refused`, which makes ingestion refuse the run; and a
@@ -185,7 +186,7 @@ as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
 as `0`. There is no `cicd` origin, and `check` and `lint` remain CI-origin.
 
-With a reporting-generation plan (version 13, or its predecessor 11), Mode 1 also renders the scope job's
+With a reporting-generation plan (version 15, or its predecessors 13 and 11), Mode 1 also renders the scope job's
 `ci-evidence-advisory` artifact through `ci-rollup summarize
 --evidence-advisory`: per reporting environment the required count and the
 verifier's six outcome counts, each evidence source's availability, the
@@ -366,12 +367,13 @@ maintenance checks stays reusable, from evidence of its own environment only. An
 is satisfied only by the package's passing L1 on the same environment.
 
 A receipt from an **older head** is accepted only when the cell's *gate-input
-identity* is unchanged: the `git ls-tree` entries of the tested package's build
-closure (dev-dependencies included) plus that gate's global inputs, plus the
-Just recipes the gate's CI entry recipes reach — compared by recipe, with the
-same closure that decides selection, so an edit to a recipe CI never runs
-invalidates nothing. Both trees are present locally, so the comparison is
-made rather than read out of the receipt. `schema_version: 1` notes predate per-cell outcomes; they are accepted
+identity* is unchanged: the committed files its package's build compiles
+(another package's own tests are left out), that gate's global inputs, and
+what its Just recipes run, so an edit to a recipe CI never runs invalidates
+nothing ([input identity](../../evidence-client/docs/input-identity.md)). Both
+trees are present locally, so the comparison is
+made rather than read out of the receipt. The Python asks `ci-planner
+notes-helper` for both identities, and a commit it cannot read proves nothing. `schema_version: 1` notes predate per-cell outcomes; they are accepted
 on exact tree identity only, pass-only, whole-environment, are never upgraded
 in place, and render their measurements as `not recorded (v1 receipt)`.
 
@@ -386,7 +388,10 @@ completion step and uploads `observation-<package>-<gate>-<environment>` (90 day
 needs a succeeded gate and a completion record bound to this cell, head, run, and attempt; an honest
 failure with a real report is recorded without one; a cancelled, skipped, report-less, or unproven
 cell records nothing and the step says why (it is `continue-on-error`, so it never changes the
-cell's verdict; the step holds no credential). On the Git-note path the `publish-observations` job in `ci.yml` (a push to `main` or a main re-check, `always()` so an
+cell's verdict; the step holds no credential). A producer has no planner to compute a gate-input
+identity with, so it copies its cell's from `gate-input-identities.json`, which the scope job writes
+(`hosted_observations.py identities`) and uploads inside the plan artifact, and `publish --identities`
+refuses an observation that disagrees with the file. On the Git-note path the `publish-observations` job in `ci.yml` (a push to `main` or a main re-check, `always()` so an
 unrelated failure or cancellation does not lose finished cells, `contents: write` + `actions: read`,
 outside `ci-gate`'s fold) downloads the run's `observation-*` artifacts, drops any that fail
 `schema.validate_observation`, and publishes the rest through `observation_notes.py` under

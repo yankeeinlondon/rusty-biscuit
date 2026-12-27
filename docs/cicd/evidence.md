@@ -71,7 +71,12 @@ validators or prove that a record qualifies for reuse. In particular:
   and trailing content.
 - Counts must satisfy `total = passed + failed + skipped + errored`. A complete
   failing cell needs failing test names or a true `failure_detail_truncated`.
-  `test_filter` is permitted only for an L1 cell and cannot be blank.
+  `test_filter`, the selection of a run of only some tests, cannot be blank.
+  `filter_kind` beside it says why they were selected: `test-code` is
+  permitted for an L1, L2, or browser cell, `test-input` for an L1 cell only.
+  An absent `filter_kind` means `test-input`, and writers leave it out for
+  that kind, so older records keep their bytes and IDs. A `filter_kind`
+  without a `test_filter` is refused.
 - A `hosted` producer must name `workflow`, `run_id`, and `attempt`; a `seed`
   producer must name `seed_id`. A hook observation must omit `proof`. A
   passing non-hook observation requires proof including a completion record
@@ -87,8 +92,9 @@ validators or prove that a record qualifies for reuse. In particular:
 - Reuse requires qualifying passing evidence and complete execution, matching
   inputs, features, and applicable backend requirements. Input equivalence is
   recomputed rather than accepted from the stored identity. Narrowed
-  test-input evidence requires the same filter and exact tree; it can qualify
-  across hosts as described in [test inputs](test-inputs.md).
+  evidence requires the same filter, the same kind, and the exact tree.
+  `test-input` evidence can qualify across hosts; `test-code` evidence
+  qualifies only in its own environment, as described in [test inputs](test-inputs.md).
 - Retry links and commit ancestry determine supersession. Timestamps do not.
   A deliberate retry at the same commit is a `just cross-check` leg: before
   it runs it names the earlier `main` observation it retries, and its
@@ -112,6 +118,48 @@ The existing [evidence contract](../../.github/ci/schemas/README.md#observation-
 describes storage and verification in more detail. Release readiness must use
 those checks and the canonical coverage plan; schema validation alone is not
 a release approval.
+
+## When a result is reused on a later commit
+
+A cell that passed on one commit does not run again on a later one when
+nothing it reads has changed. Each result records a **gate-input identity**, a
+digest of the source files, shared configuration, and Just recipes the cell
+depends on, and a later commit computes its own to compare.
+
+For example, editing `biscuit-file/lib/tests/l1/main.rs` runs `biscuit-file`'s
+tests again but leaves an earlier `sniff` pass valid, because no
+`sniff` build compiles that file. Editing `biscuit-file/lib/src/lib.rs`
+invalidates both. [Input identity](../../evidence-client/docs/input-identity.md)
+explains exactly what counts.
+
+If a digest cannot be computed, for example because a shallow clone lacks a
+commit, the older result is not reused and the cell runs.
+
+**Who computes it.** Only the Rust evidence client does. On the Git-note path
+the Python scripts ask it through `ci-planner notes-helper`. A hosted test job
+and the job that publishes notes have no planner, so the scope job computes
+the identity of every planned cell and uploads them with the plan:
+
+```mermaid
+flowchart LR
+    scope["scope job<br/>hosted_observations.py identities"] -->|"plan artifact:<br/>resolved-plan.json<br/>gate-input-identities.json"| test["test job<br/>hosted_observations.py emit"]
+    test -->|observation| publish["publish-observations<br/>hosted_observations.py publish --identities"]
+    scope -->|the same file| publish
+```
+
+```json
+{"schema_version": 1, "head": "<commit>", "plan_digest": "<sha256 of the plan>",
+ "cells": [{"package": "sniff", "environment": "ubuntu-latest", "gate": "L1", "identity": "<64 hex>"}]}
+```
+
+`publish` refuses an observation when the file is for another head or plan, or
+states another identity for the cell. A cell the file omits is not recorded.
+When every job of a run is started again, the scope job plans again;
+observations the first attempt made under its own plan are left out, because
+that attempt already published them.
+
+Without the file the run still tests everything it planned. It only records
+nothing, so a later run cannot reuse it.
 
 ## The evidence store service
 
@@ -141,7 +189,7 @@ will do:
 
 ```bash
 python3 scripts/ci/evidence_client.py activation
-# {"authority":"r2","credit":true,...,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+# {"authority":"r2","credit":true,...,"plan_generation":14,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
 ```
 
 The decision is made from two things read at the same canonical `main`
@@ -171,8 +219,8 @@ unknown, so the work runs, earns no credit, and records nothing.
 
 | State | Pre-push hook, `just cross-check`, `just ci-seed`, `just ci-local --plan`, hosted CI |
 | --- | --- |
-| `legacy` | Plan generation 12 (the default) and version-1 records: no new flag is passed. |
-| `active` | `--plan-generation 13` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `legacy` | Plan generation 14 (the default) and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 15` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
 | `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
 Only canonical main's pin can select `active`: building a branch whose client
@@ -251,7 +299,7 @@ expected-test listing, and completion record are kept under
 and a version-2 cell record whose attempt proof says the run was native, on
 Windows, for `x86_64-pc-windows-msvc`, is staged as a pending bundle and
 submitted to the public inbox. A later run whose `biscuit-hash/windows-latest/L1`
-cell has the same gate inputs can reuse it once the verifier reads that
+cell has the same [gate inputs](#when-a-result-is-reused-on-a-later-commit) can reuse it once the verifier reads that
 proof.
 
 The proof's compiler, flags, Cargo configuration, linker, and runner tools
