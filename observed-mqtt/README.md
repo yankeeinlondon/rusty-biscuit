@@ -12,7 +12,7 @@ also [publish through it](./docs/control.md).
 | --- | --- | --- |
 | `observed-mqtt` (`lib/`) | Rust library | Configuration, topic matching, results, errors, the request contract, and a client for a running `mqttd`. The `engine` feature adds collection and the history archive. |
 | `observed-mqtt-daemon` (`daemon/`) | `mqttd` | The collector. It owns the history. |
-| `observed-mqtt-cli` (`cli/`) | `mqtt` | Queries for people and scripts. |
+| `observed-mqtt-cli` (`cli/`) | `mqtt` | Broker setup, and queries for people and scripts. |
 | `observed-mqtt-mcp` (`mcp/`) | `mqtt-mcp` | The same queries for an AI agent, over stdio. |
 
 ## Install
@@ -24,26 +24,21 @@ just install
 
 ## Try it
 
-Write a [configuration](./docs/configuration.md) that names your brokers, and save
-it as `~/.config/observed-mqtt/config.toml` (on Windows,
-`%APPDATA%\observed-mqtt\config.toml`). Then check it. Nothing is created and no
-broker is contacted:
+[Add your first broker](./docs/setup.md). This asks for its address and what to
+collect, tries it, and offers to collect in the background from now on:
 
 ```sh
-mqttd check
+mqtt connect --add
 ```
 
-Collect from the configured brokers until you press Ctrl-C:
+If you declined the offer, collect in this terminal until you press Ctrl-C:
 
 ```sh
 mqttd run
 ```
 
-Or have your system run it in the background, now and at every login:
-
-```sh
-mqttd service install
-```
+The settings are in [one file](./docs/configuration.md), which you can also write
+yourself.
 
 From another terminal, ask whether every broker is being collected:
 
@@ -76,6 +71,8 @@ assert!(filter.matches(&TopicName::new("zigbee2mqtt/kitchen")?));
 
 ## Documentation
 
+- [Setting up brokers](./docs/setup.md): adding, changing, and removing brokers with
+  `mqtt connect`, by hand or in a script
 - [Configuration](./docs/configuration.md): every key, its limits, and how
   errors are reported
 - [Running mqttd](./docs/daemon.md): starting, stopping, the background service, health

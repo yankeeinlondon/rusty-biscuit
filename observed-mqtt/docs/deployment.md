@@ -21,7 +21,16 @@ repository. The commands use Docker with the Compose plugin and run in
    Keep `data_dir = "/data"` and `runtime_dir = "/run/mqtt"`, which are places
    inside the container. [Configuration](./configuration.md) explains the rest.
 
-2. Store each password in its own file, under the name that `password_file` ends
+2. At each broker, create a login that **may only read**, and only the topics to collect.
+   Whoever can run a command in the container can also publish with this login, so the
+   broker is the only place that can prevent it. On Mosquitto:
+
+   ```text
+   user historian
+   topic read zigbee2mqtt/#
+   ```
+
+3. Store each password in its own file, under the name that `password_file` ends
    with, and create the directory for exports:
 
    ```sh
@@ -30,7 +39,7 @@ repository. The commands use Docker with the Compose plugin and run in
    read -rs password && printf '%s' "$password" > secrets/london
    ```
 
-3. Give the files to the container's user. It has the ID 10001 and is not `root`:
+4. Give the files to the container's user. It has the ID 10001 and is not `root`:
 
    ```sh
    sudo chown -R 10001:10001 secrets exports
@@ -38,7 +47,7 @@ repository. The commands use Docker with the Compose plugin and run in
    sudo chmod 644 config.toml
    ```
 
-4. Check the configuration, then start collecting:
+5. Check the configuration, then start collecting:
 
    ```sh
    docker compose build
@@ -75,8 +84,8 @@ docker exec mqtt-history mqtt export --profile venice zigbee2mqtt/kitchen --to /
 There is no need for `--runtime-dir`, because the image sets `MQTT_RUNTIME_DIR`.
 Without a terminal the output has no color; add `-t` to `docker exec` to get it.
 
-These commands need no password, and neither does [`mqtt publish`](./control.md). What
-it can reach is decided by the broker's rules for the login.
+These commands need no password, and neither does [`mqtt publish`](./control.md). With the
+read-only login from the setup above, the broker refuses or drops what it sends.
 
 To connect an AI agent, see [MCP history for AI agents](./mcp.md#connect-a-host).
 
@@ -167,6 +176,12 @@ docker exec mqtt-history mqtt topics --profile venice --output json
 
 ## Move to a new version, and back
 
+**If the old version only read:** publishing used to need a `[control]` table with tokens,
+and a service without one could not publish. This is no longer so. Before you upgrade, take
+the right to write away from the login at the broker, unless you want to publish. Then
+remove the table and the token files, because the new version
+[refuses them](./configuration.md#a-control-table).
+
 An older version cannot read a history that a newer one has upgraded, so make a
 backup first.
 
@@ -224,8 +239,9 @@ The numbers of the first run belong to the image
 build has another digest, because an image records when it was made. Measure your
 own with [`just release-check` and `just soak`](./testing.md).
 
-The one-hour run and the times for starting and stopping are from an earlier
-build, without [broker control](./control.md). Control was off in both runs.
+All of these numbers are from builds before `mqttd reload` and `mqtt connect --add`
+existed. The one-hour run and the times for starting and stopping are from the older of
+the two builds.
 
 **Not tried yet:** Docker itself (the container ran in Podman 6.2, and Docker
 Compose has only checked `compose.yaml`), arm64, a second user inside the

@@ -9,7 +9,7 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 | `observed-mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, rustls (checks certificate and key files). Changing the configuration: toml_edit (keeps comments and order), zeroize (clears passwords from memory), `biscuit-file` (one spelling for each path), and on Unix `rustix` (reaches files through a directory that was checked). The client of a running `mqttd`: tokio (its `process` feature runs `mqttd` to try out a broker), `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the standard places of the configuration and directories), and on Windows `windows` (access lists) |
 | `observed-mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), rumqttc-core-next and tokio-rustls (open the connection that a trial of a broker watches), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
 | `observed-mqtt-daemon` | `observed-mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, serde_json, uuid, zeroize (clears the password of a trial). The background service: plist (the macOS launch agent), roxmltree (reads the Windows task), `sniff` (who this user is), and on Windows `windows` (the task scheduler) |
-| `observed-mqtt-cli` | `observed-mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json, unicode-width. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
+| `observed-mqtt-cli` | `observed-mqtt` without `engine`, clap and clap_complete, tokio, uuid. The questions of `mqtt connect`: `biscuit-tui`, crossterm (gives the terminal back after a signal), `biscuit-file` (whether two paths are one directory). Printing: biscuit-terminal, renderable, serde, serde_json, unicode-width. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
 | `observed-mqtt-mcp` | `observed-mqtt` without `engine`, clap, rmcp (the protocol, server side only, with its `elicitation` feature for the forms), base64 (shows a payload that is not text), tokio, tokio-util (ends waiting calls when the host goes away), serde, serde_json, uuid, tracing, tracing-subscriber (writes the log to standard error) |
 
 `just deps-check`, which `just lint` runs, enforces the split: a front end must
@@ -27,6 +27,10 @@ The default build of `observed-mqtt` links rustls to check files, not to connect
 
 `observed-mqtt/lib` also builds a small program, `observed-mqtt-fake-helper`. It stands in for
 `mqttd` in the library's tests and is never installed.
+
+`observed-mqtt/cli` builds `observed-mqtt-fake-mqttd` for its own tests, and only with the
+feature `test-mqttd`. That feature makes the package depend on `observed-mqtt-daemon`, so never
+turn it on for a program that you ship.
 
 `observed-mqtt/daemon` builds a second one, `mqttd-service`, which `just install` puts beside
 `mqttd`. The Windows task scheduler starts it, because it would open a console window for

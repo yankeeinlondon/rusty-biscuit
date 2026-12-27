@@ -187,7 +187,7 @@ It applies the whole file or nothing:
 | The configuration is in effect | 0 | Run `mqttd health` to see whether the brokers accept it. A reload does not wait for them |
 | `mqtt.config.invalid` | 1 | Correct the key that the message names. `mqttd` goes on with the previous settings |
 | `mqtt.daemon.restart_required` | 1 | You changed `data_dir`, `runtime_dir`, `[storage]`, or `[limits]`. Stop and start `mqttd`, or undo that edit |
-| `mqtt.daemon.config_mismatch` | 1 | The path that `mqttd` was started with leads to another file now, for example because a symlink was changed. Restart `mqttd` |
+| `mqtt.daemon.config_mismatch` | 1 | The path that `mqttd` was started with leads to another file now, for example because a symlink was changed. Restart `mqttd`. From [`mqtt connect`](./setup.md#another-configuration) it can also mean that you named another file or directory than the running service uses |
 
 For a changed or removed broker, `mqttd` first stores what it had already received and
 waits for the answers to messages it published. Nothing is ever sent again on the new

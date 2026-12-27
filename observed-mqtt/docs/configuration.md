@@ -1,5 +1,8 @@
 # Configuring mqttd
 
+You do not have to write this file yourself: [`mqtt connect --add`](./setup.md) asks for
+what it needs, tries the broker, and keeps your comments when it changes the file later.
+
 `mqttd` reads one TOML file. It says where to keep history, which brokers to
 connect to, and which topics to subscribe to. This page shows a small working
 file, how to check it, and then every key.
@@ -95,7 +98,7 @@ twice, a value of the wrong type, and a file larger than 1 MiB.
 | --- | --- | --- |
 | `version` | yes | `1` |
 | `data_dir` | no | Where history is stored. Default: [the standard place](#where-things-are). [Private to your user](./daemon.md#who-can-reach-it) |
-| `runtime_dir` | no | Where local programs find the service. Default: [the standard place](#where-things-are). If you change it, tell those programs with `--runtime-dir` or `MQTT_RUNTIME_DIR`; `mqttd run` does not read that variable. Private like `data_dir`, and a different directory |
+| `runtime_dir` | no | Where local programs find the service. Default: [the standard place](#where-things-are). If you change it, tell those programs with `--runtime-dir` or `MQTT_RUNTIME_DIR`, or `mqtt` with `--config`; `mqttd run` does not read that variable. Private like `data_dir`, and a different directory |
 
 A relative path anywhere in the file resolves beside the configuration file,
 not in the directory you run the command from. With `/etc/mqtt/config.toml`,
@@ -180,7 +183,7 @@ is `0` or `1`. The same filter may appear only once in a profile.
 
 ### Where setup keeps passwords
 
-You can keep a password file anywhere. A program that adds a broker for you makes one
+You can keep a password file anywhere. [`mqtt connect`](./setup.md) makes one
 in `secrets`, beside the configuration, and names it in the file:
 
 ```text

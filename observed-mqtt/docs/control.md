@@ -1,5 +1,7 @@
 # Changing a broker
 
+To add, edit, or remove a broker, see [Setting up brokers](./setup.md).
+
 `mqttd` collects by itself and changes nothing. You can also have it publish a
 message, delete a retained one, or stop and start collecting from a broker. This
 page shows how, how to limit it, and how to find out what became of a request.

@@ -162,15 +162,27 @@ sequenceDiagram
 - **Approval is for one call.** The next one asks again.
 - **The host must be able to show forms**, which MCP calls *form elicitation*. In a host
   that cannot, the four tools are not listed and every call of one is refused. Sessions
-  with protocol version `2026-07-28` or later have no such forms, so they only read.
+  with protocol version `2026-07-28` or later have no such forms, so they only read. A host
+  that offers only links to a web page (*URL elicitation*) cannot show one either.
 - **Trust your host.** `mqtt-mcp` cannot tell whether a person answered. A host that
   approves by itself defeats this. The broker's own rules are the limit that holds: see
   [Who may do it](./control.md#who-may-do-it).
 
 There is never a tool that reloads the configuration, edits it, or manages the service.
 
-When a change was not approved, nothing was sent. The error `mqtt.mcp.approval_failed`
-has one of these `problem`s:
+When a change was not approved, nothing was sent, and there is no receipt to look up. For
+example, in a host without forms:
+
+```json
+{
+  "code": "mqtt.mcp.approval_failed",
+  "message": "this MCP host cannot ask the user for approval",
+  "detail": { "kind": "approval", "problem": "unsupported" },
+  "retryable": false
+}
+```
+
+The `problem` is one of these:
 
 | `problem` | Meaning |
 | --- | --- |

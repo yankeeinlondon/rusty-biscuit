@@ -144,6 +144,15 @@ mqttd run
 `mqttd` uses an edited file only after [`mqttd reload`](./daemon.md#apply-an-edited-configuration).
 If that fails, nothing of the edit is in use, and the message says why.
 
+## A broker cannot be added
+
+[When setup fails](./setup.md#when-it-fails) explains each code. Two that surprise people:
+
+| What you see | What to do |
+| --- | --- |
+| The certificate is not trusted | The broker's certificate comes from an authority of its own. Give its PEM file with `--ca-file`. Setup does not fall back to a connection without encryption |
+| `mqtt.setup.probe_failed` | `mqttd` is not beside `mqtt` or in `PATH`, or it is another version |
+
 ## `unknown field` for `control`
 
 The table [`[control]`](./configuration.md#a-control-table) does not exist any more.

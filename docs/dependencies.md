@@ -288,7 +288,8 @@
   `sniff`, `tokio`, and on Windows `windows` 0.62. `observed-mqtt-daemon` adds `tokio`,
   `tracing`, and `tracing-subscriber` without `tracing-log`, because the MQTT
   clients write payloads to the `log` crate. `observed-mqtt-cli` adds `biscuit-terminal`,
-  `renderable`, `clap_complete`, `tempfile`, `base64`, and `tokio`, and its tests
+  `renderable`, `clap_complete`, `tempfile`, `base64`, `tokio`, `biscuit-tui`, `biscuit-file`,
+  and `crossterm` 0.29, and its tests
   `csv`, `insta`, and `simplified-schema`. `observed-mqtt-mcp` also takes `tokio`,
   `tokio-util`, `tracing`, and `tracing-subscriber` without `tracing-log`, and its
   tests `jsonschema`, `insta`, and rmcp's client. The container tests of

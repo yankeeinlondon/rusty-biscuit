@@ -1,6 +1,6 @@
 ---
 name: use-mqtt
-description: "How to USE the MQTT history service from rusty-biscuit: find out what an MQTT device reported, which devices went quiet, and whether anything was listening at the time. Covers the `mqtt` command (`connections`, `topics`, `latest`, `history`, `search`, `silent`, `gaps`, `watch`, `stats`, `export`), the `mqtt_*` MCP tools of `mqtt-mcp`, checking the `mqttd` service, running it in the background with `mqttd service`, and reloading its configuration, and publishing a message or deleting a retained one. Use when someone asks about past or live MQTT messages, wants to send one, a sensor that stopped reporting, Zigbee2MQTT or Home Assistant topics, or `mqtt.*` error codes. Not for the MQTT Explorer desktop app, and not for changing the packages' source code (load the repo's `observed-mqtt` skill)."
+description: "How to USE the MQTT history service from rusty-biscuit: find out what an MQTT device reported, which devices went quiet, and whether anything was listening at the time. Covers the `mqtt` command (`connections`, `topics`, `latest`, `history`, `search`, `silent`, `gaps`, `watch`, `stats`, `export`), the `mqtt_*` MCP tools of `mqtt-mcp`, checking the `mqttd` service, running it in the background with `mqttd service`, and reloading its configuration, adding or changing a broker with `mqtt connect --add`, and publishing a message or deleting a retained one. Use when someone asks about past or live MQTT messages, wants to send one, a sensor that stopped reporting, Zigbee2MQTT or Home Assistant topics, or `mqtt.*` error codes. Not for the MQTT Explorer desktop app, and not for changing the packages' source code (load the repo's `observed-mqtt` skill)."
 ---
 
 # Using the MQTT history
@@ -102,7 +102,7 @@ and stop: do not edit the configuration, or publish with another program or, aft
    `mqtt status --request-id <request_id>`, and tell the user what you found.
 
 A retained message and `clear-retained` also need the same topic as
-`--confirm-topic`. `disconnect` lasts until `connect`, also across a restart. [Changing a broker](control.md) has the outcomes and errors.
+`--confirm-topic`. `connect` with `--add`, `--edit`, or `--remove` [sets up brokers](setup.md); never put a password in an argument. `disconnect` lasts until `connect`, also across a restart. [Changing a broker](control.md) has the outcomes and errors.
 
 ## When something fails
 
@@ -118,6 +118,8 @@ A retained message and `clear-retained` also need the same topic as
 | `mqtt.config.stale_edit` | Someone edited the configuration and did not reload it. Ask the user before you run `mqttd reload` |
 | `mqtt.daemon.incompatible` | `mqtt` and `mqttd` come from different versions. Tell the user |
 | `mqtt.mcp.approval_failed` | The user did not approve the change, or could not be asked. Nothing was sent. Do not ask again unless the user wants it |
+| `mqtt.setup.broker_rejected`, `mqtt.setup.probe_failed` | A broker was tried and not saved. See [setup](setup.md) |
+| `mqtt.setup.apply_failed` | The broker is saved, but perhaps not in use. Look at `connections` |
 | `mqtt.service.failed` | `mqttd service` could not do it. The message says what to do; see [the service](service.md) |
 
 `retryable` says whether the same request can succeed later.

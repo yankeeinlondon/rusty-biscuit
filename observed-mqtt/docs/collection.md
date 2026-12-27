@@ -115,10 +115,7 @@ not ready either:
 ```
 
 If the broker refuses the login, `mqtt status` and `mqtt connections` name the
-command that changes it, `mqtt connect --edit NAME`. **Planned:** `mqtt` does not have
-`--edit` yet. Until it does, edit the
-[configuration](./configuration.md#profiles) and run
-[`mqttd reload`](./daemon.md#apply-an-edited-configuration).
+command that [changes it](./setup.md#change-what-you-have), `mqtt connect --edit NAME`.
 
 `generation` counts the profile's connections. Every stored message carries the
 generation it arrived on.

@@ -20,6 +20,7 @@ changing it, and change it in the same commit. This skill only orients.
 | Changing a broker, receipts | `observed-mqtt/docs/control.md` | `observed-mqtt/lib/src/engine/control.rs`, `control/receipt.rs` |
 | Reloading the configuration | `observed-mqtt/docs/daemon.md` | `observed-mqtt/lib/src/engine/reload.rs`, `store/runs.rs`, `observed-mqtt/daemon/src/reload.rs` |
 | Command | `observed-mqtt/docs/cli.md` | `observed-mqtt/cli/src/`, schemas in `observed-mqtt/cli/schemas/` |
+| Setting up brokers (`mqtt connect`) | `observed-mqtt/docs/setup.md` | `observed-mqtt/cli/src/setup/`: `mod.rs` (what to ask), `trial.rs` (which attempts, and what they permit), `console.rs` (questions), `apply.rs` (saving, reloading) |
 | MCP tools | `observed-mqtt/docs/mcp.md` | `observed-mqtt/mcp/src/`, with `approval.rs` (the form) and `input.rs` (reads the host) |
 | Container | `observed-mqtt/docs/deployment.md` | `observed-mqtt/deploy/` |
 | Links and pins | `observed-mqtt/docs/dependencies.md` | each `Cargo.toml` |
@@ -85,6 +86,11 @@ changing it, and change it in the same commit. This skill only orients.
 - **No password in an argument, a variable, or a `Debug` text.** `Password` and `Redacted`
   clear their memory. `ProbeRequest::decode` avoids the shared JSON reader because that
   one leaves copies behind.
+- **Only proof leads to a weaker connection.** `trial.rs` tries without encryption only
+  after a refused connection or bytes that are not TLS. A timeout, a closed connection, or
+  a failed certificate never does, because someone in between can cause them.
+- **After the commit, every ending says "saved".** `Site::saved` survives the dropped future
+  of an interrupted setup. An error without the `setup` detail means that nothing was saved.
 - **A failed helper is not a failed broker.** `mqtt.setup.probe_failed` never justifies
   saving settings that were not tried.
 
@@ -111,13 +117,26 @@ because the shared temporary directory of a Windows machine may be open to other
 accounts, and the editor then refuses it. `observed-mqtt-fake-helper` stands in for `mqttd`;
 its `mode` file chooses how it misbehaves.
 
+The tests of `mqtt connect` (`observed-mqtt/cli/tests/l1/setup.rs`, `level2_setup.rs`) use `Site`,
+which links `mqtt` and `observed-mqtt-fake-mqttd` into one directory. The fake is the real
+`mqttd` with a simulated service manager, behind the feature `test-mqttd`.
+
 `just test-l2` runs the CLI in tmux panes (`observed-mqtt/cli/tests/level2`). Change a layout
 in `observed-mqtt/cli/src/output/results.rs`, and its test there needs a look. Two traps:
 
 - With styles on, the shared renderer hyphenates long words and cuts wide code rows
   without a mark. Plain snapshots do not show the second. `keep_whole` in
   `output/text.rs` prevents both.
+- A prompt needs a row for its error message: a margin, the input, the error, and the keys.
+  With fewer rows, the error silently does not appear.
+- Keys typed before a prompt appears are dropped, so a test waits for each label.
 - tmux passes a new pane size to the program with a delay, so `Pane::run` waits for it.
+
+No test registers a service with a real systemd, launchd, or task scheduler. After a change to
+`daemon/src/service`, someone does that by hand, in an account to throw away:
+`observed-mqtt/docs/testing.md`, "Try the background service by hand". An agent never runs
+`mqttd service install`; `mqttd service status` only looks. Without `XDG_RUNTIME_DIR` and
+`DBUS_SESSION_BUS_ADDRESS`, it shows on any Linux host what a system without a manager gets.
 
 Traps of the background service:
 

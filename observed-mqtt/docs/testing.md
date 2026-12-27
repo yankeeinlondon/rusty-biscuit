@@ -6,7 +6,7 @@ how to run the ones that need a container engine.
 | Command, in `observed-mqtt/` | What it runs | Needs |
 | --- | --- | --- |
 | `just test` | Everything that needs only this machine, against scripted brokers | nothing |
-| `just test-l2` | `mqtt` in real terminals, against a scripted daemon | [tmux](https://github.com/tmux/tmux) |
+| `just test-l2` | `mqtt` in real terminals, against a scripted daemon and a scripted broker | [tmux](https://github.com/tmux/tmux) |
 | `just test-real` | The container image with real Mosquitto brokers, about two minutes after the build | Docker or Podman |
 | `just release-check` | 60,000 messages at 100 per second, with the time until each one can be queried | the same, about 11 minutes |
 | `just soak 480` | 480 minutes of collecting with nothing else connected and a one-minute broker outage | the same |
@@ -23,6 +23,9 @@ layout, not when a command is added. A test reads a result with `Pane::run`, and
 checks a value that people copy, such as a topic or a cursor, with
 `Screen::assert_exact`.
 
+`level2_setup.rs` types the answers to `mqtt connect` and waits for each question by its
+name, because keys that arrive before a question are dropped.
+
 tmux runs in the background: no window opens. Where it is not installed, such as on
 Windows, the tests are skipped and say so.
 
@@ -38,9 +41,63 @@ runs it. Three kinds of tests in `observed-mqtt/daemon/tests/l1` stand in for it
 | `service_commands.rs` | The commands that systemd and launchd get | `systemctl` and `launchctl`, which are scripts |
 | `service_definitions.rs` | The unit, property list, and task, for all three systems on every system | Nothing is registered |
 
+The tests of `mqtt connect` need an `mqttd` beside `mqtt`. They link both into a directory
+of their own, with `observed-mqtt-fake-mqttd` as `mqttd`. That is the real program, except that
+its service manager is a file in the same directory. The feature `test-mqttd` of
+`observed-mqtt-cli` builds it, which `just test` turns on.
+
 On Windows, the task scheduler also reads a task and gives it back, without registering it.
-After a change to `observed-mqtt/daemon/src/service`, try `mqttd service install`, `status`,
-`stop`, `start`, and `uninstall` by hand on the system that you changed.
+After a change to `observed-mqtt/daemon/src/service`, also [try it by
+hand](#try-the-background-service-by-hand).
+
+## Try the background service by hand
+
+The automated tests never show that systemd, launchd, or the Windows task scheduler accepts
+what `mqttd` registers. Check that on each system that your change affects, and on all of
+them before a release.
+
+**This installs a service for the user who runs it.** Use an account that you can throw
+away, and never one whose `mqttd` collects something you need.
+
+1. Install the programs with `just install`, and write a configuration without a broker.
+   Nothing is then contacted:
+
+   ```sh
+   mkdir -p ~/mqtt-try && cd ~/mqtt-try
+   printf 'version = 1\nprofiles = []\n' > config.toml
+   ```
+
+   In PowerShell:
+
+   ```powershell
+   mkdir ~/mqtt-try; cd ~/mqtt-try
+   Set-Content -Encoding ascii config.toml "version = 1`nprofiles = []"
+   ```
+
+2. Run these in order, and `mqttd service status` after each one:
+
+   | Command | What has to be true afterwards |
+   | --- | --- |
+   | `mqttd service status` | Not installed |
+   | `mqttd service install --config ./config.toml` | Running, for this file. `mqttd health --live` succeeds |
+   | The same again | Still running, with the same process ID and an unchanged definition |
+   | `mqttd service stop` | Installed and not running. The system would still start it at the next login |
+   | `mqttd service start` | Running |
+   | Log out and in again | Running. On Windows, no window appeared |
+   | `mqttd service uninstall` | Not installed. `config.toml` and the history are still there |
+
+3. To see the process ID and the definition, ask the system:
+
+   | System | Command |
+   | --- | --- |
+   | Linux, WSL2 with systemd | `systemctl --user show observed-mqtt.service -p MainPID,UnitFileState` and `systemctl --user cat observed-mqtt.service` |
+   | macOS | `launchctl print gui/$(id -u)/com.rusty-biscuit.observed-mqtt` |
+   | Windows | `Get-Process mqttd-service` and `Get-ScheduledTask observed-mqtt-* \| Export-ScheduledTask` |
+
+On a system without a service manager, such as WSL2 without systemd, only this matters:
+`mqttd service status` says that there is none and names `mqttd run`, and
+`mqttd service install --config ./config.toml` fails with the `problem` `unavailable` and
+changes nothing.
 
 ## The container tests
 

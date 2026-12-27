@@ -6,10 +6,10 @@ devices went quiet, and whether anything was listening at the time. This page
 shows how to find the daemon, what each command answers, how to read a result,
 and how to use one in a script.
 
-`mqtt` never starts a daemon, contacts a broker, or opens the archive itself. These
-commands only read. Four others, `publish`, `clear-retained`, `connect`, and
-`disconnect`, ask the daemon to change something. They have
-[a page of their own](./control.md).
+`mqtt` never contacts a broker or opens the archive itself. These commands only read.
+`mqtt connect` also [sets up brokers](./setup.md). With `--profile`, it is one of four
+that ask the daemon to change something, together with `publish`, `clear-retained`, and
+`disconnect`. They have [a page of their own](./control.md).
 
 ## Find the daemon
 
@@ -19,7 +19,8 @@ same standard place and there is nothing to set. `mqtt` uses the first of these:
 
 1. `--runtime-dir ./run`
 2. the `MQTT_RUNTIME_DIR` environment variable
-3. [the standard place](./configuration.md#where-things-are),
+3. the `runtime_dir` of the configuration that `--config ./mqtt.toml` names
+4. [the standard place](./configuration.md#where-things-are),
    `~/.local/share/observed-mqtt/run` on Linux and macOS
 
 ```sh
@@ -31,19 +32,48 @@ If nothing answers, the command fails and says so. It never reports a stopped
 daemon as an empty history:
 
 ```text
-mqtt: not running (mqtt.daemon.unavailable)
+mqttd is not running, so no messages are being collected.
 
-The mqttd service is not running, so no messages are being collected.
+These brokers are configured:
 
-Brokers set up in /home/alex/.config/observed-mqtt/config.toml: venice
+    venice
 
-Start collecting from them:
+Start collecting in this terminal:
 
     mqttd run
+
+Or in the background, now and whenever you log in:
+
+    mqttd service install
 ```
 
-The advice depends on what it finds. Without a configuration, it shows how to
-write one. With a mistake in it, it names the mistake.
+The advice depends on the configuration, which is the standard one or that of `--config`.
+The commands name the file if it is not the standard one, so you can copy them. For
+example, `mqtt status --config ./test.toml`, with a file whose only broker is off:
+
+```text
+mqttd is not running, so no messages are being collected.
+
+These brokers are configured:
+
+    venice (off)
+
+All of them are off. Turn on the ones to collect from:
+
+    mqtt connect --config /home/alex/test.toml
+
+Start collecting in this terminal:
+
+    mqttd run --config /home/alex/test.toml
+
+Or in the background, now and whenever you log in:
+
+    mqttd service install --config /home/alex/test.toml
+```
+
+Without a broker, it shows how to [add one](./setup.md). With a mistake in the file, it
+names the mistake. The exit code is 1 in every case. A
+[data format](#use-it-in-a-script) has the code `mqtt.daemon.unavailable` instead.
 
 ## Ask a question
 
@@ -163,7 +193,7 @@ A failure has `error` in place of `data`:
 Decide by `code`; the wording of `message` can change. `retryable` says whether
 the same command can succeed later. A value that is absent is left out and never
 written as `null`. The schemas are in `observed-mqtt/cli/schemas/output/`, one per
-command.
+command. `connect` has two: `setup.yaml` is for `--add`, `--edit`, and `--remove`.
 
 ```sh
 result=$(mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h --output json)
