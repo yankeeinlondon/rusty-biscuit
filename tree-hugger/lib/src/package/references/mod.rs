@@ -89,6 +89,7 @@ pub use resolver::{ResolutionLimit, RouteKind, RouteStep};
 use resolver::ResolverFamily;
 use search::{LevelSeed, Side};
 use test_walk::SearchMemo;
+pub(crate) use resolver::ListedTest;
 pub(crate) use test_walk::SeedTests;
 
 /// Name-only dependents in at most this many files are listed; above it
@@ -308,6 +309,19 @@ pub(crate) fn package_references_with_base_ids(
 pub(crate) struct TestsFound {
     pub seeds: Vec<SeedTests>,
     pub coverage: crate::blast_radius::TestSearchCoverage,
+    /// Every placement of every runnable test of the current package, in
+    /// file order; empty unless [`package_references_listing_tests`] asked.
+    pub listed: Vec<ListedTest>,
+    /// Base sources that parsed only with recovery or could not be read or
+    /// analyzed, when a base package was searched for a removal.
+    pub base_coverage: crate::blast_radius::TestSearchCoverage,
+}
+
+/// What a test search returns beside the tests each seed reaches.
+#[derive(Clone, Copy)]
+struct TestMode {
+    include_name_only_test_paths: bool,
+    list: bool,
 }
 
 /// [`package_references_with_base_ids`] and, beside it, the runnable tests
@@ -317,12 +331,22 @@ pub(crate) struct TestsFound {
 pub(crate) fn package_references_with_tests(
     request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>], include_name_only_test_paths: bool,
 ) -> Result<(PackageReferenceReport, TestsFound), TreeHuggerError> {
-    references(request, base_ids, Some(include_name_only_test_paths))
+    references(request, base_ids, Some(TestMode { include_name_only_test_paths, list: false }))
         .map(|(report, tests)| (report, tests.unwrap_or_default()))
 }
 
+/// The tests of [`package_references_with_tests`], name-only helper paths
+/// unfollowed, with [every test of the package](TestsFound::listed). The
+/// package's Rust sources are modeled even when there is no seed.
+pub(crate) fn package_references_listing_tests(
+    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>],
+) -> Result<TestsFound, TreeHuggerError> {
+    references(request, base_ids, Some(TestMode { include_name_only_test_paths: false, list: true }))
+        .map(|(_, tests)| tests.unwrap_or_default())
+}
+
 fn references(
-    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>], tests: Option<bool>,
+    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>], tests: Option<TestMode>,
 ) -> Result<(PackageReferenceReport, Option<TestsFound>), TreeHuggerError> {
     let inventory = request.inventory;
     let mut report = PackageReferenceReport {
@@ -332,7 +356,8 @@ fn references(
         inaccessible: inventory.inaccessible.clone(),
         config_limits: Vec::new(),
     };
-    if request.seeds.is_empty() {
+    let list = tests.is_some_and(|mode| mode.list);
+    if request.seeds.is_empty() && !list {
         let found = tests.map(|_| TestsFound {
             seeds: Vec::new(),
             coverage: crate::blast_radius::TestSearchCoverage {
@@ -340,10 +365,14 @@ fn references(
                 inaccessible: report.inaccessible.clone(),
                 config_limits: Vec::new(),
             },
+            ..TestsFound::default()
         });
         return Ok((report, found));
     }
-    let families: BTreeSet<ResolverFamily> = request.seeds.iter().map(|seed| ResolverFamily::of(seed.language)).collect();
+    let mut families: BTreeSet<ResolverFamily> = request.seeds.iter().map(|seed| ResolverFamily::of(seed.language)).collect();
+    if list {
+        families.insert(ResolverFamily::Rust);
+    }
     let removed: BTreeSet<ResolverFamily> = request
         .seeds
         .iter()
@@ -382,7 +411,7 @@ fn references(
     }
     // The test walk runs after the ordinary search is final, so nothing it
     // searches alone (or finds limited) can change the ordinary report.
-    let found_tests = tests.map(|include_name_only_test_paths| {
+    let found_tests = tests.map(|TestMode { include_name_only_test_paths, list }| {
         let walked = test_walk::walk(&mut current, &mut memo, &test_walk::TestSearch {
             seeds: request.seeds,
             first: &first.sites,
@@ -416,8 +445,25 @@ fn references(
                             !owner.is_test && !owner.is_runnable_test && used_implicitly(&current, &dependent.path, &owner.id)
                         })
                 });
+            // A listing caller plans tests alone, so a helper of test code
+            // with callers no name shows matters as much as shipped code.
+            tests.callers_uncertain |= list
+                && tests.helpers.iter().any(|(path, id)| {
+                    let id = SymbolId(id.clone());
+                    used_implicitly(&current, path, &id) || may_be_rewritten(&current, path, &id)
+                });
         }
-        TestsFound { seeds, coverage }
+        let base_coverage = base.as_ref().map(|base| crate::blast_radius::TestSearchCoverage {
+            limited_files: base.damaged.clone(),
+            inaccessible: base.inventory.inaccessible.iter().chain(&base.failed).cloned().collect(),
+            config_limits: Vec::new(),
+        });
+        TestsFound {
+            seeds,
+            coverage,
+            listed: if list { list_tests(&current) } else { Vec::new() },
+            base_coverage: base_coverage.unwrap_or_default(),
+        }
     });
     report.config_limits = current.config_limits();
     if let Some(base) = &base {
@@ -436,6 +482,22 @@ fn references(
         found
     });
     Ok((report, found_tests))
+}
+
+fn list_tests(side: &Side<'_>) -> Vec<ListedTest> {
+    use rayon::prelude::*;
+
+    let listed: Vec<Vec<ListedTest>> = side
+        .inventory
+        .files
+        .par_iter()
+        .map(|file| {
+            let Some((file, index)) = side.model(&file.path) else { return Vec::new() };
+            let site = resolver::UseSite { path: &file.path, source: &file.source, index };
+            side.resolver(index.language).map(|resolver| resolver.list_tests(&site)).unwrap_or_default()
+        })
+        .collect();
+    listed.into_iter().flatten().collect()
 }
 
 /// A package declaration a reference was proven to bind to.
@@ -578,10 +640,25 @@ fn uncertain_use(side: &Side<'_>, site: &search::RawSite, distance: usize) -> Op
 /// [`PackageResolver::used_implicitly`](resolver::PackageResolver::used_implicitly)
 /// for the declaration `id` of `path`.
 fn used_implicitly(side: &Side<'_>, path: &std::path::Path, id: &SymbolId) -> bool {
+    at_name(side, path, id, |resolver, site, byte| resolver.used_implicitly(site, byte))
+}
+
+/// [`PackageResolver::may_be_rewritten`](resolver::PackageResolver::may_be_rewritten)
+/// for the declaration `id` of `path`.
+fn may_be_rewritten(side: &Side<'_>, path: &std::path::Path, id: &SymbolId) -> bool {
+    at_name(side, path, id, |resolver, site, byte| resolver.may_be_rewritten(site, byte))
+}
+
+/// What `ask` says of the declaration `id` of `path`, asked at the start of
+/// its name; `false` for a declaration the side does not hold.
+fn at_name(
+    side: &Side<'_>, path: &std::path::Path, id: &SymbolId,
+    ask: impl FnOnce(&dyn resolver::PackageResolver, &resolver::UseSite<'_>, u32) -> bool,
+) -> bool {
     let Some((file, index)) = side.model(path) else { return false };
     let name = index.symbols.iter().find(|record| record.id == *id).and_then(|record| record.source.name_span.as_ref());
     name.zip(side.resolver(index.language))
-        .is_some_and(|(name, resolver)| resolver.used_implicitly(&resolver::UseSite { path, source: &file.source, index }, name.start_byte))
+        .is_some_and(|(name, resolver)| ask(resolver, &resolver::UseSite { path, source: &file.source, index }, name.start_byte))
 }
 
 /// One owner reached at a search level.

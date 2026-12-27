@@ -1990,8 +1990,120 @@ dependent search alone is `tree_hugger::package_references`, over a
 `tree_hugger::package::references`); pass a base `PackageInventory`
 (`PackageInventory::capture_base`) to trace removed declarations, and a
 `depth` above one to follow dependents further. It finds no tests: test
-discovery is available only through `blast_radius`.
+discovery is available only through `blast_radius` and `analyze`, below.
 [Using the Library](./library.md#blast-radius) has more.
+
+### Analyzing two committed revisions
+
+`blast_radius` compares the checkout on disk with a base commit, so its answer
+depends on that checkout: an untracked file or an ignore rule can change it. A
+tool that must give every machine the same answer, such as a CI planner, can
+compare two committed revisions instead with
+`tree_hugger::blast_radius::snapshot::analyze`. It covers one Rust package and
+answers one question: which tests does each change reach?
+
+You supply both revisions by implementing `SnapshotView`, which lists and reads
+files. Everything comes from those two views. `analyze` reads no file on disk,
+ignore rule, configuration, environment variable or cache.
+
+This example keeps each revision in a map. A real view would read Git objects.
+
+```rust
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use tree_hugger::blast_radius::snapshot::{SnapshotRequest, SnapshotView, analyze};
+
+struct Revision(BTreeMap<String, Vec<u8>>);
+
+impl SnapshotView for Revision {
+    fn files_under(&self, directory: &str) -> Vec<String> {
+        let prefix = if directory.is_empty() { String::new() } else { format!("{directory}/") };
+        self.0.keys().filter(|path| path.starts_with(&prefix)).cloned().collect()
+    }
+
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.get(path).cloned())
+    }
+}
+
+let manifest = "[package]\nname = \"demo\"\nedition = \"2024\"\n";
+let revision = |test: &str| Revision(BTreeMap::from([
+    ("demo/Cargo.toml".to_string(), manifest.into()),
+    ("demo/tests/api.rs".to_string(), test.into()),
+]));
+let base = revision("#[test]\nfn adds() { assert_eq!(1 + 1, 2); }\n");
+let head = revision("#[test]\nfn adds() { assert_eq!(2 + 2, 4); }\n");
+
+let report = analyze(SnapshotRequest {
+    directory: "demo",
+    base: &base,
+    head: &head,
+    changed: &["demo/tests/api.rs".to_string()],
+    depth: NonZeroUsize::new(3).unwrap(),
+})?;
+let test = &report.changes[0].tests[0];
+assert_eq!(test.name.as_deref(), Some("adds"));
+assert_eq!(test.target.as_ref().map(|target| target.name.as_str()), Some("api"));
+```
+
+Pass every changed path in `changed`. Paths outside the package, in a package
+nested inside it, or not Rust are ignored.
+
+The report has four parts:
+
+| Field | What it holds |
+| --- | --- |
+| `changes` | One entry per changed declaration, file-level edit or moved file, with the tests it reaches and why that list may be incomplete |
+| `limits` | What limited every search: a file with a syntax error, an unreadable file, configuration that could not be used |
+| `errors` | Changed files that could not be read or analyzed; their declarations are in no entry of `changes` |
+| `tests` | Every test found in the head revision, once per test binary that compiles it |
+
+Three things differ from `blast_radius`:
+
+- A test selects itself even when only its formatting changed, and a
+  formatting-only edit outside every declaration is a file-level change.
+- An unreadable file is an error or a limit. It is never treated as deleted.
+- Ignore files have no effect, because every committed file counts.
+
+#### Deciding whether to trust a test list
+
+Judge each change on its own. Its test list is complete only when all of these
+hold:
+
+- The report has no `errors` and no `limits`.
+- The change's `uncertainties` is empty.
+- The change is a declaration. File-level edits and moves have no name to
+  search for, so their test lists are always empty.
+- The list is not empty. A changed `#[test_log::test]` function, for example,
+  reaches nothing because its attribute is
+  [not a recognized test marker](#what-counts-as-a-test).
+
+`uncertainties` holds reasons such as `NameOnly` (a test matched by name
+alone) and `UnexpandedHelper` (the search stopped at the requested depth). Two
+of them cover uses that no name leads to:
+
+- `FileFallback`: the change is used outside every declaration, for example in
+  a macro that may write tests. Every recognized test of that file is
+  selected, but the ones the macro writes are not in the list.
+- `UncertainCaller`: a declaration on the way may be used without its name (a
+  `Drop` implementation) or be rewritten by an attribute macro (a fixture).
+
+Each test also says how certain its name is:
+
+- `condition` is the `cfg` it depends on other than `test`, on the test itself
+  or on a module or file around it: `#[cfg(unix)] mod sockets;` gives `unix` to
+  every test in that module. The test may not exist on the machine you plan
+  for.
+- `ignored` is set by `#[ignore]`, also inside a `cfg_attr`.
+- `expands` is set when the function may run under other names, as an `rstest`
+  does with one name per case.
+- `unplaced` gives the [reason](#unplaced-tests) no test binary is known; `name`
+  is then `None`.
+
+`tests` lists only functions written in the package's own files. Tests a
+`macro_rules!` or `proptest!` call writes are missing from it, and so are tests in a
+module file outside the package directory. Do not read a name's absence as
+proof that a binary has no such test.
 
 ## Related pages
 

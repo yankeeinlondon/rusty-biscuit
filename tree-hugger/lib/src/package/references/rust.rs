@@ -12,6 +12,7 @@ pub(crate) mod dependencies;
 pub(crate) mod exports;
 mod facts;
 mod generics;
+mod listing;
 mod lookup;
 mod members;
 pub(crate) mod modules;
@@ -30,7 +31,7 @@ use tree_sitter::Tree;
 use super::config::ConfigLimit;
 use super::inventory::PackageInventory;
 use super::resolver::{
-    ImplClause, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
+    ImplClause, ListedTest, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
     TestPlacementFact, UnresolvedContext, UseSite,
 };
 use crate::package::manifest::{CargoManifest, RustEdition};
@@ -1012,6 +1013,14 @@ impl PackageResolver for RustResolver {
 
     fn test_placements(&self, site: &UseSite<'_>, record: &SymbolRecord) -> Vec<TestPlacementFact> {
         self.rust_test_placements(site, record)
+    }
+
+    fn may_be_rewritten(&self, site: &UseSite<'_>, byte: u32) -> bool {
+        self.rust_may_be_rewritten(site, byte)
+    }
+
+    fn list_tests(&self, site: &UseSite<'_>) -> Vec<ListedTest> {
+        self.rust_list_tests(site)
     }
 
     fn placement_identity(&self, key: PlacementKey) -> Option<PlacementIdentity> {

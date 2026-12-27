@@ -59,6 +59,7 @@ mod resolver_tests;
 mod rule_registry_consistency;
 mod runnable_nextest;
 mod rust_input_reads;
+mod snapshot;
 mod symbol_index_design;
 mod symbols_adapter;
 mod symbols_async;
