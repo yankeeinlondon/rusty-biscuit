@@ -399,8 +399,9 @@ esac
         run = self.dispatch("run", "all")
         self.assertEqual(run.returncode, 1)
         self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("ran:")],
-                         [f"ran:local --install-tools {self.root.name}",
-                          "ran:guest --install-tools rusty-biscuit", "ran:mac --install-tools rusty-biscuit"])
+                         [f"ran:local --install-tools --wait {self.root.name}",
+                          "ran:guest --install-tools --wait rusty-biscuit",
+                          "ran:mac --install-tools --wait rusty-biscuit"])
         self.assertNotIn("old-destination-policy", run.stdout)
         status = self.dispatch("status", "all")
         self.assertEqual(status.returncode, 1)
@@ -436,7 +437,7 @@ esac
         shutil.rmtree(self.remote)
         (fallback / "scripts").mkdir(parents=True)
         (fallback / "scripts" / "sweep.sh").write_text("echo old-destination-policy\n")
-        for operation, expected in (("run", "ran:guest --install-tools rusty-biscuit"),
+        for operation, expected in (("run", "ran:guest --install-tools --wait rusty-biscuit"),
                                     ("status", f"Sweep preview: guest bold {fallback}")):
             for code in ("0", "3"):
                 with self.subTest(operation=operation, code=code):
@@ -3114,6 +3115,25 @@ def write(path, text):
     path.write_text(text)
 
 
+def pin_toolchain(directory):
+    """Build `directory` with this repository's Rust, not the host default.
+
+    cargo-sweep recognizes a profile by its `.fingerprint` directory. A newer
+    default toolchain can lay `target` out without one, which would test a
+    layout this repository's targets do not have.
+    """
+    shutil.copyfile(SCRIPTS.parent / "rust-toolchain.toml", directory / "rust-toolchain.toml")
+
+
+def settle():
+    """Make `st_blocks` final: ZFS allocates, and compresses, only when a write reaches disk."""
+    os.sync()
+
+
+def allocated(path):
+    return os.lstat(path).st_blocks * 512
+
+
 def crate(directory, name, *, workspace=False):
     write(directory / "Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
           + ("\n[workspace]\n" if workspace else ""))
@@ -4350,6 +4370,58 @@ class EngineTests(ScopeFixture):
                       f"  Artifacts older than 14 days: {self.primary / 'target'} (checkout {self.primary})\n",
                       out)
 
+    def waited(self, *answers, **options):
+        """A `--wait` run whose build checks answer in turn, then stay quiet; no real sleeping."""
+        checks = iter(answers)
+        with patch.object(report.time, "sleep", lambda seconds: None), \
+                patch.object(report, "describe_builds", lambda: "cargo in /src/repo"):
+            return self.sweep("--wait", building=lambda: next(checks, False), **options)
+
+    def test_a_requested_sweep_waits_for_a_running_build_then_cleans(self):
+        code, out, _ = self.waited(True, True, True)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("Waiting for build processes to finish: cargo in /src/repo. "
+                                       "Press Ctrl-C to cancel.\nBuild processes finished; sweeping now.\nSweeping "),
+                        out)
+        self.assertNotIn("deferred", out)
+        self.assertTrue(out.endswith("Sweep complete.\n"), out)
+
+    def test_a_build_starting_between_passes_is_waited_out_and_the_targets_found_again(self):
+        state = {"active": False}
+        checkout = self.primary / "target" / "debug" / "incremental" / "clone"
+
+        def build_starts(arguments):
+            # Only the first pass is interrupted; the build leaves a Git checkout in the target.
+            if not checkout.exists():
+                checkout.mkdir(parents=True)
+                git(checkout, "init", "-q")
+                state.update(active=True)
+
+        cargo = FakeCargoSweep(after=build_starts)
+        with patch.object(report.time, "sleep", lambda seconds: state.update(active=False)), \
+                patch.object(report, "describe_builds", lambda: "cargo"):
+            code, out, _ = self.sweep("--wait", cargo=cargo, building=lambda: state["active"])
+        self.assertEqual(code, 0, out)
+        first, second = out.split("Build processes finished; sweeping now.\n")
+        self.assertIn("Sweep paused because a build started.\nPasses applied:\n", first)
+        self.assertIn(f"Skipped target {self.primary / 'target'}: contains the Git checkout at {checkout}", second)
+        self.assertTrue(second.endswith("Sweep complete.\n"), out)
+
+    def test_a_cancelled_or_abandoned_wait_cleans_nothing(self):
+        def interrupt(seconds):
+            raise KeyboardInterrupt
+
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        for name, sleep, out, expected in (("cancelled", interrupt, None, 130),
+                                           ("caller gone", lambda seconds: None, Gone(), 1)):
+            cargo = FakeCargoSweep()
+            with self.subTest(name), patch.object(report.time, "sleep", sleep):
+                code, _, err = self.sweep("--wait", cargo=cargo, building=lambda: True, out=out)
+                self.assertEqual((code, cargo.calls), (expected, []), err)
+
     def test_a_build_deferral_after_an_unassessed_part_names_it_and_exits_nonzero(self):
         denied = self.primary / "crates" / "private"
         denied.mkdir(parents=True)
@@ -4577,14 +4649,18 @@ class EngineTests(ScopeFixture):
         stale, excess = target / "stale", target / "excess"
         for path in (stale, excess):
             path.write_bytes(b"x" * 8192)
+        settle()
         replies = {(str(target), "--time", True): candidates(stale),
                    (str(target), "--maxsize", True): candidates(stale, excess, criterion="--maxsize",
                                                                 excess=12_288)}
         code, out, _ = self.sweep("--dry-run", cargo=FakeCargoSweep(replies), cwd=self.primary)
         self.assertEqual(code, 0, out)
         cap = out.split("Expected to reclaim:\n")[1]
-        self.assertRegex(cap, r"Artifacts older than 14 days +~8\.0 KiB")
-        self.assertRegex(cap, r"Cargo size cap \(200 GB\) \(estimated share\) +~4\.0 KiB")
+        # The 12 KiB overage less the 8 KiB already credited is half of `excess`.
+        for label, size in (("Artifacts older than 14 days", allocated(stale)),
+                            ("Cargo size cap (200 GB) (estimated share)", allocated(excess) // 2)):
+            cell = report.size_cell(size, estimated=True).strip()
+            self.assertRegex(cap, rf"{re.escape(label)} +{re.escape(cell)}\n")
 
     def test_a_nested_targets_cap_subtracts_what_the_other_targets_cap_already_removes_under_it(self):
         outer = self.root / "shared cache"
@@ -4593,6 +4669,7 @@ class EngineTests(ScopeFixture):
         credited, other = inner / "credited", inner / "other"
         credited.write_bytes(b"x" * 16384)
         other.write_bytes(b"y" * 8192)
+        settle()
         replies = {(str(outer), "--maxsize", True): candidates(credited, criterion="--maxsize", excess=16_384),
                    (str(inner), "--maxsize", True): candidates(other, criterion="--maxsize", excess=12_288)}
         big, small = (path.stat().st_blocks * 512 for path in (credited, other))
@@ -4624,6 +4701,7 @@ class EngineTests(ScopeFixture):
         (build / "output").write_bytes(b"y" * 4096)
         excess = target / "excess"
         excess.write_bytes(b"z" * 8192)
+        settle()
         once = sum(os.lstat(os.path.join(directory, name)).st_blocks * 512
                    for directory, names, files in os.walk(build) for name in (*names, *files))
         once += build.lstat().st_blocks * 512
@@ -4635,8 +4713,11 @@ class EngineTests(ScopeFixture):
         code, out, _ = self.sweep("--dry-run", cargo=FakeCargoSweep(replies), cwd=self.primary, env=env)
         self.assertEqual(code, 0, out)
         reclaim = out.split("Expected to reclaim:\n")[1]
-        self.assertRegex(reclaim, r"Cargo size cap \(200 GB\) \(estimated share\) +~4\.0 KiB")
-        total = report.size_cell(once + 4096, estimated=True).strip()
+        # The 16 KiB overage less the 12 KiB already credited is half of `excess`.
+        share = allocated(excess) // 2
+        cell = report.size_cell(share, estimated=True).strip()
+        self.assertRegex(reclaim, rf"Cargo size cap \(200 GB\) \(estimated share\) +{re.escape(cell)}\n")
+        total = report.size_cell(once + share, estimated=True).strip()
         self.assertRegex(reclaim, rf"Estimated reclaim +{re.escape(total)}\n")
 
         # The capacity projection sees the subtree once and stays below the floor.
@@ -4671,8 +4752,14 @@ class RealCargoSweepTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
+        if not self.refreshes_access_times() and os.path.isdir("/dev/shm"):
+            # A `noatime` temporary directory would skip the access-time cases.
+            memory = tempfile.TemporaryDirectory(dir="/dev/shm")
+            self.addCleanup(memory.cleanup)
+            self.root = Path(memory.name).resolve()
         self.project = self.root / "aged"
         crate(self.project, "aged")
+        pin_toolchain(self.project)
         self.cache = self.root / "cache"
         self.cache.mkdir()
         env = {key: value for key, value in os.environ.items()
@@ -4845,6 +4932,7 @@ class RealCargoSweepTests(unittest.TestCase):
         # reads those fingerprints as well.
         inner = self.root / "inner"
         crate(inner, "inner")
+        pin_toolchain(inner)
         nested = self.project / "target" / "dest" / "linked"
         write(inner / ".cargo" / "config.toml", f"[build]\ntarget-dir = {str(nested)!r}\n")
         env = {key: value for key, value in os.environ.items()
@@ -4911,10 +4999,12 @@ class RealOutDirCheckoutTests(unittest.TestCase):
         env.update(RUSTC_WRAPPER="", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_INCREMENTAL="1")
         project = cls.template / "repo"
         crate(project, "scripted")
+        pin_toolchain(project)
         write(project / "build.rs", "fn main() {}\n")
         git(project, "init", "-q")
         source = cls.template / "source"
         crate(source, "vendored")
+        pin_toolchain(source)
         git(source, "init", "-q")
         git(source, "add", "-A")
         git(source, "commit", "-q", "-m", "vendored")
@@ -5069,7 +5159,7 @@ esac
                 prefix = "powershell.exe -NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand "
                 self.assertTrue(command.startswith(prefix), command[:120])
                 loader = base64.b64decode(command[len(prefix):]).decode("utf-16-le")
-                self.assertEqual(loader, (SCRIPTS / "windows-sweep-remote.ps1").read_text())
+                self.assertEqual(loader, (SCRIPTS / "windows-sweep-remote.ps1").read_bytes().decode())
                 bundle = json.loads(base64.b64decode((self.root / "stdin").read_text()))
                 self.assertEqual((bundle["operation"], bundle["style"], bundle["clone"]),
                                  (operation, render, "caller--feat/rusty-biscuit"))

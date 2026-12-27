@@ -9,6 +9,7 @@ param(
     [string]$CargoSweepPath = "",
     [string]$LogPath = "",
     [switch]$DryRun,
+    [switch]$Wait,
     [string]$RepositoryAnchor = ""
 )
 
@@ -17,7 +18,9 @@ param(
 # Without -RepoRoot, run and -DryRun cover every live worktree of the
 # repository that holds this script (or -RepositoryAnchor, which the remote
 # dispatcher passes for the destination checkout). -RepoRoot limits cleanup to
-# that one checkout, as the Windows build preflight requires.
+# that one checkout, as the Windows build preflight requires. -Wait, which
+# `just sweep` passes, waits for running builds instead of deferring; the
+# scheduled task and the preflight (which runs inside a build) never wait.
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "windows-sweep-scope.ps1")
@@ -88,7 +91,7 @@ $opened = [bool]$log
 $script:SweepExitCode = 1
 & {
     Invoke-SweepScheduledRun -Anchor $anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
-        -CargoSweepPath $CargoSweepPath
+        -CargoSweepPath $CargoSweepPath -Wait:$Wait
 } *>&1 | Out-String -Stream | Copy-SweepRunOutput -Log $log
 if ($log) {
     try {

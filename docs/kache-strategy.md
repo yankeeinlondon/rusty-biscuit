@@ -340,6 +340,21 @@ External targets that are in use are also
 protected from the [stale-target pass](#sweep-script), which only removes
 directories that nothing in scope uses.
 
+#### Cargo's newer target layout is not cleaned
+
+`cargo-sweep` 0.8 finds build output by looking for a `.fingerprint` directory
+in each profile (`target/debug/.fingerprint`). Cargo 1.100 no longer creates
+one: it keeps each unit's output and fingerprint together under
+`target/debug/build/<package>/<hash>/`. In a target built that way,
+`cargo-sweep` reports `nothing` to clean, so the age, toolchain, and size
+passes free no space and still succeed. Only the incremental-cache pass works.
+
+This repository's own builds are unaffected while `rust-toolchain.toml` pins a
+version with the older layout (1.98.1 has it). Before advancing the pin, check
+that the installed `cargo-sweep` supports the new layout. The tests in
+`scripts/test-sweep.py` that run the real `cargo-sweep` build with the pinned
+toolchain, so they fail if it does not.
+
 ### Read the preview
 
 `just sweep-status` estimates and never removes anything. Every figure that
@@ -612,7 +627,28 @@ measurement as `volume <root> free_gib=… freed_gib=…`.
 A sweep checks for running build processes before each destructive step:
 `cargo`, `rustc`, `clippy-driver`, and `cargo-nextest` on Linux, WSL2, and
 macOS; `cargo`, `rustc`, `clippy-driver`, `link`, and `lld-link` on native
-Windows. When one is running, the sweep stops cleanly and exits 0, or 1 when
+Windows. What happens next depends on who started the sweep.
+
+**`just sweep` waits.** It names the running build, waits for it to finish, and
+then sweeps. This applies to another machine (`just sweep build-win`) too:
+
+```text
+Waiting for build processes to finish: cargo, rustc (12) in ~/wt/rusty-biscuit/feat-a. Press Ctrl-C to cancel.
+Still waiting after 1 min: cargo, rustc (3) in ~/wt/rusty-biscuit/feat-a.
+Build processes finished; sweeping now.
+```
+
+It reports again every minute while it waits. Press Ctrl-C to give up; nothing
+is cleaned while a build runs. If a build starts partway through, the sweep
+finishes the pass it is on, reports what it applied, and waits again. After
+every wait it looks up the checkouts and targets afresh, because the build may
+have changed which ones are safe to clean. A process that never exits, such as
+a server left running under `cargo run`, keeps the sweep waiting; the message
+says what to stop.
+
+**A scheduled sweep defers.** Nobody is there to wait, and the next run tries
+again. `scripts/sweep.sh` and the Windows build preflight do the same. The
+sweep stops cleanly and exits 0, or 1 when
 part of the scope was left unassessed, including a worktree that disappeared
 before the sweep stopped. On Linux,
 WSL2, and macOS it prints `Sweep deferred because build processes are active.`

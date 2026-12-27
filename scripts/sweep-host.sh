@@ -138,10 +138,10 @@ trap '"'"'rm -rf -- "$staged"'"'"' EXIT
 tar -xf - -C "$staged"
 cd -- "$repo"
 . "$staged/cargo-path.sh"
-mode=--status
-[ "$operation" != run ] || mode=--install-tools
+set -- --status
+[ "$operation" != run ] || set -- --install-tools --wait
 status=0
-python3 -B "$staged/sweep-report.py" "$mode" < /dev/null || status=$?
+python3 -B "$staged/sweep-report.py" "$@" < /dev/null || status=$?
 exit "$status"'
             # Quotes stay out of the substitution itself: Bash 3.2 (macOS)
             # keeps the backslashes of a quoted replacement, Bash 5 does not.
@@ -162,8 +162,10 @@ case "$platform" in
             exec powershell.exe -NoProfile -ExecutionPolicy Bypass \
                 -File scripts/windows-sweep-preview.ps1 -Style "$render"
         fi
+        wait_flag=()
+        [[ "$operation" != run ]] || wait_flag=(-Wait)
         exec powershell.exe -NoProfile -ExecutionPolicy Bypass \
-            -File scripts/windows-cargo-sweep.ps1 -Operation "$operation"
+            -File scripts/windows-cargo-sweep.ps1 -Operation "$operation" "${wait_flag[@]+"${wait_flag[@]}"}"
         ;;
     Darwin | Linux) ;;
     *) echo "sweep: unsupported platform: $platform" >&2; exit 2 ;;
@@ -179,7 +181,7 @@ fi
 source scripts/cargo-path.sh
 result=0
 if [[ "$operation" == run ]]; then
-    python3 -B scripts/sweep-report.py --install-tools < /dev/null || result=$?
+    python3 -B scripts/sweep-report.py --install-tools --wait < /dev/null || result=$?
 else
     python3 -B scripts/sweep-report.py --status < /dev/null || result=$?
 fi

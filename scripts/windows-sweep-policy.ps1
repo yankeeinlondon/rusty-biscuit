@@ -15,6 +15,8 @@
 # sweep-schedule-contract: 1
 
 $script:SweepBuildProcesses = @("cargo", "rustc", "clippy-driver", "link", "lld-link")
+$script:SweepWaitPollSeconds = 2
+$script:SweepWaitReportSeconds = 60
 $script:SweepUnits = @{ B = 1.0; KiB = 1KB; MiB = 1MB; GiB = 1GB; TiB = 1TB; PiB = 1PB }
 $script:SweepCulture = [Globalization.CultureInfo]::InvariantCulture
 
@@ -25,6 +27,26 @@ function Get-SweepActiveBuild {
         return $null
     }
     return (@($busy | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ", ")
+}
+
+# Blocks until no build is running, saying what is being waited for.
+function Wait-SweepBuild {
+    $busy = Get-SweepActiveBuild
+    if (-not $busy) {
+        return
+    }
+    Write-Output "$(Get-SweepStamp) Waiting for build processes to finish: $busy. Press Ctrl-C to cancel."
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    $reported = 0
+    while ($busy) {
+        Start-Sleep -Seconds $script:SweepWaitPollSeconds
+        $busy = Get-SweepActiveBuild
+        if ($busy -and $started.Elapsed.TotalSeconds - $reported -ge $script:SweepWaitReportSeconds) {
+            $reported = $started.Elapsed.TotalSeconds
+            Write-Output "$(Get-SweepStamp) Still waiting after $([int][Math]::Floor($started.Elapsed.TotalMinutes)) min: $busy."
+        }
+    }
+    Write-Output "$(Get-SweepStamp) Build processes finished; sweeping now."
 }
 
 function Get-SweepCapLabel([int]$MaxSizeGB) {
@@ -602,6 +624,7 @@ function Write-SweepDeferral([string]$Busy, [string[]]$Completed = @(), [string[
         Write-Output "$(Get-SweepStamp) sweep incomplete: $($Incomplete -join '; ')"
     }
     $script:SweepExitCode = if ($Incomplete.Count -gt 0) { 1 } else { 0 }
+    $script:SweepDeferred = $true
 }
 
 # The scheduled and manual run behind windows-cargo-sweep.ps1, whose output the
@@ -609,17 +632,23 @@ function Write-SweepDeferral([string]$Busy, [string[]]$Completed = @(), [string[
 # including a startup deferral, a missing tool, and an unexpected error, writes
 # an outcome line that Get-SweepLastLoggedResult reads, so the log never keeps
 # describing an earlier run. Sets $script:SweepExitCode as Invoke-SweepRun does.
+# With -Wait, a build is waited out instead, and the run then starts over from
+# discovery, because the build may have changed which targets are safe to clean.
 function Invoke-SweepScheduledRun {
     param(
         [Parameter(Mandatory)] [string]$Anchor,
         [string]$RepoRoot = "",
         [int]$MaxSizeGB = 80,
         [string]$CargoPath = "",
-        [Parameter(Mandatory)] [string]$CargoSweepPath
+        [Parameter(Mandatory)] [string]$CargoSweepPath,
+        [switch]$Wait
     )
     $script:SweepExitCode = 1
     try {
-        $busy = Get-SweepActiveBuild
+        if ($Wait) {
+            Wait-SweepBuild
+        }
+        $busy = if ($Wait) { $null } else { Get-SweepActiveBuild }
         if ($busy) {
             Write-SweepDeferral -Busy $busy
             return
@@ -637,8 +666,15 @@ function Invoke-SweepScheduledRun {
                 "run 'just _ensure-cargo-sweep'. Nothing was cleaned.")
             return
         }
-        Invoke-SweepRun -Anchor $Anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
-            -CargoSweepPath $CargoSweepPath
+        while ($true) {
+            $script:SweepDeferred = $false
+            Invoke-SweepRun -Anchor $Anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
+                -CargoSweepPath $CargoSweepPath
+            if (-not ($Wait -and $script:SweepDeferred)) {
+                break
+            }
+            Wait-SweepBuild
+        }
     } catch {
         # Passes that completed before the error are logged above as `sweep complete`.
         Write-Output "$(Get-SweepStamp) sweep failed: $(Get-SweepErrorText $_)."

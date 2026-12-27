@@ -951,6 +951,23 @@ Invoke-Case "a build starting between targets defers the run with its completed 
     Assert-Contains (Get-SweepLastLoggedResult $log) "deferred "
 }
 
+Invoke-Case "a requested run waits out builds before and between targets, then finishes" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    # Busy at startup, quiet for the first target, busy before the second, then quiet.
+    $script:BuildAnswers = New-Object System.Collections.Queue
+    foreach ($answer in "cargo", $null, $null, "rustc", "rustc", $null) { $script:BuildAnswers.Enqueue($answer) }
+    function Get-SweepActiveBuild { if ($script:BuildAnswers.Count) { return $script:BuildAnswers.Dequeue() } }
+    function Start-Sleep { }
+    $run = (Invoke-SweepScheduledRun -Anchor $f.Primary -CargoPath $script:Cargo -CargoSweepPath $script:FakeSweep -Wait) -join "`n"
+    Assert-Equal 0 $script:SweepExitCode $run
+    Assert-Contains $run "Waiting for build processes to finish: cargo. Press Ctrl-C to cancel."
+    Assert-Contains $run "Waiting for build processes to finish: rustc. Press Ctrl-C to cancel."
+    Assert-Equal 2 @($run -split "`n" | Where-Object { $_ -match "Build processes finished; sweeping now" }).Count "waits"
+    Assert-Contains (@($run -split "`n")[-1]) "sweep finished. Completed passes: "
+    Assert-Equal 3 @(Get-FakeCalls).Count "one pass before the second wait, both after it"
+}
+
 # The later checkout's .git goes at the build check named by $script:LoseAt,
 # after the first confirmation and before the run reaches that checkout's target.
 Invoke-Case "a checkout lost before a deferral or failure between targets is named and the run is incomplete" {

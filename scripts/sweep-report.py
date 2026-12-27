@@ -18,7 +18,8 @@ overlaps.
 Usage: sweep-report.py [--dry-run] [ROOT ...]
 Internal: --status (preview plus the registered schedule, read through
 sweep-schedule.py), --install-tools (execution installs cargo-sweep after the
-build check).
+build check), --wait (execution waits for running builds instead of deferring;
+`just sweep` passes it, the schedulers do not).
 
 Design: fixes/2026-11-01-fix-broken-sweep/spec.md (see "Required behavior").
 Python 3.9 and the standard library only: the macOS build host runs 3.9.
@@ -49,6 +50,8 @@ import sweep_scope  # noqa: E402
 
 GIB = 1024**3
 BUILD_PROCESSES = "cargo|rustc|clippy-driver|cargo-nextest"
+WAIT_POLL_SECONDS = 2
+WAIT_REPORT_SECONDS = 60
 INCREMENTAL = "Incremental caches"
 INSTALLED = "Artifacts from removed toolchains"
 ORPHANS = "Stale external targets"
@@ -200,6 +203,45 @@ def building():
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except OSError:
         return False
+
+
+def describe_builds():
+    """The running build processes and, where /proc tells, the directories Cargo runs in."""
+    try:
+        listed = subprocess.run(["pgrep", "-l", "-x", BUILD_PROCESSES], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    except OSError:
+        listed = ""
+    processes = [line.split(None, 1) for line in listed.splitlines() if len(line.split(None, 1)) == 2]
+    counts = Counter(name for _, name in processes)
+    directories = set()
+    for pid, name in processes:
+        if name.startswith("cargo"):
+            try:
+                directories.add(os.readlink(f"/proc/{pid}/cwd"))
+            except OSError:
+                pass
+    names = ", ".join(name if count == 1 else f"{name} ({count})" for name, count in sorted(counts.items()))
+    return (names or "a build") + (f" in {', '.join(sorted(directories))}" if directories else "")
+
+
+def wait_for_builds():
+    """Block until no build is running, saying what is being waited for.
+
+    Raises OSError when the output is gone. A remote sweep outlives a caller
+    that disconnects, and must not start cleaning once nobody is waiting for it.
+    """
+    if not building():
+        return
+    print(f"Waiting for build processes to finish: {describe_builds()}. Press Ctrl-C to cancel.", flush=True)
+    started = reported = time.monotonic()
+    while building():
+        time.sleep(WAIT_POLL_SECONDS)
+        now = time.monotonic()
+        if now - reported >= WAIT_REPORT_SECONDS and building():
+            print(f"Still waiting after {int((now - started) // 60)} min: {describe_builds()}.", flush=True)
+            reported = now
+    print("Build processes finished; sweeping now.", flush=True)
 
 
 def volume_usage(path):
@@ -1336,12 +1378,12 @@ class OutputGuard:
         return getattr(self.stream, name)
 
 
-def execute_guarded(settings, selection, scope, install_tools):
-    """`execute` with its output guarded; a lost report turns a successful exit into 1."""
+def execute_guarded(settings, selection, scope, install_tools, wait=False):
+    """`execute` with its output guarded; a lost report turns a successful exit or a pause into 1."""
     saved = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = guards = OutputGuard(saved[0]), OutputGuard(saved[1])
     try:
-        code = execute(settings, selection, scope, install_tools)
+        code = execute(settings, selection, scope, install_tools, wait)
         for guard in guards:
             guard.flush()
     finally:
@@ -1367,7 +1409,8 @@ def execute_guarded(settings, selection, scope, install_tools):
     return code or 1
 
 
-def execute(settings, selection, scope, install_tools):
+def execute(settings, selection, scope, install_tools, wait=False):
+    """Run the passes and return the exit code, or None when `wait` is set and a build interrupted them."""
     run = Run(settings, selection, scope)
     print(f"Sweeping {len(selection.roots)} checkout(s):")
     for root in selection.roots:
@@ -1397,7 +1440,8 @@ def execute(settings, selection, scope, install_tools):
         return 1
     if stopped is not None:
         if isinstance(stopped, Deferred):
-            print("Sweep deferred because build processes are active.")
+            print("Sweep paused because a build started." if wait
+                  else "Sweep deferred because build processes are active.")
         else:
             print(f"Sweep failed during {stopped.label} on {stopped.location}: {stopped.detail}. "
                   f"That pass may be partially applied; no further cleanup ran.")
@@ -1405,6 +1449,8 @@ def execute(settings, selection, scope, install_tools):
         run.report_volumes()
         # A build deferral is a successful exit only when nothing was left unassessed.
         unassessed = run.print_unassessed("These parts were left unassessed:")
+        if wait and isinstance(stopped, Deferred):
+            return None
         return 1 if unassessed or isinstance(stopped, Failed) else 0
     run.report_volumes()
     run.print_applied()
@@ -1538,7 +1584,7 @@ def draw(preview, schedule=None, *, mode="plain"):
 
 
 def parse_arguments(argv):
-    options = {"dry_run": False, "status": False, "install_tools": False}
+    options = {"dry_run": False, "status": False, "install_tools": False, "wait": False}
     roots = []
     arguments = iter(argv)
     for argument in arguments:
@@ -1552,6 +1598,8 @@ def parse_arguments(argv):
             options["dry_run"] = options["status"] = True
         elif argument == "--install-tools":
             options["install_tools"] = True
+        elif argument == "--wait":
+            options["wait"] = True
         elif argument.startswith("-"):
             raise UsageError(f"unknown option: {argument}")
         else:
@@ -1572,14 +1620,29 @@ def main(argv=None):
     except OSError as error:
         print(f"sweep: cannot read the launch directory: {error}", file=sys.stderr)
         return 1
-    try:
-        selection = sweep_scope.select_roots(roots, launch_dir)
-        scope = sweep_scope.collect_targets(selection)
-    except sweep_scope.ScopeError as error:
-        print(f"sweep: {error.location}: {error.detail}", file=sys.stderr)
-        return 1
-    if not options["dry_run"]:
-        return execute_guarded(settings, selection, scope, options["install_tools"])
+    wait = options["wait"] and not options["dry_run"]
+    while True:
+        if wait:
+            try:
+                wait_for_builds()
+            except KeyboardInterrupt:
+                print("\nSweep cancelled while waiting for build processes.", file=sys.stderr)
+                return 130
+            except OSError:
+                return 1
+        # Discovered again after every wait: a build can add worktrees, or
+        # leave a Git checkout inside a target, which must then be skipped.
+        try:
+            selection = sweep_scope.select_roots(roots, launch_dir)
+            scope = sweep_scope.collect_targets(selection)
+        except sweep_scope.ScopeError as error:
+            print(f"sweep: {error.location}: {error.detail}", file=sys.stderr)
+            return 1
+        if options["dry_run"]:
+            break
+        code = execute_guarded(settings, selection, scope, options["install_tools"], wait)
+        if code is not None:
+            return code
 
     preview = Preview(settings, selection, scope)
     drive(preview, settings, selection, scope)
