@@ -1402,7 +1402,7 @@ fn decided_in(store: Arc<MemoryStore>, environment: &str, plan: &[u8]) -> (CellS
 fn captured_bundle(run: &str) -> Arc<MemoryStore> {
     let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
     let plan = parsed_plan(&proof_plan());
-    let identity = ready(evidence_client::recording::staged::cell_identity(&EmptyTree, &plan, &ObjectId(HEAD.to_owned()), "alpha", "L1"))
+    let identity = ready(evidence_client::recording::staged::cell_identity(&EmptyTree, &plan, None, &ObjectId(HEAD.to_owned()), "alpha", "L1"))
         .expect("the plan's identity");
     let root = attempt.path("run");
     std::fs::create_dir_all(&root).expect("run root");

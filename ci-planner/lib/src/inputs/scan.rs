@@ -716,9 +716,15 @@ struct Matcher {
     /// The last component any matching literal must end with: a candidate's
     /// file name, or a directory containing one.
     needles: HashSet<String>,
+    /// Every path a literal resolves to matches, whatever the candidates.
+    every: bool,
 }
 
 impl Matcher {
+    fn every() -> Self {
+        Self { every: true, ..Self::new(std::iter::empty()) }
+    }
+
     fn new<'a>(candidates: impl IntoIterator<Item = &'a String>) -> Self {
         let exact: BTreeSet<String> = candidates.into_iter().filter_map(|entry| normalize(entry)).collect();
         let mut directories: HashMap<String, BTreeSet<String>> = HashMap::new();
@@ -735,17 +741,21 @@ impl Matcher {
             exact,
             directories,
             needles,
+            every: false,
         }
     }
 
     fn may_match(&self, literal: &str) -> bool {
-        self.needles.contains(last_component(literal))
+        self.every || self.needles.contains(last_component(literal))
     }
 
     /// The candidate paths `resolved` names, as a file or (for a
     /// root-anchored join only) as a containing directory that is not where
     /// the package itself lives.
     fn matches(&self, resolved: &str, manifest_dir: &str, directories: bool) -> Vec<String> {
+        if self.every {
+            return vec![resolved.to_owned()];
+        }
         let mut hits = Vec::new();
         if self.exact.contains(resolved) {
             hits.push(resolved.to_owned());
@@ -1277,6 +1287,25 @@ pub fn scan(
     if matcher.exact.is_empty() {
         return Ok(Vec::new());
     }
+    scan_for(targets, reader, &matcher, include_slow)
+}
+
+/// [`scan`] for every path a literal names, present in the repository or
+/// not. A `path` may be a directory.
+///
+/// # Errors
+///
+/// A reader failure.
+pub fn named_paths(targets: &[Target], reader: &dyn InputReader, include_slow: &BTreeSet<String>) -> Result<Vec<Reference>> {
+    scan_for(targets, reader, &Matcher::every(), include_slow)
+}
+
+fn scan_for(
+    targets: &[Target],
+    reader: &dyn InputReader,
+    matcher: &Matcher,
+    include_slow: &BTreeSet<String>,
+) -> Result<Vec<Reference>> {
     let mut references: Vec<Reference> = Vec::new();
     let mut cache: HashMap<String, Option<std::rc::Rc<str>>> = HashMap::new();
     let mut cached = |path: &str| -> Result<Option<std::rc::Rc<str>>> {
@@ -1307,7 +1336,8 @@ pub fn scan(
             // declarations alone: a literal that could name a candidate, or
             // a module declared inside an inline module.
             let needs_tokens = *hot.entry(unit.path.clone()).or_insert_with(|| {
-                literal_tail_in(&text, &matcher.needles)
+                matcher.every
+                    || literal_tail_in(&text, &matcher.needles)
                     || mod_lines.iter().any(|line| !line["indent"].is_empty())
             });
             if needs_tokens {
@@ -1316,7 +1346,7 @@ pub fn scan(
                     wide: Some(&mut wide[index]),
                     tests: None,
                 };
-                scan_file(&text, &mut unit, target, &matcher, slow, &mut sinks);
+                scan_file(&text, &mut unit, target, matcher, slow, &mut sinks);
             } else {
                 declarations(&text, &mut unit, &mod_lines);
             }

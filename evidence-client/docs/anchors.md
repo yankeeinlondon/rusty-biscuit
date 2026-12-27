@@ -118,7 +118,7 @@ certification, so the envelope keeps the proof itself:
 - `evidence` names, for each reusable cell the run executed or reused, the
   observation that qualified it on `main` at the head. Inherited cells
   cite none: they rest on the previous anchor. A cell evidence can never
-  stand in for (lint, a check that compiles unchanged dependents, a cell
+  stand in for (before version 14 lint, before version 15 a check that compiles unchanged dependents, a cell
   running an ordinary companion suite) cites none either; the run's audits
   are its proof. A cell whose only companions are maintenance attachments is
   reusable, so it cites its observation like any test cell.

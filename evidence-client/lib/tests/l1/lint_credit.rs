@@ -296,12 +296,20 @@ fn a_companion_result_of_another_suite_definition_is_not_credited() {
     assert_eq!(remaining(&decide(&plan, run.record())), ["frontend"]);
 }
 
+/// The scan covers the whole checkout, so its pass counts for that exact tree.
 #[test]
-fn the_archive_guard_always_executes() {
-    let plan = with_companions(&["archive-path-guard", "frontend"]);
-    let decided = decide(&plan, Run::on(LINUX).ran(&plan, &["archive-path-guard", "frontend"]).record());
-    assert_eq!(decided.state, CellState::Missing, "{decided:?}");
-    assert_eq!(remaining(&decided), ["archive-path-guard"]);
+fn an_archive_guard_pass_is_credited_on_its_own_tree() {
+    let suites = ["archive-path-guard", "frontend"];
+    let guarded = with_companions(&suites);
+    let decided = decide(&guarded, Run::on(LINUX).ran(&guarded, &suites).record());
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+
+    let always = plan(|plan| {
+        plan["cells"][0]["companions"] = suites.iter().map(|name| suite(name)).collect();
+        plan["cells"][0]["reusable"] = json!(false);
+    });
+    let decided = decide(&always, Run::on(LINUX).ran(&always, &suites).record());
+    assert_eq!(remaining(&decided), ["archive-path-guard"], "a plan that never reuses it: {decided:?}");
 }
 
 #[test]
@@ -316,12 +324,14 @@ fn a_maintenance_suite_always_executes() {
 }
 
 #[test]
-fn a_cell_that_runs_only_its_companions_is_never_credited() {
+fn a_cell_that_runs_only_its_companions_is_credited_when_all_of_them_passed() {
     let plan = plan(|plan| {
-        plan["cells"][0]["companions"] = json!([suite("frontend")]);
+        plan["cells"][0]["companions"] = json!([suite("archive-path-guard"), suite("frontend")]);
         plan["cells"][0]["companions_only"] = json!(true);
     });
-    refused(&decide(&plan, Run::on(LINUX).record()), "not-reusable");
+    let decided = decide(&plan, Run::on(LINUX).ran(&plan, &["archive-path-guard", "frontend"]).record());
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+    refused(&decide(&plan, Run::on(LINUX).ran(&plan, &["frontend"]).record()), "not-reusable");
 }
 
 #[test]

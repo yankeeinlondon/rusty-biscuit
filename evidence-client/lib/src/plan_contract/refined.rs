@@ -35,7 +35,7 @@ pub(super) fn generation_problems(document: &Object, version: u32) -> Vec<String
         }
     }
     for entry in records(document, "packages") {
-        for name in ["input_exclusions", "input_additions"] {
+        for name in ["input_exclusions", "input_additions", "selected_test_reads"] {
             if entry.contains(name) {
                 found.push((format!("package {}", st(entry.get("package"))), name));
             }
@@ -170,9 +170,12 @@ fn clippy_evidence(label: &str, entry: &Object) -> Vec<String> {
 }
 
 /// The files the identity of a package's cells leaves out of, and adds to,
-/// its `input_paths`.
+/// its `input_paths`, and the paths its selected tests read.
 fn refined_inputs(label: &str, entry: &Object) -> Vec<String> {
     let mut problems = Vec::new();
+    if entry.contains("selected_test_reads") {
+        problems.extend(normalized_path_list(&format!("{label} selected_test_reads"), entry.get("selected_test_reads")));
+    }
     let present: Vec<&str> =
         ["input_exclusions", "input_additions"].into_iter().filter(|name| entry.contains(name)).collect();
     if present.is_empty() {

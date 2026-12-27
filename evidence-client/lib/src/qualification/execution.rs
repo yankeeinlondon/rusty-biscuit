@@ -422,13 +422,13 @@ pub(crate) fn command_refusal(
 /// environment: the invocation ran the plan's own record of the suite and the
 /// proof holds its passing result. The caller has established that the
 /// observation is of the head's exact tree, which is what binds a suite's
-/// inputs. An archive-path scan and a maintenance suite always execute, so
-/// neither is ever proved here.
+/// inputs. A maintenance suite is never proved here, nor an archive-path scan
+/// for a cell its plan marks not reusable.
 pub(crate) fn proved_companions(proof: &AttemptProof, invocation: &Invocation, planned: &PlannedCell) -> Vec<String> {
     planned
         .companions
         .iter()
-        .filter(|companion| companion.name != ARCHIVE_PATH_GUARD && companion.maintenance.is_none())
+        .filter(|companion| (companion.name != ARCHIVE_PATH_GUARD || planned.reusable) && companion.maintenance.is_none())
         .filter(|companion| {
             invocation.companions.iter().any(|ran| ran.name == companion.name && ran.identity == companion.identity)
                 && proof.coverage.companions.iter().any(|activity| activity.name == companion.name && activity.outcome == "pass")

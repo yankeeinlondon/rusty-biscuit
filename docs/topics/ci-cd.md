@@ -141,8 +141,9 @@ a test — an absent backend makes the suite *skip*, and nextest prints PASS in 
 `lint` stages no test report, so the hook records it separately; a passing one can satisfy the lint
 cell of the same system ([a lint you already ran](../cicd/evidence.md#a-lint-you-already-ran)). A `check` cell can reuse the package's
 verified, unfiltered L1 on the same environment; it links that evidence without claiming test
-counts as a check measurement. A scheduled check that compiles unchanged dependents always
-executes and never reuses a local receipt, and the planner refuses any plan whose cell names an
+counts as a check measurement. A scheduled check that compiles unchanged dependents never reuses an
+L1. Under a version-15 plan its own earlier pass closes it while its files and the dependents' files are
+unchanged; under any other plan it always executes. The planner refuses any plan whose cell names an
 environment the event did not schedule. For example, a change to a library with an unchanged direct
 consumer gets a dependents check on Linux and macOS on the pull request, and the push that merges it
 plans that check on every system it schedules, where it executes: a post-merge request is never excused by its pull
@@ -1237,8 +1238,8 @@ is that package's source, whichever directory it is in and whatever the event, a
 schedules one L1 cell per environment narrowed to exactly those tests. A Rust file that several packages
 compile selects all of them
 ([example](../cicd/test-inputs.md#a-file-that-a-package-compiles)).
-That narrowed cell can reuse an exact-tree run with the identical filter from its own
-environment, and the run's report lists it under
+That narrowed cell can reuse a run with the identical filter from its own environment, on the same
+files or on another commit where everything those tests read is unchanged, and the run's report lists it under
 [Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source
 that a test opens while it runs is eligible only when the reader declares it in `[package.metadata.ci.tests] source-inputs`; for example,
 `source-inputs = ["scripts/kache-host.sh"]`. A test that examines only some recipes of a Just

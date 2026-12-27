@@ -822,10 +822,10 @@ impl Promoter<'_> {
             InputDescriptor::Tree(expected) | InputDescriptor::Narrowed { tree: expected, .. } => {
                 Ok(matches(expected.0 == tree))
             }
-            InputDescriptor::Identity(expected) => {
+            InputDescriptor::Identity(expected) | InputDescriptor::NarrowedIdentity { identity: expected, .. } => {
                 let plan = self.request.plan();
                 let maintenance = plan.cell(cell).filter(|planned| planned.maintenance_bearing());
-                let inputs = plan.cell_inputs(&cell.package, &cell.gate);
+                let inputs = plan.cell(cell).and_then(|planned| plan.inputs_of(planned));
                 if maintenance.is_none() && inputs.is_none() {
                     return Ok(ContextOutcome::InputsUnproved);
                 }

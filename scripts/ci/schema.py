@@ -203,7 +203,7 @@ MAINTENANCE_PLAN_SHAPES = {
 #: carries them.
 REFINED_PLAN_SHAPES = {
     "document": ("reductions",),
-    "package": ("input_exclusions", "input_additions"),
+    "package": ("input_exclusions", "input_additions", "selected_test_reads"),
     "cell": ("filter_kind", "selectors", "clippy_evidence"),
     "reporting_coverage": ("filter_kind", "selectors"),
 }
@@ -965,6 +965,10 @@ PACKAGE_FIELDS: dict[str, bool] = {
     #: anything but the identity ignores both.
     "input_exclusions": False,
     "input_additions": False,
+    #: Versions 14 and 15: the repository paths the selected L1 tests name, so
+    #: that their pass counts on another commit only while those are the same.
+    #: Absent when no L1 cell runs selected tests, or the planner cannot say.
+    "selected_test_reads": False,
     #: The unchanged direct reverse dependencies compiled inside this package's
     #: own check cells (Open Question 1, Option B): the sorted
     #: `dependents` names and the explicit `check_args` that compile them.
@@ -3812,11 +3816,15 @@ def _dependent_seam(package: str, seam: Any) -> list[str]:
     where = f"package {package} dependent_seam"
     if not isinstance(seam, dict):
         return [f"malformed-receipt: {where} must be an object"]
-    problems = _keys(where, seam, {"dependents": True, "check_args": True, "native": True})
+    problems = _keys(
+        where, seam, {"dependents": True, "check_args": True, "native": True, "input_paths": False}
+    )
     if problems:
         return problems
     problems += _str_list(f"{where} dependents", seam["dependents"])
     problems += _str_list(f"{where} native", seam["native"])
+    if "input_paths" in seam:
+        problems += _str_list(f"{where} input_paths", seam["input_paths"])
     if not seam["dependents"]:
         problems.append(
             f"malformed-receipt: {where} names no dependent; a record with none "
@@ -4608,11 +4616,13 @@ def _clippy_evidence(label: str, entry: dict[str, Any]) -> list[str]:
 
 
 def _refined_inputs(label: str, entry: dict[str, Any]) -> list[str]:
-    """The files the identity of a package's cells leaves out of, and adds to, its `input_paths`."""
+    """The files the identity of a package's cells leaves out of, and adds to, its `input_paths`, and what its selected tests read."""
+    problems: list[str] = []
+    if "selected_test_reads" in entry:
+        problems += _normalized_path_list(f"{label} selected_test_reads", entry["selected_test_reads"])
     present = [name for name in ("input_exclusions", "input_additions") if name in entry]
     if not present:
-        return []
-    problems: list[str] = []
+        return problems
     if len(present) == 1:
         problems.append(
             f"malformed-receipt: {label} carries {present[0]} alone; input_exclusions and input_additions are "

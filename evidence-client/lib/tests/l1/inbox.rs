@@ -1328,6 +1328,9 @@ fn a_version_11_check_that_compiles_dependents_is_never_reused() {
                 if row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "check" {
                     let dependents = if list == "cells" { &mut row["dependents"] } else { &mut row["coverage"]["dependents"] };
                     *dependents = json!(["beta"]);
+                    if list == "cells" {
+                        row["reusable"] = json!(false);
+                    }
                 }
             }
         }

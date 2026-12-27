@@ -349,7 +349,6 @@ fn first_executing(plan: &[u8]) -> CellKey {
         .position(|cell| {
             cell.str_of("state") == Some("pending")
                 && cell.get("reusable") == Some(&evidence_client::canonical::Json::Bool(true))
-                && !ci_planner::selection::cells::never_reusable(cell).expect("a cell")
         })
         .expect("the selection executes a reusable cell");
     validated.cells()[index].clone()

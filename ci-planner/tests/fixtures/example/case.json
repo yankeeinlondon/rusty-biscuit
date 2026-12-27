@@ -12,8 +12,8 @@
   },
   "event": "pull_request",
   "policy-date": "2026-12-27",
-  "base-tree": "1a22c6ebf1f3067457090e65c328e33cab023057",
-  "resulting-tree": "172506b27f9f0ff4f3fbb271c1f50b12f6a15d5c",
+  "base-tree": "66cee31579492924b4b3ed9f68deb5ad52b9b3f9",
+  "resulting-tree": "ccaa00501ebba6380c48cbda6594f04c2df3e2d7",
   "cells": {
     "required": [
       "ci-planner | macos-latest | L1",

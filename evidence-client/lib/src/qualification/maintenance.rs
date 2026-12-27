@@ -155,7 +155,7 @@ pub async fn recorded_identity(
     let cell = &planned.cell;
     let computed = match maintenance_gate_identity(git, plan, planned, head).await? {
         Some(computed) => computed,
-        None => match plan.cell_inputs(&cell.package, &cell.gate) {
+        None => match plan.inputs_of(planned).or_else(|| plan.cell_inputs(&cell.package, &cell.gate)) {
             None => return Ok(identity(&format!("{}/{}", cell.package, cell.gate))),
             Some(inputs) => gate_input_identity(git, head, &inputs).await?,
         },

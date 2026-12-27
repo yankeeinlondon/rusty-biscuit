@@ -266,6 +266,42 @@ fn a_rust_file_a_test_embeds_as_text_selects_that_package() {
     assert_eq!(selected(&plan, "beta", LINUX, "L1"), ["binary beta::text"], "the control");
 }
 
+/// The package states what its selected tests name, and nothing another test
+/// names: the changed document, what it transcludes, and a file that is not
+/// there, whose return would change the result too.
+#[test]
+fn a_package_states_what_its_selected_tests_read() {
+    let tests = r#"
+fn repo_root() -> std::path::PathBuf { todo!() }
+#[test]
+fn wording_holds() {
+    let _ = repo_root().join("docs/guide.md");
+    assert!(!repo_root().join("docs/retired.md").exists());
+}
+#[test]
+fn unrelated() {
+    let _ = repo_root().join("docs/other.md");
+}
+"#;
+    let extra = [
+        ("beta/lib/tests/text.rs", tests),
+        ("docs/guide.md", "before\n"),
+        ("docs/other.md", "other\n"),
+        ("docs/part.md", "part\n"),
+    ];
+    let change = Change::over(&extra, &[("docs/guide.md", Some("after\n\n::file ./part.md\n"))]);
+    let stated = |plan: &Object| record(plan, "beta").and_then(|beta| beta.strings_of("selected_test_reads"));
+
+    let plan = on(&change, "pull_request");
+    assert_eq!(selected(&plan, "beta", LINUX, "L1"), ["exact beta::text wording_holds"]);
+    assert_eq!(stated(&plan), Some(["docs/guide.md", "docs/part.md", "docs/retired.md"].map(str::to_owned).to_vec()));
+
+    let whole = Change::over(&extra, &[("beta/lib/src/lib.rs", Some("pub fn changed() {}\n"))]);
+    let plan = on(&whole, "pull_request");
+    assert_whole(&plan, "beta");
+    assert_eq!(stated(&plan), None, "a whole suite's identity is its closure's");
+}
+
 /// An edit of a package no other compiles selects it alone, on every event.
 #[test]
 fn a_file_one_package_compiles_selects_one() {

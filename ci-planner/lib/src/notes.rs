@@ -125,7 +125,7 @@ impl IdentityRequest {
                 let planned = exclusions
                     .zip(additions)
                     .map(|(exclusions, additions)| (commit.clone(), Refinement { exclusions, additions }));
-                Inputs::Cell { inputs: CellInputs { package, gate, paths, planned }, plan_digest }
+                Inputs::Cell { inputs: CellInputs { package, gate, paths, planned, whole_paths: Vec::new() }, plan_digest }
             }
             None if plan_digest.is_some() => {
                 return Err(invalid("/plan_digest", "must be null when package is, since only a package is refined"));

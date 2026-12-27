@@ -423,8 +423,7 @@ fn component_cell(need: &Object, components: &ComponentDigests, parts: &BTreeSet
         // Generation 10 holds an L1 cell carrying companions back from reuse;
         // one left without any is reusable as its ordinary cell always was.
         if str_field(&cell, "gate")? == "L1" && !cell.contains("companions") && cell.contains("reusable") {
-            let reusable = !never_reusable(&cell)?;
-            cell.insert("reusable", reusable);
+            cell.insert("reusable", true);
         }
         return Ok(cell);
     }
@@ -1157,7 +1156,7 @@ pub fn reconcile_selected_dependents(
                 // A generation-10 cell was projected while it was never
                 // reusable. It stays executing rather than being projected
                 // again: that adds a run and loses no coverage.
-                let reusable = !never_reusable(check)?;
+                let reusable = !never_reusable(check, generation)?;
                 check.insert("reusable", reusable);
             }
         }
@@ -1167,7 +1166,7 @@ pub fn reconcile_selected_dependents(
         let Some(seam) = seam else { continue };
         let remaining: Vec<String> = string_list(&seam, "dependents")?.into_iter().filter(|name| !held.contains(name)).collect();
         let record = &mut selection.package_records[index];
-        match dependent_seam(&remaining, members)? {
+        match dependent_seam(&remaining, members, generation)? {
             None => {
                 record.remove("dependent_seam");
             }

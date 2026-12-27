@@ -402,7 +402,7 @@ pub async fn build_envelope_with(
         if !staged.report_present {
             return Err(refused(format!("{package} {gate} ran but staged no report; nothing to cite")));
         }
-        let cell = receipt_cell(git, staged, request.stage, &plan, &head_id, &proven, &required).await?;
+        let cell = receipt_cell(git, staged, request.stage, &plan, Some(planned), &head_id, &proven, &required).await?;
         if text_of(&cell, "completion") != Some("complete") {
             let backend = if crate::recording::staged::BACKEND_PROVEN_GATES.contains(&gate) {
                 " or no backend drove a test"

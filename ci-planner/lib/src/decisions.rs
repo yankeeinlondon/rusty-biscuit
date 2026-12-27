@@ -302,6 +302,8 @@ fn eligible_reuse(selection: &Selection, result: &VerificationResult) -> Result<
         .as_object()
         .and_then(|root| root.array_of("cells"))
         .ok_or_else(|| PlanError::runtime("the selection's 'cells' is not a list"))?;
+    let version = selection.plan.as_object().and_then(|root| root.get("schema_version")).and_then(Json::as_u64);
+    let generation = version.and_then(|version| u32::try_from(version).ok()).unwrap_or_default();
     let mut reuse = BTreeMap::new();
     for (decision, cell) in result.decisions.iter().zip(cells) {
         if decision.state != CellState::Accepted {
@@ -316,7 +318,7 @@ fn eligible_reuse(selection: &Selection, result: &VerificationResult) -> Result<
         if !matches!(cell.str_of("state"), Some("pending" | "prohibited")) {
             continue;
         }
-        if !cell.get("reusable").is_some_and(truthy) || never_reusable(cell)? {
+        if !cell.get("reusable").is_some_and(truthy) || never_reusable(cell, generation)? {
             return Err(binding(format!(
                 "the verifier accepted {}, which the selection marks not reusable",
                 label(&decision.cell)

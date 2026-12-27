@@ -24,15 +24,16 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use evidence_client::canonical::{load_strict, observation_identity};
 use evidence_client::contracts::{
-    Attachment, Availability, BlobRef, CellIndex, CellOutcome, CellRecord, CellRecordHeader,
-    CollectionGroup, ContextOutcome, Document, MainPointer, PromotionBoundary, ReferenceKind,
+    ArtifactRef, Attachment, Availability, BlobRef, CellIndex, CellOutcome, CellRecord, CellRecordHeader,
+    CollectionGroup, CommandGroup, CommandObservation, CommandObservationBody, CommandRun, ContextOutcome, Document, Invocation, MainPointer, PromotionBoundary, ReferenceKind,
 };
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::keys::{InputDescriptor, Keys, branch_digest};
 use evidence_client::promotion::{
     PromotionRequest, PullRequestFacts, PullRequestPage, ReleaseFacts, covered_pull_requests,
 };
-use evidence_client::qualification::{Plan, input_descriptors};
+use evidence_client::qualification::{CellState, CommandPolicy, Plan, VerificationRequest, input_descriptors, resolve_command_proofs};
+use evidence_client::recording::staged::cell_identity;
 use evidence_client::storage::pointer::{PointerOutcome, advance_pointer};
 use evidence_client::{
     CellKey, Clock, EvidenceClient, EvidenceError, Forge, LocalBytes, RepositoryContext, Scope,
@@ -1052,4 +1053,113 @@ fn promotion_moves_an_attempt_proof_to_main_byte_for_byte() {
         assert_eq!(proofs(&main), proofs(&source), "the proof moves without being rewritten");
         assert!(!proofs(&main).as_object().expect("a map").is_empty());
     }
+}
+
+// --- Evidence read at another commit -------------------------------------------
+
+/// A pass of selected tests counts at another commit exactly when the
+/// package's inputs, and the paths the plan says those tests read, are the
+/// same there. `P3` and `M3` differ in `alpha` and `README` and agree in
+/// `beta`.
+#[test]
+fn a_pass_of_selected_tests_qualifies_where_its_inputs_are_unchanged() {
+    let filter = crate::common::test_input("test(=one)");
+    let plan = |generation: u64, reads: Option<&[&str]>| {
+        let listed = |package: &str| {
+            let mut record = json!({"package": package, "input_paths": [package]});
+            if let Some(reads) = reads {
+                record["selected_test_reads"] = json!(reads);
+            }
+            record
+        };
+        let cell = |package| json!({"package": package, "environment": MACOS, "gate": "L1", "reusable": true, "test_filter": filter.expression});
+        let document = json!({
+            "schema_version": generation,
+            "packages": [listed("alpha"), listed("beta")],
+            "cells": [cell("alpha"), cell("beta")],
+        });
+        Plan::from_bytes(document.to_string().as_bytes(), "plan.json").expect("a valid plan")
+    };
+    let cases: [(u64, Option<&[&str]>, CellState); 4] = [
+        (14, Some(&["docs/absent.md"]), CellState::Accepted),
+        (14, Some(&["README"]), CellState::Missing),
+        (14, None, CellState::Missing),
+        (12, None, CellState::Missing),
+    ];
+    for (generation, reads, beta) in cases {
+        let world = world(Vec::new());
+        let plan = plan(generation, reads);
+        for package in ["alpha", "beta"] {
+            let planned = plan.cell(&cell(package)).expect("a plan cell");
+            let recorded = ready(cell_identity(world.repo.as_ref(), &plan, Some(planned), &ObjectId(id(P3)), package, "L1")).expect("an identity");
+            let mut observed = observation(package, "pass", "run-1", None, &recorded);
+            observed.as_object_mut().expect("object").remove("observation_id");
+            observed["cell"]["test_filter"] = json!(filter.expression);
+            let body = load_strict(observed.to_string().as_bytes(), usize::MAX).expect("loads");
+            observed["observation_id"] = observation_identity(body.as_object().expect("object")).into();
+            let collections = [collection(&world, P3, vec![observed])];
+            let tree = ObjectId(world.repo.tree(P3));
+            let keys = ready(input_descriptors(world.repo.as_ref(), &plan, planned, &ObjectId(id(P3)), &tree)).expect("keys");
+            for inputs in keys {
+                publish(&world, &Scope::Main, package, &inputs, &collections);
+            }
+        }
+        for (head, expected) in [(P3, [CellState::Accepted, CellState::Accepted]), (M3, [CellState::Missing, beta])] {
+            let request = VerificationRequest::every_cell(context(), Scope::Main, ObjectId(id(head)), plan.clone()).expect("valid");
+            let result = ready(world.client.evaluate(&request)).expect("evaluates");
+            let states: Vec<CellState> = result.decisions.iter().map(|decision| decision.state).collect();
+            assert_eq!(states, expected, "version {generation} reading {reads:?} at {head}: {:?}", result.decisions);
+        }
+    }
+}
+
+/// `beta`'s check compiles its unchanged dependent `alpha`, whose files
+/// differ between `P3` and `M3` and agree between `M1` and `M2`. A failure
+/// needs no artifacts, so its verdict shows whether the inputs matched.
+#[test]
+fn a_check_of_dependents_is_compared_by_their_files_too() {
+    let check = CellKey { gate: "check".into(), ..cell("beta") };
+    let plan = |stated: bool| {
+        let mut seam = json!({"dependents": ["alpha"], "check_args": "-p alpha", "native": []});
+        if stated {
+            seam["input_paths"] = json!(["alpha"]);
+        }
+        let document = json!({
+            "schema_version": 14,
+            "packages": [{"package": "beta", "input_paths": ["beta"], "dependent_seam": seam}],
+            "cells": [{"package": "beta", "environment": MACOS, "gate": "check", "reusable": true, "dependents": ["alpha"]}],
+        });
+        Plan::from_bytes(document.to_string().as_bytes(), "plan.json").expect("a valid plan")
+    };
+    let world = world(Vec::new());
+    let decide = |stated: bool, ran: u64, head: u64| {
+        let status = br#"{"package":"beta","job":"check","environment":"macos-latest","result":"failure","dependents":["alpha"]}"#;
+        let failed = CommandObservation::new(CommandObservationBody {
+            repository_id: context().repository_id,
+            environment: MACOS.into(),
+            head: id(ran),
+            tree: world.repo.tree(ran),
+            run: CommandRun { workflow: "local:capture".into(), run_id: "1".repeat(64), attempt: 1 },
+            package: "beta".into(),
+            gate: "check".into(),
+            gate_input_identity: "deadbeefcafe".into(),
+            invocation: Invocation { command: "check".into(), target_kinds: Vec::new(), dependents: vec!["alpha".into()], companions: Vec::new() },
+            outcome: "fail".into(),
+            status: ArtifactRef { reference: "status.json".into(), sha256: sha256(status), bytes: status.len() as u64 },
+            completion: None,
+            retry_of: None,
+        })
+        .expect("a valid observation");
+        let groups = [CommandGroup::new(vec![failed]).expect("a group")];
+        let decided = ready(resolve_command_proofs(
+            &plan(stated), &ObjectId(id(head)), &check, &groups, &BTreeMap::new(), world.repo.as_ref(), CommandPolicy::Scheduling,
+        ))
+        .expect("resolves");
+        assert!(decided.failed || decided.reasons[0].starts_with("gate-inputs-changed: "), "{decided:?}");
+        decided.failed
+    };
+    assert!(decide(true, M1, M2), "neither beta nor alpha changed");
+    assert!(!decide(true, P3, M3), "only the dependent changed");
+    assert!(!decide(false, M1, M2), "a plan that does not state the dependent's files proves only its exact tree");
+    assert!(decide(false, P1, M1), "one tree");
 }

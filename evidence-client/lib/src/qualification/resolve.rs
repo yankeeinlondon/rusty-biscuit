@@ -998,9 +998,9 @@ async fn revision_mismatch(
 
 /// `_plan_keys`: the plan cells a candidate may stand in for, and whether
 /// it is narrowed. A narrowed result stands in only for a plan cell with
-/// the identical package, gate, and filter (its kind included): a
-/// `test-input` one from any environment, a `test-code` one only from the
-/// cell's own.
+/// the identical package, gate, and filter (its kind included) that
+/// [admits a run](super::plan::PlannedCell::admits_run_on) on its environment;
+/// a maintenance cell is kept, to be refused by name.
 fn plan_keys(entry: &Entry, plan: &Plan, wanted: &BTreeSet<CellKey>) -> Vec<(CellKey, bool)> {
     let (package, gate) = (entry.text("package"), entry.text("gate"));
     if entry.is_narrowed() {
@@ -1012,7 +1012,7 @@ fn plan_keys(entry: &Entry, plan: &Plan, wanted: &BTreeSet<CellKey>) -> Vec<(Cel
             .iter()
             .filter(|planned| {
                 planned.test_filter.as_ref() == Some(&filter)
-                    && (filter.kind == FilterKind::TestInput || planned.cell.environment == entry.environment)
+                    && (planned.admits_run_on(&entry.environment) || planned.maintenance_bearing())
                     && planned.cell.package == package
                     && planned.cell.gate == gate
                     && wanted.contains(&planned.cell)
@@ -1046,28 +1046,29 @@ async fn qualification(
     identities: &mut HashMap<(ObjectId, CellInputs), InputIdentity>,
 ) -> Result<(String, Option<String>), EvidenceError> {
     let commit9 = prefix(&entry.commit.0, 9);
-    let origin = if narrowed {
-        if !exact {
-            return Ok((
-                "local".to_owned(),
-                Some(format!(
-                    "gate-inputs-changed: {label} was narrowed to {} on {commit9}, \
-                     and a narrowed run proves only its exact tree",
-                    entry.narrowed_to()
-                )),
-            ));
-        }
-        "local"
+    let selected = plan.cell(key).filter(|_| narrowed);
+    let exact_tree_only = narrowed && !selected.is_some_and(super::plan::PlannedCell::selected_tests_qualify_by_inputs);
+    let origin = if exact_tree_only && !exact {
+        return Ok((
+            "local".to_owned(),
+            Some(format!(
+                "gate-inputs-changed: {label} was narrowed to {} on {commit9}, \
+                 and a narrowed run proves only its exact tree",
+                entry.narrowed_to()
+            )),
+        ));
     } else if exact {
         "local"
     } else {
         let (package, gate) = (entry.text("package"), entry.text("gate"));
-        let Some(inputs) = plan.cell_inputs(package, gate) else {
+        let inputs = selected.map_or_else(|| plan.cell_inputs(package, gate), |planned| plan.inputs_of(planned));
+        let Some(inputs) = inputs else {
             return Ok((
                 "prior-local".to_owned(),
                 Some(format!(
-                    "gate-inputs-changed: {label} was tested on {commit9}, and the plan declares \
-                     no build closure for it, so equivalence with this head cannot be established"
+                    "gate-inputs-changed: {label} was tested on {commit9}, and the plan {}, so \
+                     equivalence with this head cannot be established",
+                    if narrowed { "does not state every file its tests read" } else { "declares no build closure for it" }
                 )),
             ));
         };

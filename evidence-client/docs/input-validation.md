@@ -330,6 +330,8 @@ pointer of each cell of `robustness_every_validated_plan_field_is_refused_with_i
 | `/packages`, `/packages/{i}` | `optional_list` of objects | absent means no closures, so only exact-tree evidence counts | [/packages] ×2, [/packages/0] |
 | `/packages/{i}/package` | `required_string` | | [/packages/0/package] ×2 |
 | `/packages/{i}/input_paths` | `strings` | absent or `[]` means exact-tree reuse only; null or a wrong type is an invalid plan | [/packages/0/input_paths] ×2, [/packages/0/input_paths/0]; `robustness_closures_and_narrowing_read_as_documented` |
+| `/packages/{i}/selected_test_reads` | `strings` | absent means a pass of selected L1 tests counts on its exact tree only | `a_pass_of_selected_tests_qualifies_where_its_inputs_are_unchanged` |
+| `/packages/{i}/dependent_seam/input_paths` | `strings` | absent means a check that compiles dependents counts on its exact tree only | `a_check_of_dependents_is_compared_by_their_files_too` |
 | `/cells`, `/cells/{i}` | `required_list` of objects | `[]` is a successful no-op | [/cells] ×2, [/cells/0] |
 | `/cells/{i}/package` | `required_string` | | [/cells/0/package] |
 | `/cells/{i}/environment`, `/cells/{i}/gate` | `one_of` the environment and gate vocabularies | | [/cells/0/environment] ×2, [/cells/0/gate] |

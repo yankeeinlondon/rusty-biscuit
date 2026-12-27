@@ -226,15 +226,17 @@ pub fn check_arguments(package: &str, target_kinds: &[String], features: &str) -
 }
 
 /// The unchanged dependents a changed package compiles in its own check
-/// (`dependent_seam`): `{"dependents": sorted names, "check_args": "..."}`, or
-/// `None` when `dependents` is empty. The selectors are the union of
+/// (`dependent_seam`): `{"dependents": sorted names, "check_args": "..."}`, with
+/// `input_paths` (the union of the dependents' [`closure_directories`]) in the
+/// generations that take a check's own result from another commit, or `None`
+/// when `dependents` is empty. The selectors are the union of
 /// [`DEPENDENT_SELECTORS`] the dependents' declared kinds need.
 ///
 /// # Errors
 ///
 /// A `KeyError` for a name that is not a member, or as
 /// [`declared_target_kinds`].
-pub fn dependent_seam(dependents: &[String], members: &Members<'_>) -> Result<Option<Object>> {
+pub fn dependent_seam(dependents: &[String], members: &Members<'_>, generation: u32) -> Result<Option<Object>> {
     let mut names = dependents.to_vec();
     names.sort();
     if names.is_empty() {
@@ -253,7 +255,15 @@ pub fn dependent_seam(dependents: &[String], members: &Members<'_>) -> Result<Op
         }
     }
     let check_args = parts.join(" ");
-    Ok(Some(crate::obj! { "dependents" => strings(&names), "check_args" => check_args }))
+    let mut seam = crate::obj! { "dependents" => strings(&names), "check_args" => check_args };
+    if shared_by_every_environment(generation) {
+        let mut inputs = BTreeSet::new();
+        for name in &names {
+            inputs.extend(closure_directories(members.id_of(name)?, members)?);
+        }
+        seam.insert("input_paths", strings(inputs));
+    }
+    Ok(Some(seam))
 }
 
 /// The Cargo feature flags a package's check, test, and archive invocations
@@ -352,15 +362,20 @@ pub fn seam_native(dependents: &[String], members: &Members<'_>) -> Result<Vec<S
 }
 
 /// Whether no attempt elsewhere can prove the cell's required work
-/// (`never_reusable`): a check that compiles unchanged dependents, or a cell
-/// carrying the archive-path guard.
+/// (`never_reusable`): a check that compiles unchanged dependents, unless
+/// plans of `generation` take a check's own result, or, before the
+/// generations that share every cell, one carrying the archive-path guard.
 ///
 /// # Errors
 ///
 /// A `KeyError` when the cell lacks `gate` or a companion lacks `name`.
-pub fn never_reusable(cell: &Object) -> Result<bool> {
+pub fn never_reusable(cell: &Object, generation: u32) -> Result<bool> {
+    let shared = shared_by_every_environment(generation);
     if str_field(cell, "gate")? == "check" && cell.get("dependents").is_some_and(truthy) {
-        return Ok(true);
+        return Ok(!(shared && direct_command_evidence(generation)));
+    }
+    if shared {
+        return Ok(false);
     }
     for entry in cell.array_of("companions").unwrap_or_default() {
         let entry = entry
@@ -379,8 +394,9 @@ pub fn never_reusable(cell: &Object) -> Result<bool> {
 /// reporting generation a `check` takes [`check_evidence`]; from it on, it
 /// accepts only its own per-cell result, as a lint does wherever
 /// [`direct_lint_evidence`] holds. A narrowed cell
-/// (`test_filter`) takes only `local` evidence carrying the same filter of
-/// the same kind, and an unnarrowed cell refuses narrowed evidence. Which
+/// (`test_filter`) takes only evidence carrying the same filter of the same
+/// kind, `local` before the generations that share every cell, and an
+/// unnarrowed cell refuses narrowed evidence. Which
 /// environments may prove a filter is the verifier's decision: an accepted
 /// record is already filed under the cell it proves.
 ///
@@ -393,7 +409,7 @@ pub fn cell_evidence(
     whole_environments: Option<&Object>,
     generation: u32,
 ) -> Result<Option<Object>> {
-    if never_reusable(cell)? {
+    if never_reusable(cell, generation)? {
         return Ok(None);
     }
     let key = cell_key(cell)?;
@@ -422,7 +438,8 @@ pub fn cell_evidence(
     if narrowing_of(&evidence) != narrowing {
         return Ok(None);
     }
-    if narrowing.is_some() && evidence.str_of("origin") != Some("local") {
+    let exact_tree_only = !shared_by_every_environment(generation);
+    if narrowing.is_some() && exact_tree_only && evidence.str_of("origin") != Some("local") {
         return Ok(None);
     }
     Ok(Some(evidence))
@@ -730,7 +747,7 @@ pub fn package_cells(
         }
         let direct = direct_command_evidence(generation) || (spec.gate == "lint" && direct_lint_evidence(generation));
         if direct && spec.gap.is_none() {
-            let reusable = !never_reusable(&cell)?;
+            let reusable = !never_reusable(&cell, generation)?;
             cell.insert("reusable", reusable);
         }
         if let Some(gap) = spec.gap {

@@ -65,6 +65,12 @@ pub struct PackageClosure {
     /// The plan's `input_exclusions` and `input_additions`; `None` when it
     /// states neither.
     pub refinement: Option<Refinement>,
+    /// The build closures of the unchanged dependents its check compiles;
+    /// empty when it compiles none, or the plan does not state them.
+    pub dependent_paths: Vec<String>,
+    /// The repository paths its selected L1 tests name; `None` when the plan
+    /// does not state them.
+    pub selected_test_reads: Option<Vec<String>>,
 }
 
 /// What one cell's identity covers.
@@ -76,6 +82,10 @@ pub struct CellInputs {
     pub paths: Vec<String>,
     /// The refinement a plan states for its own head commit.
     pub planned: Option<(ObjectId, Refinement)>,
+    /// Files and directories covered in full, whatever the refinement leaves
+    /// out: the closures of the dependents a check compiles, or the paths
+    /// selected tests name.
+    pub whole_paths: Vec<String>,
 }
 
 /// The inputs of a cell of `package` under `gate`. `head` is the commit the
@@ -97,6 +107,7 @@ pub fn cell_inputs(
         gate: gate.to_owned(),
         paths,
         planned: head.cloned().zip(entry.refinement.clone()),
+        whole_paths: if gate == "check" { entry.dependent_paths.clone() } else { Vec::new() },
     })
 }
 
@@ -104,7 +115,8 @@ pub fn cell_inputs(
 ///
 /// SHA-256 over newline-joined UTF-8: `gate-input/v2`, then the sorted
 /// `git ls-tree` lines of the package's closure as [`RouteIndex::refine`]
-/// refines it at `commit` and of the gate's global inputs, then what the
+/// refines it at `commit`, of the gate's global inputs, and of the inputs'
+/// `whole_paths`, then what the
 /// gate's CI recipes execute there. Two commits agree only when nothing the
 /// cell compiles, reads as a global input, or runs differs between them.
 ///
@@ -143,7 +155,8 @@ pub async fn gate_input_identity(
         Err(id) => return Ok(InputIdentity::Unproved(Unproved::MissingObject(id))),
     };
     lines.retain(|line| line.split_once('\t').is_none_or(|(_, path)| !excluded.contains(path)));
-    let required: Vec<String> = refinement.additions.into_iter().chain(gate_global_inputs(&inputs.gate)).collect();
+    let whole = inputs.whole_paths.iter().cloned();
+    let required: Vec<String> = refinement.additions.into_iter().chain(gate_global_inputs(&inputs.gate)).chain(whole).collect();
     match tree_lines(git, commit, &required).await? {
         Ok(required) => lines.extend(required),
         Err(id) => return Ok(InputIdentity::Unproved(Unproved::MissingObject(id))),

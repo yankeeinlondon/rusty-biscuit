@@ -179,6 +179,13 @@ impl PlannedCell {
         self.companions.iter().any(|companion| companion.maintenance.is_some())
     }
 
+    /// Whether a pass of the cell's selected tests at another commit proves
+    /// it when their inputs are unchanged. A plan that runs input tests once
+    /// for every environment, and a maintenance check, need the exact tree.
+    pub fn selected_tests_qualify_by_inputs(&self) -> bool {
+        !self.input_tests_run_once && !self.maintenance_bearing()
+    }
+
     /// Whether a companion carries no maintenance attachment: its result is
     /// never evidence, so the cell is never reused.
     pub fn has_ordinary_companion(&self) -> bool {
@@ -452,6 +459,31 @@ impl Plan {
     pub fn cell_inputs(&self, package: &str, gate: &str) -> Option<CellInputs> {
         cell_inputs(&self.packages, package, gate, self.head.as_ref())
     }
+
+    /// What the identity of `planned` covers: [`cell_inputs`](Self::cell_inputs),
+    /// and for selected L1 tests also the paths they name, which the package's
+    /// closure need not hold. `None` means exact tree only, as when the plan
+    /// does not state those paths.
+    pub fn inputs_of(&self, planned: &PlannedCell) -> Option<CellInputs> {
+        let CellKey { package, gate, .. } = &planned.cell;
+        let mut inputs = self.cell_inputs(package, gate)?;
+        if planned.test_filter.is_some() {
+            if !planned.selected_tests_qualify_by_inputs() {
+                return None;
+            }
+            if gate == "L1" {
+                let entry = self.packages.iter().find(|entry| &entry.package == package)?;
+                inputs.whole_paths = entry.selected_test_reads.clone()?;
+            }
+        }
+        Some(inputs)
+    }
+
+    /// Whether the plan states the files of the unchanged dependents
+    /// `package`'s check compiles, so its identity covers them.
+    pub(crate) fn states_dependent_inputs(&self, package: &str) -> bool {
+        self.packages.iter().any(|entry| entry.package == package && !entry.dependent_paths.is_empty())
+    }
 }
 
 fn invalid(source: &str, problems: &[Problem]) -> EvidenceError {
@@ -712,10 +744,21 @@ fn read_package(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> 
             None
         }
     };
+    let dependent_paths = match object.get("dependent_seam").and_then(Json::as_object) {
+        None => Some(Vec::new()),
+        Some(seam) => string_list(seam, &child_pointer(pointer, "dependent_seam"), "input_paths", problems),
+    };
+    let selected_test_reads = if object.contains("selected_test_reads") {
+        string_list(object, pointer, "selected_test_reads", problems).map(Some)
+    } else {
+        Some(None)
+    };
     Some(PackageClosure {
         package: package?,
         input_paths: input_paths?,
         refinement: refinement?,
+        dependent_paths: dependent_paths?,
+        selected_test_reads: selected_test_reads?,
     })
 }
 

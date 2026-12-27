@@ -33,6 +33,7 @@ fn cell(package: &str, gate: &str, paths: &[&str]) -> CellInputs {
         gate: gate.to_owned(),
         paths: paths.iter().map(|path| (*path).to_owned()).collect(),
         planned: None,
+        whole_paths: Vec::new(),
     }
 }
 
@@ -104,6 +105,8 @@ fn every_frozen_cell_input_closure_is_reproduced() {
                 package: entry["package"].as_str().expect("package").to_owned(),
                 input_paths: entry.get("input_paths").filter(|paths| !paths.is_null()).map(string_list),
                 refinement: None,
+                dependent_paths: Vec::new(),
+                selected_test_reads: None,
             })
             .collect();
         let package = arguments["package"].as_str().expect("package");

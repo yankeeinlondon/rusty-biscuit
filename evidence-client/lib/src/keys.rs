@@ -184,6 +184,9 @@ pub enum InputDescriptor {
     /// A narrowed cell: `narrowed/<filter-digest>/tree-<tree>` for a
     /// `test-input` filter, `narrowed-test-code/…` for a `test-code` one.
     Narrowed { kind: FilterKind, filter_digest: String, tree: ObjectId },
+    /// The same selected tests, reusable wherever the cell's gate-input
+    /// identity agrees: `narrowed[-test-code]/<filter-digest>/<identity>`.
+    NarrowedIdentity { kind: FilterKind, filter_digest: String, identity: String },
 }
 
 impl InputDescriptor {
@@ -193,13 +196,44 @@ impl InputDescriptor {
         Self::Narrowed { kind: filter.kind, filter_digest: filter_digest(&filter.expression), tree }
     }
 
+    /// [`Self::NarrowedIdentity`] for `filter` at `identity`.
+    pub fn narrowed_identity(filter: &TestFilter, identity: String) -> Self {
+        Self::NarrowedIdentity { kind: filter.kind, filter_digest: filter_digest(&filter.expression), identity }
+    }
+
+    /// The gate-input identity it names, of a whole tier or of selected tests.
+    pub fn identity(&self) -> Option<&str> {
+        match self {
+            Self::Identity(identity) | Self::NarrowedIdentity { identity, .. } => Some(identity),
+            Self::Tree(_) | Self::Narrowed { .. } => None,
+        }
+    }
+
+    /// The exact tree it names.
+    pub fn tree(&self) -> Option<&ObjectId> {
+        match self {
+            Self::Tree(tree) | Self::Narrowed { tree, .. } => Some(tree),
+            Self::Identity(_) | Self::NarrowedIdentity { .. } => None,
+        }
+    }
+
+    /// Whether it is of the tests `filter` selects.
+    pub fn selects(&self, filter: &TestFilter) -> bool {
+        match self {
+            Self::Narrowed { kind, filter_digest: digest, .. } | Self::NarrowedIdentity { kind, filter_digest: digest, .. } => {
+                *kind == filter.kind && *digest == filter_digest(&filter.expression)
+            }
+            Self::Identity(_) | Self::Tree(_) => false,
+        }
+    }
+
     /// The descriptor's key segments, encoded.
     ///
     /// # Errors
     ///
     /// [`EvidenceError::InvalidInput`] unless an identity is 8–64 lowercase
     /// hex digits, a filter digest 64, and a tree a 40-hex object ID: those
-    /// shapes are what keep the three forms from colliding.
+    /// shapes are what keep the forms from colliding.
     pub fn segments(&self) -> Result<Vec<String>, EvidenceError> {
         match self {
             Self::Identity(identity) => {
@@ -210,6 +244,11 @@ impl InputDescriptor {
             Self::Narrowed { kind, filter_digest, tree } => {
                 require_hex(filter_digest, 64..=64, "filter digest")?;
                 Ok(vec![narrowed_prefix(*kind).to_owned(), filter_digest.clone(), tree_segment(tree)?])
+            }
+            Self::NarrowedIdentity { kind, filter_digest, identity } => {
+                require_hex(filter_digest, 64..=64, "filter digest")?;
+                require_hex(identity, 8..=64, "gate-input identity")?;
+                Ok(vec![narrowed_prefix(*kind).to_owned(), filter_digest.clone(), identity.clone()])
             }
         }
     }
@@ -240,7 +279,13 @@ impl InputDescriptor {
                     .into_iter()
                     .find(|kind| narrowed_prefix(*kind) == *prefix)?;
                 require_hex(digest, 64..=64, "filter digest").ok()?;
-                Some(Self::Narrowed { kind, filter_digest: (*digest).to_owned(), tree: tree(last)? })
+                let filter_digest = (*digest).to_owned();
+                match tree(last) {
+                    Some(tree) => Some(Self::Narrowed { kind, filter_digest, tree }),
+                    None => require_hex(last, 8..=64, "identity")
+                        .is_ok()
+                        .then(|| Self::NarrowedIdentity { kind, filter_digest, identity: (*last).to_owned() }),
+                }
             }
             _ => None,
         }
@@ -258,7 +303,7 @@ fn narrowed_prefix(kind: FilterKind) -> &'static str {
 
 /// How a problem names every accepted descriptor shape.
 pub(crate) const DESCRIPTOR_SHAPES: &str =
-    "must be a gate-input identity, tree-{tree}, or narrowed[-test-code]/{filter-digest}/tree-{tree}";
+    "must be a gate-input identity or tree-{tree}, or either after narrowed[-test-code]/{filter-digest}/";
 
 /// Where a cell index or revision key puts its record: scope, cell, and
 /// input key.

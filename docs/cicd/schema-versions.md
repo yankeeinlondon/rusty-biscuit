@@ -223,6 +223,8 @@ changed:
 |---|---|---|
 | package `input_exclusions`, `input_additions` | the files a cell's [gate-input identity](../../evidence-client/docs/input-identity.md#the-packages-code) leaves out of, and adds to, `input_paths` | yes |
 | `filter_kind` and `selectors` on a filtered cell or requirement row | why it is filtered, and which tests of which test binary run; `test_filter` is the text built from them. Kind `test-input` is L1 on any environment; kind `test-code` is L1, L2, or browser on any environment | yes; `test-code` only for a pull request ([when only test code changed](test-inputs.md#when-only-test-code-changed)) |
+| `selected_test_reads` on a package | the repository paths its selected L1 tests name, so that their pass counts on another commit only while those are unchanged; absent when no L1 cell runs selected tests or the planner cannot say | yes |
+| `input_paths` in a package's `dependent_seam` | the directories of the unchanged dependents its check compiles, so that the check's own pass counts on another commit | yes |
 | top-level `reductions` | which ordinary cells were narrowed or left out, and why | yes, empty when nothing was |
 | lint cell `clippy_evidence` | passing evidence from the cell's own environment already covers Clippy, and only the cell's companions run | yes |
 

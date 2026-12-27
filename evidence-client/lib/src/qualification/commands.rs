@@ -8,8 +8,8 @@
 //! check be satisfied: a pass must also carry an attempt proof of a native
 //! run on the planned environment with the planned arguments, tools, build
 //! settings, and target kinds, and, for a check, every companion activity.
-//! Scheduling never credits a check that compiles dependents;
-//! [`super::decide`] executes it.
+//! A check that compiles dependents is credited from another commit only
+//! when the plan states their files, which its identity then covers.
 //!
 //! A scheduled lint is credited in parts. Its record proves Clippy, and each
 //! companion suite needs its own passing result from the same run on the
@@ -167,14 +167,7 @@ pub async fn resolve_command_proofs(
                     continue;
                 }
             }
-        } else if !planned.dependents.is_empty() {
-            if policy == CommandPolicy::Scheduling {
-                reasons.push(format!(
-                    "not-reusable: {label} command observation {id12} compiled unchanged dependents, \
-                     whose consumer inputs no recorded run binds; it executes"
-                ));
-                continue;
-            }
+        } else if policy == CommandPolicy::Release && !planned.dependents.is_empty() {
             if body.head != head.0 {
                 reasons.push(format!(
                     "gate-inputs-changed: {label} command observation {id12} compiled its \
@@ -183,6 +176,13 @@ pub async fn resolve_command_proofs(
                 continue;
             }
         } else if body.tree != head_tree.0 {
+            if !planned.dependents.is_empty() && !plan.states_dependent_inputs(&cell.package) {
+                reasons.push(format!(
+                    "gate-inputs-changed: {label} command observation {id12} compiled its dependents on {commit9}, \
+                     and the plan does not state their files, so it proves only its exact tree"
+                ));
+                continue;
+            }
             let Some(inputs) = plan.cell_inputs(&cell.package, &cell.gate) else {
                 reasons.push(format!(
                     "gate-inputs-changed: {label} command observation {id12} ran on {commit9}, \

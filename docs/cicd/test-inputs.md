@@ -688,10 +688,12 @@ For WSL2 the run must use a test archive built elsewhere and unpacked there.
 A receipt written before `filter_kind` existed carries none and is read as
 `test-input`, the only reason there was.
 
-The exact tree matters because an ordinary receipt may be reused on a
-later commit when the package's compiled inputs are unchanged. A document is
-not a compiled input, so that equivalence would vouch for a run against the
-old wording. Only the exact tree counts.
+The package's compiled inputs are not enough to reuse such a pass on a later
+commit: a document is not a compiled input, so they would vouch for a run
+against the old wording. The plan therefore lists every repository path the
+selected tests name, and the pass counts on another commit only while those
+are unchanged too. A receipt read from a Git note, or a plan without the list,
+still counts for the exact tree alone.
 
 A narrowed receipt never stands in for any machine's whole test suite.
 
@@ -934,8 +936,8 @@ run therefore proves the WSL2 cell and nothing else.
 
 | | Narrowed test-input cell | Maintenance check |
 |---|---|---|
-| Bound to | the exact file tree and the identical `test_filter` | the content of the check's bound inputs (scripts, record, supporting files) and the registration; a merged narrowed cell also needs the exact tree and filter |
-| Reused on a later commit | no | yes, while none of the bound inputs changed |
+| Bound to | the identical `test_filter`, the package's inputs, and every repository path the selected tests name | the content of the check's bound inputs (scripts, record, supporting files) and the registration; a merged narrowed cell also needs the exact tree and filter |
+| Reused on a later commit | yes, while none of those changed | yes, while none of the bound inputs changed |
 | Never stands in for | the package's whole L1 suite | any Cargo work: a checks-only result compiles nothing, so it never satisfies a `check` cell or a plain L1 |
 
 A checks-only lint cell, such as the sweep's `bash -n`, always executes when

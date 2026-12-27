@@ -43,7 +43,7 @@ pub struct CellRecordHeader {
     pub scope: String,
     pub cell: CellKey,
     /// The input-key descriptor: a `gate_input_identity`, `tree-{tree}`, or
-    /// `narrowed/{filter-digest}/tree-{tree}`.
+    /// either after `narrowed[-test-code]/{filter-digest}/`.
     pub inputs: String,
 }
 
@@ -701,10 +701,7 @@ impl CellRecord {
             ));
             return problems;
         };
-        let tree = match &descriptor {
-            InputDescriptor::Identity(_) => None,
-            InputDescriptor::Tree(tree) | InputDescriptor::Narrowed { tree, .. } => Some(tree.0.as_str()),
-        };
+        let tree = descriptor.tree().map(|tree| tree.0.as_str());
         let cell = &self.header.cell;
         for (index, group) in self.groups.iter().enumerate() {
             let at = index_pointer("/groups", index);
@@ -738,9 +735,13 @@ impl CellRecord {
                     InputDescriptor::Identity(identity) => {
                         !filtered && observation.gate_input_identity() == Some(identity.as_str())
                     }
-                    InputDescriptor::Narrowed { tree, .. } => observation
-                        .test_filter()
-                        .is_some_and(|filter| InputDescriptor::narrowed(&filter, tree.clone()) == descriptor),
+                    InputDescriptor::Narrowed { .. } => {
+                        observation.test_filter().is_some_and(|filter| descriptor.selects(&filter))
+                    }
+                    InputDescriptor::NarrowedIdentity { identity, .. } => {
+                        observation.test_filter().is_some_and(|filter| descriptor.selects(&filter))
+                            && observation.gate_input_identity() == Some(identity.as_str())
+                    }
                     InputDescriptor::Tree(_) => !filtered,
                 };
                 if !bound {
@@ -759,7 +760,7 @@ impl CellRecord {
                 let keyed = match &descriptor {
                     InputDescriptor::Identity(identity) => body.gate_input_identity == *identity,
                     InputDescriptor::Tree(tree) => body.tree == tree.0,
-                    InputDescriptor::Narrowed { .. } => false,
+                    InputDescriptor::Narrowed { .. } | InputDescriptor::NarrowedIdentity { .. } => false,
                 };
                 if body.package != cell.package
                     || body.gate != cell.gate

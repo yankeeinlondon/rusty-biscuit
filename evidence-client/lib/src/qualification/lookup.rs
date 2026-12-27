@@ -412,11 +412,11 @@ struct Lookup {
 /// descriptor returned and readers probe every one, so the two can never
 /// disagree about where a cell's evidence lives.
 ///
-/// A narrowed cell has exactly its filter and tree. Any other cell has its
-/// gate-input identity first, when the plan declares a closure and the
-/// identity is provable at `head`, and always its exact tree. A narrowed
-/// key does not name an environment: a reader probes it in every
-/// environment, while a writer records under its own.
+/// A cell has its gate-input identity first, when the plan declares a
+/// closure and the identity is provable at `head`, and always its exact
+/// tree. A narrowed cell has both with its filter, and only the tree when
+/// its plan runs input tests once: that key is probed in every environment,
+/// while a writer records under its own.
 ///
 /// A maintenance-bearing cell's identity key is its
 /// [`super::maintenance_gate_identity`], whether or not the plan declares
@@ -436,7 +436,14 @@ pub async fn input_descriptors(
 ) -> Result<Vec<InputDescriptor>, EvidenceError> {
     let cell = &planned.cell;
     if let Some(filter) = &planned.test_filter {
-        return Ok(vec![InputDescriptor::narrowed(filter, tree.clone())]);
+        let mut descriptors = Vec::with_capacity(2);
+        if let Some(inputs) = plan.inputs_of(planned)
+            && let InputIdentity::Proved(identity) = gate_input_identity(git, head, &inputs).await?
+        {
+            descriptors.push(InputDescriptor::narrowed_identity(filter, identity));
+        }
+        descriptors.push(InputDescriptor::narrowed(filter, tree.clone()));
+        return Ok(descriptors);
     }
     let mut descriptors = Vec::with_capacity(2);
     if let Some(maintenance) = super::maintenance_gate_identity(git, plan, planned, head).await? {

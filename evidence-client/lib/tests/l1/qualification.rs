@@ -1401,7 +1401,7 @@ fn scheduling_needs_a_qualifying_native_proof_and_release_keeps_exact_head_depen
 
     let dependents = command_plan(|plan| plan["environments"] = crate::execution::environments());
     let decided = scheduled(&dependents, command_body("pass"), Some(proof), CommandPolicy::Scheduling);
-    assert_eq!(reason_codes(&decided.reasons), ["not-reusable"], "{decided:?}");
+    assert_eq!(decided.state, CellState::Accepted, "the same tree has the same dependents: {decided:?}");
     let decided = scheduled(&dependents, command_body("pass"), None, CommandPolicy::Release);
     assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
 }

@@ -19,7 +19,7 @@ Some background terms (see [Storage](storage.md) for the store itself):
   `tree-<tree>` for a cell with no declared inputs, or
   `narrowed/<filter-digest>/tree-<tree>` for a run of only the tests that
   read a changed file (`narrowed-test-code/…` for a run of only the tests
-  that use changed test code). Two
+  that use changed test code); either may end in an identity instead. Two
   commits with the same input key tested the same inputs. See
   [Input identity](input-identity.md).
 - The **forge** is GitHub, reached through the `Forge` trait, which tells

@@ -818,10 +818,9 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
             "test-toolkit/ubuntu-latest/lint remains OUTSTANDING", capture["stdout"]
         )
 
-    def test_a_guard_only_lint_cell_is_not_reusable(self) -> None:
-        # The recipe needs no machinery to withhold the local result: the
-        # planner already marks every lint cell non-reusable, which is the
-        # specification's "initially prefer non-reusable guard execution".
+    def test_a_guard_only_lint_cell_is_reusable(self) -> None:
+        # The guard scans the whole checkout, so its pass closes the cell for
+        # that exact tree.
         planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
         plan = json.loads(
             subprocess.run(
@@ -839,7 +838,7 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
         ]
         self.assertEqual(1, len(guard_cells), guard_cells)
         self.assertTrue(guard_cells[0]["companions_only"])
-        self.assertFalse(guard_cells[0]["reusable"])
+        self.assertTrue(guard_cells[0]["reusable"])
         self.assertEqual(
             [ARCHIVE_GUARD_SUITE],
             [companion["name"] for companion in guard_cells[0]["companions"]],

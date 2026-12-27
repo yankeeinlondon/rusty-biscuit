@@ -2780,9 +2780,8 @@ class ReportingGenerationTests(PlannerFixture):
         plain = self.v11(SCHEMATIC, event="pull_request")
         reused = self.apply(plain, passes(plain), [])
         executing = [cell for cell in reused["cells"] if cell["execution"] == "execute"]
-        # Only what no attempt elsewhere can prove still runs: the guard's
-        # lint cell. Every Schematic build is pruned, its guard demand is not.
-        self.assertEqual([("test-toolkit", "ubuntu-latest", "lint")], keys(executing))
+        # Every Schematic build is pruned, its guard demand is not.
+        self.assertEqual([], executing)
         self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
         self.assertEqual(plain["fresh_output_guards"], reused["fresh_output_guards"])
         self.assertEqual(reporting_facts(plain), reporting_facts(reused))
@@ -2870,7 +2869,7 @@ class ReportingCommandEvidenceTests(PlannerFixture):
             {"lint": "reuse", "check": "execute"}, {cell["gate"]: cell["execution"] for cell in old.values()}
         )
 
-    def test_a_dependent_check_and_a_guard_cell_execute_whatever_is_accepted(self) -> None:
+    def test_a_pass_closes_a_dependent_check_and_a_guard_cell(self) -> None:
         plain = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=REPORTING)
         accepted = passes(plain)
         pinned = {("claudine", "macos-latest", "check"), ("claudine", "ubuntu-latest", "check"),
@@ -2881,11 +2880,10 @@ class ReportingCommandEvidenceTests(PlannerFixture):
             self.plan("claudine/lib/src/lib.rs", event="pull_request", accepted_cells=accepted,
                       plan_generation=REPORTING),
         ):
-            executing = keys([cell for cell in plan["cells"] if cell["execution"] == "execute"])
-            self.assertEqual(sorted(pinned), executing)
+            self.assertEqual([], [cell for cell in plan["cells"] if cell["execution"] == "execute"])
         guard = next(cell for cell in plain["cells"] if cell["package"] == "test-toolkit")
         self.assertIs(True, guard["companions_only"])
-        self.assertIs(False, guard["reusable"])
+        self.assertIs(True, guard["reusable"])
 
 
 class ReportingFreshOutputGuardTests(PlannerFixture):
@@ -3033,10 +3031,10 @@ class GuardOwnerTests(PlannerFixture):
                 self.owners({**copy.deepcopy(reused), "schema_version": version})
         self.assertEqual(["macos-latest", "ubuntu-latest"], reused["preflight_os"])
 
-    def test_guard_only_owners_leave_the_archive_path_guard_and_dependent_checks_executing(self) -> None:
+    def test_guard_only_owners_stay_when_every_cell_is_reused(self) -> None:
         # The companion runs on an ordinary lint cell (test-toolkit changed)
         # and on its guard-only lint cell (another source changed); a check
-        # compiling unchanged dependents runs in both. Everything else reused.
+        # compiles unchanged dependents in both. A pass closes each of them.
         for files, check in (
             ((SCHEMATIC, "tools/test-toolkit/src/lib.rs"), "test-toolkit"),
             ((SCHEMATIC, "claudine/lib/src/lib.rs"), "claudine"),
@@ -3044,15 +3042,12 @@ class GuardOwnerTests(PlannerFixture):
             with self.subTest(files=files):
                 plain = self.plan(*files, event="pull_request", plan_generation=REPORTING)
                 reused = self.apply(plain, passes(plain), [])
-                executing = {
-                    (cell["package"], cell["environment"], cell["gate"]): cell
-                    for cell in reused["cells"]
-                    if cell["execution"] == "execute"
-                }
-                lint = executing[("test-toolkit", "ubuntu-latest", "lint")]
+                self.assertNotIn("execute", {cell["execution"] for cell in reused["cells"]})
+                cells = {(cell["package"], cell["environment"], cell["gate"]): cell for cell in reused["cells"]}
+                lint = cells[("test-toolkit", "ubuntu-latest", "lint")]
                 self.assertIn("archive-path-guard", [entry["name"] for entry in lint["companions"]])
                 self.assertEqual(check == "claudine", bool(lint.get("companions_only")))
-                self.assertTrue(executing[(check, "ubuntu-latest", "check")]["dependents"])
+                self.assertTrue(cells[(check, "ubuntu-latest", "check")]["dependents"])
                 owners = self.owners(reused)
                 self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
                 self.assertTrue(all(owner["fresh_output_guard"] and not owner["builds"] for owner in owners.values()))

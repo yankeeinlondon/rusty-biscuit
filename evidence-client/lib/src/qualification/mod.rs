@@ -454,9 +454,9 @@ pub async fn decide(
 /// Rust under [`CommandPolicy::Scheduling`]: a direct, fully proven command
 /// pass is accepted; a check falls back to its package's passing, per-cell,
 /// whole-tier L1 on the same environment only when that L1 compiled
-/// natively and no direct check failure or conflict survives; a check that
-/// compiles dependents and any cell owing the `archive-path-guard`
-/// companion always execute. Every reporting requirement no dispatch cell
+/// natively and no direct check failure or conflict survives, and never for
+/// a check that compiles dependents. A plan marks a cell it always executes
+/// not reusable. Every reporting requirement no dispatch cell
 /// covers is decided too, and reported only in
 /// [`VerificationResult::outcomes`].
 ///
@@ -764,7 +764,7 @@ fn command_decision(
             blocker,
         );
     }
-    if cell.gate == "check" && !planned.dependents.is_empty() {
+    if cell.gate == "check" && !planned.dependents.is_empty() && !planned.reusable {
         return refuse(
             reasons,
             Some(format!(
@@ -777,10 +777,12 @@ fn command_decision(
     if blocker.is_some() {
         return refuse(reasons, None, blocker);
     }
-    if cell.gate == "lint" && planned.companions_only {
+    if cell.gate == "lint" && planned.companions_only && (!planned.reusable || !command.remaining_companions.is_empty()) {
         return refuse(
             reasons,
-            Some(format!("not-reusable: {label} runs only its companion suites, which always execute")),
+            Some(format!(
+                "not-reusable: {label} runs only its companion suites, and no recorded run proves them all; it executes"
+            )),
             None,
         );
     }
@@ -810,6 +812,13 @@ fn command_decision(
     }
     if cell.gate == "lint" {
         return refuse(reasons, Some(format!("missing-receipt: {label} has no qualifying passing command evidence")), None);
+    }
+    if !planned.dependents.is_empty() {
+        reasons.push(format!(
+            "check-not-covered: {label} also compiles unchanged dependent(s) {}, which no L1 builds",
+            planned.dependents.join(", ")
+        ));
+        return refuse(reasons, None, None);
     }
     let l1 = CellKey { gate: "L1".to_owned(), ..cell.clone() };
     if let Some(reason) = companion_only_l1(plan, &l1, &label) {
@@ -1039,10 +1048,14 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
         };
     };
     // `ci_planner::selection::cells::cell_evidence`: a narrowed cell and its evidence name
-    // the same tests on the exact tree; whole-tier evidence never stands in
-    // for a narrowed cell, nor narrowed evidence for a whole tier.
+    // the same tests, on the exact tree where the plan's generation requires
+    // it; whole-tier evidence never stands in for a narrowed cell, nor
+    // narrowed evidence for a whole tier.
     match (&planned.test_filter, &accepted.test_filter) {
-        (Some(wanted), found) if found.as_ref() != Some(wanted) || accepted.origin != "local" => {
+        (Some(wanted), found)
+            if found.as_ref() != Some(wanted)
+                || (accepted.origin != "local" && !planned.selected_tests_qualify_by_inputs()) =>
+        {
             return refuse(
                 format!(
                     "narrowed-mismatch: {label} is narrowed to {}, and evidence of another \

@@ -317,7 +317,8 @@ A cell with a declared input closure has its gate-input identity first
 (when Git can prove it) and always its exact tree; a narrowed cell has
 `narrowed/<filter digest>/tree-<tree>`, or
 `narrowed-test-code/<filter digest>/tree-<tree>` when its `filter_kind` is
-`test-code`. Exit 2 for an invalid plan, head,
+`test-code`, preceded by the same key ending in its identity when the plan
+states what its tests read. Exit 2 for an invalid plan, head,
 or `--cell`, or a `--cell` the plan lacks.
 
 ### `inspect`

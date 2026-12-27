@@ -1064,7 +1064,9 @@ mod cells {
         assert_eq!(check.str_of("execution"), Some("execute"));
         assert_eq!(check.strings_of("dependents"), Some(kinds(&["b"])));
         assert!(check.str_of("selection_reason").expect("a reason").ends_with(&format!("; {}", dependent_seam_reason("a", &kinds(&["b"])))));
-        assert_eq!(never_reusable(check), Ok(true));
+        for (generation, never) in [(13, true), (14, true), (15, false)] {
+            assert_eq!(never_reusable(check, generation), Ok(never), "generation {generation}");
+        }
     }
 
     #[test]
@@ -1193,13 +1195,20 @@ mod cells {
     fn a_seam_compiles_every_dependent_with_the_union_of_their_selectors() {
         let workspace = workspace();
         let members = members(&workspace);
-        let seam = dependent_seam(&kinds(&["gamma-tool", "beta-app"]), &members).expect("a seam").expect("dependents");
+        let seam = dependent_seam(&kinds(&["gamma-tool", "beta-app"]), &members, 14).expect("a seam").expect("dependents");
         assert_eq!(seam.strings_of("dependents"), Some(kinds(&["beta-app", "gamma-tool"])));
         assert_eq!(seam.str_of("check_args"), Some("-p beta-app -p gamma-tool --lib --bins --tests"));
-        let single = dependent_seam(&kinds(&["beta-app"]), &members).expect("a seam").expect("dependents");
+        let inputs = seam.strings_of("input_paths").expect("the dependents' files");
+        for dependent in ["beta-app", "gamma-tool"] {
+            let own = closure_directories(&format!("{dependent}-id"), &members).expect("a closure");
+            assert!(own.iter().all(|directory| inputs.contains(directory)), "{dependent}: {inputs:?}");
+        }
+        let earlier = dependent_seam(&kinds(&["beta-app"]), &members, 13).expect("a seam").expect("dependents");
+        assert!(!earlier.contains("input_paths"), "a generation that never reuses the check");
+        let single = dependent_seam(&kinds(&["beta-app"]), &members, 14).expect("a seam").expect("dependents");
         assert_eq!(single.str_of("check_args"), Some("-p beta-app --bins --tests"), "no selector is a no-op");
-        assert_eq!(dependent_seam(&[], &members), Ok(None));
-        assert!(dependent_seam(&kinds(&["absent"]), &members).is_err());
+        assert_eq!(dependent_seam(&[], &members, 14), Ok(None));
+        assert!(dependent_seam(&kinds(&["absent"]), &members, 14).is_err());
     }
 
     #[test]
@@ -1459,11 +1468,13 @@ mod cells {
     }
 
     #[test]
-    fn a_narrowed_cell_takes_only_exact_tree_evidence_with_its_filter() {
+    fn a_narrowed_cell_takes_only_evidence_with_its_filter() {
         let narrowed = l1_cell(Some("(test(=a))"));
         assert!(cell_evidence(&narrowed, &pass("local", Some("(test(=a))")), None, COMPATIBLE).expect("evidence").is_some());
         assert_eq!(cell_evidence(&narrowed, &pass("local", Some("(test(=b))")), None, COMPATIBLE), Ok(None));
-        assert_eq!(cell_evidence(&narrowed, &pass("prior-local", Some("(test(=a))")), None, COMPATIBLE), Ok(None));
+        let earlier_commit = pass("prior-local", Some("(test(=a))"));
+        assert!(cell_evidence(&narrowed, &earlier_commit, None, COMPATIBLE).expect("evidence").is_some());
+        assert_eq!(cell_evidence(&narrowed, &earlier_commit, None, 12), Ok(None), "an earlier generation needs the exact tree");
         assert_eq!(cell_evidence(&narrowed, &pass("local", None), None, COMPATIBLE), Ok(None));
         let whole = whole_environment_evidence(&kinds(&["ubuntu-latest"]));
         assert_eq!(cell_evidence(&narrowed, &Accepted::new(), Some(&whole), COMPATIBLE), Ok(None));
@@ -1590,7 +1601,7 @@ mod cells {
         let cell = &cells[0];
         assert_eq!((cell.str_of("environment"), cell.str_of("gate")), (Some("ubuntu-latest"), Some("lint")));
         assert_eq!(cell.bool_of("companions_only"), Some(true));
-        assert_eq!(cell.bool_of("reusable"), Some(false));
+        assert_eq!(cell.bool_of("reusable"), Some(true));
         assert_eq!(cell.str_of("selection_reason"), Some(reason.as_str()));
         assert_eq!(names(cell.array_of("companions")), ["archive-path-guard"]);
         assert_eq!(shaped.strings_of("gates"), Some(kinds(&["lint"])));
@@ -1602,7 +1613,7 @@ mod cells {
             &record, "tools", &environments_for_tests(), &reason, Object::new(), &[], REPORTING, &[],
         )
         .expect("a selection");
-        assert_eq!(cells[0].bool_of("reusable"), Some(false), "a guard cell is never reusable in any generation");
+        assert_eq!(cells[0].bool_of("reusable"), Some(true), "a reporting plan too");
         let (_, none) = archive_guard_only_selection(
             &record, "tools", &only(&environments_for_tests(), &["macos-latest"]), &reason, Object::new(), &[], COMPATIBLE, &[],
         )
@@ -3304,7 +3315,7 @@ pub(crate) mod scope {
         assert_eq!(owned_cells, [("test-toolkit".to_owned(), "ubuntu-latest".to_owned(), "lint".to_owned())]);
         let lint = cell(&plan, "test-toolkit", "ubuntu-latest", "lint").expect("the guard cell");
         assert_eq!(lint.bool_of("companions_only"), Some(true));
-        assert_eq!(lint.bool_of("reusable"), Some(false), "a guard cell is never reused");
+        assert_eq!(lint.bool_of("reusable"), Some(true), "a pass on this exact tree proves it");
         assert!(lint.str_of("selection_reason").is_some_and(|reason| reason
             .starts_with("archive-path guard selected by changed path alpha/lib/src/lib.rs")));
         let owner = record(&plan, "test-toolkit").expect("the owner's record");

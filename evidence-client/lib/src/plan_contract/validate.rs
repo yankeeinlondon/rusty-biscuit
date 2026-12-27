@@ -421,6 +421,9 @@ fn dependent_seam(package: &str, seam: Option<&Json>) -> Vec<String> {
     }
     problems.extend(str_list(&format!("{where_} dependents"), fields.get("dependents"), None));
     problems.extend(str_list(&format!("{where_} native"), fields.get("native"), None));
+    if fields.contains("input_paths") {
+        problems.extend(str_list(&format!("{where_} input_paths"), fields.get("input_paths"), None));
+    }
     if !truthy(fields.get("dependents")) {
         problems.push(format!(
             "malformed-receipt: {where_} names no dependent; a record with none to compile carries no seam at all"

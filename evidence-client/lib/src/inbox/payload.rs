@@ -135,14 +135,17 @@ fn selection_claim(
 fn bind_cells<'a>(
     manifest: &'a InboxManifest, cell: &CellKey, filter: Option<&TestFilter>, identity: Option<&str>, bound: &mut BTreeSet<usize>,
 ) -> Result<Vec<&'a InboxCell>, EvidenceError> {
-    let narrowed = filter.map(|filter| InputDescriptor::narrowed(filter, manifest.source.tree.clone()));
     let mut candidates = Vec::new();
     for (index, candidate) in manifest.cells.iter().enumerate().filter(|(_, candidate)| &candidate.cell == cell) {
         let inputs = InputDescriptor::parse(&candidate.inputs);
-        let matches = match (&inputs, &narrowed) {
+        let matches = match (&inputs, filter) {
             (Some(InputDescriptor::Identity(digest)), None) => identity == Some(digest.as_str()),
             (Some(InputDescriptor::Tree(_)), None) => true,
-            (Some(inputs), Some(narrowed)) => inputs == narrowed,
+            (Some(inputs), Some(filter)) => {
+                inputs.selects(filter)
+                    && inputs.tree().is_none_or(|tree| *tree == manifest.source.tree)
+                    && inputs.identity().is_none_or(|digest| identity == Some(digest))
+            }
             _ => false,
         };
         if matches {

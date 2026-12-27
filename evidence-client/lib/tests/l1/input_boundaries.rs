@@ -85,6 +85,7 @@ fn inputs(package: &str, gate: &str) -> CellInputs {
         gate: gate.to_owned(),
         paths: paths.iter().map(|path| (*path).to_owned()).collect(),
         planned: None,
+        whole_paths: Vec::new(),
     }
 }
 

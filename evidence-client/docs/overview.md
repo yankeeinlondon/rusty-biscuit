@@ -79,7 +79,7 @@ pass/failure pair refuses the cell. A pass that carries an attempt proof
 must also show it ran the way the plan requires: a clean, isolated checkout,
 the environment's OS, architecture, and build settings, and a native run or
 a verified archive as the environment admits. The plan's policy then
-applies: a check that compiles unchanged dependents always runs; in a
+applies: before version 15 a check that compiles unchanged dependents always runs; in a
 reporting plan (version 11, 13, or 15) a lint or check is skipped through its own proven
 command run, and any other check also through its package's native L1; in a
 plan of version 10 or 12 lint and a cell running an ordinary companion suite

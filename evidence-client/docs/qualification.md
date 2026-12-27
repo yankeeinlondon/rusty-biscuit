@@ -102,9 +102,7 @@ and narrowing checks, so a failed L1 never produces an entry for its
 package's `check`. A lint or check cell of a reporting plan gets an entry
 from its own command failure or conflict, citing each surviving command
 observation by the locator it was read from; a survivor without a locator
-is not cited, and a cell with nothing to cite has no entry. A check that
-compiles unchanged dependents never qualifies its own command evidence for
-scheduling, so it has no entry and executes.
+is not cited, and a cell with nothing to cite has no entry.
 
 The result also states what the evaluation rested on, for reports:
 
@@ -360,8 +358,10 @@ For each candidate observation of a cell:
    always matches. An observation of another commit matches only when the
    plan declares a closure for the package and both commits' gate-input
    identities are computed and equal (`gate-inputs-changed`, or
-   `equivalence-unproved` when an identity cannot be computed here). A
-   narrowed observation matches only its exact tree.
+   `equivalence-unproved` when an identity cannot be computed here). For an
+   observation of selected tests that identity also covers the paths the plan
+   says those tests read ([input identity](input-identity.md#selected-tests));
+   a plan that does not say, or one before version 14, needs the exact tree.
 3. It must describe the work the plan asks for: every planned backend
    proved, and the planned build's feature arguments.
 4. A pass must be complete (`incomplete-run`) and must rest on retained
@@ -614,10 +614,10 @@ the planner prefers a reusable whole-tier result before it narrows a cell.
 
 | Cell | Decision |
 | --- | --- |
-| a `check` that also compiles unchanged dependents | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
+| a `check` that also compiles unchanged dependents, outside a reporting plan of version 15 | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
 | any cell the plan marks `reusable: false` (in a version-10 plan: lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
 | any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
-| a narrowed cell | accepted only through exact-tree evidence of the same filter and kind; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
+| a narrowed cell | accepted only through evidence of the same filter and kind, on the exact tree or, from version 14, with equal inputs; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
 
 A reporting plan's lint and check cells (version 11, 13, or 15), and a
@@ -626,11 +626,11 @@ version-14 plan's lint cells, are decided here in full, whatever their
 
 | Cell | Decision |
 | --- | --- |
-| a lint that runs only companion suites, such as a lone `archive-path-guard` scan | `Missing` with `not-reusable`: those suites always run |
-| a check that compiles dependents | `Missing` with `not-reusable` |
+| a lint that runs only companion suites, such as a lone `archive-path-guard` scan | accepted when every one of them is proved; otherwise `Missing` with `not-reusable` |
+| a check that compiles dependents | version 15: accepted through its own passing command, never through an L1; versions 11 and 13: `Missing` with `not-reusable` |
 | a lint or check with a qualifying command failure, or a pass and failure nothing orders | `Rejected`; no L1 substitutes for it |
 | a lint or check with a passing command observation that qualifies for scheduling | `Accepted`; the entry says `covered_by: command` and carries no test counts |
-| a lint whose Clippy is proved and one of whose companion suites is not | `Missing`, with an entry whose `outcome` is `command-pass` and whose `remaining_companions` names those suites; the planner keeps the cell for them alone. `archive-path-guard` and maintenance checks are always among them |
+| a lint whose Clippy is proved and one of whose companion suites is not | `Missing`, with an entry whose `outcome` is `command-pass` and whose `remaining_companions` names those suites; the planner keeps the cell for them alone. Maintenance checks are always among them. `archive-path-guard` scans the whole checkout, so its pass counts only on the exact tree, and never in a plan before version 14 |
 | any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1's attempt proof says it compiled natively; an L1 that ran from an archive compiled nothing, and one without a proof proves no compilation (`check-not-covered`) |
 | any other lint | `Missing` with `missing-receipt` |
 
@@ -833,7 +833,7 @@ command was proven at a head, under one of two policies:
 | Policy | Used by | A pass must also |
 | --- | --- | --- |
 | `CommandPolicy::Release` | release readiness | nothing more; a check that compiles dependents proves only the exact head and its exact dependent list |
-| `CommandPolicy::Scheduling` | deciding what CI skips | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
+| `CommandPolicy::Scheduling` | deciding what CI skips | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity |
 
 A command observation qualifies for a plan cell when all of these hold:
 
@@ -842,9 +842,11 @@ A command observation qualifies for a plan cell when all of these hold:
   the same dependents, and the same companion suites, each companion
   identified by the plan's own record for it (`command-invocation-mismatch`
   otherwise);
-- its inputs are the head's: a check that compiles dependents only from the
-  exact head, any other cell from an equal tree or equal gate-input identity
-  (`gate-inputs-changed`, `equivalence-unproved`);
+- its inputs are the head's: an equal tree or equal gate-input identity
+  (`gate-inputs-changed`, `equivalence-unproved`). The identity of a check
+  that compiles dependents covers their files as the plan states them
+  (`dependent_seam.input_paths`); without them only the exact tree counts, and
+  a release always needs the exact head;
 - a pass comes with its original `status.json` and completion record, and
   both match the observation's digests and name its cell and run
   (`command-proof-missing` otherwise).

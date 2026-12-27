@@ -206,12 +206,8 @@ the exact tree:
 - **No declared closure.** `Plan::cell_inputs` returns `None` when the plan
   does not list the package or declares no (or an empty) `input_paths`. Such a
   cell's records are keyed `tree-<tree>` and reuse only on the same tree.
-- **Narrowed cells** (a run of only some tests) are keyed by their filter and
-  tree: `narrowed/<filter-digest>/tree-<tree>` when the tests read a changed
-  file (`test-input`), and
-  `narrowed-test-code/<filter-digest>/tree-<tree>` when they use changed test
-  code (`test-code`). Each is satisfied only in the cell's own environment,
-  except a `test-input` cell of a plan of version 10 to 13.
+- **Selected tests whose reads are not stated**, and any selected tests of a
+  plan before version 14. See [Selected tests](#selected-tests).
 
 A third situation leaves a cell **unproved**: an object the identity must read
 (the commit, a tree or source file, or a Just file) is missing, for example in
@@ -219,6 +215,29 @@ a shallow clone, or the plan states another refinement than its head has. The
 result is `InputIdentity::Unproved`, never an identity computed from what
 happened to be available and never an error that reads like a mismatch. The
 cell simply runs.
+
+## Selected tests
+
+A cell that runs only some tests is keyed by its filter as well as its inputs:
+`narrowed/<filter-digest>/…` when the tests read a changed file (`test-input`),
+and `narrowed-test-code/<filter-digest>/…` when they use changed test code
+(`test-code`). Each is satisfied only in the cell's own environment, except a
+`test-input` cell of a plan of version 10 to 13.
+
+The package's closure is not enough here. Suppose a test of `alpha` checks the
+wording of `docs/guide.md`, which belongs to no package. The test passes on one
+commit, and the next commit changes the wording: nothing in `alpha`'s closure
+moved, yet the old pass proves nothing.
+
+So the planner states `selected_test_reads` on the package: every repository
+path its selected L1 tests name, and every document those pull in with
+`::file`. A path that does not exist is listed too, because a test may require
+that. `Plan::inputs_of` adds those paths to the identity, in full. The pass
+then counts on another commit only while all of them are unchanged. Without
+the list, only the exact tree counts.
+
+The list is found the way the planner finds which tests a changed file
+selects. A path a test builds at run time is seen by neither.
 
 ## Reading Git objects
 
@@ -253,7 +272,7 @@ as is; every variable part (package, environment, gate, release tag) is a
 | `../main` | `%2E%2E%2Fmain` |
 | `é` | `%C3%A9` |
 
-The `{inputs}` part takes one of three forms (`keys::InputDescriptor`):
+The `{inputs}` part takes one of these forms (`keys::InputDescriptor`):
 
 | Descriptor | Segments | When |
 | --- | --- | --- |
@@ -261,6 +280,7 @@ The `{inputs}` part takes one of three forms (`keys::InputDescriptor`):
 | `Tree` | `tree-<tree>` | no declared closure: exact tree only |
 | `Narrowed`, kind `TestInput` | `narrowed/<filter-digest>/tree-<tree>` | a cell narrowed to the tests that read a changed file |
 | `Narrowed`, kind `TestCode` | `narrowed-test-code/<filter-digest>/tree-<tree>` | a cell narrowed to the tests that use changed test code |
+| `NarrowedIdentity` | `narrowed/<filter-digest>/<identity>` or `narrowed-test-code/<filter-digest>/<identity>` | either, when its inputs are known |
 
 The filter digest (`keys::filter_digest`) is the SHA-256 of the exact filter
 text, with no normalization. Identities, digests, and object IDs must be

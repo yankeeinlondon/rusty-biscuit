@@ -33,7 +33,7 @@ pub const MAINTENANCE_PLAN_SHAPES: &[(&str, &[&str])] = &[
 /// record that carries them (`schema.REFINED_PLAN_SHAPES`).
 pub const REFINED_PLAN_SHAPES: &[(&str, &[&str])] = &[
     ("document", &["reductions"]),
-    ("package", &["input_exclusions", "input_additions"]),
+    ("package", &["input_exclusions", "input_additions", "selected_test_reads"]),
     ("cell", &["filter_kind", "selectors", "clippy_evidence"]),
     ("reporting_coverage", &["filter_kind", "selectors"]),
 ];
@@ -294,6 +294,7 @@ pub const PACKAGE_FIELDS: Fields = &[
     ("input_paths", false),
     ("input_exclusions", false),
     ("input_additions", false),
+    ("selected_test_reads", false),
     ("dependent_seam", false),
     ("unimplemented", false),
     ("reporting_only", false),
@@ -392,5 +393,7 @@ pub const BUILD_IDENTITY_FIELDS: Fields = &[
     ("sidecars", true),
 ];
 
-/// `{dependents, check_args, native}`, the `_dependent_seam` literal.
-pub const DEPENDENT_SEAM_FIELDS: Fields = &[("dependents", true), ("check_args", true), ("native", true)];
+/// `{dependents, check_args, native, input_paths?}`, the `_dependent_seam`
+/// literal.
+pub const DEPENDENT_SEAM_FIELDS: Fields =
+    &[("dependents", true), ("check_args", true), ("native", true), ("input_paths", false)];

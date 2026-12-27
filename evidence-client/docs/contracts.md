@@ -273,7 +273,9 @@ A record also checks that its contents are bound to its header:
 - `narrowed/<digest>/tree-<sha>` needs, in addition, an observation filter of
   kind `test-input` whose SHA-256 is the digest;
 - `narrowed-test-code/<digest>/tree-<sha>` needs the same with a filter of
-  kind `test-code`.
+  kind `test-code`;
+- either form ending in an identity instead of `tree-<sha>` needs the filter,
+  and a matching `gate_input_identity`.
 
 A record that would pass 262,144 bytes is an error (`document-too-large`). It
 is never split.

@@ -235,6 +235,8 @@ fn parsed_keys_round_trip_and_anything_else_is_refused() {
         InputDescriptor::Tree(ObjectId(TREE.into())),
         InputDescriptor::narrowed(&crate::common::test_input("abc"), ObjectId(TREE.into())),
         InputDescriptor::narrowed(&crate::common::test_code("abc"), ObjectId(TREE.into())),
+        InputDescriptor::narrowed_identity(&crate::common::test_input("abc"), sha('a')),
+        InputDescriptor::narrowed_identity(&crate::common::test_code("abc"), sha('a')),
     ];
     for scope in &scopes {
         for input in &inputs {

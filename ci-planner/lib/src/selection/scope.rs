@@ -12,10 +12,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use evidence_client::plan_contract::fields::GATES as SCHEMA_GATES;
+use evidence_client::plan_contract::selectors::{Match, Selector as TestSelector};
 use evidence_client::plan_contract::{
     PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, REFINED_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION,
     is_reporting_generation, validate_resolved_plan,
 };
+
+use tree_hugger::blast_radius::snapshot::SnapshotView;
 
 use crate::discovery::{
     MemberGraph, Packages, declared_target_kinds, direct_dependents, manifest_directory, member_dependency_graph,
@@ -26,9 +29,9 @@ use crate::error::{PlanError, Result};
 use crate::host::{Revision, SourceTree, Tools, Workspace};
 use crate::maintenance::{MaintenanceSuite, snapshot_problems, suppressed_paths, triggered};
 use crate::inputs::recipes::{self, Declaration, Readers, declared_just_recipes, is_just_file};
-use crate::inputs::scan::targets_from_metadata;
+use crate::inputs::scan::{named_paths, targets_from_metadata, transcluded};
 use crate::inputs::{
-    RecipeChanges, Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
+    InputReader, RecipeChanges, Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
     input_references, source_paths_by_package, suite_owner_paths, worktree_reader,
 };
 use crate::policy::{applicable_skip_entries, load_skip_policy, package_area, rust_channel, truthy};
@@ -249,6 +252,74 @@ impl Selector<'_> {
         });
         self.trees.insert(key, Rc::clone(&side));
         side
+    }
+
+    /// Writes `selected_test_reads` on a package record whose L1 cells run
+    /// selected tests: every repository path those tests name, whether or not
+    /// it exists at `head`, and every document they reach through `::file`.
+    /// A path the identity covers anyway is left out, as is a directory too
+    /// wide to be a reference (top-level, or holding the package). Not written
+    /// when the files of `head` cannot be read: a pass of the tests then
+    /// counts only on its exact tree.
+    fn state_selected_test_reads(&mut self, record: &mut Object, cells: &[Object], head: &str) -> Result<()> {
+        let package = str_field(record, "package")?.to_owned();
+        let selected: Vec<TestSelector> = cells
+            .iter()
+            .filter(|cell| cell.str_of("package") == Some(&package) && cell.str_of("gate") == Some("L1"))
+            .flat_map(|cell| cell.array_of("selectors").unwrap_or_default())
+            .filter_map(|selector| TestSelector::from_json(selector).ok())
+            .collect();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let side = self.tree(None, head);
+        let Ok(tree) = &*side else { return Ok(()) };
+        let metadata = self.members.by_id(self.members.id_of(&package)?)?;
+        let root = self.members.root.to_string_lossy().replace('\\', "/");
+        let targets = targets_from_metadata([metadata], &root)?;
+        let reader = worktree_reader(self.workspace);
+        // A helper outside any test is read by whichever test calls it.
+        let runs = |unit: &TestSelector| {
+            selected.iter().any(|one| {
+                one.binary_id == unit.binary_id
+                    && (one == unit || ![one, unit].iter().all(|side| matches!(side.matcher, Match::Exact(_))))
+            })
+        };
+        let mut pending: Vec<String> = named_paths(&targets, &reader, &self.include_slow)?
+            .into_iter()
+            .filter(|reference| reference.unit.as_ref().is_some_and(runs))
+            .map(|reference| reference.path)
+            .collect();
+        pending.extend(self.source_inputs.iter().filter(|(_, readers)| readers.contains(&package)).map(|(path, _)| path.clone()));
+        if self.just_recipes.iter().any(|declared| declared.package == package) {
+            pending.extend(tree.files().map(|(path, _)| path).filter(|path| is_just_file(path)).map(str::to_owned));
+        }
+        let own = manifest_directory(self.members.root, metadata)?;
+        let mut reads = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            let below = if tree.is_file(&path) { Vec::new() } else { tree.files_under(&path) };
+            let wide = !path.contains('/') || own == path || own.starts_with(&format!("{path}/"));
+            let top = path.split('/').next().unwrap_or_default();
+            let foreign = path.contains('/') && !tree.is_file(&path) && below.is_empty() && tree.files_under(top).is_empty();
+            if (!below.is_empty() && wide) || foreign || !reads.insert(path.clone()) {
+                continue;
+            }
+            let documents = if below.is_empty() { vec![path] } else { below };
+            for document in documents.iter().filter(|document| document.ends_with(".md") && tree.is_file(document)) {
+                if let Some(text) = reader.read(document)? {
+                    pending.extend(transcluded(document, &text));
+                }
+            }
+        }
+        if let Some(exclusions) = record.strings_of("input_exclusions") {
+            let closure = record.strings_of("input_paths").unwrap_or_default();
+            let within = |path: &str, directory: &str| path == directory || path.starts_with(&format!("{directory}/"));
+            reads.retain(|path| {
+                !closure.iter().any(|directory| within(path, directory)) || exclusions.iter().any(|excluded| within(excluded, path))
+            });
+        }
+        record.insert("selected_test_reads", strings(reads));
+        Ok(())
     }
 
     /// What the change of `paths` from `base` is to every package that
@@ -580,7 +651,7 @@ impl Selector<'_> {
             let seam = if suite_ids.contains(package_id) {
                 None
             } else {
-                dependent_seam(&attributed_dependents(package_id)?, &self.members)?
+                dependent_seam(&attributed_dependents(package_id)?, &self.members, self.generation)?
             };
             let mut unimplemented = None;
             if let Some(marker) = record.get("unimplemented").filter(|value| truthy(value)).cloned() {
@@ -1368,6 +1439,13 @@ pub fn calculate_scope(
     });
     flags.insert("area_drift", area_drift);
 
+    if refined {
+        for record in &mut package_records {
+            state_refined_inputs(record, workspace, tools, &inputs.head, diagnostics)?;
+            selector.state_selected_test_reads(record, &cells, &inputs.head)?;
+        }
+    }
+
     let name_set = |ids: &BTreeSet<String>| -> Result<BTreeSet<String>> {
         ids.iter().map(|id| selector.members.name_of(id).map(str::to_owned)).collect()
     };
@@ -1382,12 +1460,6 @@ pub fn calculate_scope(
         &name_set(&release_ids)?,
     )?;
     let skip_policy = applicable_skip_entries(&load_skip_policy(workspace, today)?, &cells)?;
-
-    if refined {
-        for record in &mut package_records {
-            state_refined_inputs(record, workspace, tools, &inputs.head, diagnostics)?;
-        }
-    }
 
     let mut plan = Object::new();
     plan.insert("schema_version", Json::from(u64::from(generation)));

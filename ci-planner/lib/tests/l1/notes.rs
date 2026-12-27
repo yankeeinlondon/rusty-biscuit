@@ -140,7 +140,7 @@ fn a_conversation_answers_each_line_with_the_librarys_identity() {
     let git = GixObjects::open(&fixture.root).unwrap();
     let commit = ObjectId(commit);
     let paths = vec!["alpha".to_owned()];
-    let cell = CellInputs { package: "alpha".into(), gate: "L1".into(), paths: paths.clone(), planned: None };
+    let cell = CellInputs { package: "alpha".into(), gate: "L1".into(), paths: paths.clone(), planned: None, whole_paths: Vec::new() };
     let proved = |identity| match identity {
         Ok(InputIdentity::Proved(identity)) => json!({ "identity": identity }),
         other => panic!("{other:?}"),

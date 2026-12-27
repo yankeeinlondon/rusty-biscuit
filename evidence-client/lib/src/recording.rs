@@ -260,7 +260,7 @@ pub(crate) async fn record_carrying(
                 .filter(|evidence| match &inputs {
                     InputDescriptor::Identity(identity) => &evidence.observation.body().gate_input_identity == identity,
                     InputDescriptor::Tree(_) => true,
-                    InputDescriptor::Narrowed { .. } => false,
+                    InputDescriptor::Narrowed { .. } | InputDescriptor::NarrowedIdentity { .. } => false,
                 })
                 .collect();
             if keyed.is_empty() {
@@ -437,6 +437,11 @@ impl CollectionRecords<'_> {
                             !observation.cell().contains("test_filter")
                                 && observation.gate_input_identity() == Some(identity.as_str())
                         })
+                        .collect(),
+                    InputDescriptor::NarrowedIdentity { identity, .. } => observations
+                        .iter()
+                        .copied()
+                        .filter(|observation| observation.gate_input_identity() == Some(identity.as_str()))
                         .collect(),
                     _ => observations.clone(),
                 };

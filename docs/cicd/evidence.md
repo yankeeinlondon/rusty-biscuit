@@ -92,7 +92,8 @@ validators or prove that a record qualifies for reuse. In particular:
 - Reuse requires qualifying passing evidence and complete execution, matching
   inputs, features, and applicable backend requirements. Input equivalence is
   recomputed rather than accepted from the stored identity. Narrowed
-  evidence requires the same filter, the same kind, and the exact tree.
+  evidence requires the same filter and kind, and the exact tree or, from plan
+  version 14, unchanged inputs including every path the selected tests name.
   `test-input` evidence can qualify across hosts; `test-code` evidence
   qualifies only in its own environment, as described in [test inputs](test-inputs.md).
 - Retry links and commit ancestry determine supersession. Timestamps do not.
