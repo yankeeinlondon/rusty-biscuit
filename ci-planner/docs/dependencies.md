@@ -6,7 +6,7 @@ evidence client. None of them brought a new crate into the workspace graph.
 
 | Crate | Why |
 | --- | --- |
-| `evidence-client` (path) | the shared plan contract: strict JSON, canonical bytes, SHA-256 identities, plan versions and validation, policy dates, and the plan transport documents (planning context, lookup record, conflict marker, compatibility report) |
+| `evidence-client` (path) | the shared plan contract: strict JSON, canonical bytes, SHA-256 identities, plan versions and validation, policy dates, the plan transport documents (planning context, lookup record, conflict marker, compatibility report), and `git_inputs`: gate-input identities and each package's refined inputs |
 | `biscuit-hash` (path; `xx_hash` and `sha256`, default features off) | `planned_build_key` (XXH64), the same function behind `ci-build key`, so a build key has one implementation; SHA-256 for the planning context's policy and approval digests |
 | `sniff` (path) | `package_area_from_manifest_dir`: the area grouping CI fans out by, so the planner and `sniff repo package-area` cannot disagree |
 | `gix` `=0.90.0` (`sha1`, `parallel`, `blob-diff`, `revision`; default features off) | committed diffs for anchors and release comparisons, read from the object database rather than the checkout. Pinned with `sniff`, `evidence-client`, and `repo-deps` |
@@ -27,7 +27,8 @@ which resolves `--repo` without Windows' `\\?\` prefix so it matches Cargo's
 `workspace_root`.
 
 Dev-dependencies of both crates add `biscuit-test-harness`, `test-toolkit`
-(the test-layout gate), and `tempfile` 3.
+(the test-layout gate), and `tempfile` 3; the library also adds `serde_json`
+1 to edit JSON fixtures.
 
 ## Consumers
 

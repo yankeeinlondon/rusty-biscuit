@@ -24,7 +24,7 @@
   Python planner, `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
   `biscuit-hash` (`xx_hash` and `sha256`; also its build-dependency, for the
   embedded implementation digest), `sniff`, `gix` `=0.90.0` (default features off),
-  `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2; the CLI adds `clap`
+  `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2, and its tests `serde_json` 1; the CLI adds `clap`
   and `biscuit-file` (default features off). No new crate enters the
   workspace graph. See [`ci-planner/docs/dependencies.md`](../ci-planner/docs/dependencies.md).
 - `repo-deps` (`scripts/`) adds `ci-planner` and `biscuit-file`

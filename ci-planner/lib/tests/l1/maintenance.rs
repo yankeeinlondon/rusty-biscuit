@@ -18,7 +18,7 @@ use ci_planner::policy::validate_suite_registry;
 use ci_planner::selection::scope::ScopeInputs;
 use ci_planner::tables::{declared_suite_registry, suite_registry};
 use evidence_client::plan_contract::{
-    PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION,
+    EARLIER_PLAN_SCHEMA_VERSION, EARLIER_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION,
 };
 
 use crate::selection::scope::{
@@ -329,14 +329,14 @@ fn a_sweep_only_pull_request_selects_its_focused_checks_and_no_owner_rust_work()
 fn a_predecessor_generation_refuses_a_plan_that_needs_a_maintenance_shape() {
     let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
     let fixture = checkout(&table, &[repo_deps()]);
-    for generation in [PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION] {
+    for generation in [EARLIER_PLAN_SCHEMA_VERSION, EARLIER_REPORTING_PLAN_SCHEMA_VERSION] {
         let mut scope = inputs(&[SWEEP_SCRIPT], Some("pull_request"));
         scope.plan_generation = generation;
         let message = runtime_error(&fixture, &scope);
         assert!(
             message.starts_with(&format!(
                 "the calculated plan is invalid: malformed-receipt: resolved plan version {generation} cell \
-                 repo-deps/ubuntu-latest/lint companions[0] carries maintenance, which only versions 12 and 13 define"
+                 repo-deps/ubuntu-latest/lint companions[0] carries maintenance, which no version before 12 defines"
             )),
             "{generation}: {message}"
         );
@@ -787,7 +787,7 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
             assert_eq!(plan.generation().number(), generation, "{name}");
             let reporting = match plan.reporting() {
                 ReportingFacts::Unknown { generation: read } => {
-                    assert_eq!(read, PlanGeneration::V12, "{name}");
+                    assert_eq!(read, PlanGeneration::V14, "{name}");
                     continue;
                 }
                 ReportingFacts::Known(reporting) => reporting,

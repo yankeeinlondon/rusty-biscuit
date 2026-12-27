@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use evidence_client::plan_contract::is_reporting_generation;
+use evidence_client::plan_contract::selectors::{Match, Selector, fitted, selector_filter};
+use evidence_client::plan_contract::{REFINED_PLAN_SCHEMA_VERSIONS, is_reporting_generation};
 use evidence_client::plan_contract::fields::{BUILD_GATES, CI_PROFILE, GATES as SCHEMA_GATES};
 
 use crate::discovery::{MemberGraph, Packages, build_closure, declared_target_kinds, manifest_directory};
@@ -362,8 +363,10 @@ pub fn never_reusable(cell: &Object) -> Result<bool> {
 /// A per-cell acceptance wins over a whole-environment one. Before the
 /// reporting generation a `check` takes [`check_evidence`]; from it on, lint
 /// and check accept only their own per-cell result. A narrowed cell
-/// (`test_filter`) takes only `local` evidence carrying the same filter, and
-/// an unnarrowed cell refuses narrowed evidence.
+/// (`test_filter`) takes only `local` evidence carrying the same filter of
+/// the same kind, and an unnarrowed cell refuses narrowed evidence. Which
+/// environments may prove a filter is the verifier's decision: an accepted
+/// record is already filed under the cell it proves.
 ///
 /// # Errors
 ///
@@ -394,19 +397,23 @@ pub fn cell_evidence(
     let Some(evidence) = evidence else {
         return Ok(None);
     };
-    match cell.get("test_filter").filter(|narrow| truthy(narrow)) {
-        Some(narrow) => {
-            if evidence.get("test_filter") != Some(narrow) || evidence.str_of("origin") != Some("local") {
-                return Ok(None);
-            }
-        }
-        None => {
-            if evidence.get("test_filter").is_some_and(truthy) {
-                return Ok(None);
-            }
-        }
+    let narrowing = narrowing_of(cell);
+    if narrowing_of(&evidence) != narrowing {
+        return Ok(None);
+    }
+    if narrowing.is_some() && evidence.str_of("origin") != Some("local") {
+        return Ok(None);
     }
     Ok(Some(evidence))
+}
+
+/// The tests a cell or its evidence is narrowed to, and why; `None` for a
+/// whole tier. A record without a `filter_kind` predates the second kind, so
+/// it is `test-input`.
+pub(crate) fn narrowing_of(record: &Object) -> Option<(&Json, &str)> {
+    let filter = record.get("test_filter").filter(|narrow| truthy(narrow))?;
+    let kind = record.get("filter_kind").map_or(Some("test-input"), Json::as_str)?;
+    Some((filter, kind))
 }
 
 /// The package's passing, unnarrowed L1 on the same environment standing in
@@ -498,7 +505,7 @@ pub fn project_cell(cell: &mut Object, overlay: &Overlay<'_>, generation: u32) -
         cell.insert("origin", "none");
         cell.insert("state", "prohibited");
         cell.insert("prohibition", constraint);
-        for name in ["profile", "requires_node", "backends", "test_filter"] {
+        for name in ["profile", "requires_node", "backends", "test_filter", "filter_kind", "selectors"] {
             cell.remove(name);
         }
     }
@@ -1113,6 +1120,7 @@ pub fn select_test_inputs(
     cells: &mut Vec<Object>,
     members: &Members<'_>,
     environments: &[Object],
+    generation: u32,
 ) -> Result<BTreeSet<String>> {
     // A package whose only L1 cells are companion-only runs no Cargo test,
     // so its L1 gate covers no test reader.
@@ -1129,9 +1137,9 @@ pub fn select_test_inputs(
         .filter_map(|entry| entry.str_of("package").map(str::to_owned))
         .filter(|package| !companions_only_l1(package))
         .collect();
-    let mut units: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    let mut units: BTreeMap<&str, BTreeMap<&Selector, BTreeSet<&str>>> = BTreeMap::new();
     for reference in references {
-        let Some(unit) = reference.unit.as_deref() else { continue };
+        let Some(unit) = reference.unit.as_ref() else { continue };
         if reference.product || covered.contains(&reference.package) {
             continue;
         }
@@ -1160,9 +1168,8 @@ pub fn select_test_inputs(
             "test input {first} changed{more}; runs only the {} test unit(s) of {name} that read it",
             read_by.len()
         );
-        let filter = read_by.keys().map(|unit| format!("({unit})")).collect::<Vec<_>>().join(" | ");
         let target_kinds = declared_target_kinds(metadata)?;
-        let owned = test_input_only_cells(record, &area, &target_kinds, environments, &reason, &filter)?;
+        let owned = test_input_only_cells(record, &area, &target_kinds, environments, &reason, read_by.keys().copied(), generation)?;
         if owned.is_empty() {
             continue;
         }
@@ -1244,20 +1251,21 @@ fn merge_narrowed_reader(existing: &mut Object, narrowed: Object) -> Result<()> 
 ///
 /// Built through [`package_cells`] from the policy reduced to its L1 tier,
 /// so it is an ordinary L1 cell except for `reason` and, when it executes,
-/// `test_filter`. Returned unprojected: evidence is applied after the filter
-/// is set, because [`cell_evidence`] reads it. The cell is built under the
-/// compatible generation, as the reference's default argument builds it.
+/// its filter: the tests `units` select, or none when naming them would
+/// exceed the expression limit. Returned unprojected: evidence is applied
+/// after the filter is set, because [`cell_evidence`] reads it.
 ///
 /// # Errors
 ///
 /// As [`package_cells`].
-pub fn test_input_only_cells(
+pub fn test_input_only_cells<'u>(
     record: &Object,
     area: &str,
     target_kinds: &[String],
     environments: &[Object],
     reason: &str,
-    test_filter: &str,
+    units: impl IntoIterator<Item = &'u Selector>,
+    generation: u32,
 ) -> Result<Vec<Object>> {
     let hosts: Vec<Object> = environments
         .iter()
@@ -1270,7 +1278,7 @@ pub fn test_input_only_cells(
     let mut l1_only = record.clone();
     l1_only.insert("tiers", strings(["L1"]));
     l1_only.insert("companion_suites", Json::Array(Vec::new()));
-    let generation = evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION;
+    let filter = narrowing(units, "test-input", generation);
     let mut owned: Vec<Object> = package_cells(&l1_only, area, target_kinds, &hosts, &Overlay::default(), &[], generation)?
         .into_iter()
         .filter(|cell| cell.str_of("gate") == Some("L1"))
@@ -1278,8 +1286,38 @@ pub fn test_input_only_cells(
     for cell in &mut owned {
         cell.insert("selection_reason", reason);
         if cell.str_of("execution") == Some("execute") {
-            cell.insert("test_filter", test_filter);
+            for (name, value) in filter.iter() {
+                cell.insert(&name.to_string_lossy(), value.clone());
+            }
         }
     }
     Ok(owned)
+}
+
+/// `unit` as the filter text of a plan before
+/// [`REFINED_PLAN_SCHEMA_VERSIONS`] spells it.
+pub fn earlier_filter(unit: &Selector) -> String {
+    match &unit.matcher {
+        Match::Binary => format!("binary_id({})", unit.binary_id),
+        Match::Exact(test) | Match::Family(test) => format!("binary_id({}) & test(={test})", unit.binary_id),
+    }
+}
+
+/// The members that narrow an L1 cell to the tests `units` select, empty
+/// when nothing narrower than the whole tier fits. A generation before
+/// [`REFINED_PLAN_SCHEMA_VERSIONS`] has only the filter's text, in the form
+/// its plans were always written.
+fn narrowing<'u>(units: impl IntoIterator<Item = &'u Selector>, kind: &str, generation: u32) -> Object {
+    let mut members = Object::new();
+    if !REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation) {
+        let terms: Vec<String> = units.into_iter().map(|unit| format!("({})", earlier_filter(unit))).collect();
+        members.insert("test_filter", terms.join(" | "));
+        return members;
+    }
+    if let Some(selectors) = fitted(units.into_iter().cloned()) {
+        members.insert("test_filter", selector_filter(&selectors));
+        members.insert("filter_kind", kind);
+        members.insert("selectors", Json::Array(selectors.iter().map(Selector::to_json).collect()));
+    }
+    members
 }

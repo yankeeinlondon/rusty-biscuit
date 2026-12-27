@@ -435,7 +435,7 @@ fn component_cell(need: &Object, components: &ComponentDigests, parts: &BTreeSet
     if cell.contains("reusable") {
         cell.insert("reusable", false);
     }
-    for name in ["profile", "requires_node", "test_filter", "build", "backends", "dependents"] {
+    for name in ["profile", "requires_node", "test_filter", "filter_kind", "selectors", "build", "backends", "dependents"] {
         cell.remove(name);
     }
     Ok(cell)

@@ -117,7 +117,7 @@ pub(crate) fn request() -> ContextRequest {
         environments: Vec::new(),
         whole_run_proof: None,
         post_merge_proof: None,
-        resolved_plan_version: evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION,
+        resolved_plan_version: evidence_client::plan_contract::EARLIER_PLAN_SCHEMA_VERSION,
         policy_date: today(),
         worktree_preview: false,
         partial_paths: false,

@@ -23,6 +23,7 @@ use ci_planner::inputs::{
     test_input_references, worktree_reader,
 };
 use ci_planner::obj;
+use ci_planner::selection::cells::earlier_filter;
 use ci_planner::tables;
 
 // ---------------------------------------------------------------------------
@@ -778,7 +779,7 @@ fn references_with(files: &[(&str, &str)], candidates: &[&str], options: Index<'
     scan::scan(&targets, &worktree_reader(&tree), &strings(candidates), &include_slow)
         .expect("scanned")
         .into_iter()
-        .map(|reference| (reference.path, reference.unit, reference.product))
+        .map(|reference| (reference.path, reference.unit.as_ref().map(earlier_filter), reference.product))
         .collect()
 }
 
@@ -1448,7 +1449,7 @@ fn source_input_units(changed: &[&str], declared: &[&str]) -> Vec<(String, Strin
     )
     .expect("references")
     .into_iter()
-    .map(|reference| (reference.path, reference.package, reference.unit))
+    .map(|reference| (reference.path, reference.package, reference.unit.as_ref().map(earlier_filter)))
     .collect()
 }
 
@@ -1535,7 +1536,7 @@ fn a_test_reading_a_transcluding_document_reads_its_fragments() {
     )
     .expect("references");
     let found: Vec<(String, Option<String>)> =
-        references.into_iter().map(|reference| (reference.path, reference.unit)).collect();
+        references.into_iter().map(|reference| (reference.path, reference.unit.as_ref().map(earlier_filter))).collect();
     assert_eq!(
         found,
         vec![(
@@ -1723,6 +1724,9 @@ fn a_tracked_path_git_cannot_read_is_an_error() {
 struct Corpus {
     root: PathBuf,
     blobs: PathBuf,
+    /// Each blob already read, by digest. Most recorded paths share a blob,
+    /// and on Windows every file open is scanned by antivirus software.
+    loaded: RefCell<BTreeMap<String, Vec<u8>>>,
     files: BTreeMap<String, String>,
     listings: BTreeMap<String, Vec<Entry>>,
     stats: BTreeMap<String, String>,
@@ -1741,7 +1745,11 @@ impl Workspace for Corpus {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         if let Some(digest) = self.files.get(path) {
+            if let Some(bytes) = self.loaded.borrow().get(digest) {
+                return Ok(Some(bytes.clone()));
+            }
             let bytes = std::fs::read(self.blobs.join(digest)).map_err(|error| PlanError::runtime(error.to_string()))?;
+            self.loaded.borrow_mut().insert(digest.clone(), bytes.clone());
             return Ok(Some(bytes));
         }
         match self.stats.get(path).map(String::as_str) {
@@ -1820,6 +1828,7 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
     let workspace = Corpus {
         root: PathBuf::from("/corpus"),
         blobs: blobs.clone(),
+        loaded: RefCell::default(),
         files: string_map(inputs.object_of("files").expect("files")),
         listings,
         stats: string_map(inputs.object_of("stats").expect("stats")),
@@ -1880,7 +1889,7 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
         None,
     )
     .expect("every read is recorded");
-    let units: BTreeSet<String> = references.iter().filter_map(|reference| reference.unit.clone()).collect();
+    let units: BTreeSet<String> = references.iter().filter_map(|reference| reference.unit.as_ref().map(earlier_filter)).collect();
 
     let plan = json(&std::fs::read_to_string(case_dir.join("plan.json")).expect("plan.json"));
     let narrowed: Vec<String> = plan

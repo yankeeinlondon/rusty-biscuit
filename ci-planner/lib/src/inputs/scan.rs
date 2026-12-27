@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use evidence_client::plan_contract::selectors::Selector;
 use regex::{Captures, Regex};
 
 use super::InputReader;
@@ -177,9 +178,8 @@ impl Target {
 /// One place in compiled code that names a repository path (`Reference`).
 ///
 /// `path` is the resolved repository path the literal names: the changed
-/// path itself, or a directory containing it. `unit` is the nextest
-/// filterset selecting the L1 tests that may read it (one test, or a whole
-/// binary for a helper); `None` when no L1 cell can run a reader: the
+/// path itself, or a directory containing it. `unit` selects the L1 tests
+/// that may read it (one test, or a whole binary for a helper); `None` when no L1 cell can run a reader: the
 /// reference is `product` (an embed outside test code), its test is not L1,
 /// its target needs features CI does not enable, or it is a helper in a
 /// binary with no L1 test. `line` is 1-based.
@@ -191,7 +191,7 @@ pub struct Reference {
     pub line: usize,
     pub embedded: bool,
     pub product: bool,
-    pub unit: Option<String>,
+    pub unit: Option<Selector>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,16 +524,15 @@ fn is_l1(name: &str, include_slow: bool) -> bool {
         .any(|segment| markers.iter().any(|marker| segment.starts_with(marker)))
 }
 
-/// `_unit`: the nextest filterset for a reference at `module`, inside
+/// `_unit`: the L1 tests behind a reference at `module`, inside
 /// `test_fn` when it is in one. Outside a test function the unit is the
 /// whole binary, since a helper's callers may live in any of its modules.
-fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow: bool) -> Option<String> {
+fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow: bool) -> Option<Selector> {
     if !target.built_for_l1 {
         return None;
     }
-    let binary = format!("binary_id({})", target.binary_id());
     let Some(test_fn) = test_fn else {
-        return Some(binary);
+        return Some(Selector::binary(target.binary_id()));
     };
     let mut parts: Vec<&str> = module.iter().map(String::as_str).collect();
     parts.push(test_fn);
@@ -541,7 +540,7 @@ fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow:
     if !is_l1(&name, include_slow) {
         return None;
     }
-    Some(format!("{binary} & test(={name})"))
+    Some(Selector::exact(target.binary_id(), name))
 }
 
 /// `_depth`: the literal's components other than empty, `.`, and `..`.
@@ -1370,7 +1369,7 @@ pub fn scan(
                 entry.package.clone(),
                 entry.source.clone(),
                 entry.line,
-                entry.unit.clone().unwrap_or_default(),
+                entry.unit.clone(),
             )
         };
         key(left).cmp(&key(right)).then_with(|| left.cmp(right))

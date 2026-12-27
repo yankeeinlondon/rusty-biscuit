@@ -2281,6 +2281,7 @@ dependencies = [
  "evidence-client",
  "gix",
  "regex",
+ "serde_json",
  "sniff",
  "tempfile",
  "test-toolkit",

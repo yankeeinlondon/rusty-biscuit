@@ -30,7 +30,7 @@ use crate::doc::{Json, Object, ObjectExt};
 use crate::error::{PlanError, Result};
 use crate::policy::truthy;
 use crate::request::Outcome;
-use crate::selection::cells::{cell_key, never_reusable};
+use crate::selection::cells::{cell_key, narrowing_of, never_reusable};
 
 /// A validated resolved plan and the exact bytes it was read from.
 #[derive(Debug, Clone, PartialEq)]
@@ -318,8 +318,7 @@ fn eligible_reuse(selection: &Selection, result: &VerificationResult) -> Result<
                 label(&decision.cell)
             )));
         }
-        let narrowed = |object: &Object| object.get("test_filter").filter(|value| truthy(value)).cloned();
-        if narrowed(&evidence) != narrowed(cell) {
+        if narrowing_of(&evidence) != narrowing_of(cell) {
             return Err(binding(format!(
                 "the accepted evidence for {} carries another test filter",
                 label(&decision.cell)

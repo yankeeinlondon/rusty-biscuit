@@ -976,10 +976,10 @@ fn an_older_plan_demands_no_guard_for_a_companion_only_schematic_cell() {
 #[test]
 fn an_unknown_generation_states_no_guard_rule() {
     let mut plan = reporting_fixture();
-    plan.insert("schema_version", 14u64);
+    plan.insert("schema_version", 16u64);
     assert_eq!(
         runtime(fresh_output_guard_demand(&plan).unwrap_err()),
-        "resolved plan version 14 states no fresh-output guard rule"
+        "resolved plan version 16 states no fresh-output guard rule"
     );
     plan.insert("schema_version", "11");
     assert_eq!(

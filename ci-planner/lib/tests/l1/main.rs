@@ -14,6 +14,7 @@ mod discovery;
 mod golden;
 mod inputs;
 mod maintenance;
+mod notes;
 mod policy;
 mod projection;
 mod reference;

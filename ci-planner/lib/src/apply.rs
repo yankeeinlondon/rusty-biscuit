@@ -19,7 +19,8 @@ use crate::projection::{
 use crate::request::{ApplyRequest, Outcome};
 use crate::selection::builds::prune_build_records;
 use crate::selection::cells::{
-    CellKey, accepted_passes, cell_evidence, cell_key, mark_known_failure, mark_reused, whole_environment_evidence,
+    CellKey, accepted_passes, cell_evidence, cell_key, mark_known_failure, mark_reused, narrowing_of,
+    whole_environment_evidence,
 };
 use crate::selection::readers::{
     load_input, read_accepted_cells, read_blocking_evidence, read_evidence_rejections, read_known_failures,
@@ -129,16 +130,15 @@ pub(crate) fn overlay(
             }
             continue;
         }
-        if let Some(failure) = failures.get(&key) {
-            let present = |object: &Object| object.get("test_filter").filter(|value| !value.is_null()).cloned();
-            if present(failure) == present(cell) {
-                let reason = field(failure, "reason")?.clone();
-                mark_reused(cell, failure);
-                cell.insert("execution", "omit");
-                cell.insert("state", "known-failure");
-                cell.insert("failure_reason", reason);
-                continue;
-            }
+        if let Some(failure) = failures.get(&key)
+            && narrowing_of(failure) == narrowing_of(cell)
+        {
+            let reason = field(failure, "reason")?.clone();
+            mark_reused(cell, failure);
+            cell.insert("execution", "omit");
+            cell.insert("state", "known-failure");
+            cell.insert("failure_reason", reason);
+            continue;
         }
         if let Some(found) = reuse(cell, generation)? {
             mark_reused(cell, &found);

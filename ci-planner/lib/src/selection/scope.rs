@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use evidence_client::plan_contract::fields::GATES as SCHEMA_GATES;
 use evidence_client::plan_contract::{
-    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation,
-    validate_resolved_plan,
+    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, REFINED_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION,
+    is_reporting_generation, validate_resolved_plan,
 };
 
 use crate::discovery::{
@@ -492,7 +492,7 @@ impl Selector<'_> {
             suite_ids.insert(owner_id.clone());
         }
 
-        let input_ids = select_test_inputs(&references, &mut package_records, &mut cells, &self.members, cell_environments)?;
+        let input_ids = select_test_inputs(&references, &mut package_records, &mut cells, &self.members, cell_environments, self.generation)?;
         reverse_ids.retain(|id| !input_ids.contains(id));
         Ok(Selection {
             files: files.to_vec(),
@@ -971,6 +971,13 @@ pub fn calculate_scope(
     )?;
     let skip_policy = applicable_skip_entries(&load_skip_policy(workspace, today)?, &cells)?;
 
+    let refined = REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation);
+    if refined {
+        for record in &mut package_records {
+            state_refined_inputs(record, workspace, tools, &inputs.head, diagnostics)?;
+        }
+    }
+
     let mut plan = Object::new();
     plan.insert("schema_version", Json::from(u64::from(generation)));
     plan.insert("base", inputs.base.as_str());
@@ -992,6 +999,10 @@ pub fn calculate_scope(
         plan.insert(key, field(&outcomes, key)?.clone());
     }
     plan.insert("flags", flags);
+    if refined {
+        plan.insert("reductions", Json::Array(Vec::new()));
+        plan.insert("reduced_packages", Json::Array(Vec::new()));
+    }
     update(&mut plan, reporting);
     // Absent rather than empty: a plan resolved without an event is
     // byte-identical to one from before the field existed.
@@ -1053,6 +1064,33 @@ pub fn calculate_scope(
     }
     let Json::Object(plan) = document else { unreachable!("built as an object") };
     Ok(plan)
+}
+
+/// Writes `input_exclusions` and `input_additions` on a package record: what
+/// the identity of its cells leaves out of, and adds to, `input_paths` at
+/// `head`. Neither is written when `head` cannot be read well enough to say;
+/// readers recompute the refinement and only compare it with these.
+fn state_refined_inputs(
+    record: &mut Object,
+    workspace: &dyn Workspace,
+    tools: &dyn Tools,
+    head: &str,
+    diagnostics: &mut Vec<String>,
+) -> Result<()> {
+    let package = str_field(record, "package")?.to_owned();
+    let paths = record.strings_of("input_paths").unwrap_or_default();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    match tools.refined_inputs(workspace.root(), head, &package, &paths) {
+        Ok(Some(refinement)) => {
+            record.insert("input_exclusions", strings(&refinement.exclusions));
+            record.insert("input_additions", strings(&refinement.additions));
+        }
+        Ok(None) => {}
+        Err(error) => diagnostics.push(format!("the gate inputs of {package} are not refined: {error}")),
+    }
+    Ok(())
 }
 
 fn objects(items: impl IntoIterator<Item = Object>) -> Json {

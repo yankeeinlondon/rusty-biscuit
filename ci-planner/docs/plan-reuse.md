@@ -63,7 +63,7 @@ key, and a selection recorded under the old key is never found:
 | whole-run proof, post-merge proof | a different verified proof of earlier work |
 | planner policy | a new planner build, or an edit to any fixed policy file |
 | approval state | a gap or skip approval added, removed, or given a new expiry |
-| resolved-plan and build-key versions | writing generation 13 instead of 12 |
+| resolved-plan and build-key versions | writing generation 15 instead of 14 |
 
 For example, a pull request that changes only `darkmatter/lib/src/lib.rs` and
 the same pull request with the `ci:all-os` label have different keys, even on
@@ -99,6 +99,11 @@ selection reads:
    - `release-plz.toml`
    - `rust-toolchain.toml`
    - `scripts/ci/gate-input-policy.json`
+
+   The implementation digest covers the planner's own sources and the
+   `git_inputs` module of `evidence-client`, which decides the
+   `input_exclusions` and `input_additions` a plan states. A change to either
+   gives every context a new key.
 
 A missing file is recorded as missing, so deleting a file and emptying it
 give different keys. Every other input (member manifests, sources, `just/`

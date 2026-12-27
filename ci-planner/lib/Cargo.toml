@@ -49,6 +49,8 @@ biscuit-test-harness = { path = "../../biscuit-test-harness" }
 # `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
 test-toolkit = { path = "../../tools/test-toolkit" }
 tempfile = "3"
+# Edited `notes-helper` requests, built and read by a reader of its own.
+serde_json = "1"
 
 [[test]]
 name = "l1"

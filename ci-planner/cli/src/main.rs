@@ -1,7 +1,8 @@
 //! `ci-planner`: the command-line front end of the `ci-planner` library.
 //!
 //! Stdout carries exactly one JSON document per successful run, printed as
-//! the retired Python planner printed it; every diagnostic goes to stderr. A refused
+//! the retired Python planner printed it (`notes-helper` prints one per
+//! request instead); every diagnostic goes to stderr. A refused
 //! request (a flag combination or argument the parser rejects) exits 2, and
 //! any other failure (an unreadable or invalid input, a tool failure) exits 1,
 //! as the reference's `SystemExit` and `RuntimeError` did.
@@ -73,6 +74,13 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         plan_out: Option<String>,
     },
+    /// Answer gate-input identity requests, one JSON object per stdin line,
+    /// until stdin ends.
+    NotesHelper {
+        /// The repository to read (default: the current directory).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+    },
     /// Print the compatibility report an install check pins against.
     Compatibility {
         /// Print the report as JSON (the only format).
@@ -118,7 +126,7 @@ Options:
   --constraints DIR              execution-constraint store; forbidden environments are
                                  resolved to prohibited cells
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      resolved plan generation to write: 12 (default), 13, 10, or 11
+  --plan-generation VERSION      resolved plan generation to write: 14 (default), 15, or 10 to 13
   --plan-out FILE                also write the canonical resolved plan here
   --arguments-file FILE          read the diff's NUL-delimited argument tail from FILE
   --deleted PATH                 a path the diff reports as removed; repeatable
@@ -157,7 +165,7 @@ Options:
   --failure-decision FILE        verified post-merge failures of this exact plan's decision
   --blocking-evidence FILE       the verifier's sorted blocking dispositions
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      the generation the carried plan must be: 10, 11, 12, or 13
+  --plan-generation VERSION      the generation the carried plan must be: 10 to 15
   --plan-out FILE                also write the canonical resolved plan here
   -h, --help                     print this help
 ";
@@ -228,6 +236,7 @@ fn main() -> ExitCode {
         Command::Project { plan, resolved_plan, plan_out } => {
             (project(&plan, resolved_plan, plan_out.as_deref()), "usage: ci-planner project --plan FILE")
         }
+        Command::NotesHelper { repo } => (notes_helper(repo.as_deref()), "usage: ci-planner notes-helper [--repo DIR]"),
         Command::Compatibility { json } => (compatibility(json), "usage: ci-planner compatibility --json"),
     };
     match result {
@@ -445,6 +454,10 @@ fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<()
         output::write_plan(out, &outcome.plan)?;
     }
     output::print_document(if resolved_plan { &outcome.plan } else { &outcome.stdout })
+}
+
+fn notes_helper(repo: Option<&str>) -> Result<(), PlanError> {
+    ci_planner::notes::serve(&checkout_root(repo)?, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 /// The `ci_planner_compatibility` version-1 report a pinned install is

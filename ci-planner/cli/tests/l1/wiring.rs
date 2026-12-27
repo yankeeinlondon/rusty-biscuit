@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use test_toolkit::{Level, expect_level};
+
 fn ci_planner(args: &[&str]) -> Output {
     Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
         .args(args)
@@ -69,8 +71,8 @@ fn compatibility_prints_the_versioned_report() {
     assert!(stdout.ends_with('\n') && stdout.lines().count() == 1, "{stdout}");
     let report = PlannerCompatibility::load(stdout.trim_end().as_bytes()).expect("a compatibility report");
     assert_eq!(report.planner_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.plan_write, [12, 13]);
-    assert_eq!(report.plan_default_write, 12);
+    assert_eq!(report.plan_write, [14, 15]);
+    assert_eq!(report.plan_default_write, 14);
     assert_eq!(report.implementation_sha256, ci_planner::context::IMPLEMENTATION_SHA256);
     assert_eq!(report.to_canonical().expect("canonical"), stdout.trim_end(), "printed as its canonical text");
     let output = ci_planner(&["compatibility"]);
@@ -821,4 +823,37 @@ fn select_refuses_an_unclaimed_maintenance_registration_and_writes_no_plan() {
          'repo-deps' but no package declares it",
         &plan,
     );
+}
+
+/// `notes-helper` over its pipes: an answer per line, and status 2 for a line
+/// it cannot read. `ci_planner`'s own `notes` tests hold the request matrix.
+#[test]
+fn the_notes_helper_answers_on_stdout_and_refuses_a_bad_line() {
+    use std::io::Write;
+    use std::process::Stdio;
+    expect_level!(Level::L1, Command::new("git").arg("--version").output().is_ok(), "git");
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let created = Command::new("git").args(["init", "-q"]).current_dir(directory.path()).status().expect("run git");
+    assert!(created.success());
+    let commit = "1".repeat(40);
+    let good = format!(
+        "{{\"additions\":null,\"commit\":\"{commit}\",\"exclusions\":null,\"gate\":null,\"package\":null,\
+         \"paths\":[\"a\"],\"plan_digest\":null}}\n"
+    );
+    for (input, code, answers) in [(good.clone(), 0, 1), (format!("{good}{{}}\n"), 2, 1)] {
+        let mut child = Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
+            .args(["notes-helper", "--repo", path(directory.path())])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run ci-planner");
+        child.stdin.take().expect("a piped stdin").write_all(input.as_bytes()).expect("write the requests");
+        let output = child.wait_with_output().expect("collect ci-planner");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("\"unproved\":true").count(), answers, "{stdout}");
+        assert_eq!(stderr.contains("line 2: /additions"), code == 2, "{stderr}");
+    }
 }

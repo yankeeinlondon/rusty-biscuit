@@ -10,6 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use evidence_client::EvidenceError;
+use evidence_client::git_inputs::routes::Refinement;
+use evidence_client::git_inputs::{GixObjects, ObjectId, read_now, refined_inputs};
+
 use crate::error::{PlanError, Result};
 
 /// What a path names.
@@ -104,6 +108,15 @@ pub trait Tools {
     /// A trusted external verifier (`release-guard check …`,
     /// `evidence-client verify …`): `program` and its arguments, at `root`.
     fn run(&self, root: &Path, program: &str, args: &[String]) -> Result<Output>;
+
+    /// How the closure `input_paths` of `package` is refined at `commit`;
+    /// `None` when the commit is not available or its workspace cannot be
+    /// read well enough, which is also what a host without a repository
+    /// answers.
+    fn refined_inputs(&self, root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
+        let _ = (root, commit, package, input_paths);
+        Ok(None)
+    }
 
     /// An environment variable the reference reads
     /// (`BISCUIT_CI_EVIDENCE_AUTHORITY`, `CARGO_HOME`, `HOME`).
@@ -239,6 +252,13 @@ impl Tools for ProcessTools {
     fn run(&self, root: &Path, program: &str, args: &[String]) -> Result<Output> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         Self::spawn(program, &args, root, b"")
+    }
+
+    fn refined_inputs(&self, root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
+        let failed = |error: EvidenceError| PlanError::runtime(error.to_string());
+        let git = GixObjects::open(root).map_err(failed)?;
+        let refined = read_now(refined_inputs(&git, &ObjectId(commit.to_owned()), package, input_paths)).map_err(failed)?;
+        Ok(refined.ok().flatten())
     }
 
     fn env(&self, name: &str) -> Option<String> {

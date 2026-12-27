@@ -11,7 +11,7 @@ mod framing;
 use std::path::{Path, PathBuf};
 
 /// Directories walked recursively, repository-relative.
-const DIRECTORIES: &[&str] = &["ci-planner/lib/src", "evidence-client/lib/src/plan_contract", "evidence-client/lib/src/canonical"];
+const DIRECTORIES: &[&str] = &["ci-planner/lib/src", "evidence-client/lib/src/plan_contract", "evidence-client/lib/src/canonical", "evidence-client/lib/src/git_inputs"];
 
 /// Single files, repository-relative.
 const FILES: &[&str] = &[
@@ -20,6 +20,7 @@ const FILES: &[&str] = &[
     "evidence-client/lib/src/plan_contract.rs",
     "evidence-client/lib/src/canonical.rs",
     "biscuit-hash/lib/src/xx.rs",
+    "scripts/ci/gate-input-policy.json",
 ];
 
 fn main() {

@@ -22,7 +22,7 @@ use ci_planner::doc::{Json, Object, ObjectExt, compact, identity};
 use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
 use ci_planner::request::{ArgumentInputs, Request, Surface, parse_legacy_argv};
 use evidence_client::canonical::load_strict;
-use evidence_client::plan_contract::{PREDECESSOR_PLAN_SCHEMA_VERSION, PolicyDate, canonical_plan};
+use evidence_client::plan_contract::{EARLIER_PLAN_SCHEMA_VERSION, PolicyDate, canonical_plan};
 
 const CASE_LIMIT: usize = 64 * 1024 * 1024;
 const BUILD_KEY_ARGV: [&str; 2] = ["{ci-build}", "key"];
@@ -451,14 +451,14 @@ impl Replay {
 }
 
 /// The corpus was frozen while the planner's default generation was
-/// [`PREDECESSOR_PLAN_SCHEMA_VERSION`], so a selection that names none
+/// [`EARLIER_PLAN_SCHEMA_VERSION`], so a selection that names none
 /// replays under that generation: the frozen plans carry no maintenance
 /// shape, so they are exactly what that generation still writes. A carried
 /// plan already fixes its own generation, and an explicit
 /// `--plan-generation` is replayed as given.
 fn frozen_default_generation(request: &mut Request) {
     if let Request::Select(request) = request {
-        request.plan_generation.get_or_insert(PREDECESSOR_PLAN_SCHEMA_VERSION);
+        request.plan_generation.get_or_insert(EARLIER_PLAN_SCHEMA_VERSION);
     }
 }
 
