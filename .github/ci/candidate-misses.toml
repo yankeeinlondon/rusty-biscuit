@@ -1,0 +1,16 @@
+# Reviewed failures that a smaller test selection for a shipped change would
+# have missed. `ci-rollup summarize` reads this file to label a "possible miss"
+# in the run report; nothing else does, and no entry changes what CI runs.
+# How to review one: "Candidate selections" in ci-planner/docs/operations.md.
+#
+# [[miss]]
+# run = "31000000000"            # the GitHub Actions run ID
+# package = "simplified-schema"
+# environment = "ubuntu-latest"
+# gate = "L1"                    # L1, L2, or browser
+# binary = "simplified-schema::l1"
+# test = "parsing::keeps_the_order"
+# cause = "the changed function is called through a trait object"
+# attributed = true              # false: the change did not cause the failure
+
+schema_version = 1

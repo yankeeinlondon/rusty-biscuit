@@ -237,6 +237,10 @@ companion-suites = [
     # (`ci-planner/lib/src/maintenance/sweep.rs`), so a change to either
     # selects its Bash checks instead of this package's Rust gates.
     "sweep",
+    # `scripts/sync-recipe.sh`: also a registration
+    # (`ci-planner/lib/src/maintenance/sync_recipe.rs`), whose only check is
+    # that the script parses.
+    "sync-recipe",
 ]
 # `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner, which
 # the `build-ci-planner` Nextest setup script builds with Cargo before they

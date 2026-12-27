@@ -8859,3 +8859,6 @@ fn a_companion_only_l1_whose_cases_failed_or_never_reported_fails() {
 
 #[path = "ci-rollup-advisory-tests.rs"]
 mod advisory;
+
+#[path = "ci-rollup-candidates-tests.rs"]
+mod candidate_selections;

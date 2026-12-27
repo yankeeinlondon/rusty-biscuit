@@ -1375,6 +1375,37 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+      # Which tests a pull request's change to shipped code reaches, for the
+      # run report to compare with what the full run then fails. Advisory: it
+      # describes the plan published above and writes only its own file, so
+      # its own time limit, a pinned planner without the option, or any other
+      # failure loses the comparison and nothing else.
+      - name: Describe the candidate selections
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A reused selection needed no toolchain; this search reads `cargo metadata`.
+          rustup show
+          base="$(jq -r '.base' resolved-plan.json)"
+          head="$(jq -r '.head' resolved-plan.json)"
+          diff_arguments="$(mktemp)"
+          git diff --name-status -z "$base" "$head" | python3 scripts/ci/diff_scope.py > "$diff_arguments"
+          mapfile -d '' scope_args < "$diff_arguments"
+          "$BISCUIT_CI_PLANNER" select --candidate-out candidate-selection.json --candidate-plan resolved-plan.json \
+            --repo "$GITHUB_WORKSPACE" --base "$base" --head "$head" --event pull_request "${scope_args[@]}"
+      - name: Upload the candidate selections
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-candidate-selection
+          path: candidate-selection.json
+          retention-days: 3
+          if-no-files-found: ignore
+
       - name: Mark the plan as published
         id: plan_published
         shell: bash
@@ -2430,6 +2461,14 @@ jobs:
         with:
           name: ci-evidence-advisory
           path: ci-artifacts/ci-evidence-advisory
+      # Published for a pull request only; the report states its absence there.
+      - name: Download the candidate selections
+        if: ${{ needs.scope.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-candidate-selection
+          path: ci-artifacts/ci-candidate-selection
       - name: Set up the pinned Rust toolchain
         if: ${{ needs.scope.result == 'success' }}
         run: rustup show
@@ -2488,14 +2527,21 @@ jobs:
           if [[ -n "${ADVISORY_UNAVAILABLE:-}" ]]; then
             evidence+=(--evidence-unavailable "$ADVISORY_UNAVAILABLE")
           fi
+          candidates=()
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>/dev/null)" || live=""
             [[ "$live" =~ ^[0-9a-f]{40}$ ]] || live=unreadable
             evidence+=(--pr-admitted-head "$ADMITTED_HEAD" --pr-live-head "$live")
+            # `ci-rollup` reads the reviewed misses from this checkout and
+            # matches the document to the plan by the plan file's digest.
+            plan_sha256="$(sha256sum ci-artifacts/ci-resolved-plan/resolved-plan.json | cut -d' ' -f1)"
+            candidates=(--candidate-selection ci-artifacts/ci-candidate-selection/candidate-selection.json
+              --plan-sha256 "$plan_sha256")
           fi
           ./target/release/ci-rollup summarize \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             "${evidence[@]}" \
+            "${candidates[@]}" \
             "${args[@]}"
       # --- mode 2: a failed or cancelled bootstrap -------------------------
       # Exactly the negation of mode 1, so the two are exhaustive as well as

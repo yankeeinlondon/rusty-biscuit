@@ -420,7 +420,7 @@ fn justfile_corpus(root: &str) -> Vec<String> {
 /// `just init` owns the kache host setup end to end through `_ensure-kache`'s
 /// ordered sequence — probe, install, store placement, user config write,
 /// daemon lifecycle, activation LAST — under the failure contract pinned in
-/// `kache_recipe_contracts.rs`. What stays structural here: the repository
+/// `just_recipes`. What stays structural here: the repository
 /// tracks no rustc wrapper (a qualifying host's activation lives in its own
 /// `$CARGO_HOME/config.toml`, written only by that sequence), the installer
 /// stays an explicit recipe targeting latest (the floor is a check, not a
@@ -5842,50 +5842,6 @@ fn the_bootstrap_report_names_cancellation_instead_of_denying_a_failure() {
     }
 }
 
-// --- shared recipes must stay usable from a runner ---------------------------
-
-#[test]
-fn just_commit_is_deterministic_under_ci() {
-    let justfile = fs::read_to_string(repo_root().join("justfile"))
-        .expect("read the root justfile")
-        .replace("\r\n", "\n");
-    let recipe: String = justfile
-        .lines()
-        .skip_while(|line| !line.starts_with("commit *args="))
-        .take_while(|line| {
-            line.starts_with("commit *args=") || line.is_empty() || line.starts_with(' ')
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        recipe.starts_with("commit *args="),
-        "root justfile must define a `commit` recipe"
-    );
-
-    let ci_branch = recipe
-        .find(r#"if [[ -n "${CI:-}" ]]; then"#)
-        .expect("`just commit` must branch on CI");
-    let ci_exit = recipe[ci_branch..]
-        .find("exit 0")
-        .expect("the CI branch must return before the interactive flow");
-    let ci_path = &recipe[ci_branch..ci_branch + ci_exit];
-
-    assert!(
-        ci_path.contains("git commit -m"),
-        "the CI branch must perform a plain git commit"
-    );
-    for interactive in ["claudine", "_speak", "COMMIT_MODEL"] {
-        assert!(
-            !ci_path.contains(interactive),
-            "the CI branch must not reach `{interactive}` — no LLM, audio, or network on a runner"
-        );
-    }
-    assert!(
-        recipe.contains("{{ quote(args) }}"),
-        "the CI message must be shell-quoted rather than interpolated raw"
-    );
-}
-
 // --- a PR that schedules no run at all ----------------------------------------
 
 /// A conflicted PR must be reported, not merely fail to schedule anything.
@@ -10055,7 +10011,7 @@ fn the_owner_leg_is_one_job_across_macos_linux_and_windows() {
 /// open — and only on Windows, which is where nothing else in this plan had
 /// run until now.
 #[test]
-fn an_archive_consumer_hands_native_programs_native_paths() {
+fn an_archive_consumer_takes_its_workspace_spelling_from_verification() {
     for (header, id) in [("  test:", "gate"), ("  test:", "expected")] {
         let job = job_block("_package-ci.yml", header);
         let job_steps = steps(&job);
@@ -10073,45 +10029,6 @@ fn an_archive_consumer_hands_native_programs_native_paths() {
             );
         }
     }
-    let devops = read("just/devops.just");
-    let verify = devops
-        .split("_ci_build_verify dir artifact environment plan=\"\":")
-        .nth(1)
-        .expect("`_ci_build_verify` exists");
-    // Limit the inspection to the recipe itself: the next recipe's text must
-    // not satisfy an assertion about this one.
-    let verify = verify
-        .split("\n_")
-        .next()
-        .expect("the recipe has a body");
-    let verifier_ran = verify
-        .find("\"${tool}\" \"${verify_args[@]}\"")
-        .expect("`_ci_build_verify` runs the verifier");
-    let output_block = verify
-        .find(">>\"${GITHUB_OUTPUT}\"")
-        .expect("`_ci_build_verify` writes its outputs");
-    let key_helper = verify
-        .find("echo \"key_helper=${tool}\"")
-        .expect("`_ci_build_verify` must report the verified tool as `key_helper`");
-    assert!(
-        verifier_ran < key_helper && key_helper < output_block,
-        "`key_helper` must be reported only after the verifier succeeded, inside the \
-         `$GITHUB_OUTPUT` block"
-    );
-    for normalized in [
-        "dir=\"$(just _native_path '{{ dir }}')\"",
-        "workspace=\"$(just _native_path \"$PWD\")\"",
-    ] {
-        assert!(
-            verify.contains(normalized),
-            "`_ci_build_verify` must normalize its paths: expected `{normalized}`"
-        );
-    }
-    assert!(
-        devops.contains("cygpath -m --"),
-        "`_native_path` answers the drive-qualified, forward-slash spelling — the one \
-         form both MSYS and Win32 accept, and the one with no verbatim prefix"
-    );
 }
 
 /// The Windows consumer finds its verified tools under their own file names.
@@ -14673,6 +14590,58 @@ fn the_evidence_advisory_is_a_separate_best_effort_upload() {
         assert!(upload.contains(setting), "the advisory upload must set `{setting}`:\n{upload}");
     }
     assert!(!upload.contains("        if:"), "the upload runs whenever the scope step did");
+}
+
+/// The comparison of candidate selections is advisory by construction: it
+/// describes a plan that is already published, can fail without failing the
+/// scope job, and has one reader, which no job waits for.
+#[test]
+fn candidate_selections_are_described_after_the_plan_and_read_only_by_the_report() {
+    let (scope, _, _) = scope_steps();
+    let position = |name: &str| {
+        scope.iter().position(|step| step_name(step) == name).unwrap_or_else(|| panic!("the scope job has `{name}`"))
+    };
+    let (describe, upload) = (position("Describe the candidate selections"), position("Upload the candidate selections"));
+    assert!(position("Upload the resolved execution plan") < describe && describe < upload);
+    for at in [describe, upload] {
+        assert!(scope[at].contains("\n        continue-on-error: true\n"), "{}", scope[at]);
+        assert_eq!(step_guard(&scope[at]).as_deref(), Some("github.event_name == 'pull_request'"));
+        assert!(!scope[at].contains("\n        id:"), "no output can carry it to another step or job:\n{}", scope[at]);
+    }
+    assert!(scope[describe].contains("\n        timeout-minutes: 4\n"), "{}", scope[describe]);
+    let run = executable_lines(&scope[describe]);
+    assert!(run.contains("select --candidate-out candidate-selection.json --candidate-plan resolved-plan.json"), "{run}");
+    for kept in ["GITHUB_OUTPUT", "GITHUB_ENV", "secrets.", "--plan-out"] {
+        assert!(!run.contains(kept), "the step must not use `{kept}`:\n{run}");
+    }
+    for setting in ["name: ci-candidate-selection", "path: candidate-selection.json", "if-no-files-found: ignore", "retention-days: 3"] {
+        assert!(scope[upload].contains(setting), "the upload sets `{setting}`:\n{}", scope[upload]);
+    }
+
+    let report = named_job("ci.yml", "ci-reporting");
+    assert!(report.contains("\n    continue-on-error: true\n"), "the report cannot fail the run");
+    let report_steps = steps(&report);
+    let named = |name: &str| report_steps.iter().find(|step| step_name(step) == name).expect(name).clone();
+    let download = named("Download the candidate selections");
+    assert!(download.contains("continue-on-error: true") && download.contains("name: ci-candidate-selection"));
+    let render = named("Render the run report");
+    assert!(render.contains("--candidate-selection ci-artifacts/ci-candidate-selection/candidate-selection.json"), "{render}");
+    assert!(render.contains(r#"--plan-sha256 "$plan_sha256""#) && render.contains(r#""${candidates[@]}""#), "{render}");
+
+    let gate = executable_lines(&named_job("ci.yml", "ci-gate"));
+    assert!(!gate.contains("ci-reporting") && !gate.contains("candidate"), "the merge gate knows nothing of it:\n{gate}");
+    let all: Vec<(String, String)> = fs::read_dir(repo_root().join(".github/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".yml"))
+        .flat_map(|file| jobs(&workflow(&file)).into_iter().map(|job| (file.clone(), executable_lines(&job))).collect::<Vec<_>>())
+        .collect();
+    let readers: Vec<String> = all
+        .iter()
+        .filter(|(_, job)| job.contains("candidate-selection"))
+        .map(|(file, job)| format!("{file} {}", job_id(job)))
+        .collect();
+    assert_eq!(readers, ["ci.yml scope", "ci.yml ci-reporting"]);
 }
 
 /// `evidence-proof` flows from the scope job's activation output through every

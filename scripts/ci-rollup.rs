@@ -51,6 +51,9 @@ use serde::{Deserialize, Serialize};
 #[path = "ci-change-inventory.rs"]
 mod change_inventory;
 
+#[path = "ci-rollup-candidates.rs"]
+mod candidates;
+
 // The hook's strict loader: refuses duplicate keys at any depth, which a
 // typed `serde_json` read ignores in every field it does not declare.
 #[path = "ci-push/json.rs"]
@@ -6286,6 +6289,12 @@ SUMMARIZE OPTIONS:
   --pr-live-head <sha|unreadable>
                                  GitHub's current PR source head; the report labels
                                  the PR head current, stale, or unverified
+  --candidate-selection <file>   the scope job's candidate-selection document; adds
+                                 the section comparing it with the failed tests
+  --plan-sha256 <hex>            the SHA-256 of the --plan file, which that document
+                                 must name
+  --candidate-misses <file>      the reviewed misses
+                                 (default .github/ci/candidate-misses.toml)
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
 
   One of --plan or --results is required.
@@ -6293,7 +6302,8 @@ SUMMARIZE OPTIONS:
   A reporting plan, or any evidence flag, adds the evidence coverage section:
   per reporting environment, the required count and the verifier's outcome
   counts, each evidence source's availability, and the consulted R2 index
-  versions and inbox refs. Its problems never fail the command.
+  versions and inbox refs. Its problems never fail the command, and neither do
+  the candidate selection's or the reviewed misses'.
 
   Folds area slices into one view and applies NO policy: no baseline, no gap
   acceptance, no missing-cell rule, no merge decision. Each area's own rollup
@@ -6782,7 +6792,8 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
     };
 
     let coverage = evidence_coverage(args, plan.as_ref());
-    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref());
+    let candidates = candidates::candidate_report(args, plan.as_ref(), &slices);
+    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref(), candidates.as_ref());
     append_summary(args, &markdown)?;
     print!("{markdown}");
     Ok(0)
@@ -6799,12 +6810,17 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
 /// a second claim here could contradict a red area.
 #[cfg(test)]
 fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
-    render_report_with(plan, slices, None)
+    render_report_with(plan, slices, None, None)
 }
 
-/// [`render_report`] with the evidence coverage section, when there is one,
-/// before the closing sentence.
-fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: Option<&EvidenceCoverage>) -> String {
+/// [`render_report`] with the evidence coverage and candidate selection
+/// sections, when there are any, before the closing sentence.
+fn render_report_with(
+    plan: Option<&ResolvedPlan>,
+    slices: &[Rollup],
+    coverage: Option<&EvidenceCoverage>,
+    candidates: Option<&candidates::CandidateReport>,
+) -> String {
     let mut out = String::new();
     if let Some(plan) = plan {
         out.push_str(&render_change_report(plan));
@@ -6834,6 +6850,9 @@ fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: 
     }
     if let Some(coverage) = coverage {
         out.push_str(&render_evidence_coverage(plan, coverage));
+    }
+    if let Some(candidates) = candidates {
+        out.push_str(&candidates.render());
     }
     out.push_str(
         "The merge decision belongs to `ci-gate` and the other required checks; this report \
