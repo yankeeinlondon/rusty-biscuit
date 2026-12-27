@@ -38,12 +38,20 @@ const DSR_QUERY: &[u8] = b"\x1b[6n";
 /// inline viewport; the row/col are irrelevant for these tests.
 const DSR_REPLY: &[u8] = b"\x1b[1;1R";
 
-/// crossterm `PushKeyboardEnhancementFlags` (flags = 11) emitted by
-/// biscuit-tui's `prepare_terminal` immediately after `enable_raw_mode()`.
-/// It is written for BOTH inline and fullscreen prompts, so — unlike
-/// [`ALT_SCREEN_ENTER`], which only fullscreen prompts emit — it is the
-/// universal proof that raw mode is active. See [`wait_for_raw_mode`].
-pub(crate) const KBD_ENHANCEMENT_PUSH: &str = "\x1b[>11u";
+/// crossterm `PushKeyboardEnhancementFlags`, emitted by biscuit-tui's
+/// `prepare_terminal` immediately after `enable_raw_mode()`: flags 11 for
+/// components with hotkeys, and 3 for all others. It is written for BOTH
+/// inline and fullscreen prompts, so — unlike [`ALT_SCREEN_ENTER`], which only
+/// fullscreen prompts emit — it is the universal proof that raw mode is
+/// active. See [`wait_for_raw_mode`].
+const KBD_ENHANCEMENT_PUSHES: [&str; 2] = ["\x1b[>11u", "\x1b[>3u"];
+
+/// Where in `transcript` a biscuit-tui prompt entered raw mode, in order.
+pub(crate) fn raw_mode_entries(transcript: &str) -> impl Iterator<Item = usize> + '_ {
+    transcript.match_indices("\x1b[>").map(|(at, _)| at).filter(|at| {
+        KBD_ENHANCEMENT_PUSHES.iter().any(|push| transcript[*at..].starts_with(push))
+    })
+}
 
 /// The OSC colour queries `biscuit_terminal::Terminal` construction writes to
 /// `/dev/tty` — foreground (OSC 10) and background (OSC 11) — paired with the
@@ -205,7 +213,7 @@ pub(crate) const ALT_SCREEN_ENTER: &str = "\x1b[?1049h";
 /// prompt never submits and the test hangs to its deadline.
 ///
 /// `prepare_terminal` enables raw mode and *then* emits
-/// [`KBD_ENHANCEMENT_PUSH`] for both inline and fullscreen prompts, so
+/// [`KBD_ENHANCEMENT_PUSHES`] for both inline and fullscreen prompts, so
 /// observing that sequence proves raw mode is already active. (Fullscreen
 /// prompts also emit [`ALT_SCREEN_ENTER`] first, but inline prompts never
 /// do, so the keyboard-enhancement push is the universal marker.)
@@ -231,7 +239,7 @@ pub(crate) fn wait_for_raw_mode(session: &mut OsSession, seed: String, deadline:
     // Answer any DSR query already buffered from the preceding marker wait.
     answer_pending_dsr(session, transcript.as_bytes(), &mut dsr_answered);
     loop {
-        if transcript.contains(KBD_ENHANCEMENT_PUSH) {
+        if raw_mode_entries(&transcript).next().is_some() {
             // Fullscreen prompts enter the alternate screen and never probe
             // the cursor, so raw mode is proven and no DSR is owed.
             if transcript.contains(ALT_SCREEN_ENTER) {
@@ -263,13 +271,13 @@ pub(crate) fn wait_for_raw_mode(session: &mut OsSession, seed: String, deadline:
         }
     }
     panic!(
-        "raw-mode marker {KBD_ENHANCEMENT_PUSH:?} did not appear within {deadline:?}; \
+        "raw-mode marker {KBD_ENHANCEMENT_PUSHES:?} did not appear within {deadline:?}; \
          transcript:\n{transcript}"
     );
 }
 
 /// Block until the prompt re-enters raw mode for a *fresh* iteration — i.e.
-/// a [`KBD_ENHANCEMENT_PUSH`] beyond the count already present in `seed` —
+/// a [`KBD_ENHANCEMENT_PUSHES`] beyond the count already present in `seed` —
 /// answering any inline DSR query along the way, then return the
 /// accumulated transcript.
 ///
@@ -285,7 +293,7 @@ pub(crate) fn wait_for_raw_mode_reentry(
     seed: String,
     deadline: Duration,
 ) -> String {
-    let base = seed.matches(KBD_ENHANCEMENT_PUSH).count();
+    let base = raw_mode_entries(&seed).count();
     let stop = Instant::now() + deadline;
     let mut transcript = seed;
     let mut scratch = [0u8; 4096];
@@ -293,7 +301,7 @@ pub(crate) fn wait_for_raw_mode_reentry(
     session.set_expect_timeout(Some(Duration::from_millis(100)));
     answer_pending_dsr(session, transcript.as_bytes(), &mut dsr_answered);
     while Instant::now() < stop {
-        if transcript.matches(KBD_ENHANCEMENT_PUSH).count() > base && dsr_answered >= 1 {
+        if raw_mode_entries(&transcript).count() > base && dsr_answered >= 1 {
             return transcript;
         }
         match session.try_read(&mut scratch) {
@@ -347,7 +355,7 @@ fn tty_is_canonical(fd: RawFd) -> std::io::Result<bool> {
 ///
 /// Use this for a prompt that drives crossterm directly instead of going
 /// through biscuit-tui's `run_standalone`: [`wait_for_raw_mode`]'s
-/// [`KBD_ENHANCEMENT_PUSH`] marker is written by `prepare_terminal`, and a
+/// [`KBD_ENHANCEMENT_PUSHES`] marker is written by `prepare_terminal`, and a
 /// direct `crossterm::terminal::enable_raw_mode()` emits no bytes at all. The
 /// last thing such a child writes is its own prompt text, which says nothing
 /// about whether the line discipline has flipped yet.

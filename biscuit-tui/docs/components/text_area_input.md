@@ -60,6 +60,7 @@ frame.render_stateful_widget(TextAreaInput::new(), area, &mut state);
 ## Behavioral Notes
 
 - **Submission vs. Newline:** Pressing `Enter` always inserts a newline. Users must use the submit key (default `Ctrl-S`) to finish editing.
+- **Typed Characters:** On Windows, `Ctrl+Alt` with a character is how AltGr arrives, so that character is inserted. See [Typed characters](./text_input.md#typed-characters).
 - **Cursor Management:** When initialized with `with_value`, the cursor is automatically moved to the end of the content.
 - **Scrollbar Logic:** The scrollbar only renders if `with_scrollbar(true)` is set **and** the number of lines in the buffer exceeds the height of the rendering area.
 - **Validation:** You can set an active validation error using `state.set_validation_error("message")`. The error will be rendered below the editor body, and any subsequent typing will automatically clear the error.

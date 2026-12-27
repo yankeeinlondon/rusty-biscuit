@@ -187,3 +187,11 @@ inside an `ssh -tt` session were captured at the client.
   `GraphicsRoute::needs_cursor_resync` carries this; it is set only on the
   Windows SSH server iTerm2 route. Any other "move back to column 0" after
   output conhost cannot see has the same trap.
+
+## AltGr arrives as Ctrl+Alt
+
+crossterm on Windows reports a character typed with AltGr, such as `@` on a
+German keyboard, as that character with `CONTROL | ALT`. Code that treats any
+Ctrl or Alt as a shortcut drops it, and nobody with a US keyboard notices.
+Treat both modifiers together as text on Windows only. On Unix, a terminal
+sends the bare character for AltGr, and Ctrl+Alt with a letter is a chord.

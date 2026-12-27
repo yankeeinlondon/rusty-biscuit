@@ -1,5 +1,5 @@
 use super::inline_viewport::maybe_recompute_inline_height;
-use super::terminal_lifecycle::{PrepareGuard, prepare_terminal_inner};
+use super::terminal_lifecycle::{PrepareGuard, keyboard_flags, prepare_terminal_inner};
 use super::*;
 use crossterm::event::ModifierKeyCode;
 use ratatui::{backend::TestBackend, buffer::Buffer, layout::Rect, style::Style};
@@ -834,6 +834,28 @@ fn counting_teardowns() -> (
         disable_for_closure.fetch_add(1, Ordering::SeqCst);
     };
     (disable, leave, leave_fn, disable_fn)
+}
+
+#[test]
+fn only_components_with_hotkeys_give_up_the_typed_character() {
+    use crate::components::{
+        BooleanSwitch, ChooseMany, ChooseOne, InputTable, TextAreaInput, TextInput,
+    };
+
+    fn reports_all_keys<C: HandleEvent>() -> bool {
+        let flags = keyboard_flags(C::NEEDS_BARE_MODIFIERS);
+        let always = KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+            | KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+        assert!(flags.contains(always));
+        flags.contains(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES)
+    }
+
+    assert!(reports_all_keys::<ChooseOne<String>>());
+    assert!(reports_all_keys::<ChooseMany<String>>());
+    assert!(!reports_all_keys::<TextInput>());
+    assert!(!reports_all_keys::<TextAreaInput>());
+    assert!(!reports_all_keys::<InputTable>());
+    assert!(!reports_all_keys::<BooleanSwitch>());
 }
 
 #[test]

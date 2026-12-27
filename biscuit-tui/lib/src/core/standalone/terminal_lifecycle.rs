@@ -109,11 +109,31 @@ where
     Ok(kbd_pushed)
 }
 
+/// The kitty keyboard enhancement flags for a component with this
+/// [`HandleEvent::NEEDS_BARE_MODIFIERS`].
+pub(super) fn keyboard_flags(needs_bare_modifiers: bool) -> KeyboardEnhancementFlags {
+    // REPORT_EVENT_TYPES makes press/release distinguishable;
+    // DISAMBIGUATE_ESCAPE_CODES keeps Esc from looking like a CSI prefix.
+    let mut flags = KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+        | KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+    // Without REPORT_ALL_KEYS_AS_ESCAPE_CODES, most kitty-aware terminals
+    // (WezTerm in particular) only emit modifier events as part of a chord, so
+    // holding bare Ctrl shows no hotkey badges. With it, they send the key and
+    // its modifiers in place of the typed character, and crossterm cannot ask
+    // for that character: `A` arrives as `a` with Shift, `@` as `2`.
+    // REPORT_ALTERNATE_KEYS is no way out, because it covers neither Caps Lock
+    // nor AltGr.
+    if needs_bare_modifiers {
+        flags |= KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+    }
+    flags
+}
+
 /// Prepares the terminal for raw-mode TUI rendering.
 ///
 /// Enables raw mode, enters the alternate screen when `fullscreen` is
-/// true, and attempts to push kitty keyboard enhancement flags so
-/// that modifier-only key events are reported.
+/// true, and attempts to push the kitty keyboard enhancement flags
+/// that [`keyboard_flags`] chooses for the component.
 ///
 /// Raw mode is the first side effect and is unwound on any later
 /// setup failure within this function via [`PrepareGuard`], so an
@@ -124,7 +144,7 @@ where
 /// Returns `Ok(true)` when the keyboard enhancement flags were
 /// successfully pushed. The caller must pass this flag back to
 /// [`restore_terminal`] so the flags are popped symmetrically.
-pub(super) fn prepare_terminal(fullscreen: bool) -> io::Result<bool> {
+pub(super) fn prepare_terminal(fullscreen: bool, needs_bare_modifiers: bool) -> io::Result<bool> {
     prepare_terminal_inner(
         fullscreen,
         enable_raw_mode,
@@ -135,27 +155,7 @@ pub(super) fn prepare_terminal(fullscreen: bool) -> io::Result<bool> {
             // unwind. If it is ever made fallible it must still run
             // after the guard is armed (already the case here) so a
             // failure unwinds raw mode rather than leaking it.
-            //
-            // REPORT_ALL_KEYS_AS_ESCAPE_CODES is the kitty-protocol
-            // flag that makes terminals emit press/release events for
-            // *bare* modifier keys (Ctrl, Alt, Shift, Super) when no
-            // other key is involved. Without it, most kitty-aware
-            // terminals (WezTerm in particular) only emit modifier
-            // events as part of a chord — which means holding bare
-            // Ctrl never produces a key event and the hotkey-badge UX
-            // silently does nothing. REPORT_EVENT_TYPES is still
-            // required so press/release are distinguishable;
-            // DISAMBIGUATE_ESCAPE_CODES keeps Esc from looking like a
-            // CSI prefix.
-            execute!(
-                out,
-                PushKeyboardEnhancementFlags(
-                    KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-                        | KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                        | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
-                )
-            )
-            .is_ok()
+            execute!(out, PushKeyboardEnhancementFlags(keyboard_flags(needs_bare_modifiers))).is_ok()
         },
         leave_alt_screen_quiet,
         disable_raw_mode_quiet,

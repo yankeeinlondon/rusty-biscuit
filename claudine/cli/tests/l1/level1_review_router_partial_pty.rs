@@ -117,7 +117,7 @@ fn assert_review_router_completed(
         "an unrelated property was collected before initialize:\n{plain}"
     );
     assert_eq!(
-        transcript.matches(common::pty::KBD_ENHANCEMENT_PUSH).count(),
+        common::pty::raw_mode_entries(&transcript).count(),
         widget_dialogs,
         "unexpected number of interactive widgets:\n{plain}"
     );
@@ -148,7 +148,7 @@ fn level1_review_router_partial_yolo_confirms_before_initialize_and_survives_pro
     // which pushes the keyboard-enhancement flags, while the confirmation
     // enables raw mode without them.
     assert!(
-        !transcript.contains(common::pty::KBD_ENHANCEMENT_PUSH),
+        common::pty::raw_mode_entries(&transcript).next().is_none(),
         "chooser rendered instead of the single-file confirmation, so a candidate \
          outside the launch area was discovered; transcript:\n{}",
         common::strip_ansi(&transcript)

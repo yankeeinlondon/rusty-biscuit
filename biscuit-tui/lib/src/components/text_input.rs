@@ -37,7 +37,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::core::{
     ComponentTheme, EventOutcome, HandleEvent, HeightSpec, KeyBindings, Label, StandaloneState,
-    ValidationState, render_with_label, run_standalone,
+    ValidationState, keybindings::is_alt_gr_character, render_with_label, run_standalone,
 };
 
 /// What a masked input shows for each character.
@@ -425,6 +425,7 @@ impl HandleEvent for TextInput {
                 if event
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && !is_alt_gr_character(&event)
                 {
                     return EventOutcome::Ignored;
                 }
@@ -560,6 +561,30 @@ mod tests {
         let outcome = TextInput.handle_event(&mut state, event);
         assert_eq!(outcome, EventOutcome::Ignored);
         assert_eq!(state.value(), "");
+    }
+
+    /// Only Windows reports a character typed with AltGr as Ctrl+Alt and that
+    /// character.
+    #[test]
+    fn a_character_typed_with_alt_gr_is_inserted_on_windows() {
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let expected = if cfg!(windows) {
+            (EventOutcome::Consumed, "@")
+        } else {
+            (EventOutcome::Ignored, "")
+        };
+        for is_masked in [false, true] {
+            let mut state = TextInputState::new().with_masked(is_masked);
+            for alone in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+                let outcome =
+                    TextInput.handle_event(&mut state, KeyEvent::new(KeyCode::Char('q'), alone));
+                assert_eq!(outcome, EventOutcome::Ignored);
+            }
+            let outcome =
+                TextInput.handle_event(&mut state, KeyEvent::new(KeyCode::Char('@'), alt_gr));
+            let typed = if is_masked { text(&state) } else { state.value().to_string() };
+            assert_eq!((outcome, typed.as_str()), expected, "masked: {is_masked}");
+        }
     }
 
     #[test]

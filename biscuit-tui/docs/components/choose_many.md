@@ -68,6 +68,8 @@ The component is primarily configured through a `ChoiceInput<V>` struct, which i
 
 The `choose_many` runner attempts to enable the Kitty keyboard protocol on startup so that bare `Ctrl` and `Alt` presses are reported as distinct events. When this succeeds, holding `Ctrl` or `Alt` alone immediately surfaces coloured hotkey badges next to any option that carries a matching shortcut (e.g., `[CTRL+R]`). The badges disappear when the modifier is released.
 
+The price is paid in the fuzzy filter: in this mode the terminal reports keys and not the characters they produce, so `Shift+2` filters by `2` instead of `@`, and Caps Lock and AltGr have no effect. Components whose value is typed text therefore run without it. See [Typed characters](./text_input.md#typed-characters).
+
 ### Terminal Compatibility
 
 | Terminal | Bare Modifier Badges |

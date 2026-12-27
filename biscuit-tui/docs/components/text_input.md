@@ -79,6 +79,27 @@ takes secrets in another way gets the same by returning `true` from
 
 The `question` command has no masked mode, because it prints the answer.
 
+### Typed characters
+
+The value has the characters that the keyboard produced, with Shift, Caps Lock, and AltGr
+applied. `Ctrl` or `Alt` with a letter is a shortcut and inserts nothing. On Windows,
+`Ctrl+Alt` with a character is how AltGr arrives, so that character is inserted.
+
+On a terminal with the Kitty keyboard protocol, this depends on what the standalone runner
+asks for. A component that reacts to `Ctrl` or `Alt` pressed alone, such as `ChooseOne`
+with its hotkey badges, sets `HandleEvent::NEEDS_BARE_MODIFIERS`:
+
+```rust
+impl HandleEvent for MyChooser {
+    const NEEDS_BARE_MODIFIERS: bool = true;
+    // ...
+}
+```
+
+It then gets keys instead of characters: `Shift+A` arrives as `a` with Shift. Keep the
+default, `false`, in every component that takes text, and pass the value on in a widget
+that wraps another.
+
 ## Behavioral Notes
 
 - **Cursor Placement:** When initialized with `with_value`, the cursor is automatically placed at the end of the provided text.

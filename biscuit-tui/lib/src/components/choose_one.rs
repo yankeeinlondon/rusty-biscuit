@@ -460,6 +460,8 @@ fn draw_search_prompt<V: Clone + PartialEq>(
 }
 
 impl<V: Clone + PartialEq> HandleEvent for ChooseOne<V> {
+    const NEEDS_BARE_MODIFIERS: bool = true;
+
     fn handle_event(&self, state: &mut Self::State, event: KeyEvent) -> EventOutcome {
         if is_ctrl_c(&event) {
             return EventOutcome::Cancelled;

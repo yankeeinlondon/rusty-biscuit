@@ -64,7 +64,8 @@ fn approve_every_prompt(fixture: &CliProcessFixture, args: &[&str], tokens: &[&s
     let mut unanswered = String::new();
     let stop = Instant::now() + Duration::from_secs(20);
     while Instant::now() < stop {
-        let chunk = read_for(&mut session, Duration::from_millis(100));
+        // Short, because each prompt waits for the end of the window it appears in.
+        let chunk = read_for(&mut session, Duration::from_millis(20));
         transcript.push_str(&chunk);
         unanswered.push_str(&chunk);
         let plain = common::strip_ansi(&unanswered);

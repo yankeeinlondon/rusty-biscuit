@@ -8,6 +8,17 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// Whether `event` is a character typed with AltGr.
+///
+/// Windows reports AltGr as Ctrl+Alt, together with the character it produced.
+/// Elsewhere a terminal sends the bare character, and both modifiers mean a
+/// shortcut.
+pub(crate) fn is_alt_gr_character(event: &KeyEvent) -> bool {
+    cfg!(windows)
+        && matches!(event.code, KeyCode::Char(_))
+        && event.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
 /// Configurable key bindings for component navigation, toggle,
 /// submit, and cancel actions.
 ///

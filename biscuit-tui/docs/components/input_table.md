@@ -236,6 +236,7 @@ let result = run_standalone(InputTable::new(), state, None);
     - `Left` / `Right`: Move focus between columns (except inside text cells where they control the cursor).
     - `Tab` / `Shift+Tab`: Cycle through all focusable cells in a wrapping row-major order.
     - `Alt+Up` / `Alt+Down`: Force row navigation regardless of cell type.
+- **Hotkey badges:** A choice cell shows its badges when a `Ctrl` or `Alt` shortcut is pressed, and not while the key is held alone, because text cells need [typed characters](./text_input.md#typed-characters).
 - **Validation Aggregation:** When submission is attempted (`Ctrl+S`), the table validates every cell. If any cell has an error (e.g., a required choice is unset), the focus is automatically moved to the first offending cell, and a global error message is displayed.
 - **Focus styling:** The focused cell is drawn with the theme's `label_style` (bold by default) and is not underlined, so its blank space never shows as a line across the column. A choice cell's own highlighting of its active option still shows on top, and underlines that come from your theme are kept.
 - **Cell drawing:** Each cell's rectangle is cleared before it is drawn, so styling from an earlier render into the same buffer (such as the previous focus) does not linger. Anything drawn under the table inside a cell's rectangle is overwritten.

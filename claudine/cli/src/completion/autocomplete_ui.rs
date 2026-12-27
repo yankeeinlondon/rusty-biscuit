@@ -295,6 +295,8 @@ impl StatefulWidget for FileChooser {
 }
 
 impl HandleEvent for FileChooser {
+    const NEEDS_BARE_MODIFIERS: bool = ChooseOne::<FileDetail>::NEEDS_BARE_MODIFIERS;
+
     fn handle_event(
         &self,
         state: &mut ChooseOneState<FileDetail>,
@@ -324,6 +326,8 @@ impl StatefulWidget for MultiFileChooser {
 }
 
 impl HandleEvent for MultiFileChooser {
+    const NEEDS_BARE_MODIFIERS: bool = ChooseMany::<FileDetail>::NEEDS_BARE_MODIFIERS;
+
     fn handle_event(
         &self,
         state: &mut ChooseManyState<FileDetail>,

@@ -36,7 +36,7 @@ use ratatui_textarea::TextArea;
 
 use crate::core::{
     ComponentTheme, EventOutcome, HandleEvent, KeyBindings, Label, StandaloneState,
-    ValidationState, render_with_label,
+    ValidationState, keybindings::is_alt_gr_character, render_with_label,
 };
 
 /// Mutable state for a [`TextAreaInput`] widget.
@@ -300,13 +300,18 @@ fn draw_body(area: Rect, buf: &mut Buffer, textarea: &TextArea<'static>, show_sc
 }
 
 impl HandleEvent for TextAreaInput {
-    fn handle_event(&self, state: &mut Self::State, event: KeyEvent) -> EventOutcome {
+    fn handle_event(&self, state: &mut Self::State, mut event: KeyEvent) -> EventOutcome {
         // Check bindings first.
         if KeyBindings::matches(&state.bindings.cancel, &event) {
             return EventOutcome::Cancelled;
         }
         if KeyBindings::matches(&state.bindings.submit, &event) {
             return EventOutcome::Submitted;
+        }
+
+        // `ratatui_textarea` inserts no character that has Ctrl or Alt.
+        if is_alt_gr_character(&event) {
+            event.modifiers -= KeyModifiers::CONTROL | KeyModifiers::ALT;
         }
 
         // Forward everything else to ratatui_textarea.
@@ -379,6 +384,22 @@ mod tests {
         let mut state = TextAreaInputState::new(40, 5);
         type_chars(&TextAreaInput, &mut state, "abc");
         assert_eq!(state.value(), "abc");
+    }
+
+    /// Only Windows reports a character typed with AltGr as Ctrl+Alt and that
+    /// character.
+    #[test]
+    fn a_character_typed_with_alt_gr_is_inserted_on_windows() {
+        let mut state = TextAreaInputState::new(40, 5);
+        for alone in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            TextAreaInput.handle_event(&mut state, KeyEvent::new(KeyCode::Char('q'), alone));
+        }
+        assert_eq!(state.value(), "");
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let outcome =
+            TextAreaInput.handle_event(&mut state, KeyEvent::new(KeyCode::Char('@'), alt_gr));
+        let expected = if cfg!(windows) { "@" } else { "" };
+        assert_eq!((outcome, state.value().as_str()), (EventOutcome::Consumed, expected));
     }
 
     #[test]

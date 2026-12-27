@@ -96,6 +96,16 @@ pub trait StandaloneState {
 /// [`run_standalone`] and [`drive_event_loop`] can drive them to
 /// completion.
 pub trait HandleEvent: StatefulWidget {
+    /// Whether the component reacts to Ctrl, Alt, or Shift pressed alone, such
+    /// as to show hotkey badges.
+    ///
+    /// The standalone runner then asks a terminal with the kitty keyboard
+    /// protocol to report every key as an escape code. Characters no longer
+    /// arrive as they were typed: Shift+A is `a`, Shift+2 is `2`, and Caps Lock
+    /// and AltGr have no effect. Leave this `false` for a component whose value
+    /// is typed text. A widget that wraps another should pass on its value.
+    const NEEDS_BARE_MODIFIERS: bool = false;
+
     /// Routes a key event into the component.
     ///
     /// Returns an [`EventOutcome`] describing what happened. See
@@ -230,7 +240,7 @@ where
     // CLI prints the result, so the caller's pipe receives only the
     // submitted value.
     let _stdout_redirect = StdoutTtyRedirect::activate_if_piped();
-    let kbd_pushed = prepare_terminal(fullscreen)?;
+    let kbd_pushed = prepare_terminal(fullscreen, C::NEEDS_BARE_MODIFIERS)?;
     let mut guard = TerminalGuard::new(fullscreen, kbd_pushed);
 
     let hint_opt = if hint.is_empty() {

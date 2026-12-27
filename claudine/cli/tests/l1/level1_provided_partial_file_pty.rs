@@ -407,7 +407,7 @@ fn drain_until(session: &mut OsSession, mut transcript: String, deadline: Durati
 fn assert_picker_never_rendered(transcript: &str, label: &str) {
     let plain = common::strip_ansi(transcript);
     assert!(
-        !transcript.contains(KBD_ENHANCEMENT_PUSH),
+        raw_mode_entries(transcript).next().is_none(),
         "{label}: the provider picker must not open; transcript:\n{plain}"
     );
     assert!(
@@ -512,7 +512,7 @@ fn union_partial_file_dialog_renders_before_the_provider_picker() {
     transcript.push_str(&wait_for_marker(&mut session, "Goose", Duration::from_secs(10)));
     let transcript = wait_for_raw_mode(&mut session, transcript, Duration::from_secs(10));
     let dialog_at = transcript.find("Use this file").expect("dialog rendered");
-    let picker_at = transcript.find(KBD_ENHANCEMENT_PUSH).expect("picker entered raw mode");
+    let picker_at = raw_mode_entries(&transcript).next().expect("picker entered raw mode");
     assert!(dialog_at < picker_at, "the file dialog must precede the picker");
 
     // Claude is the picker's default; `j` moves to Goose.

@@ -439,6 +439,8 @@ fn draw_search_prompt<V: Clone + PartialEq>(
 }
 
 impl<V: Clone + PartialEq> HandleEvent for ChooseMany<V> {
+    const NEEDS_BARE_MODIFIERS: bool = true;
+
     fn handle_event(&self, state: &mut Self::State, event: KeyEvent) -> EventOutcome {
         // Modifier-only key events drive hotkey badge display
         // directly. See `ChooseOne::handle_event` for details. When a

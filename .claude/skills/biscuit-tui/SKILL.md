@@ -181,7 +181,7 @@ let state = InputTableState::new(columns, vec![]);
 | Type | Purpose |
 |------|---------|
 | `EventOutcome` | Canonical event result (Consumed, Ignored, Submitted, Cancelled) |
-| `StandaloneState` / `HandleEvent` | Traits for driving components |
+| `StandaloneState` / `HandleEvent` | Traits for driving components. `HandleEvent::NEEDS_BARE_MODIFIERS` (default `false`) asks Kitty-protocol terminals for bare Ctrl/Alt presses, which breaks typed characters; only the choose components set it, and a wrapper around one must pass it on |
 | `run_standalone` / `run_standalone_with_chrome` | Terminal event loops with Ctrl-C/Esc handling; `*_with_chrome` variant wraps with `FrameChrome` |
 | `drive_event_loop` / `drive_event_loop_with_chrome` | Lower-level loop drivers accepting any event source |
 | `KeyBindings` | Configurable bindings (vim `h`/`j`/`k`/`l` by default) |
