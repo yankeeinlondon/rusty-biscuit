@@ -60,15 +60,18 @@ async fn a_call_before_the_handshake_is_refused() {
     assert!(fake.asked().is_empty());
 }
 
-/// The control operations exist in the registry. Asking for one by name gets
-/// the same answer as any unknown tool, and reaches no daemon.
+/// The registry knows operations that change something, and some that no agent
+/// may ever ask for. Asking for one by any name gets the same answer as any
+/// unknown tool, and reaches no daemon.
 #[tokio::test]
 async fn a_forged_control_call_is_an_unknown_tool() {
     let fake = Fake::new(|_| Reply::Data(json!({}))).await;
-    let (mut wire, _) = Wire::start(&fake.runtime_dir()).await;
-    let mut control: Vec<&str> =
-        Operation::ALL.iter().filter(|operation| operation.is_control()).map(|operation| operation.mcp_name()).collect();
+    // Even a host that can show a form gets nowhere without `--allow-control`.
+    let mut wire = Wire::open(&fake.runtime_dir()).greet(json!({ "elicitation": {} })).await.0;
+    let mutations = Operation::ALL.iter().filter(|operation| operation.is_mutation());
+    let mut control: Vec<&str> = mutations.filter_map(|operation| operation.mcp_name()).collect();
     assert_eq!(control.len(), 4);
+    control.extend(["mqtt_reload", "reload", "mqtt_config_identity", "config_identity"]);
     control.extend(["mqtt_unheard_of", "MQTT_STATUS", ""]);
     let mut answers = Vec::new();
     for name in control {

@@ -11,11 +11,11 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::error::{Error, Violation};
+use crate::error::{Error, ErrorCode, Violation};
 use crate::profile::{ProfileId, Protocol, Qos, Scheme};
 use crate::time::{TimeWindow, Timestamp};
 use crate::topic::{TopicFilter, TopicName, TopicPrefix, validated_string};
-use crate::wire::Operation;
+use crate::wire::{Operation, RequestOrigin};
 
 /// The most payload bytes a list result previews per message.
 pub const PREVIEW_BYTES: usize = 4 * 1024;
@@ -391,6 +391,8 @@ pub enum ConnectionState {
     Backoff,
     Stopping,
     Stopped,
+    /// Not enabled in the configuration, so nothing is collected.
+    Disabled,
 }
 
 /// The broker's answer to one subscription.
@@ -447,47 +449,127 @@ pub struct QueueStatus {
     pub bytes: u64,
 }
 
-/// The operations a caller may invoke, in registry order.
+/// Stands for one configuration file and the directory its relative paths
+/// resolve from, as the service sees them. It is a digest: the paths cannot be
+/// read from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Vec<Operation>", into = "Vec<Operation>")]
-pub struct CapabilitySet(Vec<Operation>);
+#[serde(try_from = "String", into = "String")]
+pub struct ConfigBinding(String);
 
-impl CapabilitySet {
-    /// Every observation and no control: what a daemon without a control
-    /// policy grants.
+impl ConfigBinding {
     #[must_use]
-    pub fn read_only() -> Self {
-        Operation::ALL.iter().copied().filter(|operation| !operation.is_control()).collect()
-    }
-
-    #[must_use]
-    pub fn allows(&self, operation: Operation) -> bool {
-        self.0.contains(&operation)
-    }
-
-    #[must_use]
-    pub fn operations(&self) -> &[Operation] {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
-}
 
-impl FromIterator<Operation> for CapabilitySet {
-    fn from_iter<I: IntoIterator<Item = Operation>>(operations: I) -> Self {
-        let granted: Vec<Operation> = operations.into_iter().collect();
-        Self(Operation::ALL.iter().copied().filter(|operation| granted.contains(operation)).collect())
+    pub(crate) fn from_digest(digest: [u8; 32]) -> Self {
+        Self(digest.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 }
 
-impl From<Vec<Operation>> for CapabilitySet {
-    fn from(operations: Vec<Operation>) -> Self {
-        operations.into_iter().collect()
+impl TryFrom<String> for ConfigBinding {
+    type Error = Violation;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if value.len() == 64 && value.bytes().all(hex) { Ok(Self(value)) } else { Err(Violation::ConfigBinding) }
     }
 }
 
-impl From<CapabilitySet> for Vec<Operation> {
-    fn from(set: CapabilitySet) -> Self {
-        set.0
+impl From<ConfigBinding> for String {
+    fn from(value: ConfigBinding) -> Self {
+        value.0
     }
+}
+
+/// Which configuration a service was started with. It stays the same across
+/// restarts and edits of the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigIdentity {
+    pub binding: ConfigBinding,
+    /// Whether the operating system's service manager runs it, as
+    /// `mqttd service` arranged.
+    #[serde(default)]
+    pub managed: bool,
+}
+
+/// Whether a reload put the configuration into effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Application {
+    Applied,
+    /// Nothing was applied, because `restart` names settings that only a
+    /// restart can change.
+    RestartRequired,
+}
+
+/// A setting that is read only when the service starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartSetting {
+    DataDir,
+    Limits,
+    RuntimeDir,
+    Storage,
+}
+
+impl fmt::Display for RestartSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RestartSetting::DataDir => "data_dir",
+            RestartSetting::Limits => "limits",
+            RestartSetting::RuntimeDir => "runtime_dir",
+            RestartSetting::Storage => "storage",
+        })
+    }
+}
+
+/// How the configuration file differs from the settings that were in use, and
+/// whether it is in use now. Every list is sorted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReloadResult {
+    pub application: Application,
+    pub added: Vec<ProfileId>,
+    pub changed: Vec<ProfileId>,
+    pub removed: Vec<ProfileId>,
+    pub unchanged: Vec<ProfileId>,
+    pub restart: Vec<RestartSetting>,
+}
+
+/// The recorded outcome of a reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReloadOutcome {
+    Pending,
+    Applied,
+    RestartRequired,
+    /// The previous settings stayed in use.
+    Failed,
+    Unknown,
+}
+
+/// The durable record of one reload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadReceipt {
+    pub request_id: Uuid,
+    pub origin: RequestOrigin,
+    pub outcome: ReloadOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ReloadResult>,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorCode>,
+    pub started_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<Timestamp>,
+}
+
+/// The record of any request that could change something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Receipt {
+    Profile(ControlReceipt),
+    Reload(ReloadReceipt),
 }
 
 /// The recorded outcome of a mutation. A pending mutation becomes `unknown`
@@ -496,8 +578,10 @@ impl From<CapabilitySet> for Vec<Operation> {
 #[serde(rename_all = "snake_case")]
 pub enum ControlOutcome {
     Pending,
-    /// The profile was asked to connect. Check `connections` for readiness.
+    /// The profile is enabled and was asked to connect. Check `connections` for
+    /// readiness.
     SessionRequested,
+    /// The profile is disabled and its connection is closed.
     Disconnected,
     /// A QoS 0 message was written to the connection.
     Sent,
@@ -506,10 +590,9 @@ pub enum ControlOutcome {
     Acknowledged,
     /// Acknowledged, and an MQTT 5 broker reported no matching subscriber.
     AcknowledgedNoSubscribers,
-    /// Refused by the broker, or the connection ended before the message was
-    /// sent. Nothing changed.
+    /// Nothing changed: the broker refused the message, the connection ended
+    /// before it was sent, or the configuration could not be changed.
     Rejected,
-    Denied,
     Unknown,
 }
 
@@ -518,6 +601,7 @@ pub enum ControlOutcome {
 pub struct ControlReceipt {
     /// The ID of the request that asked for the mutation.
     pub request_id: Uuid,
+    pub origin: RequestOrigin,
     pub action: Operation,
     pub profile: ProfileId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,15 +617,18 @@ pub struct ControlReceipt {
 pub struct Status {
     pub version: String,
     pub uptime_seconds: u64,
-    /// Storage is writable and every configured profile is ready.
+    /// Storage is writable, and every enabled profile, at least one, is ready.
     pub ready: bool,
+    /// No profile is enabled, so there is nothing to collect.
+    pub idle: bool,
+    /// Enabled profiles that are connected with all of their subscriptions.
+    pub profiles_ready: u64,
     pub storage: StorageStatus,
     pub queue: QueueStatus,
     pub active_gaps: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_commit: Option<Timestamp>,
-    pub capabilities: CapabilitySet,
     /// The receipt the request asked for by ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receipt: Option<ControlReceipt>,
+    pub receipt: Option<Receipt>,
 }

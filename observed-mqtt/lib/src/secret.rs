@@ -5,13 +5,12 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::config::{MAX_PASSWORD_BYTES, read_secret};
 use crate::error::Violation;
 
-/// Text that `Debug` does not reveal: a password, a token, or a payload.
+/// Text that `Debug` does not reveal: a password or a payload.
 ///
 /// Dropping it clears its memory. Copies that other libraries or the operating
 /// system made are out of reach.
@@ -108,47 +107,4 @@ pub(crate) fn read_to_limit(input: impl Read, max: u64) -> io::Result<Option<Zer
     let mut bytes = Zeroizing::new(Vec::with_capacity(max as usize + 64));
     input.take(max + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= max).then_some(bytes))
-}
-
-/// A mounted control credential: 32 random bytes as lowercase hexadecimal.
-///
-/// Comparing two takes the same time wherever they differ.
-#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Redacted", into = "Redacted")]
-pub struct ControlToken(Redacted);
-
-impl ControlToken {
-    pub fn new(value: impl Into<String>) -> Result<Self, Violation> {
-        Self::try_from(Redacted::new(value))
-    }
-
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        self.0.expose()
-    }
-}
-
-impl PartialEq for ControlToken {
-    fn eq(&self, other: &Self) -> bool {
-        self.expose().as_bytes().ct_eq(other.expose().as_bytes()).into()
-    }
-}
-
-impl TryFrom<Redacted> for ControlToken {
-    type Error = Violation;
-    fn try_from(value: Redacted) -> Result<Self, Self::Error> {
-        let text = value.expose().as_bytes();
-        let hex = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-        if text.len() == 64 && text.iter().all(hex) {
-            Ok(Self(value))
-        } else {
-            Err(Violation::ControlToken)
-        }
-    }
-}
-
-impl From<ControlToken> for Redacted {
-    fn from(value: ControlToken) -> Self {
-        value.0
-    }
 }

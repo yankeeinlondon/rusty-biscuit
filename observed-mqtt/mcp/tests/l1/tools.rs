@@ -7,7 +7,7 @@ use crate::answers::recorded;
 use crate::session::{Session, Wire};
 
 fn reads() -> impl Iterator<Item = Operation> {
-    Operation::ALL.iter().copied().filter(|operation| !operation.is_control())
+    Operation::ALL.iter().copied().filter(|operation| operation.mcp_name().is_some() && !operation.is_mutation())
 }
 
 /// The snapshot locks names, order, descriptions, schemas, and annotations. A
@@ -21,7 +21,7 @@ async fn the_tools_are_the_read_operations_and_need_no_daemon() {
     assert!(session.end().await.code == Some(0) && !missing.exists());
 
     let names: Vec<&str> = tools.iter().map(|tool| &*tool.name).collect();
-    assert_eq!(names, reads().map(Operation::mcp_name).collect::<Vec<_>>());
+    assert_eq!(names, reads().filter_map(Operation::mcp_name).collect::<Vec<_>>());
     assert_eq!(names.len(), 12);
     let tools = serde_json::to_value(&tools).unwrap();
     for tool in tools.as_array().unwrap() {

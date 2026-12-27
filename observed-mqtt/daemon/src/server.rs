@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use observed_mqtt::engine::Handle;
 use observed_mqtt::ipc::{Listener, ReadError, ServerStream, discard, read_frame, write_frame};
-use observed_mqtt::secret::ControlToken;
 use observed_mqtt::wire::{Answer, Envelope, MAX_FRAME_BYTES, Request, RequestFrame};
 use observed_mqtt::{Error, ErrorCode, Violation};
 use serde::Serialize;
@@ -147,7 +146,10 @@ impl Session {
         };
         let id = frame.request_id;
         let _place = match (&frame.request, self.queries.try_acquire()) {
-            (Request::Status(_), place) => place.ok(),
+            // Cheap, and needed most when everything else is stuck.
+            (Request::Status(_) | Request::ConfigIdentity(_), place) => place.ok(),
+            // The engine has a limit of its own for these.
+            (request, place) if request.operation().is_mutation() => place.ok(),
             (_, Ok(place)) => Some(place),
             (_, Err(_)) => {
                 let busy = Error::new(ErrorCode::DaemonBusy, "the daemon is serving too many requests");
@@ -164,22 +166,24 @@ impl Session {
     }
 
     async fn dispatch(&self, frame: RequestFrame) -> Vec<u8> {
-        let RequestFrame { request_id: id, request, control_token } = frame;
-        let token = control_token.as_ref();
-        if request.operation().is_control() {
-            // It keeps its own time, to be able to say what became of it.
-            return reply(id, self.handle.control(id, token, request).await);
+        let RequestFrame { request_id: id, origin, request, expected_config } = frame;
+        // A change keeps its own time, to be able to say what became of it.
+        if let (Request::Reload(_), Some(expected)) = (&request, &expected_config) {
+            return reply(id, self.handle.reload(id, origin, expected).await);
+        }
+        if request.operation().is_mutation() {
+            return reply(id, self.handle.control(id, origin, request).await);
         }
         let limit = request.time_limit();
-        timeout(limit, self.query(id, token, &request)).await.unwrap_or_else(|_| {
+        timeout(limit, self.query(id, &request)).await.unwrap_or_else(|_| {
             refusal(id, Error::new(ErrorCode::QueryTimeout, "the query ran out of time"))
         })
     }
 
-    async fn query(&self, id: Uuid, token: Option<&ControlToken>, request: &Request) -> Vec<u8> {
+    async fn query(&self, id: Uuid, request: &Request) -> Vec<u8> {
         let handle = &self.handle;
         match request {
-            Request::Status(query) => reply(id, handle.status_as(query, token).await),
+            Request::Status(query) => reply(id, handle.status(query).await),
             Request::Connections(query) => reply(id, handle.connections(query).await),
             Request::Topics(query) => reply(id, handle.topics(query).await),
             Request::Latest(query) => reply(id, handle.latest(query).await),
@@ -191,10 +195,12 @@ impl Session {
             Request::Silent(query) => reply(id, handle.silent(query).await),
             Request::Gaps(query) => reply(id, handle.gaps(query).await),
             Request::Export(query) => reply(id, handle.export(query).await),
-            Request::Connect(_)
+            Request::ConfigIdentity(query) => reply(id, handle.config_identity(query).await),
+            Request::Reload(_)
+            | Request::Connect(_)
             | Request::Disconnect(_)
             | Request::Publish(_)
-            | Request::ClearRetained(_) => unreachable!("control is not a query"),
+            | Request::ClearRetained(_) => unreachable!("a mutation is not a query"),
         }
     }
 }

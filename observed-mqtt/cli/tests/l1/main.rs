@@ -16,6 +16,8 @@ mod failures;
 mod fake;
 mod interruption;
 mod parity;
+#[path = "../../../lib/tests/common/private_temp.rs"]
+mod private_temp;
 mod process;
 mod schemas;
 #[path = "../common/service.rs"]

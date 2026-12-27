@@ -1,4 +1,4 @@
-//! Stands in for `mqttd probe`. It is copied into a directory of its own, where
+//! Stands in for `mqttd probe` and `mqttd service`. It is copied into a directory of its own, where
 //! the file `mode` says how to behave and `seen-…` files record what it was
 //! given.
 
@@ -25,6 +25,10 @@ fn main() {
             _ => print!("{VERSION}"),
         }
         return;
+    }
+    if arguments[0] == "service" {
+        print!("{}", reply(directory));
+        process::exit(i32::from(mode.trim() == "fails"));
     }
     assert_eq!(arguments, ["probe"]);
     fs::write(directory.join("started"), process::id().to_string()).unwrap();

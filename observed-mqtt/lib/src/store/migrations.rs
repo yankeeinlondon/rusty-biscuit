@@ -181,7 +181,7 @@ mod tests {
     async fn a_failed_upgrade_rolls_back_and_leaves_a_usable_backup() {
         let mut archive = Archive::new().await;
         archive.run(&MIGRATOR).await.unwrap();
-        sqlx::query("INSERT INTO profiles (id, origin) VALUES ('venice', 'mqtt://v:1')")
+        sqlx::query("INSERT INTO profiles (id) VALUES ('venice')")
             .execute(&mut archive.db)
             .await
             .unwrap();

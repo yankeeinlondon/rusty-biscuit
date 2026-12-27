@@ -7,11 +7,11 @@
 
 use observed_mqtt::error::WarningCode;
 use observed_mqtt::model::{
-    ConnectionPage, ConnectionState, ControlOutcome, ControlReceipt, Coverage, Gap, Message, MessageDetail, Page, Silence,
+    ConnectionPage, ConnectionState, ControlOutcome, ControlReceipt, Coverage, Gap, Message, MessageDetail, Page, Receipt, ReloadOutcome, ReloadReceipt, Silence,
     SilentTopic, Stats, Status, StopReason, TopicPage, WatchBatch,
 };
 use observed_mqtt::wire::Envelope;
-use observed_mqtt::{Error, ErrorCode};
+use observed_mqtt::{ApprovalProblem, Error, ErrorCode, ErrorDetail};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Serialize;
 
@@ -57,14 +57,16 @@ fn explain(error: &Error) -> String {
         ErrorCode::CursorExpired => " Stored messages have expired since. Start again without a cursor.",
         ErrorCode::CursorInvalid => " Repeat the arguments of the call that returned the cursor.",
         ErrorCode::WatchUncovered => " mqtt_connections lists the accepted subscriptions.",
-        ErrorCode::ControlDenied => {
-            " Nothing was changed. The user decides in the configuration of mqttd what is allowed. Do \
-             not look for another way."
-        }
         ErrorCode::PublishUnknown => {
             " Do not repeat the call. Check the device, or call mqtt_status with the `request_id` of \
              this result, and tell the user."
         }
+        ErrorCode::ApprovalFailed => match error.detail() {
+            Some(ErrorDetail::Approval { problem: ApprovalProblem::Unsupported }) => {
+                " Nothing was changed. Tell the user, who can make the change with the `mqtt` command."
+            }
+            _ => " Nothing was changed. Do not repeat the call unless the user asks for it again.",
+        },
         _ if error.retryable() => " The same call may succeed later.",
         _ => "",
     };
@@ -120,7 +122,11 @@ fn plural(count: u64, one: &str, many: &str) -> String {
 
 impl Summary for Status {
     fn summary(&self) -> String {
-        let ready = if self.ready { "ready" } else { "running but not ready" };
+        let ready = match self {
+            Self { ready: true, .. } => "ready",
+            Self { idle: true, .. } => "running, but no broker is enabled",
+            _ => "running but not ready",
+        };
         let storage = if self.storage.writable { "" } else { " The archive cannot be written." };
         let gaps = plural(self.active_gaps, "interruption is", "interruptions are");
         let receipt = match &self.receipt {
@@ -128,6 +134,28 @@ impl Summary for Status {
             None => String::new(),
         };
         format!("mqttd is {ready}. {gaps} still going on.{storage}{receipt}")
+    }
+}
+
+impl Summary for Receipt {
+    fn summary(&self) -> String {
+        match self {
+            Receipt::Profile(receipt) => receipt.summary(),
+            Receipt::Reload(receipt) => receipt.summary(),
+        }
+    }
+}
+
+impl Summary for ReloadReceipt {
+    fn summary(&self) -> String {
+        let outcome = match self.outcome {
+            ReloadOutcome::Pending => "is still under way",
+            ReloadOutcome::Applied => "was applied",
+            ReloadOutcome::RestartRequired => "was not applied, because it needs a restart of mqttd",
+            ReloadOutcome::Failed => "failed, and the previous settings stayed in use",
+            ReloadOutcome::Unknown => "was left without a known outcome",
+        };
+        format!("The reload of the configuration {outcome}.")
     }
 }
 
@@ -152,7 +180,6 @@ impl Summary for ControlReceipt {
                 "acknowledged by the broker, but nobody is subscribed to this topic."
             }
             ControlOutcome::Rejected => "rejected. Nothing was changed.",
-            ControlOutcome::Denied => "denied. Nothing was changed.",
             ControlOutcome::Unknown => {
                 "left without a known outcome. Do not repeat it. Check the device, and tell the user."
             }

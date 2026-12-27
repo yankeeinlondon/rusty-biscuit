@@ -9762,6 +9762,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "rcgen",
+ "rumqttc-core-next",
  "rumqttc-next",
  "rumqttc-v4-next",
  "rustix 1.1.4",
@@ -9772,7 +9773,6 @@ dependencies = [
  "serde_path_to_error",
  "sniff",
  "sqlx",
- "subtle",
  "tempfile",
  "test-toolkit",
  "thiserror 2.0.21",
@@ -9825,10 +9825,13 @@ dependencies = [
  "clap 4.6.1",
  "futures-util",
  "observed-mqtt",
+ "plist",
  "rcgen",
+ "roxmltree 0.21.1",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sniff",
  "sqlx",
  "tempfile",
  "test-toolkit",
@@ -9838,6 +9841,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -12343,6 +12348,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 

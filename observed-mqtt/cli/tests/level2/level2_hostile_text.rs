@@ -37,7 +37,7 @@ fn assert_harmless(columns: u32) {
             "profile": "venice", "coverage": "complete", "items": [message("1", HOSTILE, HOSTILE)],
         })),
         _ => Reply::Envelope(json!({
-            "version": 1, "ok": false,
+            "version": 2, "ok": false,
             "error": { "code": "mqtt.request.invalid", "message": HOSTILE, "retryable": false },
         })),
     });

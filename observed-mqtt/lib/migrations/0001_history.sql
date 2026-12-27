@@ -4,8 +4,9 @@
 -- Never edit this file once it has shipped: an archive records its checksum
 -- and refuses to open when it differs. Add a new migration instead.
 CREATE TABLE profiles (
+    -- The name in the configuration. A broker that is moved, or removed and
+    -- added again, continues the history under its name.
     id TEXT PRIMARY KEY NOT NULL,
-    origin TEXT NOT NULL,
     -- The last connection generation handed out.
     generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
     prune_epoch INTEGER NOT NULL DEFAULT 0 CHECK (prune_epoch >= 0),
@@ -95,8 +96,10 @@ CREATE UNIQUE INDEX gaps_open ON gaps(profile_id, filter, reason) WHERE end_us I
 -- Audit records contain metadata only. A pending outcome at restart becomes unknown.
 CREATE TABLE control_log (
     request_id TEXT PRIMARY KEY NOT NULL,
+    -- NULL for a reload, which belongs to no profile.
     profile_id TEXT REFERENCES profiles(id),
-    principal TEXT NOT NULL,
+    -- Which program the caller said it is.
+    origin TEXT NOT NULL,
     action TEXT NOT NULL,
     topic TEXT,
     started_us INTEGER NOT NULL,
@@ -105,6 +108,9 @@ CREATE TABLE control_log (
     retained INTEGER CHECK (retained IN (0, 1)),
     outcome TEXT NOT NULL,
     elapsed_ms INTEGER CHECK (elapsed_ms >= 0),
-    CHECK (profile_id IS NOT NULL OR outcome = 'denied')
+    -- What a reload changed, or why it failed, as JSON.
+    details TEXT,
+    CHECK ((profile_id IS NULL) = (action = 'reload')),
+    CHECK (details IS NULL OR action = 'reload')
 ) STRICT;
 CREATE INDEX control_expiry ON control_log(started_us);

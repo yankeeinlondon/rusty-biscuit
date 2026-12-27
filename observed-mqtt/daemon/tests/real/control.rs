@@ -1,20 +1,9 @@
 //! Changing a real broker with the shipped image: what arrives there, seen by a
-//! subscriber of its own, and what the policy keeps away from it.
+//! subscriber of its own, and what the broker's own rules refuse.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::rig::{Container, Mcp, PLAIN_PASSWORD, Rig, profile, until};
-
-const TOKEN: &str = "/run/secrets/lab-control";
-
-/// The service may write below `testing/`, by its own policy and by the
-/// broker's rules.
-const POLICY: &str = "[control]\nenabled = true\n[[control.grants]]\nprincipal = 'lab-cli'\n\
-    token_file = '/run/secrets/lab-control'\nprofile = 'venice'\n\
-    actions = ['publish', 'clear_retained']\ntopic_prefix = 'testing/'\nmax_qos = 1\n\
-    allow_retain = true\n[[control.grants]]\nprincipal = 'lab-cli'\n\
-    token_file = '/run/secrets/lab-control'\nprofile = 'venice'\n\
-    actions = ['connect', 'disconnect']\n";
+use crate::rig::{Mcp, PLAIN_PASSWORD, Rig, profile, until};
 
 /// The profile, with a login that may also write.
 fn venice(protocol: &str) -> String {
@@ -22,59 +11,46 @@ fn venice(protocol: &str) -> String {
         .replace("'historian'", "'operator'")
 }
 
-fn change(collector: &Container, arguments: &[&str]) -> Value {
-    collector.mqtt(&[arguments, &["--control-token-file", TOKEN]].concat())
-}
-
-fn names(agent: &mut Mcp) -> Vec<String> {
-    let tools = agent.request("tools/list", json!({}))["result"]["tools"].clone();
-    tools.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
-}
-
 #[test]
-fn real_a_granted_change_reaches_the_broker_exactly_once() {
+fn real_a_change_reaches_the_broker_exactly_once() {
     for protocol in ["3.1.1", "5"] {
         let Some(rig) = Rig::new() else { return };
-        rig.secret("lab-control", &"5e".repeat(32));
         let broker = rig.broker("venice", 1883);
         broker.allow("operator", &["home/#", "testing/#"], &["testing/#"]);
-        rig.configure(POLICY, &[venice(protocol)]);
+        rig.configure("", &[venice(protocol)]);
         let collector = rig.collector("collector", &["-v", &format!("{}:/data", rig.volume("history"))]);
         collector.until_ready();
 
         // It is listening before anything is sent, and writes down everything.
         let observer = broker.observe("testing/#");
         let publish = ["publish", "--profile", "venice", "testing/lamp", "--qos", "1"];
-        let sent = change(&collector, &[&publish[..], &["--payload", "on"]].concat());
+        let sent = collector.mqtt(&[&publish[..], &["--payload", "on"]].concat());
         assert_eq!(sent["data"]["outcome"], "acknowledged", "{sent:#}");
         let id = sent["request_id"].as_str().unwrap();
-        let found = change(&collector, &["status", "--request-id", id]);
-        assert_eq!(found["data"]["receipt"], sent["data"]);
+        let found = collector.mqtt(&["status", "--request-id", id]);
+        let mut recorded = sent["data"].clone();
+        recorded["kind"] = json!("profile");
+        assert_eq!(found["data"]["receipt"], recorded);
 
         let topic = ["--profile", "venice", "testing/lamp", "--confirm-topic", "testing/lamp"];
-        let kept = change(&collector, &[&["publish"][..], &topic, &["--payload", "kept", "--retain"]].concat());
+        let kept = collector.mqtt(&[&["publish"][..], &topic, &["--payload", "kept", "--retain"]].concat());
         assert_eq!(kept["data"]["outcome"], "sent", "{kept:#}");
         until("the broker to keep it", || match broker.retained("testing/lamp") {
             Some(payload) if payload == "kept" => Ok(()),
             other => Err(format!("{other:?}")),
         });
-        let mut agent = Mcp::with_control(&collector, TOKEN);
-        assert_eq!(names(&mut agent).len(), 16);
-        let cleared = agent.call("mqtt_clear_retained", json!({
-            "profile": "venice", "topic": "testing/lamp", "confirm_topic": "testing/lamp",
-        }));
+        let cleared = collector.mqtt(&[&["clear-retained"][..], &topic].concat());
         assert_eq!(cleared["data"]["outcome"], "acknowledged", "{cleared:#}");
         assert_eq!(broker.retained("testing/lamp"), None, "a new subscriber gets nothing");
         collector.until_stored("venice", "testing/lamp", &["on", "kept", ""]);
 
-        // Refused by the policy, although this login could write there.
-        for topic in ["testing", "home/lamp", "Testing/lamp"] {
-            let denied = agent.call("mqtt_publish", json!({ "profile": "venice", "topic": topic, "payload": "x" }));
-            assert_eq!(denied["error"]["code"], "mqtt.control.denied", "{topic}: {denied:#}");
-        }
-        let last = agent.call("mqtt_publish", json!({ "profile": "venice", "topic": "testing/end", "payload": "." }));
-        assert_eq!(last["data"]["outcome"], "sent");
+        // The agent finds the change of the command, and made none itself.
+        let mut agent = Mcp::start(&collector);
+        let status = agent.call("mqtt_status", json!({ "request_id": id }));
+        assert_eq!(status["data"]["receipt"], recorded);
         agent.end();
+        let last = collector.mqtt(&["publish", "--profile", "venice", "testing/end", "--payload", "."]);
+        assert_eq!(last["data"]["outcome"], "sent");
         assert_eq!(observer.until("testing/end ."), [
             "testing/lamp on", "testing/lamp kept", "testing/lamp ", "testing/end .",
         ]);
@@ -82,61 +58,62 @@ fn real_a_granted_change_reaches_the_broker_exactly_once() {
     }
 }
 
-/// The policy allows it and the broker does not.
 #[test]
 fn real_a_refusal_of_the_broker_is_reported_as_far_as_it_says_so() {
     let Some(rig) = Rig::new() else { return };
-    rig.secret("lab-control", &"5e".repeat(32));
     let broker = rig.broker("venice", 1883);
     broker.allow("operator", &["home/#", "testing/#"], &[]);
-    rig.configure(POLICY, &[venice("5")]);
+    rig.configure("", &[venice("5")]);
     let collector = rig.collector("collector", &["-v", &format!("{}:/data", rig.volume("history"))]);
     collector.until_ready();
-    let refused = change(&collector, &["publish", "--profile", "venice", "testing/lamp", "--payload", "on", "--qos", "1"]);
+    let refused = collector.mqtt(&["publish", "--profile", "venice", "testing/lamp", "--payload", "on", "--qos", "1"]);
     assert_eq!(refused["error"]["code"], "mqtt.broker.rejected", "{refused:#}");
     // "Not authorized".
     assert_eq!(refused["error"]["detail"]["reason_code"], 0x87, "{refused:#}");
 }
 
+/// The image reads its configuration from a read-only mount, so a profile is
+/// switched off by an edit on the host and `mqttd reload`.
 #[test]
-fn real_a_disconnected_profile_stays_so_and_control_can_be_taken_away() {
+fn real_a_profile_is_switched_off_and_on_without_a_restart() {
     let Some(rig) = Rig::new() else { return };
-    rig.secret("lab-control", &"5e".repeat(32));
     let broker = rig.broker("venice", 1883);
     broker.allow("operator", &["home/#", "testing/#"], &["testing/#"]);
-    rig.configure(POLICY, &[venice("3.1.1")]);
+    let on = venice("5");
+    let off = on.replace("id = 'venice'", "id = 'venice'\nenabled = false");
+    rig.configure("", std::slice::from_ref(&on));
     let collector = rig.collector("collector", &["-v", &format!("{}:/data", rig.volume("history"))]);
     collector.until_ready();
     broker.publish("home/a", "1");
     collector.until_stored("venice", "home/a", &["1"]);
+    let reload = || {
+        let output = collector.exec(&["mqttd", "reload"]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
 
-    let done = change(&collector, &["disconnect", "--profile", "venice"]);
-    assert_eq!(done["data"]["outcome"], "disconnected", "{done:#}");
+    let refused = collector.mqtt(&["disconnect", "--profile", "venice"]);
+    assert_eq!(refused["ok"], false, "the file cannot be written: {refused:#}");
+    assert_eq!(collector.connections()["venice"]["state"], "ready");
+
+    rig.configure("", &[off]);
+    reload();
     assert_eq!(collector.exec(&["mqttd", "health"]).status.code(), Some(1));
-    assert_eq!(collector.connections()["venice"]["state"], "stopped");
+    assert_eq!(collector.connections()["venice"]["state"], "disabled");
     broker.publish("home/a", "missed");
-    let offline = change(&collector, &["publish", "--profile", "venice", "testing/a", "--payload", "1"]);
-    assert_eq!(offline["error"]["code"], "mqtt.broker.unavailable");
-    let again = change(&collector, &["connect", "--profile", "venice"]);
-    assert_eq!(again["data"]["outcome"], "session_requested", "{again:#}");
+    let publish = ["publish", "--profile", "venice", "testing/a", "--payload", "1", "--qos", "1"];
+    assert_eq!(collector.mqtt(&publish)["error"]["code"], "mqtt.broker.unavailable");
+    rig.configure("", &[on]);
+    reload();
     collector.until_ready();
     broker.publish("home/a", "2");
     collector.until_stored("venice", "home/a", &["1", "2"]);
     let gaps = collector.mqtt(&["gaps", "--profile", "venice"]);
     assert!(gaps["data"]["items"].as_array().unwrap().iter().any(|gap| gap["reason"] == "disabled"));
 
-    // Take it all back: the policy off, the broker's permission revoked, and a
-    // restart. The history stays, and collecting goes on as before.
+    // The broker's own permission is what limits a change.
+    assert_eq!(collector.mqtt(&publish)["data"]["outcome"], "acknowledged");
     broker.revoke("operator", "testing/#");
-    rig.configure("[control]\nenabled = false\n", &[venice("3.1.1")]);
-    assert_eq!(collector.stop(), 0);
-    collector.start_again();
-    collector.until_ready();
-    let denied = change(&collector, &["publish", "--profile", "venice", "testing/a", "--payload", "1"]);
-    assert_eq!(denied["error"]["code"], "mqtt.control.denied");
-    let mut agent = Mcp::with_control(&collector, TOKEN);
-    assert_eq!(names(&mut agent).len(), 12, "restarting the agent's server takes its tools away");
-    agent.end();
+    assert_eq!(collector.mqtt(&publish)["error"]["code"], "mqtt.broker.rejected");
     broker.publish("home/a", "3");
     collector.until_stored("venice", "home/a", &["1", "2", "3"]);
 }

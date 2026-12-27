@@ -10,14 +10,14 @@ use serde::de::DeserializeOwned;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::error::{Error, ErrorCode};
+use crate::error::{Error, ErrorCode, ErrorDetail};
 use crate::ipc::{ClientStream, Endpoint, ReadError, read_frame, write_frame};
 use crate::model::{
-    ConnectionPage, Gap, Message, MessageDetail, Page, SilentTopic, Stats, Status, TopicPage,
-    WatchBatch,
+    ConfigBinding, ConfigIdentity, ConnectionPage, Gap, Message, MessageDetail, Page, ReloadResult,
+    SilentTopic, Stats, Status, TopicPage, WatchBatch,
 };
 use crate::wire::{
-    Answer, ConnectionsQuery, Envelope, ExportQuery, GapsQuery, HistoryQuery, LatestQuery,
+    Answer, ConfigIdentityQuery, ConnectionsQuery, Envelope, ExportQuery, GapsQuery, HistoryQuery, LatestQuery,
     MessageQuery, Request, RequestFrame, SearchQuery, SilentQuery, StatsQuery, StatusQuery,
     TopicsQuery, WatchQuery,
 };
@@ -66,8 +66,8 @@ impl Client {
         Ok(client)
     }
 
-    /// Whether the daemon answers at all. Says nothing about its brokers or its
-    /// archive; [`status`](Self::status) does.
+    /// Whether the daemon answers at all. Says nothing about its version, its
+    /// brokers, or its archive; [`status`](Self::status) does.
     ///
     /// ## Errors
     ///
@@ -81,6 +81,9 @@ impl Client {
     /// Send any request. A failure to reach the daemon is reported in the
     /// reply too, so the caller always has the request's ID.
     ///
+    /// Before a request that changes something, the daemon is asked a harmless
+    /// question, so that a daemon of another version never sees the change.
+    ///
     /// When the daemon has a request to publish and its answer is lost, the
     /// error is `mqtt.publish.unknown`, because the message may be on its way.
     /// Nothing is ever sent twice.
@@ -91,8 +94,11 @@ impl Client {
         let request_id = frame.request_id;
         let mut reached = false;
         let reply = async {
-            frame.request.validate()?;
+            frame.validate()?;
             let body = frame.encode()?;
+            if frame.request.operation().is_mutation() {
+                self.check_version().await?;
+            }
             let mut stream = self.endpoint.connect().await?;
             reached = true;
             accept(&converse(&mut stream, &body).await?, request_id)
@@ -100,9 +106,29 @@ impl Client {
         let reply = timeout(limit, reply).await.unwrap_or_else(|_| Err(no_answer()));
         reply.unwrap_or_else(|error| {
             let publishes = matches!(frame.request, Request::Publish(_) | Request::ClearRetained(_));
-            let error = if reached && publishes { Error::publish_unknown(request_id) } else { error };
+            // A daemon of another version refuses a request before it reads
+            // what is asked for.
+            let refused = matches!(error.detail(), Some(ErrorDetail::Version { .. }));
+            let is_unknown = reached && publishes && !refused;
+            let error = if is_unknown { Error::publish_unknown(request_id) } else { error };
             Envelope { request_id, outcome: Err(error), warnings: Vec::new() }
         })
+    }
+
+    async fn check_version(&self) -> Result<(), Error> {
+        let frame = RequestFrame::new(ConfigIdentityQuery {}.into());
+        let reply = self.exchange(&frame.encode()?).await?;
+        accept::<ConfigIdentity>(&reply, frame.request_id)?.outcome.map(drop)
+    }
+
+    /// Have the daemon read its configuration again and put it into effect.
+    /// `expected` is what [`config_identity`](Self::config_identity) answered,
+    /// so that no other daemon is reloaded by mistake.
+    ///
+    /// The reply holds the ID to look up the receipt with, even when the answer
+    /// was lost.
+    pub async fn reload(&self, expected: ConfigBinding) -> Envelope<ReloadResult> {
+        self.request(&RequestFrame::reload(expected)).await
     }
 
     async fn exchange(&self, body: &[u8]) -> Result<Vec<u8>, Error> {
@@ -134,6 +160,8 @@ impl Client {
         gaps(GapsQuery) -> Page<Gap>;
         /// One page of an export.
         export(ExportQuery) -> Page<Message>;
+        /// Which configuration the daemon was started with.
+        config_identity(ConfigIdentityQuery) -> ConfigIdentity;
     }
 }
 

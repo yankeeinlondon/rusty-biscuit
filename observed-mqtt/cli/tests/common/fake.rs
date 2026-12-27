@@ -56,11 +56,17 @@ impl Fake {
                 let mut stream = listener.accept().await.unwrap();
                 let Ok(body) = read_frame(&mut stream).await else { continue };
                 let request: Value = serde_json::from_slice(&body).unwrap();
-                let reply = answer(&request);
+                // Every change starts with this question. It is not the test's business.
+                let is_preflight = request["op"] == "config_identity";
+                let reply = if is_preflight {
+                    Reply::Data(json!({ "binding": "ab".repeat(32) }))
+                } else {
+                    answer(&request)
+                };
                 let mut envelope = match reply {
-                    Reply::Data(data) => json!({ "version": 1, "ok": true, "data": data }),
+                    Reply::Data(data) => json!({ "version": 2, "ok": true, "data": data }),
                     Reply::Refuse(code, retryable) => json!({
-                        "version": 1, "ok": false,
+                        "version": 2, "ok": false,
                         "error": { "code": code, "message": "scripted", "retryable": retryable },
                     }),
                     Reply::Envelope(envelope) => envelope,
@@ -75,7 +81,9 @@ impl Fake {
                     }
                 };
                 envelope["request_id"] = request["request_id"].clone();
-                log.lock().unwrap().push(request);
+                if !is_preflight {
+                    log.lock().unwrap().push(request);
+                }
                 write_frame(&mut stream, &serde_json::to_vec(&envelope).unwrap()).await.unwrap();
                 let _ = stream.shutdown().await;
                 let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;

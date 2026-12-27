@@ -10,7 +10,7 @@ expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Connect a profile that was disconnected, or that waits to try again. Check mqtt_connections to see when it is ready.",
+    "description": "Enable a broker's profile and connect it, or retry at once when it waits to try again. It stays enabled after a restart. Check mqtt_connections to see when it is ready. The user is asked to approve the call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -34,7 +34,7 @@ expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Disconnect a profile until mqtt_connect or a restart of the service. Until then nothing is collected from this broker, for anyone.",
+    "description": "Disable a broker's profile and disconnect it until mqtt_connect, also after a restart. Until then nothing is collected from this broker, for anyone. The user is asked to approve the call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -58,7 +58,7 @@ expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Send one message to a broker, which can make real devices act. Give exactly one of `payload` and `payload_b64`. A retained message needs `confirm_topic`. The result shows what the broker did, not what a device did.",
+    "description": "Send one message to a broker, which can make real devices act. Give exactly one of `payload` and `payload_b64`. A retained message needs `confirm_topic`. The result shows what the broker did, not what a device did. The user is asked to approve the call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -115,7 +115,7 @@ expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Delete the message that a broker keeps for one exact topic. New subscribers no longer receive it. The stored history stays.",
+    "description": "Delete the message that a broker keeps for one exact topic. New subscribers no longer receive it. The stored history stays. The user is asked to approve the call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

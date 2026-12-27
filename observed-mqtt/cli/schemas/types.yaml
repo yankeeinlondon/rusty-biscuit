@@ -5,13 +5,15 @@ types:
     failure:
         code: >-
             enum(mqtt.config.invalid, mqtt.config.stale_edit, mqtt.setup.probe_failed,
-            mqtt.profile.unknown, mqtt.profile.origin_changed,
+            mqtt.service.failed, mqtt.mcp.approval_failed,
+            mqtt.profile.unknown,
             mqtt.request.invalid, mqtt.request.canceled, mqtt.topic.invalid, mqtt.filter.invalid,
             mqtt.limit.exceeded,
             mqtt.cursor.invalid, mqtt.cursor.expired, mqtt.message.unavailable, mqtt.watch.uncovered,
-            mqtt.daemon.unavailable, mqtt.daemon.busy, mqtt.daemon.incompatible, mqtt.endpoint.owned,
+            mqtt.daemon.unavailable, mqtt.daemon.busy, mqtt.daemon.incompatible,
+            mqtt.daemon.config_mismatch, mqtt.daemon.restart_required, mqtt.endpoint.owned,
             mqtt.path.unsafe, mqtt.output.exists, mqtt.output.failed, mqtt.storage.busy,
-            mqtt.storage.failed, mqtt.storage.low_space, mqtt.query.timeout, mqtt.control.denied,
+            mqtt.storage.failed, mqtt.storage.low_space, mqtt.query.timeout,
             mqtt.broker.unavailable, mqtt.broker.rejected, mqtt.publish.unknown; required)
         message: string(required) -> for people; its wording can change
         detail: object -> typed facts about the failure; `kind` says which
@@ -44,15 +46,40 @@ types:
         value: string(required)
     receipt:
         request_id: string(required) -> the request that asked for the change; look it up with `mqtt status`
+        origin: enum(cli, mcp, library; required) -> which program the request said it came from
         action: enum(connect, disconnect, publish, clear_retained; required)
         profile: string(required)
         topic: string -> left out for connect and disconnect
         outcome: >-
             enum(pending, session_requested, disconnected, sent, acknowledged,
-            acknowledged_no_subscribers, rejected, denied, unknown; required)
+            acknowledged_no_subscribers, rejected, unknown; required)
             -> none of these shows that a device acted on a message
         started_at: string(required)
         finished_at: string -> left out while the outcome is pending
+    recorded-receipt:
+        - >-
+            { kind: literal(profile; required), request_id: string(required),
+            origin: enum(cli, mcp, library; required),
+            action: enum(connect, disconnect, publish, clear_retained; required),
+            profile: string(required), topic: string,
+            outcome: enum(pending, session_requested, disconnected, sent, acknowledged,
+            acknowledged_no_subscribers, rejected, unknown; required),
+            started_at: string(required), finished_at: string }
+        - >-
+            { kind: literal(reload; required), request_id: string(required),
+            origin: enum(cli, mcp, library; required),
+            outcome: enum(pending, applied, restart_required, failed, unknown; required),
+            result: reload-result, error: string,
+            started_at: string(required), finished_at: string }
+    reload-result:
+        application: enum(applied, restart_required; required)
+        added: string[](required) -> profiles that are new
+        changed: string[](required) -> profiles with other settings, or another password or certificate
+        removed: string[](required)
+        unchanged: string[](required) -> profiles whose connection was left alone
+        restart: >-
+            enum(data_dir, limits, runtime_dir, storage)[](required)
+            -> settings that only a restart applies; with one of them, nothing was changed
     message-page:
         profile: string(required)
         coverage: coverage(required)

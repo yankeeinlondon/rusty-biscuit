@@ -38,8 +38,9 @@ macro_rules! parity {
         #[test]
         fn every_tool_is_compared() {
             let compared = [$((stringify!($name), $tool)),+];
-            let reads = Operation::ALL.iter().filter(|operation| !operation.is_control());
-            let expected: Vec<_> = reads.map(|operation| (operation.wire_name(), operation.mcp_name())).collect();
+            let reads = Operation::ALL.iter().filter(|operation| !operation.is_mutation());
+            let named = reads.filter_map(|operation| Some((operation.wire_name(), operation.mcp_name()?)));
+            let expected: Vec<_> = named.collect();
             assert_eq!(compared.to_vec(), expected);
         }
     };

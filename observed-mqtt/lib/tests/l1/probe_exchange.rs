@@ -11,7 +11,9 @@ use observed_mqtt::model::Grant;
 use observed_mqtt::probe::{ProbeLogin, ProbeReply, ProbeRequest};
 use observed_mqtt::profile::{Protocol, Qos, Subscription};
 use observed_mqtt::secret::Redacted;
-use observed_mqtt::{Error, ErrorCode, ErrorDetail, ProbeProblem};
+use observed_mqtt::service::{ServiceAction, ServiceReport, ServiceState};
+use observed_mqtt::wire::Envelope;
+use observed_mqtt::{Error, ErrorCode, ErrorDetail, ProbeProblem, ServiceProblem};
 use tempfile::TempDir;
 
 const REPLY: &str = r#"{"version":1,"stage":"subscribed","grants":[{"outcome":"granted","qos":1}]}"#;
@@ -230,4 +232,50 @@ fn the_launch_directory_is_never_searched() {
     let good = program(&at("good"));
     assert_eq!(search(&[at("work"), at("directory"), at("good")]).unwrap(), good);
     assert!(planted.exists());
+}
+
+fn service_answer(outcome: Result<ServiceReport, Error>) -> Vec<u8> {
+    Envelope { request_id: uuid::Uuid::nil(), outcome, warnings: Vec::new() }.encode().unwrap()
+}
+
+#[tokio::test]
+async fn the_same_program_manages_the_service() {
+    let installed = Installed::new("answers");
+    let reply = installed.0.path().join("reply");
+    let helper = Helper::open(installed.program(), PATIENT).await.unwrap();
+    let report = ServiceReport { state: ServiceState::Running, config: Some("/a b".into()), hint: None };
+    fs::write(&reply, service_answer(Ok(report.clone()))).unwrap();
+    let config = Path::new("/a b/config.toml");
+    assert_eq!(helper.service(ServiceAction::Install, Some(config)).await.unwrap(), report);
+    let arguments = installed.read("seen-arguments");
+    let expected = r#"["service", "install", "--json", "--config", "/a b/config.toml"]"#;
+    assert!(arguments.ends_with(&format!("{expected}\n")), "{arguments}");
+
+    fs::write(&reply, service_answer(Err(Error::service(ServiceProblem::Foreign)))).unwrap();
+    let error = helper.service(ServiceAction::Status, None).await.unwrap_err();
+    assert_eq!(service_problem(&error), ServiceProblem::Foreign);
+    assert!(installed.read("seen-arguments").ends_with("[\"service\", \"status\", \"--json\"]\n"));
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_manage_the_service_is_no_answer() {
+    for (mode, reply) in [("fails", service_answer(Ok(report()))), ("answers", b"not json".to_vec())] {
+        let installed = Installed::new(mode);
+        fs::write(installed.0.path().join("reply"), reply).unwrap();
+        let helper = Helper::open(installed.program(), PATIENT).await.unwrap();
+        let error = helper.service(ServiceAction::Status, None).await.unwrap_err();
+        assert_eq!(service_problem(&error), ServiceProblem::HelperFailed, "{mode}");
+    }
+}
+
+fn report() -> ServiceReport {
+    ServiceReport { state: ServiceState::Absent, config: None, hint: None }
+}
+
+fn service_problem(error: &Error) -> ServiceProblem {
+    assert_eq!(error.code(), ErrorCode::ServiceFailed);
+    match error.detail() {
+        Some(ErrorDetail::Service { problem }) => *problem,
+        other => panic!("{other:?}"),
+    }
 }

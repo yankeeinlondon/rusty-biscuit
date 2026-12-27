@@ -1,0 +1,41 @@
+---
+source: observed-mqtt/mcp/src/approval.rs
+expression: "shown.join(\"\\n\\n----\\n\\n\")"
+---
+An agent asks to connect the broker profile "venice".
+
+The configuration will say that it is enabled, so this stays in effect after a restart.
+
+----
+
+An agent asks to disconnect the broker profile "venice".
+
+Nothing will be collected from this broker, for anyone, until the profile is connected again. The configuration will say that it is disabled, so this stays in effect after a restart.
+
+----
+
+An agent asks to send a message through the broker profile "venice". Devices can act on it. Quoted text comes from the agent.
+
+Topic: "home/lamp/set"
+QoS: 0, nothing confirms it
+Retained: no
+Payload: 2 bytes of text
+"on"
+
+----
+
+An agent asks to send a message through the broker profile "venice". Devices can act on it. Quoted text comes from the agent.
+
+Topic: "a"
+QoS: 1, the broker confirms it
+Retained: yes, the broker keeps it for new subscribers and replaces what it keeps now
+Payload: 2 bytes of binary, as base64
+"AP8="
+
+----
+
+An agent asks to delete the retained message of one topic, through the broker profile "venice". Quoted text comes from the agent.
+
+Topic: "a/b"
+QoS: 1, the broker confirms it
+Retained: yes, new subscribers will no longer get the message that the broker keeps now

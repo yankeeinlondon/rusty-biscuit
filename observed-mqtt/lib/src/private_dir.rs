@@ -313,15 +313,15 @@ mod windows {
         unsafe { text.to_string() }.ok()
     }
 
-    /// The SID that owns an open pipe, or `None` when it cannot be read.
-    pub(crate) fn pipe_owner(pipe: HANDLE) -> Option<String> {
+    /// The SID that owns an open pipe or event, or `None` when it cannot be read.
+    pub(crate) fn owner_of(object: HANDLE) -> Option<String> {
         let mut owner = PSID::default();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `pipe` is open. `owner` points into `descriptor`, which is
+        // SAFETY: `object` is open. `owner` points into `descriptor`, which is
         // freed at the end of this function.
         let status = unsafe {
             GetSecurityInfo(
-                pipe,
+                object,
                 SE_KERNEL_OBJECT,
                 OWNER_SECURITY_INFORMATION,
                 Some(&raw mut owner),

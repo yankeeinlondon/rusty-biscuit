@@ -4,14 +4,28 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use biscuit_hash::blake3_hash_bytes;
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
+use zeroize::Zeroizing;
 
 use crate::config::{MAX_CERTIFICATE_BYTES, read_secret};
 use crate::error::Violation;
 use crate::profile::TlsFiles;
+
+/// TLS settings, and which file contents they were made from.
+#[cfg_attr(not(feature = "engine"), expect(dead_code, reason = "a check needs only the errors"))]
+pub(crate) struct Loaded {
+    pub config: ClientConfig,
+    pub contents: Contents,
+}
+
+/// A digest of each file, by the key that names it. Equal ones mean equal
+/// credentials, wherever the files are.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Contents(Vec<(&'static str, [u8; 32])>);
 
 /// Build the TLS settings that `files` describe. `system_roots` supplies the
 /// trusted authorities when they name none.
@@ -22,11 +36,12 @@ use crate::profile::TlsFiles;
 pub(crate) fn client_config(
     files: &TlsFiles,
     system_roots: impl FnOnce() -> RootCertStore,
-) -> Result<ClientConfig, (&'static str, Violation)> {
+) -> Result<Loaded, (&'static str, Violation)> {
+    let mut contents = Contents::default();
     let roots = match &files.ca {
         Some(path) => {
             let mut roots = RootCertStore::empty();
-            for certificate in certificates(path).map_err(|violation| ("ca_file", violation))? {
+            for certificate in certificates(&contents.read("ca_file", path)?).ok_or(("ca_file", Violation::Certificate))? {
                 roots.add(certificate).map_err(|_| ("ca_file", Violation::Certificate))?;
             }
             roots
@@ -43,25 +58,34 @@ pub(crate) fn client_config(
         .map_err(|_| ("url", Violation::NeedsTls))?
         .with_root_certificates(roots);
     let Some(identity) = &files.client else {
-        return Ok(builder.with_no_client_auth());
+        return Ok(Loaded { config: builder.with_no_client_auth(), contents });
     };
-    let chain = certificates(&identity.cert).map_err(|violation| ("cert_file", violation))?;
-    let key = private_key(&identity.key).map_err(|violation| ("key_file", violation))?;
+    let chain = certificates(&contents.read("cert_file", &identity.cert)?);
+    let chain = chain.ok_or(("cert_file", Violation::Certificate))?;
+    let unusable_key = |_| ("key_file", Violation::PrivateKey);
+    let key = contents.read("key_file", &identity.key)?;
+    let key = PrivateKeyDer::from_pem_slice(&key).map_err(unusable_key)?;
     // This also refuses a key that belongs to another certificate.
-    builder.with_client_auth_cert(chain, key).map_err(|_| ("key_file", Violation::PrivateKey))
+    let config = builder.with_client_auth_cert(chain, key).map_err(|_| ("key_file", Violation::PrivateKey))?;
+    Ok(Loaded { config, contents })
 }
 
-fn read_pem(path: &Path) -> Result<zeroize::Zeroizing<Vec<u8>>, Violation> {
-    let pem = read_secret(path, MAX_CERTIFICATE_BYTES)?;
-    if pem.is_empty() { Err(Violation::Empty) } else { Ok(pem) }
+impl Contents {
+    fn read(
+        &mut self,
+        field: &'static str,
+        path: &Path,
+    ) -> Result<Zeroizing<Vec<u8>>, (&'static str, Violation)> {
+        let pem = read_secret(path, MAX_CERTIFICATE_BYTES).map_err(|violation| (field, violation))?;
+        if pem.is_empty() {
+            return Err((field, Violation::Empty));
+        }
+        self.0.push((field, blake3_hash_bytes(&pem)));
+        Ok(pem)
+    }
 }
 
-fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Violation> {
-    let pem = read_pem(path)?;
-    let found: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&pem).collect();
-    found.ok().filter(|found| !found.is_empty()).ok_or(Violation::Certificate)
-}
-
-fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>, Violation> {
-    PrivateKeyDer::from_pem_slice(&read_pem(path)?).map_err(|_| Violation::PrivateKey)
+fn certificates(pem: &[u8]) -> Option<Vec<CertificateDer<'static>>> {
+    let found: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(pem).collect();
+    found.ok().filter(|found| !found.is_empty())
 }

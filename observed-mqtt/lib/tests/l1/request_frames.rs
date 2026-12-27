@@ -1,12 +1,19 @@
-use observed_mqtt::secret::ControlToken;
-use observed_mqtt::wire::{FrameError, MAX_FRAME_BYTES, MAX_PUBLISH_BYTES, Operation, Request, RequestFrame};
+use observed_mqtt::wire::{FrameError, MAX_FRAME_BYTES, MAX_PUBLISH_BYTES, Operation, Request, RequestFrame, RequestOrigin};
 use observed_mqtt::{ErrorCode, ErrorDetail, Violation};
 use serde_json::{Value, json};
 
 const ID: &str = "2da691f2-048c-4dfe-b646-e6f2a715fc28";
 
 fn frame(op: &str, args: Value) -> Value {
-    json!({ "version": 1, "request_id": ID, "op": op, "args": args })
+    let mut frame = json!({ "version": 2, "request_id": ID, "origin": "cli", "op": op, "args": args });
+    if op == "reload" {
+        frame["expected_config"] = json!(binding());
+    }
+    frame
+}
+
+fn binding() -> String {
+    "0123456789abcdef".repeat(4)
 }
 
 fn decode(frame: &Value) -> Result<RequestFrame, FrameError> {
@@ -39,29 +46,31 @@ fn with(mut args: Value, field: &str, value: Value) -> Value {
     args
 }
 
-/// Every operation with its smallest valid arguments, and its three names.
-fn operations() -> Vec<(&'static str, &'static str, &'static str, Value)> {
+/// Every operation with its smallest valid arguments, and its names.
+fn operations() -> Vec<(&'static str, Option<&'static str>, Option<&'static str>, Value)> {
     let filter = json!({ "profile": "venice", "filter": "ratgdo/#" });
     let profile = json!({ "profile": "venice" });
     let publish = json!({ "profile": "venice", "topic": "testing/a", "payload": "on" });
     let clear = json!({ "profile": "venice", "topic": "testing/a", "confirm_topic": "testing/a" });
     vec![
-        ("status", "status", "mqtt_status", json!({})),
-        ("connections", "connections", "mqtt_connections", json!({})),
-        ("topics", "topics", "mqtt_topics", profile.clone()),
-        ("latest", "latest", "mqtt_latest", filter.clone()),
-        ("search", "search", "mqtt_search", json!({ "profile": "venice", "query": "open" })),
-        ("history", "history", "mqtt_history", history()),
-        ("message", "message", "mqtt_message", json!({ "profile": "venice", "id": "482" })),
-        ("watch", "watch", "mqtt_watch", filter.clone()),
-        ("stats", "stats", "mqtt_stats", filter.clone()),
-        ("silent", "silent", "mqtt_silent", with(filter, "since", json!("6h"))),
-        ("gaps", "gaps", "mqtt_gaps", profile.clone()),
-        ("export", "export", "mqtt_export", history()),
-        ("connect", "connect", "mqtt_connect", profile.clone()),
-        ("disconnect", "disconnect", "mqtt_disconnect", profile),
-        ("publish", "publish", "mqtt_publish", publish),
-        ("clear_retained", "clear-retained", "mqtt_clear_retained", clear),
+        ("status", Some("status"), Some("mqtt_status"), json!({})),
+        ("connections", Some("connections"), Some("mqtt_connections"), json!({})),
+        ("topics", Some("topics"), Some("mqtt_topics"), profile.clone()),
+        ("latest", Some("latest"), Some("mqtt_latest"), filter.clone()),
+        ("search", Some("search"), Some("mqtt_search"), json!({ "profile": "venice", "query": "open" })),
+        ("history", Some("history"), Some("mqtt_history"), history()),
+        ("message", Some("message"), Some("mqtt_message"), json!({ "profile": "venice", "id": "482" })),
+        ("watch", Some("watch"), Some("mqtt_watch"), filter.clone()),
+        ("stats", Some("stats"), Some("mqtt_stats"), filter.clone()),
+        ("silent", Some("silent"), Some("mqtt_silent"), with(filter, "since", json!("6h"))),
+        ("gaps", Some("gaps"), Some("mqtt_gaps"), profile.clone()),
+        ("export", Some("export"), Some("mqtt_export"), history()),
+        ("config_identity", None, None, json!({})),
+        ("reload", None, None, json!({})),
+        ("connect", Some("connect"), Some("mqtt_connect"), profile.clone()),
+        ("disconnect", Some("disconnect"), Some("mqtt_disconnect"), profile),
+        ("publish", Some("publish"), Some("mqtt_publish"), publish),
+        ("clear_retained", Some("clear-retained"), Some("mqtt_clear_retained"), clear),
     ]
 }
 
@@ -186,7 +195,7 @@ fn a_publish_needs_one_payload_and_a_retained_one_needs_confirmation() {
 #[test]
 fn a_malformed_frame_is_refused_whole() {
     let raw = |body: &str| refusal(RequestFrame::decode(body.as_bytes()).expect_err(body));
-    let head = format!(r#""version":1,"request_id":"{ID}","op":"gaps""#);
+    let head = format!(r#""version":2,"request_id":"{ID}","origin":"mcp","op":"gaps""#);
     assert!(RequestFrame::decode(format!(r#"{{{head},"args":{{"profile":"v"}}}}"#).as_bytes()).is_ok());
     for (body, field, violation) in [
         (String::new(), None, Violation::Syntax),
@@ -211,9 +220,10 @@ fn frame_fields_are_checked() {
         ("op", json!("focus"), Violation::UnknownVariant),
         ("op", Value::Null, Violation::WrongType),
         ("request_id", json!("nope"), Violation::Uuid),
-        ("version", json!("1"), Violation::WrongType),
-        ("control_token", Value::Null, Violation::WrongType),
-        ("control_token", json!("A".repeat(64)), Violation::ControlToken),
+        ("version", json!("2"), Violation::WrongType),
+        ("origin", json!("root"), Violation::UnknownVariant),
+        ("origin", Value::Null, Violation::WrongType),
+        ("control_token", json!("a".repeat(64)), Violation::UnknownField),
         ("agent", json!("me"), Violation::UnknownField),
     ] {
         let (_, actual_field, actual) = refusal(decode(&with(gaps(), field, value)).unwrap_err());
@@ -222,12 +232,63 @@ fn frame_fields_are_checked() {
 }
 
 #[test]
+fn every_part_of_a_frame_must_be_there() {
+    for field in ["version", "request_id", "origin", "op", "args"] {
+        let mut incomplete = frame("status", json!({}));
+        incomplete.as_object_mut().unwrap().remove(field);
+        let (_, found, _) = refusal(decode(&incomplete).unwrap_err());
+        assert_eq!(found.as_deref(), Some(field));
+    }
+    for (origin, expected) in
+        [("cli", RequestOrigin::Cli), ("mcp", RequestOrigin::Mcp), ("library", RequestOrigin::Library)]
+    {
+        assert_eq!(decode(&with(frame("status", json!({})), "origin", json!(origin))).unwrap().origin, expected);
+    }
+}
+
+/// A caller names the configuration it means by an identity it was given, never
+/// by a path, and only where that decides something.
+#[test]
+fn a_reload_is_bound_to_a_configuration_and_nothing_else_is() {
+    let reload = frame("reload", json!({}));
+    assert_eq!(decode(&reload).unwrap().expected_config.unwrap().as_str(), binding());
+    let mut unbound = reload.clone();
+    unbound.as_object_mut().unwrap().remove("expected_config");
+    let field = Some("expected_config".to_string());
+    let expected = (ErrorCode::RequestInvalid, field.clone(), Violation::MissingField);
+    assert_eq!(refusal(decode(&unbound).unwrap_err()), expected);
+    for (value, violation) in [
+        (Value::Null, Violation::WrongType),
+        (json!(1), Violation::WrongType),
+        (json!(""), Violation::ConfigBinding),
+        (json!(binding().to_uppercase()), Violation::ConfigBinding),
+        (json!(&binding()[1..]), Violation::ConfigBinding),
+        (json!("/etc/mqtt.toml"), Violation::ConfigBinding),
+    ] {
+        let error = decode(&with(reload.clone(), "expected_config", value.clone())).unwrap_err();
+        assert_eq!(refusal(error), (ErrorCode::RequestInvalid, field.clone(), violation), "{value}");
+    }
+    for op in ["config_identity", "status"] {
+        let bound = with(frame(op, json!({})), "expected_config", json!(binding()));
+        let violation = Violation::Conflict { with: format!("op {op}") };
+        assert_eq!(refusal(decode(&bound).unwrap_err()).2, violation);
+    }
+    for op in ["config_identity", "reload"] {
+        let expected = (ErrorCode::RequestInvalid, "args.path".to_string(), Violation::UnknownField);
+        assert_eq!(refused(op, json!({ "path": "/etc/mqtt.toml" })), expected);
+    }
+}
+
+#[test]
 fn another_contract_version_is_reported_before_its_unknown_fields() {
-    let newer = json!({ "version": 2, "request_id": ID, "new_field": true });
-    let error = decode(&newer).unwrap_err();
-    assert_eq!(error.request_id, Some(ID.parse().unwrap()));
-    assert_eq!(error.error.code(), ErrorCode::DaemonIncompatible);
-    assert_eq!(error.error.detail(), Some(&ErrorDetail::Version { supported: 1 }));
+    let older = json!({ "version": 1, "request_id": ID, "op": "publish", "args": {}, "control_token": "x" });
+    let newer = json!({ "version": 3, "request_id": ID, "new_field": true });
+    for other in [older, newer] {
+        let error = decode(&other).unwrap_err();
+        assert_eq!(error.request_id, Some(ID.parse().unwrap()));
+        assert_eq!(error.error.code(), ErrorCode::DaemonIncompatible);
+        assert_eq!(error.error.detail(), Some(&ErrorDetail::Version { supported: 2 }));
+    }
 }
 
 #[test]
@@ -243,17 +304,15 @@ fn an_oversize_frame_is_refused_in_both_directions() {
 }
 
 #[test]
-fn neither_debug_nor_an_error_reveals_a_payload_or_token() {
-    let token = "0123456789abcdef".repeat(4);
+fn neither_debug_nor_an_error_reveals_a_payload() {
     let publish = json!({ "profile": "v", "topic": "a", "payload": "hunter2" });
-    let accepted = decode(&with(frame("publish", publish.clone()), "control_token", json!(token))).unwrap();
-    assert_eq!(accepted.control_token, Some(ControlToken::new(token.clone()).unwrap()));
-    let shown = format!("{accepted:?}");
-    assert!(!shown.contains("hunter2") && !shown.contains(&token), "{shown}");
+    let shown = format!("{:?}", decode(&frame("publish", publish.clone())).unwrap());
+    assert!(!shown.contains("hunter2"), "{shown}");
 
     // serde would quote each of these values in its own message.
     for frame in [
-        with(frame("publish", publish.clone()), "control_token", json!("hunter2")),
+        with(frame("publish", publish.clone()), "origin", json!("hunter2")),
+        with(frame("reload", json!({})), "expected_config", json!("hunter2")),
         frame("publish", with(publish.clone(), "retain", json!("hunter2"))),
         frame("publish", with(publish.clone(), "payload", json!({ "hunter2": 1 }))),
         frame("hunter2", publish),

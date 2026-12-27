@@ -108,12 +108,11 @@ fn connections(options: &OutputOptions) -> String {
 
 fn status(options: &OutputOptions) -> String {
     let status = json!({
-        "version": "0.1.0", "ready": false, "uptime_seconds": 93_784,
+        "version": "0.1.0", "ready": false, "idle": false, "profiles_ready": 1, "uptime_seconds": 93_784,
         "storage": { "writable": true, "payload_bytes": 5_300_000, "payload_budget_bytes": 10_737_418_240_u64,
                      "file_bytes": 7_000_000, "free_bytes": 900_000_000_000_u64 },
         "queue": { "messages": 1, "bytes": 900 },
         "active_gaps": 1, "last_commit": "2026-12-24T02:15:03.100000Z",
-        "capabilities": ["status", "history"],
     });
     show::<Status>(status, Vec::new(), options)
 }

@@ -12,6 +12,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::private_temp::private_temp;
+
 /// Long enough for a debug binary on a busy machine.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -36,7 +38,7 @@ pub struct Site {
 
 impl Site {
     pub fn new(broker: &str) -> Self {
-        let site = Self { root: std::sync::Arc::new(tempfile::tempdir().unwrap()), name: "one", run: "run" };
+        let site = Self { root: std::sync::Arc::new(private_temp()), name: "one", run: "run" };
         site.configure("data", broker);
         site
     }
@@ -74,6 +76,19 @@ impl Site {
     pub fn health(&self, more: &[&str]) -> Output {
         let run = self.path(self.run);
         mqttd(&["health", "--runtime-dir", run.to_str().unwrap()]).args(more).output().unwrap()
+    }
+
+    /// `mqttd reload` on this daemon.
+    pub fn reload(&self) -> Output {
+        let run = self.path(self.run);
+        mqttd(&["reload", "--runtime-dir", run.to_str().unwrap()]).output().unwrap()
+    }
+
+    /// Replace `from`, which must be there, in the configuration.
+    pub fn edit(&self, from: &str, to: &str) {
+        let text = fs::read_to_string(self.config()).unwrap();
+        assert!(text.contains(from), "{from:?} is not in {text}");
+        fs::write(self.config(), text.replacen(from, to, 1)).unwrap();
     }
 
     pub fn start(&self, more: &[&str]) -> Daemon {

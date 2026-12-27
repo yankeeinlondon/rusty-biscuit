@@ -1,10 +1,10 @@
 //! What each result looks like to a person.
 
 use biscuit_terminal::utils::block_constraint::{split_at_visible_width, visible_width};
-use observed_mqtt::WarningCode;
+use observed_mqtt::{ErrorCode, WarningCode};
 use observed_mqtt::model::{
     Connection, ConnectionPage, ConnectionState, ControlOutcome, ControlReceipt, Coverage, Cursor, Encoding, Gap, Grant, Message,
-    MessageDetail, Page, PayloadView, Silence, SilentTopic, Stats, Status, StopReason, TopicPage,
+    MessageDetail, Page, PayloadView, Receipt, ReloadOutcome, ReloadReceipt, Silence, SilentTopic, Stats, Status, StopReason, TopicPage,
     WatchBatch,
 };
 use observed_mqtt::profile::ProfileId;
@@ -499,14 +499,24 @@ fn connection_nodes(connection: &Connection, view: &View<'_>) -> Vec<RenderNode>
         };
         vec![visible(filter.filter.as_str()), format!("qos {}", i64::from(filter.requested_qos)), grant]
     });
-    vec![facts(entries), table(view, &columns, filters)]
+    let mut nodes = vec![facts(entries), table(view, &columns, filters)];
+    let is_refused = connection.last_error.as_ref().is_some_and(|error| error.code() == ErrorCode::BrokerRejected);
+    if is_refused && !matches!(connection.state, ConnectionState::Ready | ConnectionState::Disabled) {
+        nodes.push(RenderNode::paragraph(vec![
+            text("If the login is wrong or lacks a permission, change it with "),
+            RenderNode::inline_code(format!("mqtt connect --edit {}", connection.profile)),
+            text("."),
+        ]));
+    }
+    nodes
 }
 
 impl Present for Status {
     fn present(&self, view: &View<'_>) -> Vec<RenderNode> {
         let storage = &self.storage;
-        let mut entries = vec![
+        let entries = vec![
             ("Ready", yes_no(self.ready)),
+            ("Brokers ready", self.profiles_ready.to_string()),
             ("Version", visible(&self.version)),
             ("Running for", duration(self.uptime_seconds)),
             ("Archive can be written", yes_no(storage.writable)),
@@ -517,15 +527,15 @@ impl Present for Status {
             ("Open gaps", self.active_gaps.to_string()),
             ("Last stored", time(self.last_commit, "nothing yet")),
         ];
-        if view.verbose {
-            let operations: Vec<&str> = self.capabilities.operations().iter().map(|operation| operation.cli_name()).collect();
-            entries.push(("Allowed", operations.join(", ")));
-        }
         let mut nodes = vec![facts(entries)];
-        if !self.ready {
+        if self.idle {
+            nodes.push(paragraph("No broker is enabled, so there is nothing to collect."));
+        } else if !self.ready {
             nodes.push(RenderNode::paragraph(vec![
                 text("To see which broker is not ready, run "),
                 RenderNode::inline_code("mqtt connections"),
+                text(". A broker that refuses the login needs "),
+                RenderNode::inline_code("mqtt connect --edit NAME"),
                 text("."),
             ]));
         }
@@ -541,12 +551,11 @@ fn meaning(outcome: ControlOutcome) -> &'static str {
     match outcome {
         ControlOutcome::Pending => "pending. mqttd is still working on it.",
         ControlOutcome::SessionRequested => "requested. The connection may take a moment.",
-        ControlOutcome::Disconnected => "disconnected. mqttd collects nothing from this broker until it is connected again.",
+        ControlOutcome::Disconnected => "disconnected. mqttd collects nothing from this broker until you connect it again.",
         ControlOutcome::Sent => "sent. Nothing confirms that the broker has it, or that a device acted on it.",
         ControlOutcome::Acknowledged => "acknowledged. The broker has it. This does not show that a device acted on it.",
         ControlOutcome::AcknowledgedNoSubscribers => "acknowledged. The broker has it, but nobody is subscribed to this topic.",
         ControlOutcome::Rejected => "rejected. Nothing was changed.",
-        ControlOutcome::Denied => "denied. Nothing was changed.",
         ControlOutcome::Unknown => "unknown. It may or may not have happened. Check the device before you repeat it.",
     }
 }
@@ -555,7 +564,7 @@ impl Present for ControlReceipt {
     fn present(&self, _: &View<'_>) -> Vec<RenderNode> {
         let mut entries = vec![
             ("Outcome", meaning(self.outcome).to_string()),
-            ("Action", self.action.cli_name().to_string()),
+            ("Action", self.action.wire_name().replace('_', "-")),
             ("Profile", self.profile.to_string()),
         ];
         if let Some(topic) = &self.topic {
@@ -565,6 +574,48 @@ impl Present for ControlReceipt {
         entries.push(("Finished", time(self.finished_at, "not yet")));
         entries.push(("Request ID", self.request_id.to_string()));
         vec![facts(entries)]
+    }
+}
+
+impl Present for ReloadReceipt {
+    fn present(&self, _: &View<'_>) -> Vec<RenderNode> {
+        let outcome = match self.outcome {
+            ReloadOutcome::Pending => "pending. mqttd is still working on it.",
+            ReloadOutcome::Applied => "applied. The configuration is in use.",
+            ReloadOutcome::RestartRequired => "restart required. Nothing was applied.",
+            ReloadOutcome::Failed => "failed. The previous settings stayed in use.",
+            ReloadOutcome::Unknown => "unknown. mqttd stopped before it was done, and has read the configuration again since.",
+        };
+        let mut entries = vec![("Outcome", outcome.to_string()), ("Action", "reload".to_string())];
+        if let Some(result) = &self.result {
+            let restart = result.restart.iter().map(ToString::to_string).collect();
+            let names = |profiles: &[ProfileId]| profiles.iter().map(ToString::to_string).collect();
+            let lists: [(_, Vec<String>); 5] = [
+                ("Added", names(&result.added)),
+                ("Changed", names(&result.changed)),
+                ("Removed", names(&result.removed)),
+                ("Unchanged", names(&result.unchanged)),
+                ("Needs a restart", restart),
+            ];
+            let lists = lists.into_iter().filter(|(_, names)| !names.is_empty());
+            entries.extend(lists.map(|(title, names)| (title, names.join(", "))));
+        }
+        if let Some(code) = self.error {
+            entries.push(("Error", code.to_string()));
+        }
+        entries.push(("Started", self.started_at.to_string()));
+        entries.push(("Finished", time(self.finished_at, "not yet")));
+        entries.push(("Request ID", self.request_id.to_string()));
+        vec![facts(entries)]
+    }
+}
+
+impl Present for Receipt {
+    fn present(&self, view: &View<'_>) -> Vec<RenderNode> {
+        match self {
+            Receipt::Profile(receipt) => receipt.present(view),
+            Receipt::Reload(receipt) => receipt.present(view),
+        }
     }
 }
 

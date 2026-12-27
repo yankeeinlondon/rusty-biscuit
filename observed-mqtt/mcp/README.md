@@ -1,6 +1,6 @@
 # mqtt-mcp
 
-`mqtt-mcp` is the MCP server of [Observed MQTT](../README.md). It gives an AI agent the same answers as the `mqtt` command, over standard input and output. It reads by default and supports [authorized broker controls](../docs/control.md).
+`mqtt-mcp` is the MCP server of [Observed MQTT](../README.md). It gives an AI agent the same answers as the `mqtt` command, over standard input and output. It only reads, unless you start it with `--allow-control`. Then [you approve each change](../docs/mcp.md#let-an-agent-ask-for-changes) in your MCP host.
 
 ```json
 { "command": "mqtt-mcp", "args": [] }

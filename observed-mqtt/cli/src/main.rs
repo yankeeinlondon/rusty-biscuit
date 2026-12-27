@@ -1,5 +1,5 @@
 //! `mqtt`: query the history a running `mqttd` has collected, and have it change
-//! a broker where its policy allows that.
+//! a broker.
 //!
 //! Every command asks the daemon over its private local connection. None starts
 //! a daemon, contacts a broker itself, or opens the archive.

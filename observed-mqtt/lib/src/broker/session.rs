@@ -1,9 +1,12 @@
 //! What the engine does with a connection, whichever MQTT version it speaks.
 
-use std::sync::Arc;
+use std::future::{Ready, ready};
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_tungstenite::tungstenite;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
@@ -193,6 +196,23 @@ impl Events {
 /// without brackets, which only names and IPv4 addresses survive.
 pub(super) fn ipv6_address(url: &BrokerUrl) -> Option<String> {
     url.host().contains(':').then(|| format!("[{}]:{}", url.host(), url.port()))
+}
+
+pub(super) trait ReadWrite: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> ReadWrite for T {}
+
+/// A connection that is ready for MQTT, with TLS and WebSocket already on it.
+pub(super) type Stream = Box<dyn ReadWrite>;
+
+/// Gives a client `stream` for its first connection, and none for another.
+pub(super) fn once<Options>(
+    stream: Stream,
+) -> impl Fn(String, Options) -> Ready<io::Result<Stream>> + Send + Sync + 'static {
+    let stream = Mutex::new(Some(stream));
+    move |_, _| {
+        let stream = stream.lock().unwrap_or_else(PoisonError::into_inner).take();
+        ready(stream.ok_or_else(|| io::ErrorKind::NotConnected.into()))
+    }
 }
 
 pub(super) async fn connect(address: String) -> std::io::Result<TcpStream> {

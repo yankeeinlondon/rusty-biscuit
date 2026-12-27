@@ -48,7 +48,7 @@ async fn nothing_is_added_to_the_arguments() {
     let asked = fake.asked();
     assert_eq!((&asked[0]["op"], &asked[0]["args"]), (&json!("history"), &given));
     assert_eq!((&asked[1]["op"], &asked[1]["args"]), (&json!("export"), &history()));
-    assert!(asked.iter().all(|request| request.get("control_token").is_none()));
+    assert!(asked.iter().all(|request| request["origin"] == "mcp"), "{asked:?}");
     assert_eq!(session.end().await.code, Some(0));
 }
 
@@ -118,7 +118,7 @@ async fn an_error_of_the_daemon_keeps_its_type() {
         let session = Session::start(&fake.runtime_dir()).await;
         let (value, summary) = session.call("mqtt_history", history()).await;
         let expected = json!({
-            "version": 1, "request_id": fake.asked()[0]["request_id"], "ok": false,
+            "version": 2, "request_id": fake.asked()[0]["request_id"], "ok": false,
             "error": { "code": code, "message": "scripted", "retryable": retryable },
         });
         assert_eq!(value, expected);
@@ -128,7 +128,7 @@ async fn an_error_of_the_daemon_keeps_its_type() {
 
 #[tokio::test]
 async fn an_old_daemon_is_told_apart_from_a_missing_one() {
-    let fake = Fake::new(|_| Reply::Envelope(json!({ "version": 2, "ok": true, "data": {} }))).await;
+    let fake = Fake::new(|_| Reply::Envelope(json!({ "version": 3, "ok": true, "data": {} }))).await;
     let session = Session::start(&fake.runtime_dir()).await;
     let (value, summary) = session.call("mqtt_history", history()).await;
     assert_eq!(value["error"]["code"], "mqtt.daemon.incompatible");
@@ -188,7 +188,7 @@ async fn a_long_error_is_cut_in_the_summary_only() {
     let message = long.clone();
     let fake = Fake::new(move |_| {
         let error = json!({ "code": "mqtt.storage.failed", "message": message, "retryable": false });
-        Reply::Envelope(json!({ "version": 1, "ok": false, "error": error }))
+        Reply::Envelope(json!({ "version": 2, "ok": false, "error": error }))
     })
     .await;
     let session = Session::start(&fake.runtime_dir()).await;

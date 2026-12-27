@@ -4,8 +4,9 @@
 //!
 //! ```json
 //! {
-//!     "version": 1,
+//!     "version": 2,
 //!     "request_id": "2da691f2-048c-4dfe-b646-e6f2a715fc28",
+//!     "origin": "cli",
 //!     "op": "history",
 //!     "args": { "profile": "venice", "topic": "zigbee2mqtt/kitchen", "since": "15m" }
 //! }
@@ -29,18 +30,18 @@ use uuid::Uuid;
 
 use crate::error::{Error, ErrorCode, ErrorDetail, Violation, WarningCode};
 use crate::model::{
-    ConnectionPage, ControlReceipt, Cursor, Gap, Message, MessageDetail, Page, Seq, SilentTopic,
-    Stats, Status, TopicPage, WatchBatch,
+    ConfigBinding, ConfigIdentity, ConnectionPage, ControlReceipt, Cursor, Gap, Message,
+    MessageDetail, Page, ReloadResult, Seq, SilentTopic, Stats, Status, TopicPage, WatchBatch,
 };
 use crate::profile::{ProfileId, Qos};
 use crate::schema::{Properties, Schema};
-use crate::secret::{ControlToken, Redacted};
+use crate::secret::Redacted;
 use crate::strict::{decode, parse, present};
 use crate::time::{QueryDuration, TimeBound};
 use crate::topic::{TopicFilter, TopicName, TopicPrefix};
 
 /// The contract version in every request and reply.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
 /// The largest frame either side accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -189,8 +190,7 @@ arguments! {
     StatusQuery {
         ;
         /// Also look up the receipt of the change that this request asked for.
-        /// Needs the control token it was made with. The answer holds none when
-        /// no such request of that token's owner is on record.
+        /// The answer holds none when no such request is on record.
         request_id: Uuid,
     }
     ConnectionsQuery {
@@ -317,6 +317,10 @@ arguments! {
         limit: PageLimit,
         cursor: Cursor,
     }
+    /// Which configuration the service was started with.
+    ConfigIdentityQuery {}
+    /// Have the service read its own configuration again.
+    ReloadQuery {}
     SessionRequest {
         profile: ProfileId,
     }
@@ -390,7 +394,7 @@ macro_rules! no_cross_check {
 }
 no_cross_check!(
     StatusQuery, ConnectionsQuery, TopicsQuery, LatestQuery, HistoryQuery, MessageQuery, WatchQuery,
-    StatsQuery, SilentQuery, GapsQuery, ExportQuery, SessionRequest
+    StatsQuery, SilentQuery, GapsQuery, ExportQuery, ConfigIdentityQuery, ReloadQuery, SessionRequest
 );
 
 impl CrossCheck for SearchQuery {
@@ -442,8 +446,16 @@ pub trait Call: Serialize + DeserializeOwned {
     type Output: Serialize + DeserializeOwned;
 }
 
+/// Whether an operation only reads or can change something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OperationClass {
+    Query,
+    /// Recorded under the ID of its request before anything changes.
+    Mutation,
+}
+
 macro_rules! operations {
-    ($($(#[$doc:meta])* $variant:ident($arguments:ty) => $output:ty, $wire:literal, $cli:literal, $mcp:literal, control: $control:literal;)+) => {
+    ($($(#[$doc:meta])* $variant:ident($arguments:ty) => $output:ty, $wire:literal, $class:ident, cli: $cli:expr, mcp: $mcp:expr;)+) => {
         /// Every operation of the contract. Names are frozen.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Operation {
@@ -459,21 +471,27 @@ macro_rules! operations {
                 match self { $(Operation::$variant => $wire),+ }
             }
 
+            /// The command of `mqtt`, if it has one.
             #[must_use]
-            pub const fn cli_name(self) -> &'static str {
+            pub const fn cli_name(self) -> Option<&'static str> {
                 match self { $(Operation::$variant => $cli),+ }
             }
 
+            /// The tool of `mqtt-mcp`. `None` for what an AI agent must not
+            /// reach.
             #[must_use]
-            pub const fn mcp_name(self) -> &'static str {
+            pub const fn mcp_name(self) -> Option<&'static str> {
                 match self { $(Operation::$variant => $mcp),+ }
             }
 
-            /// Whether the operation can change a broker or a session, and so
-            /// needs an explicit grant.
             #[must_use]
-            pub const fn is_control(self) -> bool {
-                match self { $(Operation::$variant => $control),+ }
+            pub const fn class(self) -> OperationClass {
+                match self { $(Operation::$variant => OperationClass::$class),+ }
+            }
+
+            #[must_use]
+            pub const fn is_mutation(self) -> bool {
+                matches!(self.class(), OperationClass::Mutation)
             }
 
             /// The JSON Schema of the operation's arguments. It accepts
@@ -522,25 +540,30 @@ macro_rules! operations {
 }
 
 operations! {
-    Status(StatusQuery) => Status, "status", "status", "mqtt_status", control: false;
-    Connections(ConnectionsQuery) => ConnectionPage, "connections", "connections", "mqtt_connections", control: false;
-    Topics(TopicsQuery) => TopicPage, "topics", "topics", "mqtt_topics", control: false;
-    Latest(LatestQuery) => Page<Message>, "latest", "latest", "mqtt_latest", control: false;
-    Search(SearchQuery) => Page<Message>, "search", "search", "mqtt_search", control: false;
-    History(HistoryQuery) => Page<Message>, "history", "history", "mqtt_history", control: false;
-    Message(MessageQuery) => MessageDetail, "message", "message", "mqtt_message", control: false;
-    Watch(WatchQuery) => WatchBatch, "watch", "watch", "mqtt_watch", control: false;
-    Stats(StatsQuery) => Stats, "stats", "stats", "mqtt_stats", control: false;
-    Silent(SilentQuery) => Page<SilentTopic>, "silent", "silent", "mqtt_silent", control: false;
-    Gaps(GapsQuery) => Page<Gap>, "gaps", "gaps", "mqtt_gaps", control: false;
-    Export(ExportQuery) => Page<Message>, "export", "export", "mqtt_export", control: false;
-    Connect(SessionRequest) => ControlReceipt, "connect", "connect", "mqtt_connect", control: true;
-    Disconnect(SessionRequest) => ControlReceipt, "disconnect", "disconnect", "mqtt_disconnect", control: true;
-    Publish(PublishRequest) => ControlReceipt, "publish", "publish", "mqtt_publish", control: true;
-    ClearRetained(ClearRetainedRequest) => ControlReceipt, "clear_retained", "clear-retained", "mqtt_clear_retained", control: true;
+    Status(StatusQuery) => Status, "status", Query, cli: Some("status"), mcp: Some("mqtt_status");
+    Connections(ConnectionsQuery) => ConnectionPage, "connections", Query, cli: Some("connections"), mcp: Some("mqtt_connections");
+    Topics(TopicsQuery) => TopicPage, "topics", Query, cli: Some("topics"), mcp: Some("mqtt_topics");
+    Latest(LatestQuery) => Page<Message>, "latest", Query, cli: Some("latest"), mcp: Some("mqtt_latest");
+    Search(SearchQuery) => Page<Message>, "search", Query, cli: Some("search"), mcp: Some("mqtt_search");
+    History(HistoryQuery) => Page<Message>, "history", Query, cli: Some("history"), mcp: Some("mqtt_history");
+    Message(MessageQuery) => MessageDetail, "message", Query, cli: Some("message"), mcp: Some("mqtt_message");
+    Watch(WatchQuery) => WatchBatch, "watch", Query, cli: Some("watch"), mcp: Some("mqtt_watch");
+    Stats(StatsQuery) => Stats, "stats", Query, cli: Some("stats"), mcp: Some("mqtt_stats");
+    Silent(SilentQuery) => Page<SilentTopic>, "silent", Query, cli: Some("silent"), mcp: Some("mqtt_silent");
+    Gaps(GapsQuery) => Page<Gap>, "gaps", Query, cli: Some("gaps"), mcp: Some("mqtt_gaps");
+    Export(ExportQuery) => Page<Message>, "export", Query, cli: Some("export"), mcp: Some("mqtt_export");
+    /// Which configuration the service runs with, for a caller that is about to
+    /// have it reloaded.
+    ConfigIdentity(ConfigIdentityQuery) => ConfigIdentity, "config_identity", Query, cli: None, mcp: None;
+    /// `mqttd reload` sends it.
+    Reload(ReloadQuery) => ReloadResult, "reload", Mutation, cli: None, mcp: None;
+    Connect(SessionRequest) => ControlReceipt, "connect", Mutation, cli: Some("connect"), mcp: Some("mqtt_connect");
+    Disconnect(SessionRequest) => ControlReceipt, "disconnect", Mutation, cli: Some("disconnect"), mcp: Some("mqtt_disconnect");
+    Publish(PublishRequest) => ControlReceipt, "publish", Mutation, cli: Some("publish"), mcp: Some("mqtt_publish");
+    ClearRetained(ClearRetainedRequest) => ControlReceipt, "clear_retained", Mutation, cli: Some("clear-retained"), mcp: Some("mqtt_clear_retained");
 }
 
-/// A mutation is left out: `SessionRequest` belongs to two of them.
+/// `SessionRequest` is left out, because it belongs to two operations.
 macro_rules! observations {
     ($($arguments:ty => $variant:ident),+ $(,)?) => {
         $(impl From<$arguments> for Request {
@@ -563,6 +586,8 @@ observations! {
     SilentQuery => Silent,
     GapsQuery => Gaps,
     ExportQuery => Export,
+    ConfigIdentityQuery => ConfigIdentity,
+    ReloadQuery => Reload,
 }
 
 macro_rules! calls {
@@ -583,6 +608,8 @@ calls! {
     SilentQuery => Page<SilentTopic>,
     GapsQuery => Page<Gap>,
     ExportQuery => Page<Message>,
+    ConfigIdentityQuery => ConfigIdentity,
+    ReloadQuery => ReloadResult,
     SessionRequest => ControlReceipt,
     PublishRequest => ControlReceipt,
     ClearRetainedRequest => ControlReceipt,
@@ -607,9 +634,12 @@ impl Request {
     pub fn time_limit(&self) -> Duration {
         match self {
             Request::Watch(query) => query.wait() + Duration::from_secs(5),
+            // Room to wait for another editor of the configuration, and for
+            // sessions to finish what they accepted before they end.
+            Request::Reload(_) | Request::Connect(_) | Request::Disconnect(_) => Duration::from_secs(40),
             // Room for the archive to record the request and its outcome, and
             // for the broker to answer in between.
-            _ if self.operation().is_control() => Duration::from_secs(15),
+            _ if self.operation().is_mutation() => Duration::from_secs(15),
             _ => Duration::from_secs(10),
         }
     }
@@ -623,12 +653,25 @@ impl WatchQuery {
     }
 }
 
+/// Which program a request says it comes from. It is recorded with a change and
+/// decides nothing: any local program can claim any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOrigin {
+    Cli,
+    Mcp,
+    Library,
+}
+
 /// One request as it travels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestFrame {
     pub request_id: Uuid,
+    pub origin: RequestOrigin,
     pub request: Request,
-    pub control_token: Option<ControlToken>,
+    /// The configuration that a reload is meant for. Required for a reload, and
+    /// refused with anything else.
+    pub expected_config: Option<ConfigBinding>,
 }
 
 /// A refused frame. `request_id` is present when it could be read, so the
@@ -644,10 +687,11 @@ pub struct FrameError {
 struct FrameOut<'a> {
     version: u32,
     request_id: Uuid,
+    origin: RequestOrigin,
     op: Operation,
     args: &'a Request,
     #[serde(skip_serializing_if = "Option::is_none")]
-    control_token: Option<&'a ControlToken>,
+    expected_config: Option<&'a ConfigBinding>,
 }
 
 #[derive(Deserialize)]
@@ -656,22 +700,44 @@ struct FrameIn {
     #[serde(rename = "version")]
     _version: Value,
     request_id: Uuid,
+    origin: RequestOrigin,
     op: Operation,
     args: Value,
     #[serde(default, deserialize_with = "present")]
-    control_token: Option<ControlToken>,
+    expected_config: Option<ConfigBinding>,
 }
 
 impl RequestFrame {
-    /// A frame with a fresh ID and no control token.
+    /// A frame with a fresh ID, from a program that embeds this library.
     #[must_use]
     pub fn new(request: Request) -> Self {
-        Self { request_id: Uuid::new_v4(), request, control_token: None }
+        let origin = RequestOrigin::Library;
+        Self { request_id: Uuid::new_v4(), origin, request, expected_config: None }
+    }
+
+    /// A request to reload the configuration that `expected` stands for.
+    #[must_use]
+    pub fn reload(expected: ConfigBinding) -> Self {
+        Self { expected_config: Some(expected), ..Self::new(ReloadQuery {}.into()) }
     }
 
     #[must_use]
-    pub fn with_token(self, control_token: ControlToken) -> Self {
-        Self { control_token: Some(control_token), ..self }
+    pub fn from_origin(self, origin: RequestOrigin) -> Self {
+        Self { origin, ..self }
+    }
+
+    /// Check the rules that involve more than one field. Decoding does this
+    /// already; call it on a frame built in code.
+    pub fn validate(&self) -> Result<(), Error> {
+        let field = Some("expected_config");
+        match (&self.request, &self.expected_config) {
+            (Request::Reload(_), None) => Err(Error::request(field, Violation::MissingField)),
+            (Request::Reload(_), Some(_)) | (_, None) => self.request.validate(),
+            (_, Some(_)) => {
+                let with = format!("op {}", self.request.operation().wire_name());
+                Err(Error::request(field, Violation::Conflict { with }))
+            }
+        }
     }
 
     /// The JSON body of this frame.
@@ -683,16 +749,17 @@ impl RequestFrame {
         encode(&FrameOut {
             version: CONTRACT_VERSION,
             request_id: self.request_id,
+            origin: self.origin,
             op: self.request.operation(),
             args: &self.request,
-            control_token: self.control_token.as_ref(),
+            expected_config: self.expected_config.as_ref(),
         })
     }
 
     /// Decode and validate a request body.
     ///
-    /// The version is checked before the rest of the frame, so a newer
-    /// client's unknown fields are reported as `mqtt.daemon.incompatible`.
+    /// The version is checked before the rest of the frame, so the fields of
+    /// another version are reported as `mqtt.daemon.incompatible`.
     pub fn decode(bytes: &[u8]) -> Result<Self, FrameError> {
         let value = parse_body(bytes).map_err(|error| FrameError { request_id: None, error })?;
         let request_id = value.get("request_id").and_then(Value::as_str);
@@ -704,11 +771,14 @@ impl RequestFrame {
         check_version(&value)?;
         let frame: FrameIn = decode(value, "").map_err(refuse)?;
         let request = Request::from_arguments(frame.op, frame.args)?;
-        Ok(Self {
+        let frame = Self {
             request_id: frame.request_id,
+            origin: frame.origin,
             request,
-            control_token: frame.control_token,
-        })
+            expected_config: frame.expected_config,
+        };
+        frame.validate()?;
+        Ok(frame)
     }
 }
 

@@ -6,6 +6,14 @@
 mod broker;
 mod check_command;
 mod deployment;
+#[path = "../../../lib/tests/common/private_temp.rs"]
+mod private_temp;
+mod probing;
 mod process;
+mod reloading;
 mod running;
+mod service;
+#[cfg(unix)]
+mod service_commands;
+mod service_definitions;
 mod test_layout;

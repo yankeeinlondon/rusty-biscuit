@@ -24,7 +24,7 @@ pub fn message(seq: &str, topic: &str, payload: &str) -> Value {
 }
 
 fn answer(data: Value, warnings: &[&str]) -> Reply {
-    Reply::Envelope(json!({ "version": 1, "ok": true, "data": data, "warnings": warnings }))
+    Reply::Envelope(json!({ "version": 2, "ok": true, "data": data, "warnings": warnings }))
 }
 
 /// A gap in the coverage, as most of these results have.
@@ -218,11 +218,10 @@ fn level2_the_state_of_the_service_is_readable() {
             "duplicates": 1, "first_received": TIME, "last_received": TIME,
         })),
         _ => answer(json!({
-            "version": "0.1.0", "ready": false, "uptime_seconds": 93_784,
+            "version": "0.1.0", "ready": false, "idle": false, "profiles_ready": 0, "uptime_seconds": 93_784,
             "storage": { "writable": true, "payload_bytes": 5_300_000, "payload_budget_bytes": 10_737_418_240_u64,
                          "file_bytes": 7_000_000, "free_bytes": 900_000_000_000_u64 },
             "queue": { "messages": 1, "bytes": 900 }, "active_gaps": 1, "last_commit": TIME,
-            "capabilities": ["status"],
         }), &[]),
     });
     for (columns, tables) in [(NARROW, 0), (WIDE, 1)] {
@@ -232,6 +231,7 @@ fn level2_the_state_of_the_service_is_readable() {
         connections.assert_tables(tables);
         connections.assert_shows(&["not every subscription was accepted", "refused with code 128", "Last error"]);
         connections.assert_exact(LONG_TOPIC);
+        connections.assert_exact("mqtt connect --edit venice");
         let status = pane.run(&["status"]);
         status.assert_shows(&["Ready: no", "Running for: 1d 2h", "5.1 MiB of at most 10.0 GiB", "Open gaps: 1"]);
         status.assert_exact("mqtt connections");
@@ -247,7 +247,7 @@ fn level2_receipts_name_what_was_done_and_where() {
     const ID: &str = "2da691f2-048c-4dfe-b646-e6f2a715fc28";
     let mut pane = Pane::new(NARROW, |request| match request["op"].as_str().unwrap() {
         "publish" => answer(json!({
-            "request_id": ID, "action": "publish", "profile": "venice", "topic": LONG_TOPIC, "outcome": "acknowledged",
+            "request_id": ID, "origin": "cli", "action": "publish", "profile": "venice", "topic": LONG_TOPIC, "outcome": "acknowledged",
             "started_at": TIME, "finished_at": TIME,
         }), &[]),
         "message" => {
@@ -255,11 +255,7 @@ fn level2_receipts_name_what_was_done_and_where() {
         }
         _ => partial(json!({ "items": [] })),
     });
-    let token = pane.fake.files().join("token");
-    std::fs::write(&token, "a".repeat(64)).unwrap();
-    let token = token.to_str().unwrap().to_string();
-    let publish =
-        ["publish", "--profile", "venice", LONG_TOPIC, "--payload", "on", "--control-token-file", token.as_str()];
+    let publish = ["publish", "--profile", "venice", LONG_TOPIC, "--payload", "on"];
     for columns in [NARROW, WIDE] {
         pane.resize(columns);
         let receipt = pane.run(&publish);

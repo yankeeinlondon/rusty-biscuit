@@ -17,7 +17,8 @@ mod broker;
 pub mod client;
 pub mod config;
 pub mod config_edit;
-pub mod control;
+#[cfg(feature = "engine")]
+mod control;
 #[cfg(feature = "engine")]
 pub mod engine;
 pub mod error;
@@ -33,6 +34,7 @@ pub mod query;
 mod schema;
 pub mod secret;
 mod secrets;
+pub mod service;
 #[cfg(feature = "engine")]
 pub mod store;
 mod strict;
@@ -43,4 +45,8 @@ pub mod wire;
 
 pub use client::Client;
 pub use config::Config;
-pub use error::{ConfigError, ConnectionProblem, Error, ErrorCode, ErrorDetail, OutputProblem, PathProblem, ProbeProblem, StorageProblem, Violation, WarningCode};
+pub use error::{
+    ApprovalProblem, ConfigError, ConfigMismatch, ConnectionProblem, Error, ErrorCode, ErrorDetail,
+    OutputProblem, PathProblem, ProbeProblem, ServiceProblem, StorageProblem, Violation, WarningCode,
+};
+pub use strict::is_unambiguous_json;

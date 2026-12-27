@@ -189,8 +189,10 @@ async fn old_records_expire_but_open_ones_and_the_last_stop_remain() {
     let mut store = archive.open(&profiles, 300).await;
     let mut raw = archive.raw().await;
     sqlx::query(
-        "INSERT INTO control_log (request_id, principal, action, started_us, finished_us, outcome)
-         VALUES ('done', 'p', 'publish', 1, 2, 'denied'), ('pending', 'p', 'publish', 1, NULL, 'denied')",
+        "INSERT INTO control_log (request_id, profile_id, origin, action, started_us, finished_us, outcome)
+         VALUES ('done', 'venice', 'cli', 'publish', 1, 2, 'sent'),
+             ('reloaded', NULL, 'cli', 'reload', 1, 2, 'applied'),
+             ('pending', NULL, 'cli', 'reload', 1, NULL, 'pending')",
     )
     .execute(&mut raw)
     .await

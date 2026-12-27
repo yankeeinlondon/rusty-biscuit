@@ -133,14 +133,11 @@ async fn a_save_leaves_no_file() {
     assert_eq!(files(&fake), 0);
 }
 
-/// Interrupt a command that has a control token, and return its error and the
+/// Interrupt a command that may change something, and return its error and the
 /// ID that it sent.
 async fn change(arguments: &[&str], code: &str) -> (Value, Value) {
     let fake = Fake::new(|_| Reply::Silence).await;
-    let token = fake.files().join("token");
-    std::fs::write(&token, "a".repeat(64)).unwrap();
-    let more = ["--control-token-file", token.to_str().unwrap(), "--output", "json"];
-    let ran = interrupted(&fake, &[arguments, &more].concat(), 1).await;
+    let ran = interrupted(&fake, &[arguments, &["--output", "json"]].concat(), 1).await;
     let error = canceled(&fake, arguments[0], &ran, &ran.json(), code);
     (error, fake.asked()[0]["request_id"].clone())
 }
@@ -183,9 +180,7 @@ async fn a_person_is_told_how_to_look_up_a_change() {
     assert_eq!((ran.code, ran.stdout.as_str()), (Some(1), ""));
     assert_eq!(ran.stderr.trim_end(), "mqtt: interrupted before there was a result (mqtt.request.canceled)");
 
-    let token = fake.files().join("token");
-    std::fs::write(&token, "a".repeat(64)).unwrap();
-    let connect = ["connect", "--profile", "venice", "--control-token-file", token.to_str().unwrap()];
+    let connect = ["connect", "--profile", "venice"];
     let ran = interrupted(&fake, &connect, 2).await;
     assert_eq!((ran.code, ran.stdout.as_str()), (Some(1), ""));
     let look_up = format!("mqtt status --request-id {}", fake.asked()[1]["request_id"].as_str().unwrap());
@@ -213,12 +208,7 @@ fn a_payload_that_is_still_being_read_was_not_sent() {
     use std::os::fd::AsRawFd as _;
 
     let directory = tempfile::tempdir().unwrap();
-    let token = directory.path().join("token");
-    std::fs::write(&token, "a".repeat(64)).unwrap();
-    let arguments = [
-        "publish", "--profile", "venice", "testing/lamp", "--stdin", "--output", "json",
-        "--control-token-file", token.to_str().unwrap(),
-    ];
+    let arguments = ["publish", "--profile", "venice", "testing/lamp", "--stdin", "--output", "json"];
     let mut command = command(Some(directory.path()), &arguments);
     let (reader, mut writer) = std::io::pipe().unwrap();
     command.stdin(reader.try_clone().unwrap()).stdout(Stdio::piped()).stderr(Stdio::piped());

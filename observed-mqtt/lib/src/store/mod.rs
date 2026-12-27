@@ -35,7 +35,7 @@ use crate::query::Reader;
 use crate::time::Timestamp;
 
 pub use retention::{Pruned, Reclaimed};
-pub use runs::{HEARTBEAT_INTERVAL, Heartbeat};
+pub use runs::{HEARTBEAT_INTERVAL, Heartbeat, Transition};
 pub use writer::{Delivery, StoredProperties};
 
 /// The database, inside the data directory.
@@ -79,7 +79,7 @@ impl Options {
 pub struct Store {
     writer: SqliteConnection,
     reader: Reader,
-    /// The configured profiles, which are the ones being collected.
+    /// The enabled profiles, which are the ones being collected.
     profiles: Vec<ProfileId>,
     run: i64,
     heartbeat: Timestamp,
@@ -90,14 +90,14 @@ pub struct Store {
 
 impl Store {
     /// Take ownership of the archive in `data_dir`, creating or upgrading it
-    /// as needed, and start a run that collects `profiles`.
+    /// as needed, and start a run that collects the enabled ones of
+    /// `profiles`.
     ///
     /// ## Errors
     ///
-    /// `mqtt.storage.busy` when another process owns the directory,
-    /// `mqtt.profile.origin_changed` when an archived profile ID now names a
-    /// different broker, and `mqtt.storage.failed` when the archive cannot be
-    /// used. None of these alters existing history.
+    /// `mqtt.storage.busy` when another process owns the directory, and
+    /// `mqtt.storage.failed` when the archive cannot be used. Neither alters
+    /// existing history.
     pub async fn open(
         data_dir: &Path,
         options: Options,
@@ -136,7 +136,7 @@ impl Store {
         Ok(Self {
             writer,
             reader: Reader::new(pool, data_dir.to_path_buf(), options.clone()),
-            profiles: profiles.iter().map(|profile| profile.id.clone()).collect(),
+            profiles: runs::enabled(profiles),
             run,
             heartbeat: at,
             data_dir: data_dir.to_path_buf(),

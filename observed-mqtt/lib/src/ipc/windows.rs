@@ -12,11 +12,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
-use windows::Win32::Foundation::{ERROR_PIPE_BUSY, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
+use windows::Win32::Storage::FileSystem::READ_CONTROL;
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, ResetEvent, SYNCHRONIZATION_ACCESS_RIGHTS,
+    SetEvent, WaitForSingleObject,
+};
+use windows::core::PCWSTR;
 
 use super::no_daemon;
 use crate::error::{Error, PathProblem};
-use crate::private_dir::{Descriptor, current_user, pipe_owner};
+use crate::private_dir::{Descriptor, current_user, owner_of};
 
 pub type ClientStream = NamedPipeClient;
 pub type ServerStream = NamedPipeServer;
@@ -82,13 +88,93 @@ fn instance(name: &OsString, descriptor: &Descriptor, first: bool) -> io::Result
 
 /// Every spelling of one directory gives the same name.
 fn pipe_name(runtime_dir: &Path, user: &str) -> Result<OsString, Error> {
+    Ok(format!(r"\\.\pipe\rusty-biscuit-mqtt-{}", place(runtime_dir, user)?).into())
+}
+
+/// Names a runtime directory of a user where the whole machine shares names.
+fn place(runtime_dir: &Path, user: &str) -> Result<String, Error> {
     let canonical = runtime_dir
         .canonicalize()
         .map_err(|_| Error::path(runtime_dir, PathProblem::Unusable))?;
     let bytes: Vec<u8> = canonical.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect();
     let digest = biscuit_hash::blake3_hash_bytes(&bytes);
     let digest: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!(r"\\.\pipe\rusty-biscuit-mqtt-{user}-{digest}").into())
+    Ok(format!("{user}-{digest}"))
+}
+
+/// How the background service is asked to stop. Unlike a program in a console,
+/// it cannot be sent Ctrl-C, and the task scheduler can only kill it.
+///
+/// It is an event that only this user can use, with a name made like that of the
+/// pipe.
+pub struct StopSignal(HANDLE);
+
+// SAFETY: a handle to an event can be used from every thread.
+unsafe impl Send for StopSignal {}
+
+impl StopSignal {
+    /// Be ready to be asked. Call this only while holding the
+    /// [claim](super::Claim) on the runtime directory.
+    pub fn listen(runtime_dir: &Path) -> Result<Self, Error> {
+        let user = current_user()?;
+        let name = Self::name(runtime_dir, &user)?;
+        let unusable = || Error::path(runtime_dir, PathProblem::Unusable);
+        let descriptor = Descriptor::only(&user).map_err(|_| unusable())?;
+        let attributes = descriptor.attributes();
+        // SAFETY: the name ends with a NUL, and it and the attributes outlive
+        // the call.
+        let event = unsafe { CreateEventW(Some(&raw const attributes), true, false, PCWSTR(name.as_ptr())) };
+        // An event that exists is opened. This user's own programs may hold one.
+        let signal = Self(event.map_err(|_| Error::path(runtime_dir, PathProblem::ForeignOwner))?);
+        signal.verify(runtime_dir, &user)?;
+        // SAFETY: the handle is open.
+        unsafe { ResetEvent(signal.0) }.map_err(|_| unusable())?;
+        Ok(signal)
+    }
+
+    /// Block this thread until someone asks.
+    pub fn wait(&self) {
+        // SAFETY: the handle stays open for as long as `self` is borrowed.
+        unsafe { WaitForSingleObject(self.0, INFINITE) };
+    }
+
+    /// Ask the daemon of this runtime directory to stop.
+    ///
+    /// ## Errors
+    ///
+    /// `mqtt.daemon.unavailable` when none listens for that.
+    pub fn send(runtime_dir: &Path) -> Result<(), Error> {
+        let user = current_user()?;
+        let name = Self::name(runtime_dir, &user)?;
+        let access = EVENT_MODIFY_STATE | SYNCHRONIZATION_ACCESS_RIGHTS(READ_CONTROL.0);
+        // SAFETY: the name ends with a NUL and outlives the call.
+        let event = unsafe { OpenEventW(access, false, PCWSTR(name.as_ptr())) };
+        let signal = Self(event.map_err(|_| no_daemon(runtime_dir))?);
+        signal.verify(runtime_dir, &user)?;
+        // SAFETY: the handle is open.
+        unsafe { SetEvent(signal.0) }.map_err(|_| Error::path(runtime_dir, PathProblem::Unusable))
+    }
+
+    /// Every user may take a free name.
+    fn verify(&self, runtime_dir: &Path, user: &str) -> Result<(), Error> {
+        if owner_of(self.0).as_deref() == Some(user) {
+            Ok(())
+        } else {
+            Err(Error::path(runtime_dir, PathProblem::ForeignOwner))
+        }
+    }
+
+    fn name(runtime_dir: &Path, user: &str) -> Result<Vec<u16>, Error> {
+        let name = format!(r"Global\rusty-biscuit-mqtt-stop-{}", place(runtime_dir, user)?);
+        Ok(name.encode_utf16().chain(Some(0)).collect())
+    }
+}
+
+impl Drop for StopSignal {
+    fn drop(&mut self) {
+        // SAFETY: this is the only owner of the handle.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
 }
 
 /// Waits for as long as every instance is taken; the caller sets the limit.
@@ -108,7 +194,7 @@ pub(super) async fn connect(runtime_dir: &Path) -> Result<ClientStream, Error> {
             Err(_) => return Err(Error::path(runtime_dir, PathProblem::Unusable)),
         }
     };
-    if pipe_owner(HANDLE(pipe.as_raw_handle())).as_ref() == Some(&user) {
+    if owner_of(HANDLE(pipe.as_raw_handle())).as_ref() == Some(&user) {
         Ok(pipe)
     } else {
         Err(Error::path(runtime_dir, PathProblem::ForeignOwner))
@@ -138,12 +224,33 @@ mod tests {
 
         let mut listener = Listener::bind(&run).unwrap();
         let (client, server) = tokio::join!(connect(&run), listener.accept());
-        assert_eq!(pipe_owner(HANDLE(client.unwrap().as_raw_handle())), Some(user));
+        assert_eq!(owner_of(HANDLE(client.unwrap().as_raw_handle())), Some(user));
         server.unwrap();
 
         // The first instance of a name is exclusive, whoever holds it.
         let refused = Listener::bind(&run).err().unwrap();
         assert_eq!(refused.code(), ErrorCode::PathUnsafe);
+    }
+
+    #[test]
+    fn the_stop_signal_reaches_the_daemon_of_its_directory_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let [run, other] = ["run", "other"].map(|name| directory.path().join(name));
+        for place in [&run, &other] {
+            crate::private_dir::ensure(place).unwrap();
+        }
+        assert_eq!(StopSignal::send(&run).unwrap_err().code(), ErrorCode::DaemonUnavailable);
+        let signal = StopSignal::listen(&run).unwrap();
+        let bystander = StopSignal::listen(&other).unwrap();
+        StopSignal::send(&run).unwrap();
+        signal.wait();
+        // SAFETY: the handle is open.
+        let waited = unsafe { WaitForSingleObject(bystander.0, 0) };
+        assert_eq!(waited, windows::Win32::Foundation::WAIT_TIMEOUT);
+        // What an earlier daemon was asked does not stop the next one.
+        let next = StopSignal::listen(&run).unwrap();
+        // SAFETY: the handle is open.
+        assert_eq!(unsafe { WaitForSingleObject(next.0, 0) }, windows::Win32::Foundation::WAIT_TIMEOUT);
     }
 
     #[tokio::test]

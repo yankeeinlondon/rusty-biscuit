@@ -7,22 +7,21 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use observed_mqtt::engine::{Engine, Handle};
+use observed_mqtt::engine::{Engine, Handle, Options};
 use observed_mqtt::ipc::Endpoint;
-use observed_mqtt::model::ConnectionState;
-use observed_mqtt::wire::{ConnectionsQuery, StatusQuery};
+use observed_mqtt::wire::StatusQuery;
 use observed_mqtt::{Config, Error, ErrorCode};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tracing::{error, info};
 
-use crate::Outcome;
-use observed_mqtt_daemon::server::{Limits, serve};
+use crate::command::Outcome;
+use crate::server::{Limits, serve};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Collect until asked to stop. `false` means that the stop was not clean.
-pub async fn run(config: Config, stop_timeout: Duration) -> Outcome {
+pub async fn run(config: Config, stop_timeout: Duration, managed: bool) -> Outcome {
     // First, so that a request to stop during a slow start is not lost.
     let mut stop_requested = StopRequest::listen().map_err(|_| {
         Error::new(ErrorCode::DaemonUnavailable, "cannot receive stop signals on this system")
@@ -30,8 +29,13 @@ pub async fn run(config: Config, stop_timeout: Duration) -> Outcome {
     config.prepare_directories()?;
     let claim = Endpoint::new(&config.runtime_dir)?.claim()?;
     let listener = claim.listen()?;
+    #[cfg(windows)]
+    if managed {
+        stop_requested.listen_for_signal(&config.runtime_dir)?;
+    }
     let profiles = config.profiles.len();
-    let mut engine = Engine::start(config).await?;
+    let options = Options { managed, ..Options::new(config.storage) };
+    let mut engine = Engine::start_with(config, options).await?;
     let handle = engine.handle();
 
     let (stopping, stopped) = watch::channel(false);
@@ -76,15 +80,13 @@ async fn report(handle: &Handle) {
     ticks.tick().await;
     loop {
         ticks.tick().await;
-        let connections = handle.connections(&ConnectionsQuery { limit: None, cursor: None }).await;
-        let status = handle.status(&StatusQuery { request_id: None }).await;
-        let (Ok(connections), Ok(status)) = (connections, status) else { continue };
-        let (connections, status) = (connections.data.items, status.data);
-        let ready = connections.iter().filter(|found| found.state == ConnectionState::Ready).count();
+        let Ok(status) = handle.status(&StatusQuery { request_id: None }).await else { continue };
+        let status = status.data;
         let activity = handle.activity();
         info!(
             ready = status.ready,
-            profiles_ready = ready,
+            idle = status.idle,
+            profiles_ready = status.profiles_ready,
             queued_messages = status.queue.messages,
             queued_bytes = status.queue.bytes,
             stored = activity.stored,
@@ -130,6 +132,8 @@ struct StopRequest {
     close: tokio::signal::windows::CtrlClose,
     logoff: tokio::signal::windows::CtrlLogoff,
     shutdown: tokio::signal::windows::CtrlShutdown,
+    /// From `mqttd service`, for a daemon without a console.
+    signal: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 #[cfg(windows)]
@@ -142,11 +146,32 @@ impl StopRequest {
             close: windows::ctrl_close()?,
             logoff: windows::ctrl_logoff()?,
             shutdown: windows::ctrl_shutdown()?,
+            signal: None,
         })
     }
 
+    /// The caller must have claimed the runtime directory.
+    fn listen_for_signal(&mut self, runtime_dir: &std::path::Path) -> Result<(), Error> {
+        let signal = observed_mqtt::ipc::StopSignal::listen(runtime_dir)?;
+        let (asked, received) = tokio::sync::oneshot::channel();
+        // Ends with the process. A task would keep the runtime from ending.
+        std::thread::spawn(move || {
+            signal.wait();
+            let _ = asked.send(());
+        });
+        self.signal = Some(received);
+        Ok(())
+    }
+
     async fn wait(&mut self) -> &'static str {
+        let signal = async {
+            match &mut self.signal {
+                Some(signal) => drop(signal.await),
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            () = signal => "mqttd service stop",
             _ = self.ctrl_c.recv() => "Ctrl-C",
             _ = self.ctrl_break.recv() => "Ctrl-Break",
             _ = self.close.recv() => "console closed",

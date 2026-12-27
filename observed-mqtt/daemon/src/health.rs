@@ -2,18 +2,13 @@
 
 use std::path::PathBuf;
 
-use observed_mqtt::ipc::Endpoint;
 use observed_mqtt::model::{Cursor, ConnectionState};
 use observed_mqtt::wire::{ConnectionsQuery, StatusQuery};
-use observed_mqtt::{Client, Error, ErrorCode, locations};
 
-use crate::Outcome;
+use crate::command::{Outcome, client};
 
 pub async fn check(runtime_dir: Option<PathBuf>, live: bool) -> Outcome {
-    let runtime_dir = runtime_dir.or_else(locations::runtime_dir).ok_or_else(|| {
-        Error::new(ErrorCode::DaemonUnavailable, "name the runtime directory with --runtime-dir")
-    })?;
-    let client = Client::new(Endpoint::new(&runtime_dir)?);
+    let client = client(runtime_dir)?;
     if live {
         client.live().await?;
         eprintln!("mqttd: alive");
@@ -28,11 +23,15 @@ pub async fn check(runtime_dir: Option<PathBuf>, live: bool) -> Outcome {
     if !status.storage.writable {
         eprintln!("  the archive cannot be written");
     }
+    if status.idle {
+        eprintln!("  no broker is enabled");
+        return Ok(false);
+    }
     let mut cursor: Option<Cursor> = None;
     loop {
         let page = client.connections(&ConnectionsQuery { limit: None, cursor }).await?.data;
         for connection in page.items {
-            if connection.state == ConnectionState::Ready {
+            if matches!(connection.state, ConnectionState::Ready | ConnectionState::Disabled) {
                 continue;
             }
             let reason = connection.last_error.map(|error| format!(": {error}")).unwrap_or_default();

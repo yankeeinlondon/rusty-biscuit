@@ -32,8 +32,10 @@ engine = [
     "dep:futures-util",
     "dep:mqtt311",
     "dep:mqtt5",
+    "dep:mqtt_core",
     "dep:rustls-native-certs",
     "dep:sqlx",
+    "dep:tokio-rustls",
     "dep:tracing",
 ]
 
@@ -51,9 +53,6 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Names the offending field in a rejected configuration or request.
 serde_path_to_error = "0.1"
-# Compares control tokens without telling, by the time it takes, how much of a
-# guess was right.
-subtle = "2.6"
 # Who this user is, and whether two paths name one directory.
 sniff = { path = "../../sniff/lib" }
 thiserror = "2.0"
@@ -65,8 +64,9 @@ uuid = { version = "1", features = ["serde", "v4"] }
 # Clears passwords from memory.
 zeroize = "1.8"
 
-# Names the WebSocket errors the MQTT clients return; must match their version.
-async-tungstenite = { version = "0.35", default-features = false, features = ["handshake"], optional = true }
+# Names the WebSocket errors the MQTT clients return, and opens the WebSocket of
+# a trial; must match their version.
+async-tungstenite = { version = "0.35", default-features = false, features = ["handshake", "tokio-runtime"], optional = true }
 # Free disk space. The archive's lock is the standard library's.
 fs4 = { version = "0.13", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
@@ -77,11 +77,16 @@ futures-util = { version = "0.3", default-features = false, optional = true }
 # whole process on its first random bytes when the CPU is saturated.
 mqtt311 = { package = "rumqttc-v4-next", version = "=0.35.0", default-features = false, features = ["use-rustls-ring", "websocket"], optional = true }
 mqtt5 = { package = "rumqttc-next", version = "=0.35.0", default-features = false, features = ["use-rustls-ring", "websocket"], optional = true }
+# What both clients are built on. A trial hands them a connection it made itself,
+# and this has their WebSocket adapter.
+mqtt_core = { package = "rumqttc-core-next", version = "=0.35.0", default-features = false, features = ["use-rustls-ring", "websocket"], optional = true }
 # Pinned to `research`'s version: 0.8.0 is the release whose `libsqlite3-sys`
 # matches `rusqlite` 0.31, and only one crate may link `sqlite3`.
 sqlx = { version = "=0.8.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"], optional = true }
 # The platform's trust roots, for a profile without its own `ca_file`.
 rustls-native-certs = { version = "0.8", optional = true }
+# Secures the connection of a trial, and gives it back when that fails.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"], optional = true }
 tracing = { version = "0.1", optional = true }
 
 # Files opened relative to a directory that was checked, without following links.
@@ -95,6 +100,7 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]

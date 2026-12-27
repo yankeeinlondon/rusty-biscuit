@@ -1,11 +1,11 @@
 $schema:
-    - version: literal(1; required)
+    - version: literal(2; required)
       request_id: string(required)
       ok: literal(true; required)
       data: status(required)
       warnings: warning[]@../types.yaml -> left out when there are none
       $constraints: { closed: true }
-    - version: literal(1; required)
+    - version: literal(2; required)
       request_id: string(required)
       ok: literal(false; required)
       error: failure(required)@../types.yaml
@@ -14,13 +14,14 @@ types:
     status:
         version: string(required)
         uptime_seconds: number(integer; min(0); required)
-        ready: boolean(required) -> the archive can be written and every profile is ready
+        ready: boolean(required) -> the archive can be written, and every enabled profile, at least one, is ready
+        idle: boolean(required) -> no profile is enabled
+        profiles_ready: number(integer; min(0); required) -> enabled profiles that are ready
         storage: storage(required)
         queue: queue(required)
         active_gaps: number(integer; min(0); required)
         last_commit: string
-        capabilities: string[](required) -> the operations this mqttd allows, with the given control token
-        receipt: receipt@../types.yaml -> what --request-id asked for, left out when there is no record of it
+        receipt: recorded-receipt@../types.yaml -> what --request-id asked for, left out when there is no record of it
     storage:
         writable: boolean(required)
         payload_bytes: number(integer; min(0); required)

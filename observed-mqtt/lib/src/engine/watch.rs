@@ -8,7 +8,7 @@
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
-use super::{ProfileState, Shared, unavailable};
+use super::{Phase, ProfileState, Shared, unavailable};
 use crate::error::{Error, ErrorCode, ErrorDetail};
 use crate::model::{Grant, StopReason, WatchBatch};
 use crate::query::{Advance, Answer, Reader, Tail};
@@ -26,17 +26,14 @@ pub(super) async fn watch(
 ) -> Result<Answer<WatchBatch>, Error> {
     let _places = (admit(&shared.watches, query)?, admit(&profile.watches, query)?);
     if !is_covered(profile, query) {
-        let message = "no accepted subscription covers the whole filter";
-        return Err(Error::new(ErrorCode::WatchUncovered, message).with_detail(ErrorDetail::Filter {
-            profile: query.profile.clone(),
-            filter: query.filter.clone(),
-        }));
+        return Err(uncovered(query));
     }
     let deadline = Instant::now() + query.wait();
 
     // Registered first, so a commit from here on is either part of the value
     // read next or announced later.
     let mut feed = profile.feed.subscribe();
+    let mut phase = profile.phase.subscribe();
     let newest = *feed.borrow_and_update();
     let mut tail = Tail::start(reader, query, newest, (shared.clock)()).await?;
     let stop = loop {
@@ -49,11 +46,19 @@ pub(super) async fn watch(
         tokio::select! {
             biased;
             () = shared.stopped() => return Err(unavailable()),
+            // A session that comes after this one says nothing here.
+            _ = phase.wait_for(|phase| *phase != Phase::Active) => return Err(uncovered(query)),
             changed = feed.changed() => changed.map_err(|_| unavailable())?,
             () = tokio::time::sleep_until(deadline) => break StopReason::Deadline,
         }
     };
     tail.finish(reader, stop, (shared.clock)()).await
+}
+
+fn uncovered(query: &WatchQuery) -> Error {
+    let message = "no accepted subscription covers the whole filter";
+    let (profile, filter) = (query.profile.clone(), query.filter.clone());
+    Error::new(ErrorCode::WatchUncovered, message).with_detail(ErrorDetail::Filter { profile, filter })
 }
 
 fn admit(places: &std::sync::Arc<Semaphore>, query: &WatchQuery) -> Result<OwnedSemaphorePermit, Error> {

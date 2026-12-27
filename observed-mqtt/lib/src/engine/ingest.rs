@@ -6,6 +6,10 @@
 //! only then sends the acknowledgements that came with the messages. A message
 //! holds its place in the budget until its fate is recorded.
 //!
+//! Every session has a lane of its own in the queue. When the session is retired,
+//! its lane is closed first and removed only once the archive has everything
+//! that was in it, so a later session never answers for it.
+//!
 //! Whatever is not stored is recorded as a gap by the same writer, so losses
 //! and messages reach the archive in order.
 
@@ -21,11 +25,11 @@ use tracing::{info, warn};
 use super::{Clock, Shared, control};
 use crate::broker::{Ack, Publish};
 use crate::config::{Limits, Storage};
-use crate::control::receipt::{Conclusion, Denial, Intent};
+use crate::control::receipt::{Conclusion, Intent};
 use crate::error::{Error, ErrorCode, ErrorDetail, StorageProblem};
 use crate::model::{ConnectionGeneration, Gap, GapReason, QueueStatus};
 use crate::profile::{ProfileId, Qos};
-use crate::store::{Delivery, Heartbeat, Store};
+use crate::store::{Delivery, Heartbeat, Store, Transition};
 use crate::time::Timestamp;
 use crate::topic::{TopicFilter, TopicName};
 
@@ -65,13 +69,15 @@ pub(super) enum Offer {
     /// A QoS 1 message was over a size limit. The caller must record the loss
     /// and close the connection, since the message stays unacknowledged.
     Oversize { topic: TopicName, at: Timestamp },
-    /// The gate is not open.
+    /// The gate or the session's lane is closed.
     Closed,
 }
 
 pub(super) struct Queue {
     state: Mutex<State>,
     gate: watch::Sender<Gate>,
+    /// Signaled when a lane may have become empty.
+    settled: watch::Sender<()>,
     /// Signaled when the writer may have something to do sooner than it knows.
     work: Notify,
     limits: Limits,
@@ -79,10 +85,14 @@ pub(super) struct Queue {
     clock: Clock,
 }
 
+/// Names the lane of one session. Never used again for another one.
+pub(super) type LaneKey = u64;
+
 struct State {
-    lanes: Vec<Lane>,
-    /// The lane that the next batch starts with.
-    turn: usize,
+    lanes: BTreeMap<LaneKey, Lane>,
+    next_key: LaneKey,
+    /// The lane that the next batch starts with, or the first one after it.
+    turn: LaneKey,
     /// Across all lanes, including what the writer has taken.
     bytes: u64,
     waiting: usize,
@@ -92,13 +102,21 @@ struct State {
     halted_at: Option<Timestamp>,
 }
 
-#[derive(Default)]
 struct Lane {
+    profile: ProfileId,
+    /// The session is not being retired.
+    open: bool,
     waiting: VecDeque<Item>,
     /// Including what the writer has taken but not finished.
     messages: usize,
     bytes: u64,
     drops: Option<Drops>,
+}
+
+impl Lane {
+    fn is_settled(&self) -> bool {
+        self.messages == 0 && self.drops.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -110,7 +128,7 @@ struct Drops {
 }
 
 struct Item {
-    lane: usize,
+    lane: LaneKey,
     bytes: u64,
     queued: Instant,
     content: Content,
@@ -120,7 +138,7 @@ enum Content {
     /// With the acknowledgement of a QoS 1 message, to send once it is stored.
     Message(Delivery, Option<Ack>),
     /// A QoS 0 message over a size limit. Only the loss is recorded.
-    Oversize { topic: TopicName, at: Timestamp },
+    Oversize { profile: ProfileId, topic: TopicName, at: Timestamp },
 }
 
 impl Item {
@@ -133,9 +151,10 @@ impl Item {
 }
 
 impl Queue {
-    pub fn new(lanes: usize, limits: Limits, batch: Storage, clock: Clock) -> Self {
+    pub fn new(limits: Limits, batch: Storage, clock: Clock) -> Self {
         let state = State {
-            lanes: (0..lanes).map(|_| Lane::default()).collect(),
+            lanes: BTreeMap::new(),
+            next_key: 0,
             turn: 0,
             bytes: 0,
             waiting: 0,
@@ -147,6 +166,7 @@ impl Queue {
         Self {
             state: Mutex::new(state),
             gate: watch::Sender::new(Gate::Open(0)),
+            settled: watch::Sender::new(()),
             work: Notify::new(),
             limits,
             batch,
@@ -162,21 +182,61 @@ impl Queue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Make a lane for a new session of `profile`.
+    pub fn open_lane(&self, profile: ProfileId) -> LaneKey {
+        let mut state = self.lock();
+        let key = state.next_key;
+        state.next_key += 1;
+        let lane =
+            Lane { profile, open: true, waiting: VecDeque::new(), messages: 0, bytes: 0, drops: None };
+        state.lanes.insert(key, lane);
+        key
+    }
+
+    /// Accept nothing more in a lane, and have the writer store what is in it
+    /// without delay. Returns the moment that collection ended.
+    pub fn close_lane(&self, key: LaneKey) -> Timestamp {
+        let mut state = self.lock();
+        if let Some(lane) = state.lanes.get_mut(&key) {
+            lane.open = false;
+        }
+        self.work.notify_one();
+        (self.clock)()
+    }
+
+    /// Wait until the fate of everything in a closed lane is recorded, and then
+    /// remove the lane.
+    pub async fn remove_lane(&self, key: LaneKey) {
+        let mut settled = self.settled.subscribe();
+        loop {
+            {
+                let mut state = self.lock();
+                if state.lanes.get(&key).is_none_or(Lane::is_settled) {
+                    state.lanes.remove(&key);
+                    return;
+                }
+            }
+            // The sender lives as long as `self`.
+            let _ = settled.changed().await;
+        }
+    }
+
     /// Take responsibility for a message, if there is room.
     ///
     /// The receive time is read under the same lock that closes the gate, so a
     /// message stamped before a halt or a stop is always accepted.
     pub fn offer(
         &self,
-        lane: usize,
-        profile: &ProfileId,
+        key: LaneKey,
         generation: ConnectionGeneration,
         publish: Publish,
     ) -> Offer {
         let mut state = self.lock();
-        if !state.open {
+        let is_open = state.open;
+        let total = state.bytes;
+        let Some(lane) = state.lanes.get_mut(&key).filter(|lane| is_open && lane.open) else {
             return Offer::Closed;
-        }
+        };
         let at = (self.clock)();
         let topic_bytes = publish.topic.as_str().len() as u64;
         let fits = publish.payload.len() as u64 <= self.limits.message_bytes;
@@ -186,7 +246,7 @@ impl Queue {
             Some(properties) if fits => {
                 let bytes = topic_bytes + publish.payload.len() as u64 + properties.size() as u64;
                 let delivery = Delivery {
-                    profile: profile.clone(),
+                    profile: lane.profile.clone(),
                     generation,
                     topic: publish.topic,
                     received_at: at,
@@ -199,19 +259,20 @@ impl Queue {
                 (bytes, Content::Message(delivery, publish.ack))
             }
             _ if acknowledged => return Offer::Oversize { topic: publish.topic, at },
-            _ => (topic_bytes, Content::Oversize { topic: publish.topic, at }),
+            _ => {
+                let profile = lane.profile.clone();
+                (topic_bytes, Content::Oversize { profile, topic: publish.topic, at })
+            }
         };
 
-        let total = state.bytes;
-        let target = &mut state.lanes[lane];
-        let room = target.messages < self.limits.queue_messages as usize
-            && target.bytes + bytes <= self.limits.queue_bytes
+        let room = lane.messages < self.limits.queue_messages as usize
+            && lane.bytes + bytes <= self.limits.queue_bytes
             && total + bytes <= MAX_QUEUED_BYTES;
         if !room {
             if acknowledged {
                 return Offer::Refused(at);
             }
-            let drops = target.drops.get_or_insert(Drops { since: at, count: 0, recorded: false });
+            let drops = lane.drops.get_or_insert(Drops { since: at, count: 0, recorded: false });
             drops.count += 1;
             if drops.count == 1 {
                 self.work.notify_one();
@@ -219,16 +280,16 @@ impl Queue {
             return Offer::Dropped;
         }
 
-        let item = Item { lane, bytes, queued: Instant::now(), content };
+        let item = Item { lane: key, bytes, queued: Instant::now(), content };
+        let payload = item.payload();
+        lane.messages += 1;
+        lane.bytes += bytes;
+        lane.waiting.push_back(item);
         let was_due = self.is_full_batch(&state);
         let was_empty = state.waiting == 0;
         state.waiting += 1;
-        state.waiting_payload += item.payload();
+        state.waiting_payload += payload;
         state.bytes += bytes;
-        let target = &mut state.lanes[lane];
-        target.messages += 1;
-        target.bytes += bytes;
-        target.waiting.push_back(item);
         if was_empty || (!was_due && self.is_full_batch(&state)) {
             self.work.notify_one();
         }
@@ -242,9 +303,9 @@ impl Queue {
     /// When the next batch must be written: `None` with nothing waiting.
     fn due(&self) -> Option<Instant> {
         let state = self.lock();
-        let oldest = state.lanes.iter().filter_map(|lane| lane.waiting.front()).map(|item| item.queued);
-        let oldest = oldest.min()?;
-        if self.is_full_batch(&state) {
+        let waiting = || state.lanes.values().filter(|lane| !lane.waiting.is_empty());
+        let oldest = waiting().filter_map(|lane| lane.waiting.front()).map(|item| item.queued).min()?;
+        if self.is_full_batch(&state) || waiting().any(|lane| !lane.open) {
             return Some(oldest);
         }
         Some(oldest + Duration::from_millis(u64::from(self.batch.batch_ms)))
@@ -255,39 +316,41 @@ impl Queue {
     fn take(&self) -> Vec<Item> {
         let mut state = self.lock();
         let state = &mut *state;
-        let lanes = state.lanes.len();
-        let (mut batch, mut payload, mut skipped) = (Vec::new(), 0, 0);
-        while batch.len() < self.batch.batch_messages as usize && skipped < lanes {
-            let Some(item) = state.lanes[state.turn].waiting.front() else {
-                state.turn = (state.turn + 1) % lanes;
-                skipped += 1;
-                continue;
-            };
-            if !batch.is_empty() && payload + item.payload() > BATCH_BYTES {
+        let (mut batch, mut payload) = (Vec::new(), 0);
+        while batch.len() < self.batch.batch_messages as usize {
+            let waits = |(_, lane): &(&LaneKey, &mut Lane)| !lane.waiting.is_empty();
+            let later = state.lanes.range(state.turn..).find(|(_, lane)| !lane.waiting.is_empty());
+            let from = later.map_or(0, |(key, _)| *key);
+            let Some((key, lane)) = state.lanes.range_mut(from..).find(waits) else { break };
+            let next = lane.waiting.front().map_or(0, Item::payload);
+            if !batch.is_empty() && payload + next > BATCH_BYTES {
                 break;
             }
-            payload += item.payload();
-            batch.extend(state.lanes[state.turn].waiting.pop_front());
-            state.turn = (state.turn + 1) % lanes;
-            skipped = 0;
+            payload += next;
+            batch.extend(lane.waiting.pop_front());
+            state.turn = key + 1;
         }
         state.waiting -= batch.len();
         state.waiting_payload -= payload;
         batch
     }
 
-    fn release(&self, held: &[(usize, u64)]) {
+    fn release(&self, held: &[(LaneKey, u64)]) {
         let mut state = self.lock();
-        for (lane, bytes) in held {
+        for (key, bytes) in held {
             state.bytes -= bytes;
-            state.lanes[*lane].messages -= 1;
-            state.lanes[*lane].bytes -= bytes;
+            // A lane stays while anything of it is held.
+            if let Some(lane) = state.lanes.get_mut(key) {
+                lane.messages -= 1;
+                lane.bytes -= bytes;
+            }
         }
+        self.settled.send_replace(());
     }
 
     pub fn status(&self) -> QueueStatus {
         let state = self.lock();
-        let messages = state.lanes.iter().map(|lane| lane.messages as u64).sum();
+        let messages = state.lanes.values().map(|lane| lane.messages as u64).sum();
         QueueStatus { messages, bytes: state.bytes }
     }
 
@@ -337,20 +400,25 @@ impl Queue {
 /// request.
 pub(super) enum Op {
     Connected {
-        lane: usize,
+        lane: LaneKey,
+        profile: ProfileId,
         filters: Vec<TopicFilter>,
         at: Timestamp,
         reply: oneshot::Sender<ConnectionGeneration>,
     },
     Subscribed {
-        lane: usize,
+        profile: ProfileId,
         /// Each filter with the QoS asked for and the QoS granted.
         answers: Vec<(TopicFilter, Qos, Option<Qos>)>,
         at: Timestamp,
         reply: oneshot::Sender<()>,
     },
-    Disconnected { lane: usize, reason: GapReason, at: Timestamp },
-    Lost { lane: usize, gap: Gap },
+    Disconnected { lane: LaneKey, profile: ProfileId, reason: GapReason, at: Timestamp },
+    Lost { profile: ProfileId, gap: Gap },
+    /// Sessions have ended, and others are about to begin. Sent after the
+    /// former have reported everything. Never tried again: the caller cannot
+    /// go on without it.
+    Transition { changes: Vec<Transition>, reply: oneshot::Sender<Result<(), Error>> },
     Audit(Audit),
 }
 
@@ -361,28 +429,15 @@ pub(super) enum Audit {
     Intent { intent: Intent, reply: oneshot::Sender<Result<(), Error>> },
     /// Kept until it is recorded, whether or not anyone still waits.
     Conclusion { conclusion: Conclusion, reply: oneshot::Sender<()> },
-    Denial { denial: Denial, reply: oneshot::Sender<()> },
 }
 
 impl Op {
-    /// `None` when it does not concern the collection of one profile.
-    fn lane(&self) -> Option<usize> {
-        match self {
-            Op::Connected { lane, .. }
-            | Op::Subscribed { lane, .. }
-            | Op::Disconnected { lane, .. }
-            | Op::Lost { lane, .. } => Some(*lane),
-            Op::Audit(_) => None,
-        }
-    }
-
     /// Whoever asked is gone, and only they cared.
     fn is_abandoned(&self) -> bool {
         match self {
             Op::Connected { reply, .. } => reply.is_closed(),
             Op::Subscribed { reply, .. } => reply.is_closed(),
             Op::Audit(Audit::Intent { reply, .. }) => reply.is_closed(),
-            Op::Audit(Audit::Denial { reply, .. }) => reply.is_closed(),
             _ => false,
         }
     }
@@ -408,10 +463,10 @@ pub(super) fn oversize(topic: &TopicName, at: Timestamp) -> Gap {
 #[derive(Default)]
 struct Batch {
     messages: Vec<Delivery>,
-    oversize: VecDeque<(usize, Gap)>,
+    oversize: VecDeque<(ProfileId, Gap)>,
     /// Of `messages`, in the order received.
     acks: Vec<Ack>,
-    held: Vec<(usize, u64)>,
+    held: Vec<(LaneKey, u64)>,
 }
 
 /// The owner of the archive.
@@ -482,7 +537,7 @@ impl Writer {
         while let Ok(op) = self.ops.try_recv() {
             self.pending.push_back(op);
         }
-        let settled = self.shared.queue.lock().lanes.iter().all(|lane| lane.drops.is_none());
+        let settled = self.shared.queue.lock().lanes.values().all(|lane| lane.drops.is_none());
         settled && self.pending.is_empty() && self.shared.queue.due().is_none()
     }
 
@@ -494,7 +549,7 @@ impl Writer {
         if self.halted.is_none() {
             warn!(code = %error.code(), "the archive cannot be written; collection is halted");
         }
-        self.refuse_intents(&error);
+        self.refuse_changes(&error);
         self.halted = Some(Halted { low_space: error.code() == ErrorCode::StorageLowSpace, delay });
         self.shared.set_fault(Some(error));
         self.shared.queue.halt();
@@ -502,13 +557,16 @@ impl Writer {
     }
 
     /// A change must not go ahead later, when nobody expects it any more.
-    fn refuse_intents(&mut self, error: &Error) {
+    fn refuse_changes(&mut self, error: &Error) {
         while let Ok(op) = self.ops.try_recv() {
             self.pending.push_back(op);
         }
         for op in std::mem::take(&mut self.pending) {
             match op {
                 Op::Audit(Audit::Intent { reply, .. }) => {
+                    let _ = reply.send(Err(error.clone()));
+                }
+                Op::Transition { reply, .. } => {
                     let _ = reply.send(Err(error.clone()));
                 }
                 op => self.pending.push_back(op),
@@ -576,50 +634,48 @@ impl Writer {
                 self.pending.pop_front();
                 continue;
             }
-            let Some(lane) = op.lane() else {
-                self.audit().await?;
-                continue;
-            };
-            {
-                // The archive ends a profile's open gaps when its connection
-                // changes, so the count has to be there first.
-                if matches!(op, Op::Connected { .. } | Op::Disconnected { .. }) {
-                    close_drops(&mut self.store, &self.shared, lane).await?;
+            match op {
+                Op::Connected { lane, profile, filters, at, .. } => {
+                    // The archive ends a profile's open gaps when its connection
+                    // changes, so the count has to be there first.
+                    close_drops(&mut self.store, &self.shared, *lane).await?;
+                    let generation = self.store.connected(profile, filters, *at).await?;
+                    if let Some(Op::Connected { reply, .. }) = self.pending.pop_front() {
+                        // A session that is gone needs no answer.
+                        let _ = reply.send(generation);
+                    }
                 }
-                let profile = self.shared.profile_id(lane);
-                match op {
-                    Op::Connected { filters, at, .. } => {
-                        let generation = self.store.connected(profile, filters, *at).await?;
-                        if let Some(Op::Connected { reply, .. }) = self.pending.pop_front() {
-                            // A session that is gone needs no answer.
-                            let _ = reply.send(generation);
-                        }
-                        continue;
+                Op::Subscribed { profile, answers, at, .. } => {
+                    for (filter, requested, granted) in answers {
+                        self.store.subscribed(profile, filter, *requested, *granted, *at).await?;
                     }
-                    Op::Subscribed { answers, at, .. } => {
-                        for (filter, requested, granted) in answers {
-                            self.store.subscribed(profile, filter, *requested, *granted, *at).await?;
-                        }
-                        if let Some(Op::Subscribed { reply, .. }) = self.pending.pop_front() {
-                            let _ = reply.send(());
-                        }
-                        continue;
+                    if let Some(Op::Subscribed { reply, .. }) = self.pending.pop_front() {
+                        let _ = reply.send(());
                     }
-                    Op::Disconnected { reason, at, .. } => {
-                        self.store.disconnected(profile, *reason, *at).await?;
-                    }
-                    Op::Lost { gap, .. } => self.store.record_gap(profile, gap).await?,
-                    Op::Audit(_) => unreachable!("it has no lane"),
                 }
+                Op::Disconnected { lane, profile, reason, at } => {
+                    close_drops(&mut self.store, &self.shared, *lane).await?;
+                    self.store.disconnected(profile, *reason, *at).await?;
+                    self.pending.pop_front();
+                }
+                Op::Lost { profile, gap } => {
+                    self.store.record_gap(profile, gap).await?;
+                    self.pending.pop_front();
+                }
+                Op::Transition { .. } | Op::Audit(_) => self.answer_next().await?,
             }
-            self.pending.pop_front();
         }
         Ok(())
     }
 
-    /// Record the audit entry that is next.
-    async fn audit(&mut self) -> Result<(), Error> {
+    /// Record the next entry, which is one that is answered even when it fails.
+    async fn answer_next(&mut self) -> Result<(), Error> {
         match self.pending.pop_front() {
+            Some(Op::Transition { changes, reply }) => {
+                let recorded = self.store.transition(&changes).await;
+                let _ = reply.send(recorded.clone());
+                recorded
+            }
             Some(Op::Audit(Audit::Intent { intent, reply })) => {
                 let recorded = match self.store.check_space() {
                     Ok(()) => self.store.record_intent(&intent).await,
@@ -645,11 +701,6 @@ impl Writer {
                 let _ = reply.send(());
                 Ok(())
             }
-            Some(Op::Audit(Audit::Denial { denial, reply })) => {
-                self.store.record_denial(&denial).await?;
-                let _ = reply.send(());
-                Ok(())
-            }
             other => {
                 self.pending.extend(other);
                 Ok(())
@@ -659,21 +710,22 @@ impl Writer {
 
     /// Record new drops at once, and their number when the queue has room.
     async fn record_drops(&mut self) -> Result<(), Error> {
-        for lane in 0..self.shared.profiles.len() {
-            let (drops, relieved) = {
-                let state = self.shared.queue.lock();
-                let limits = &self.shared.queue.limits;
-                let current = &state.lanes[lane];
-                let relieved = current.messages <= limits.queue_messages as usize / 2
-                    && current.bytes <= limits.queue_bytes / 2;
-                (current.drops, relieved)
-            };
-            let Some(drops) = drops else { continue };
+        let limits = &self.shared.queue.limits;
+        let dropped: Vec<_> = {
+            let state = self.shared.queue.lock();
+            let dropped = state.lanes.iter().filter_map(|(key, lane)| {
+                let relieved = lane.messages <= limits.queue_messages as usize / 2
+                    && lane.bytes <= limits.queue_bytes / 2;
+                Some((*key, lane.profile.clone(), lane.drops?, relieved))
+            });
+            dropped.collect()
+        };
+        for (key, profile, drops, relieved) in dropped {
             if !drops.recorded {
-                open_drops(&mut self.store, &self.shared, lane, drops).await?;
+                open_drops(&mut self.store, &self.shared, key, &profile, drops).await?;
             }
             if relieved {
-                close_drops(&mut self.store, &self.shared, lane).await?;
+                close_drops(&mut self.store, &self.shared, key).await?;
             }
         }
         Ok(())
@@ -688,8 +740,8 @@ impl Writer {
                     batch.messages.push(delivery);
                     batch.acks.extend(ack);
                 }
-                Content::Oversize { topic, at } => {
-                    batch.oversize.push_back((item.lane, oversize(&topic, at)));
+                Content::Oversize { profile, topic, at } => {
+                    batch.oversize.push_back((profile, oversize(&topic, at)));
                 }
             }
         }
@@ -721,8 +773,8 @@ impl Writer {
                 }
             }
         }
-        while let Some((lane, gap)) = self.batch.oversize.front() {
-            self.store.record_gap(self.shared.profile_id(*lane), gap).await?;
+        while let Some((profile, gap)) = self.batch.oversize.front() {
+            self.store.record_gap(profile, gap).await?;
             self.batch.oversize.pop_front();
             self.shared.activity.oversize.fetch_add(1, Ordering::Relaxed);
         }
@@ -747,8 +799,7 @@ impl Writer {
             let loss = losses.entry(delivery.profile).or_insert((at, at, 0));
             *loss = (loss.0.min(at), loss.1.max(at), loss.2 + 1);
         }
-        for (lane, profile) in self.shared.profiles.iter().enumerate() {
-            let Some((start, end, count)) = losses.remove(&profile.target.profile.id) else { continue };
+        for (profile, (start, end, count)) in losses {
             let gap = Gap {
                 filter: None,
                 reason: GapReason::StorageFailure,
@@ -757,7 +808,7 @@ impl Writer {
                 uncertain: unknown,
                 lost_count: (!unknown).then_some(count),
             };
-            self.pending.push_back(Op::Lost { lane, gap });
+            self.pending.push_back(Op::Lost { profile, gap });
         }
         self.batch.acks.clear();
     }
@@ -769,7 +820,7 @@ impl Writer {
         let until = match &self.halted {
             Some(halted) => now + halted.delay,
             None => {
-                let has_drops = queue.lock().lanes.iter().any(|lane| lane.drops.is_some());
+                let has_drops = queue.lock().lanes.values().any(|lane| lane.drops.is_some());
                 let relief = has_drops.then(|| now + self.shared.tuning.relief);
                 let due = [queue.due(), relief, Some(self.heartbeat_due), Some(self.prune_due)];
                 due.into_iter().flatten().min().unwrap_or(now)
@@ -789,30 +840,39 @@ impl Writer {
     }
 }
 
-async fn open_drops(store: &mut Store, shared: &Shared, lane: usize, drops: Drops) -> Result<(), Error> {
+async fn open_drops(
+    store: &mut Store,
+    shared: &Shared,
+    key: LaneKey,
+    profile: &ProfileId,
+    drops: Drops,
+) -> Result<(), Error> {
     let gap = Gap { end: None, uncertain: false, ..unseen(GapReason::Overload, drops.since) };
-    store.record_gap(shared.profile_id(lane), &gap).await?;
-    if let Some(drops) = &mut shared.queue.lock().lanes[lane].drops {
+    store.record_gap(profile, &gap).await?;
+    if let Some(lane) = shared.queue.lock().lanes.get_mut(&key)
+        && let Some(drops) = &mut lane.drops
+    {
         drops.recorded = true;
     }
     Ok(())
 }
 
-async fn close_drops(store: &mut Store, shared: &Shared, lane: usize) -> Result<(), Error> {
-    let drops = shared.queue.lock().lanes[lane].drops;
-    let Some(drops) = drops else { return Ok(()) };
+async fn close_drops(store: &mut Store, shared: &Shared, key: LaneKey) -> Result<(), Error> {
+    let found = shared.queue.lock().lanes.get(&key).map(|lane| (lane.profile.clone(), lane.drops));
+    let Some((profile, Some(drops))) = found else { return Ok(()) };
     if !drops.recorded {
-        open_drops(store, shared, lane, drops).await?;
+        open_drops(store, shared, key, &profile, drops).await?;
     }
     let at = (shared.clock)();
-    let profile = shared.profile_id(lane);
-    store.close_gap(profile, None, GapReason::Overload, at, Some(drops.count)).await?;
+    store.close_gap(&profile, None, GapReason::Overload, at, Some(drops.count)).await?;
     warn!(%profile, lost = drops.count, "messages were dropped because the queue was full");
-    let mut state = shared.queue.lock();
-    let current = &mut state.lanes[lane].drops;
-    // More may have been dropped since the count was read.
-    *current = current
-        .filter(|current| current.count > drops.count)
-        .map(|current| Drops { since: at, count: current.count - drops.count, recorded: false });
+    if let Some(lane) = shared.queue.lock().lanes.get_mut(&key) {
+        // More may have been dropped since the count was read.
+        lane.drops = lane
+            .drops
+            .filter(|current| current.count > drops.count)
+            .map(|current| Drops { since: at, count: current.count - drops.count, recorded: false });
+    }
+    shared.queue.settled.send_replace(());
     Ok(())
 }

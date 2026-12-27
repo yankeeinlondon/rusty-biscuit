@@ -27,6 +27,8 @@ use crate::private_dir;
 
 pub use codec::{ReadError, read_frame, write_frame};
 pub use platform::{ClientStream, Listener, ServerStream, discard};
+#[cfg(windows)]
+pub use windows::StopSignal;
 
 /// The ownership lock, inside the runtime directory. The file is never
 /// removed; only a held lock means anything.

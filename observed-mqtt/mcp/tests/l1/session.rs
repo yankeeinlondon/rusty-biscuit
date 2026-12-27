@@ -5,9 +5,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use rmcp::ClientHandler;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::service::{RoleClient, RunningService, ServiceError};
-use rmcp::ServiceExt as _;
+use rmcp::service::{ClientLifecycleMode, ClientServiceExt as _, RoleClient, RunningService, ServiceError};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -53,8 +53,8 @@ fn frame(line: &str) -> Value {
 
 /// A session of the MCP library's own client. Every line of standard output is
 /// checked on its way there.
-pub struct Session {
-    pub client: RunningService<RoleClient, ()>,
+pub struct Session<H: ClientHandler = ()> {
+    pub client: RunningService<RoleClient, H>,
     child: Child,
     relay: JoinHandle<()>,
     stderr: JoinHandle<String>,
@@ -62,24 +62,26 @@ pub struct Session {
 
 impl Session {
     pub async fn start(runtime_dir: &Path) -> Self {
-        Self::launch(command(runtime_dir)).await
+        Self::with((), command(runtime_dir), ClientLifecycleMode::Initialize).await
     }
+}
 
-    /// A session that may use the token in `token_file`.
-    pub async fn with_control(runtime_dir: &Path, token_file: &Path) -> Self {
+impl<H: ClientHandler> Session<H> {
+    /// A session with a host that may allow changes.
+    pub async fn with_control(runtime_dir: &Path, host: H) -> Self {
         let mut command = command(runtime_dir);
-        command.arg("--allow-control").arg("--control-token-file").arg(token_file);
-        Self::launch(command).await
+        command.arg("--allow-control");
+        Self::with(host, command, ClientLifecycleMode::Initialize).await
     }
 
-    async fn launch(mut command: Command) -> Self {
+    pub async fn with(host: H, mut command: Command, lifecycle: ClientLifecycleMode) -> Self {
         let mut child = command.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (near, far) = tokio::io::duplex(1 << 20);
         let relay = tokio::spawn(relay(stdout, far));
         let stderr = tokio::spawn(collect(child.stderr.take().unwrap()));
         let transport = (near, child.stdin.take().unwrap());
-        let client = within("the handshake", ().serve(transport)).await.unwrap();
+        let client = within("the handshake", host.serve_with_lifecycle(transport, lifecycle)).await.unwrap();
         Self { client, child, relay, stderr }
     }
 
@@ -118,7 +120,7 @@ pub fn params(tool: &str, arguments: Value) -> CallToolRequestParams {
 /// Check a `tools/call` result and take it apart.
 pub fn checked(result: Value) -> (Value, String) {
     let value = result["structuredContent"].clone();
-    assert_eq!(value["version"], 1, "{result:#}");
+    assert_eq!(value["version"], 2, "{result:#}");
     assert_eq!(result["isError"], json!(value["ok"] == false), "{result:#}");
     let content = result["content"].as_array().unwrap();
     assert_eq!((content.len(), &content[0]["type"]), (1, &json!("text")), "{result:#}");
@@ -154,7 +156,11 @@ pub struct Wire {
 impl Wire {
     /// Start the program and say nothing yet.
     pub fn open(runtime_dir: &Path) -> Self {
-        let mut child = command(runtime_dir).spawn().unwrap();
+        Self::spawn(command(runtime_dir))
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command.spawn().unwrap();
         Self {
             stdin: child.stdin.take(),
             stdout: BufReader::new(child.stdout.take().unwrap()).lines(),
@@ -165,15 +171,26 @@ impl Wire {
 
     /// Start the program and complete the handshake.
     pub async fn start(runtime_dir: &Path) -> (Self, Value) {
-        let mut wire = Self::open(runtime_dir);
+        Self::open(runtime_dir).greet(json!({})).await
+    }
+
+    /// Start a program that may ask for changes, as a host that can show a form.
+    pub async fn with_control(runtime_dir: &Path) -> Self {
+        let mut command = command(runtime_dir);
+        command.arg("--allow-control");
+        Self::spawn(command).greet(json!({ "elicitation": {} })).await.0
+    }
+
+    pub async fn greet(mut self, capabilities: Value) -> (Self, Value) {
+        let wire = &mut self;
         let parameters = json!({
-            "protocolVersion": "2025-11-25", "capabilities": {},
+            "protocolVersion": "2025-11-25", "capabilities": capabilities,
             "clientInfo": { "name": "test", "version": "0" },
         });
         wire.request(json!(0), "initialize", parameters).await;
         let welcome = wire.next().await;
         wire.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()).await;
-        (wire, welcome)
+        (self, welcome)
     }
 
     pub async fn send(&mut self, line: &str) {

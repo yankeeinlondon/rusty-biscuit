@@ -11,7 +11,7 @@ use observed_mqtt::engine::{Engine, Options};
 use observed_mqtt::ipc::{ClientStream, Endpoint};
 use observed_mqtt::model::{ConnectionState, StopReason};
 use observed_mqtt::time::Timestamp;
-use observed_mqtt::wire::{Operation, StatusQuery};
+use observed_mqtt::wire::{Operation, RequestOrigin, StatusQuery};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -23,6 +23,8 @@ use broker::{Broker, LIMIT, Peer, Sent, qos0, qos1, within};
 #[allow(dead_code)]
 #[path = "../../../lib/tests/common/broker.rs"]
 mod broker;
+#[path = "../../../lib/tests/common/private_temp.rs"]
+mod private_temp;
 
 const SHORT: Duration = Duration::from_millis(100);
 
@@ -44,21 +46,15 @@ struct Rig {
     broker: Broker,
     peer: Peer,
     now: Arc<AtomicI64>,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Rig {
     /// A daemon whose profile `venice` is subscribed to everything.
     async fn new(limits: Limits) -> Self {
-        Self::with_control(limits, "").await
-    }
-
-    /// `control` is the configuration's `[control]` section.
-    async fn with_control(limits: Limits, control: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lab-token"), TOKEN).unwrap();
+        let dir = private_temp::private_temp();
         let broker = Broker::new().await;
-        let config = config(dir.path(), &broker, control);
+        let config = config(dir.path(), &broker);
         let endpoint = Endpoint::new(&config.runtime_dir).unwrap();
         let listener = endpoint.claim().unwrap().listen().unwrap();
         // A clock that a test moves by hand makes two answers comparable.
@@ -73,7 +69,7 @@ impl Rig {
         let server = tokio::spawn(serve(listener, engine.handle(), limits, stopped));
         let peer = broker.serve().await;
         let client = Client::new(endpoint.clone());
-        let rig = Self { endpoint, client, engine, stopping, server, broker, peer, now, _dir: dir };
+        let rig = Self { endpoint, client, engine, stopping, server, broker, peer, now, dir };
         rig.until(|state| state == ConnectionState::Ready).await;
         rig
     }
@@ -115,18 +111,12 @@ impl Rig {
     }
 }
 
-const TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-
-const CONTROL: &str = "[control]\nenabled = true\n[[control.grants]]\nprincipal = 'lab'\n\
-                       token_file = 'lab-token'\nprofile = 'venice'\nactions = ['publish']\n\
-                       topic_prefix = 'testing/'\nmax_qos = 1\n";
-
-fn config(dir: &Path, broker: &Broker, control: &str) -> Config {
+fn config(dir: &Path, broker: &Broker) -> Config {
     let path = dir.join("mqtt.toml");
     let text = format!(
         "version = 1\ndata_dir = 'data'\nruntime_dir = 'run'\n[[profiles]]\nid = 'venice'\n\
          url = '{}'\nprotocol = '3.1.1'\nclient_id = 'rb-venice'\n\
-         subscriptions = [{{ filter = '#', qos = 1 }}]\n{control}",
+         subscriptions = [{{ filter = '#', qos = 1 }}]\n",
         broker.url()
     );
     std::fs::write(&path, text).unwrap();
@@ -138,7 +128,7 @@ fn config(dir: &Path, broker: &Broker, control: &str) -> Config {
 const ID: &str = "2da691f2-048c-4dfe-b646-e6f2a715fc28";
 
 fn request(op: &str, args: Value) -> Vec<u8> {
-    let frame = json!({ "version": 1, "request_id": ID, "op": op, "args": args });
+    let frame = json!({ "version": 2, "request_id": ID, "origin": "cli", "op": op, "args": args });
     serde_json::to_vec(&frame).unwrap()
 }
 
@@ -161,6 +151,7 @@ async fn every_observation_gives_a_client_the_answer_of_the_engine() {
     }
     compare! {
         connections {}
+        config_identity {}
         topics { "profile": "venice", "prefix": "home/" }
         latest { "profile": "venice", "filter": "home/#" }
         search { "profile": "venice", "query": "ON" }
@@ -184,7 +175,7 @@ async fn every_observation_gives_a_client_the_answer_of_the_engine() {
 
     let mut expected: Vec<&str> = Operation::ALL
         .iter()
-        .filter(|operation| !operation.is_control())
+        .filter(|operation| !operation.is_mutation())
         .map(|operation| operation.wire_name())
         .collect();
     expected.sort_unstable();
@@ -201,78 +192,70 @@ async fn an_engine_error_reaches_the_client_unchanged() {
     assert_eq!(there, rig.engine.handle().history(&query).await.unwrap_err());
 }
 
+/// A program from before an update may still be running, or be the one that
+/// was updated.
 #[tokio::test]
-async fn every_mutation_is_denied_before_it_reaches_a_broker() {
+async fn a_request_of_another_version_changes_nothing() {
     let mut rig = Rig::new(patient()).await;
     let topic = json!({ "profile": "venice", "topic": "a", "confirm_topic": "a" });
     let mut publish = topic.clone();
     publish["payload"] = json!("on");
     let session = json!({ "profile": "venice" });
-    let mutations = [
+    for (op, args) in [
         ("connect", session.clone()),
         ("disconnect", session),
         ("publish", publish),
         ("clear_retained", topic),
-    ];
-    let controls = Operation::ALL.iter().filter(|operation| operation.is_control()).count();
-    assert_eq!(mutations.len(), controls);
-    for (op, arguments) in mutations {
-        let reply = rig.ask(&request(op, arguments)).await;
-        assert_eq!(reply["error"]["code"], "mqtt.control.denied", "{op}: {reply}");
+    ] {
+        let old = json!({
+            "version": 1, "request_id": ID, "op": op, "args": args, "control_token": "1".repeat(64),
+        });
+        let reply = rig.ask(&serde_json::to_vec(&old).unwrap()).await;
+        assert_eq!(reply["error"]["code"], "mqtt.daemon.incompatible", "{op}: {reply}");
         assert_eq!(reply["request_id"], ID);
         assert!(reply.get("data").is_none());
     }
-    let status = rig.client.status(&StatusQuery { request_id: None }).await.unwrap().data;
-    assert!(status.capabilities.operations().iter().all(|operation| !operation.is_control()));
-
+    assert_eq!(receipt(&rig, ID.parse().unwrap()).await, Value::Null);
     // The next thing the broker hears is the acknowledgement of a new message.
     rig.peer.publish(qos1(7, "a", b"1")).await;
     assert_eq!(rig.peer.next().await, Sent::Puback(7));
 }
 
-/// The frame of a publish that `CONTROL` allows, with the token.
 fn publish() -> RequestFrame {
-    let arguments = json!({ "profile": "venice", "topic": "testing/lamp", "payload": "on", "qos": 1 });
-    let request = Request::from_arguments(Operation::Publish, arguments).unwrap();
-    RequestFrame::new(request).with_token(ControlToken::new(TOKEN).unwrap())
+    let arguments = json!({ "profile": "venice", "topic": "any/lamp", "payload": "on", "qos": 1 });
+    RequestFrame::new(Request::from_arguments(Operation::Publish, arguments).unwrap())
 }
 
 async fn receipt(rig: &Rig, id: Uuid) -> Value {
-    let query = StatusQuery { request_id: Some(id) };
-    let frame = RequestFrame::new(query.into()).with_token(ControlToken::new(TOKEN).unwrap());
-    let reply = rig.client.request::<Value>(&frame).await;
-    reply.outcome.unwrap()["receipt"].clone()
+    let status = rig.client.status(&StatusQuery { request_id: Some(id) }).await.unwrap().data;
+    serde_json::to_value(status.receipt).unwrap()
 }
 
 #[tokio::test]
-async fn a_granted_change_is_made_once_and_can_be_looked_up() {
-    let mut rig = Rig::with_control(patient(), CONTROL).await;
-    let frame = publish();
-    let reply = async {
-        let reply = rig.client.request::<Value>(&frame).await;
-        reply.outcome.unwrap()
-    };
+async fn a_change_is_made_once_and_can_be_looked_up() {
+    let mut rig = Rig::new(patient()).await;
+    let frame = publish().from_origin(RequestOrigin::Mcp);
+    let reply = async { rig.client.request::<Value>(&frame).await.outcome.unwrap() };
     let answer = async {
         let message = rig.peer.published_next().await;
-        assert_eq!((message.topic.as_str(), &message.payload[..]), ("testing/lamp", &b"on"[..]));
+        assert_eq!((message.topic.as_str(), &message.payload[..]), ("any/lamp", &b"on"[..]));
         rig.peer.puback(message.id, 0).await;
     };
-    let (made, ()) = tokio::join!(reply, answer);
-    assert_eq!(made["outcome"], "acknowledged");
+    let (mut made, ()) = tokio::join!(reply, answer);
+    assert_eq!((&made["outcome"], &made["origin"]), (&json!("acknowledged"), &json!("mcp")));
     assert_eq!(made["request_id"], json!(frame.request_id));
+    made["kind"] = json!("profile");
     assert_eq!(receipt(&rig, frame.request_id).await, made);
 
     let again = rig.client.request::<Value>(&frame).await.outcome.unwrap_err();
     assert_eq!(again.code(), ErrorCode::RequestInvalid);
-    let query = StatusQuery { request_id: Some(frame.request_id) };
-    assert_eq!(rig.client.status(&query).await.unwrap_err().code(), ErrorCode::ControlDenied);
     rig.peer.publish(qos1(7, "a", b"1")).await;
     assert_eq!(rig.peer.next().await, Sent::Puback(7), "nothing else was sent");
 }
 
 #[tokio::test]
 async fn a_client_that_hangs_up_does_not_stop_its_change() {
-    let mut rig = Rig::with_control(patient(), CONTROL).await;
+    let mut rig = Rig::new(patient()).await;
     let frame = publish();
     let stream = rig.raw(&frame.encode().unwrap()).await;
     let message = rig.peer.published_next().await;
@@ -283,6 +266,39 @@ async fn a_client_that_hangs_up_does_not_stop_its_change() {
         assert!(started.elapsed() < LIMIT, "the outcome was never recorded");
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+}
+
+/// Whoever asks for a reload must have learned from this very daemon which
+/// configuration it runs with, and cannot make it read another one.
+#[tokio::test]
+async fn a_reload_reaches_only_the_daemon_that_it_names() {
+    let mut rig = Rig::new(patient()).await;
+    let binding = rig.client.config_identity(&args(json!({}))).await.unwrap().data.binding;
+    let path = rig.dir.path().join("mqtt.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("rb-venice", "rb-changed")).unwrap();
+
+    let other = serde_json::from_value(json!("ab".repeat(32))).unwrap();
+    let refused = rig.client.reload(other).await;
+    assert_eq!(refused.outcome.unwrap_err().code(), ErrorCode::DaemonConfigMismatch);
+    for op in ["reload", "config_identity"] {
+        let reply = rig.ask(&request(op, json!({ "path": path }))).await;
+        assert_eq!(reply["error"]["code"], "mqtt.request.invalid");
+        assert!(!reply.to_string().contains("mqtt.toml"), "{reply}");
+    }
+    let unnamed = rig.ask(&request("reload", json!({}))).await;
+    assert_eq!(unnamed["error"]["detail"]["field"], "expected_config", "{unnamed}");
+    rig.peer.publish(qos1(7, "a", b"1")).await;
+    assert_eq!(rig.peer.next().await, Sent::Puback(7), "the session goes on");
+
+    let reply = rig.client.reload(binding).await;
+    let (id, result) = (reply.request_id, reply.outcome.unwrap());
+    assert_eq!(result.changed.len(), 1);
+    assert_eq!(rig.peer.next().await, Sent::Disconnect);
+    assert_eq!(rig.broker.serve().await.connect.client_id, "rb-changed");
+    let recorded = receipt(&rig, id).await;
+    assert_eq!((&recorded["kind"], &recorded["outcome"]), (&json!("reload"), &json!("applied")));
+    assert_eq!(recorded["result"], serde_json::to_value(result).unwrap());
 }
 
 /// Once the daemon may have the request, only a publish can have gone out.
@@ -307,6 +323,15 @@ async fn a_lost_answer_leaves_only_a_publish_in_doubt() {
     for (request, code) in requests {
         let frame = RequestFrame::new(request);
         let hang_up = async {
+            // The question that comes before any change.
+            let mut stream = listener.accept().await.unwrap();
+            let asked: Value = serde_json::from_slice(&read_frame(&mut stream).await.unwrap()).unwrap();
+            let identity = json!({
+                "version": 2, "request_id": asked["request_id"], "ok": true,
+                "data": { "binding": "ab".repeat(32) },
+            });
+            write_frame(&mut stream, &serde_json::to_vec(&identity).unwrap()).await.unwrap();
+            let _ = read_frame(&mut stream).await;
             let mut stream = listener.accept().await.unwrap();
             read_frame(&mut stream).await.unwrap();
         };
@@ -331,7 +356,7 @@ async fn a_malformed_request_is_refused_with_its_reason() {
         (r#""args":{}"#, r#""args":{"a":{"b":1,"b":2}}"#, &nil, "mqtt.request.invalid"),
         (r#""args":{}"#, r#""args":{"extra":1}"#, ID, "mqtt.request.invalid"),
         (r#""op":"status""#, r#""op":"reboot""#, ID, "mqtt.request.invalid"),
-        (r#""version":1"#, r#""version":2"#, ID, "mqtt.daemon.incompatible"),
+        (r#""version":2"#, r#""version":3"#, ID, "mqtt.daemon.incompatible"),
         (ID, "nonsense", &nil, "mqtt.request.invalid"),
     ] {
         let bad = good.replacen(from, to, 1);
@@ -419,6 +444,9 @@ async fn health_is_answered_while_every_query_place_is_taken() {
     assert!(refused.code() == ErrorCode::DaemonBusy && refused.retryable());
     rig.client.live().await.unwrap();
     assert!(rig.client.status(&StatusQuery { request_id: None }).await.unwrap().data.ready);
+    // Neither does a reload wait for somebody else's watch.
+    let binding = rig.client.config_identity(&args(json!({}))).await.unwrap().data.binding;
+    assert_eq!(rig.client.reload(binding).await.outcome.unwrap().unchanged.len(), 1);
     // Hanging up is enough to cancel a query and free its place.
     drop(watches);
     until_admitted(&rig).await;

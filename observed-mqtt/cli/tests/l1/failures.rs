@@ -60,7 +60,7 @@ fn without_a_setting_the_users_own_data_directory_is_used() {
 
 #[tokio::test]
 async fn an_old_daemon_is_told_apart_from_a_missing_one() {
-    let fake = Fake::new(|_| Reply::Envelope(json!({ "version": 2, "ok": true, "data": {} }))).await;
+    let fake = Fake::new(|_| Reply::Envelope(json!({ "version": 3, "ok": true, "data": {} }))).await;
     let ran = ask(&fake.runtime_dir(), &HISTORY).await;
     assert_eq!((ran.code, ran.stdout.as_str()), (Some(1), ""));
     assert!(ran.stderr.contains("mqtt.daemon.incompatible") && ran.stderr.contains("same version"), "{ran:?}");
@@ -73,7 +73,7 @@ async fn an_error_of_the_daemon_is_passed_on_with_the_requests_id() {
     let fake = Fake::new(|_| Reply::Refuse("mqtt.query.timeout", true)).await;
     let ran = ask(&fake.runtime_dir(), &[&HISTORY[..], &["--output", "json"]].concat()).await;
     let expected = json!({
-        "version": 1, "request_id": fake.asked()[0]["request_id"], "ok": false,
+        "version": 2, "request_id": fake.asked()[0]["request_id"], "ok": false,
         "error": { "code": ErrorCode::QueryTimeout, "message": "scripted", "retryable": true },
     });
     assert_eq!((ran.code, ran.json()), (Some(1), expected));
@@ -98,7 +98,7 @@ async fn an_empty_page_with_more_to_come_is_not_the_end() {
     let mut data = page(json!([]));
     data["next_cursor"] = json!("v1.next");
     let fake = Fake::new(move |_| {
-        Reply::Envelope(json!({ "version": 1, "ok": true, "data": data, "warnings": ["mqtt.coverage.gap"] }))
+        Reply::Envelope(json!({ "version": 2, "ok": true, "data": data, "warnings": ["mqtt.coverage.gap"] }))
     })
     .await;
     let ran = ask(&fake.runtime_dir(), &HISTORY).await;

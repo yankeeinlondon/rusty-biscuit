@@ -28,10 +28,13 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use biscuit_hash::blake3_hash_bytes;
 use sniff::filesystem::query::FileIdentity;
 
 use crate::config::Config;
 use crate::error::{ConfigError, Error, ErrorCode, OutputProblem, PathProblem, Violation};
+use crate::locations::DefaultDirs;
+use crate::model::ConfigBinding;
 use crate::private_dir;
 use crate::profile::{BrokerUrl, ClientId, ProfileId, Protocol, Subscription};
 use crate::secret::Password;
@@ -113,6 +116,7 @@ pub struct EditSnapshot {
     path: PathBuf,
     source: Source,
     config: Option<Config>,
+    defaults: DefaultDirs,
 }
 
 impl EditSnapshot {
@@ -130,11 +134,17 @@ impl EditSnapshot {
         Ok(snapshot)
     }
 
+    /// Read the configuration, whether or not it can be changed.
     fn read(path: &Path) -> Result<Self, Error> {
+        Self::read_with(path, &DefaultDirs::standard())
+    }
+
+    /// See [`Config::load_with`].
+    pub(crate) fn read_with(path: &Path, defaults: &DefaultDirs) -> Result<Self, Error> {
         let path = std::path::absolute(path).map_err(|_| Error::path(path, PathProblem::Unusable))?;
         let source = Source::observe(&path)?;
-        let config = source.contents.as_ref().map(|found| Config::from_bytes(&path, &found.bytes));
-        Ok(Self { config: config.transpose()?, path, source })
+        let config = source.contents.as_ref().map(|found| Config::from_bytes(&path, &found.bytes, defaults));
+        Ok(Self { config: config.transpose()?, path, source, defaults: defaults.clone() })
     }
 
     /// `None` when there is no file yet.
@@ -160,6 +170,13 @@ impl EditSnapshot {
     #[must_use]
     pub fn base(&self) -> &Path {
         &self.source.base
+    }
+
+    /// Stands for [`target`](Self::target) and [`base`](Self::base). Replacing
+    /// the file does not change it.
+    #[must_use]
+    pub fn binding(&self) -> ConfigBinding {
+        bind(&self.source)
     }
 
     /// Save `changes` together, or none of them.
@@ -189,6 +206,24 @@ impl EditSnapshot {
     }
 }
 
+/// What [`EditSnapshot::binding`] gives for the configuration at `path`, which
+/// need not be valid or exist.
+pub fn binding_of(path: &Path) -> Result<ConfigBinding, Error> {
+    let path = std::path::absolute(path).map_err(|_| Error::path(path, PathProblem::Unusable))?;
+    Ok(bind(&Source::observe(&path)?))
+}
+
+fn bind(source: &Source) -> ConfigBinding {
+    // The lengths keep two pairs apart whose joined text is equal.
+    let mut bytes = Vec::new();
+    for path in [&source.target, &source.base] {
+        let path = path.as_os_str().as_encoded_bytes();
+        bytes.extend((path.len() as u64).to_le_bytes());
+        bytes.extend(path);
+    }
+    ConfigBinding::from_digest(blake3_hash_bytes(&bytes))
+}
+
 fn stale() -> Error {
     let message = "the configuration changed since it was read; start the edit again";
     Error::new(ErrorCode::ConfigStaleEdit, message)
@@ -207,6 +242,11 @@ impl LockedConfig {
     ///
     /// A file or directory that is read-only is read without a lock.
     pub fn read(path: &Path) -> Result<Self, Error> {
+        Self::read_with(path, &DefaultDirs::standard())
+    }
+
+    /// See [`Config::load_with`].
+    pub(crate) fn read_with(path: &Path, defaults: &DefaultDirs) -> Result<Self, Error> {
         let path = std::path::absolute(path).map_err(|_| Error::path(path, PathProblem::Unusable))?;
         let source = Source::observe(&path)?;
         if source.contents.is_none() {
@@ -217,7 +257,7 @@ impl LockedConfig {
             Err(error) if is_read_only(&error) => None,
             Err(error) => return Err(error),
         };
-        Ok(Self { snapshot: EditSnapshot::read(&path)?, _lock: lock })
+        Ok(Self { snapshot: EditSnapshot::read_with(&path, defaults)?, _lock: lock })
     }
 
     #[must_use]
@@ -235,7 +275,7 @@ impl LockedConfig {
         changes: &[Change],
         reach: &dyn Fn(Step) -> io::Result<()>,
     ) -> Result<Saved, Error> {
-        let EditSnapshot { path, source, config } = &mut self.snapshot;
+        let EditSnapshot { path, source, config, defaults } = &mut self.snapshot;
         source.check_editable()?;
         let interrupted = |error: io::Error| Error::output(path, OutputProblem::from(&error));
 
@@ -249,7 +289,7 @@ impl LockedConfig {
         }
         let bytes = document.text().into_bytes();
         // Its lines are in no file yet, so a location would only mislead.
-        let candidate = Config::from_bytes(path, &bytes).map_err(ConfigError::without_location)?;
+        let candidate = Config::from_bytes(path, &bytes, defaults).map_err(ConfigError::without_location)?;
         if config.as_ref() == Some(&candidate) {
             let obsolete = Obsolete { path: path.clone(), names: Vec::new() };
             return Ok(Saved { config: candidate, file_changed: false, durable: true, obsolete });

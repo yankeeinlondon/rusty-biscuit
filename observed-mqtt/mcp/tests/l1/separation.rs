@@ -110,10 +110,10 @@ async fn closing_the_input_gives_the_places_of_all_watches_back() {
     assert_eq!(other.end().await.code, Some(0));
 }
 
-/// `mqtt_publish` is not offered, and a request for it from any other program is
-/// refused by the daemon as well.
+/// Without `--allow-control` the tools only read. What the user changes with `mqtt` can be looked up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_forged_control_request_changes_nothing() {
+async fn an_agent_changes_nothing_but_can_look_up_a_change() {
+    use observed_mqtt::model::ControlReceipt;
     use observed_mqtt::wire::{Operation, Request, RequestFrame};
     let corpus = include_str!("../../../lib/tests/fixtures/two_profiles.json");
     let mut service = Service::collecting(corpus, NOW).await;
@@ -125,14 +125,20 @@ async fn a_forged_control_request_changes_nothing() {
         (Operation::Publish, json!({ "profile": "venice", "topic": "zigbee2mqtt/a", "payload": "on" })),
         (Operation::ClearRetained, json!({ "profile": "venice", "topic": "a", "confirm_topic": "a" })),
     ] {
-        assert!(session.try_call(operation.mcp_name(), arguments.clone()).await.is_err(), "{operation:?}");
-        let forged = RequestFrame::new(Request::from_arguments(operation, arguments).unwrap());
-        let reply = service.client.request::<Value>(&forged).await;
-        assert_eq!(reply.outcome.unwrap_err().code(), observed_mqtt::ErrorCode::ControlDenied, "{operation:?}");
+        let tool = operation.mcp_name().unwrap();
+        assert!(session.try_call(tool, arguments).await.is_err(), "{operation:?}");
     }
     assert_eq!(session.call("mqtt_connections", json!({})).await.0["data"], before);
-    service.deliver(VENICE, 101, "zigbee2mqtt/kitchen", b"still here").await;
-    let sent = service.sent_until_acknowledged(VENICE, 101).await;
-    assert!(sent.iter().all(|sent| matches!(sent, Sent::Puback(_))), "{sent:?}");
+
+    let publish = json!({ "profile": "venice", "topic": "testing/lamp", "payload": "on" });
+    let frame = RequestFrame::new(Request::from_arguments(Operation::Publish, publish).unwrap());
+    let sent = service.client.request::<ControlReceipt>(&frame).await;
+    let id = sent.request_id;
+    assert_eq!(service.published(VENICE).await.payload, b"on", "the first one that this broker gets");
+    let (status, said) = session.call("mqtt_status", json!({ "request_id": id })).await;
+    let mut expected = serde_json::to_value(sent.outcome.unwrap()).unwrap();
+    expected["kind"] = json!("profile");
+    assert_eq!(status["data"]["receipt"], expected);
+    assert!(said.contains("sent") && !said.contains("testing/lamp"), "{said}");
     assert_eq!(session.end().await.code, Some(0));
 }

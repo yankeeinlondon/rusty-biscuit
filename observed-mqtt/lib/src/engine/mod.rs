@@ -1,7 +1,7 @@
 //! Collecting from brokers, without a user interface.
 //!
 //! [`Engine::start`] takes ownership of the archive and connects every
-//! configured profile. Collection then runs in the background until
+//! enabled profile. Collection then runs in the background until
 //! [`Engine::shutdown`]. A broker that is offline, or that refuses a
 //! subscription, affects its own profile only.
 //!
@@ -21,6 +21,7 @@
 
 mod control;
 mod ingest;
+mod reload;
 mod supervisor;
 mod watch;
 
@@ -29,32 +30,34 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch as channel};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::warn;
 
 use crate::broker::{LinkOptions, Target};
 use crate::config::{Config, Storage};
-use crate::control::authorize::Authority;
 use crate::error::{Error, ErrorCode};
 use crate::model::{
-    CapabilitySet, Connection, ConnectionPage, ConnectionState, FilterStatus, Gap, Grant, Message,
+    ConfigIdentity, Connection, ConnectionPage, ConnectionState, FilterStatus, Gap, Grant, Message,
     MessageDetail, Page, SilentTopic, Stats, Status, TopicPage, WatchBatch,
 };
 use crate::profile::ProfileId;
 use crate::query::{Answer, Reader, page_connections};
-use crate::secret::ControlToken;
 use crate::store::{self, HEARTBEAT_INTERVAL, Store, unknown_profile};
 use crate::time::Timestamp;
 use crate::wire::{
-    ConnectionsQuery, ExportQuery, GapsQuery, HistoryQuery, LatestQuery, MessageQuery, SearchQuery,
-    SilentQuery, StatsQuery, StatusQuery, TopicsQuery, WatchQuery,
+    ConfigIdentityQuery, ConnectionsQuery, ExportQuery, GapsQuery, HistoryQuery, LatestQuery,
+    MessageQuery, SearchQuery, SilentQuery, StatsQuery, StatusQuery, TopicsQuery, WatchQuery,
 };
 
 use control::{COMMANDS, CONTROLS, Command};
-use ingest::{Op, Queue, Writer};
+use ingest::{LaneKey, Op, Queue, Writer};
+use reload::{Baseline, Origin};
 use supervisor::Supervisor;
+
+/// Trying out a broker, for `mqttd probe`.
+pub use crate::broker::{TRIAL_LIMIT, probe};
 
 /// Tells the time. Replace it to replay or test.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
@@ -65,6 +68,8 @@ pub struct Options {
     pub clock: Clock,
     pub store: store::Options,
     pub tuning: Tuning,
+    /// See [`ConfigIdentity::managed`].
+    pub managed: bool,
 }
 
 impl Options {
@@ -74,6 +79,7 @@ impl Options {
             clock: Arc::new(Timestamp::now),
             store: store::Options::new(storage),
             tuning: Tuning::default(),
+            managed: false,
         }
     }
 }
@@ -107,9 +113,12 @@ pub struct Tuning {
     pub relief: Duration,
     /// How long a change to a broker waits for its record in the archive.
     pub audit_timeout: Duration,
-    /// How long a change has to be carried out, such as a publish to be
-    /// acknowledged. After that its outcome is unknown.
+    /// How long a broker has to acknowledge a publish. After that its outcome
+    /// is unknown.
     pub publish_timeout: Duration,
+    /// How long the sessions that a new configuration ends may take to store
+    /// what they accepted and to close. After that the engine fails.
+    pub retire_timeout: Duration,
 }
 
 impl Default for Tuning {
@@ -130,6 +139,7 @@ impl Default for Tuning {
             relief: Duration::from_millis(250),
             audit_timeout: control::AUDIT_TIMEOUT,
             publish_timeout: control::PUBLISH_TIMEOUT,
+            retire_timeout: Duration::from_secs(15),
         }
     }
 }
@@ -174,62 +184,111 @@ struct ActivityCounters {
 
 /// Everything the tasks and the handles share.
 struct Shared {
-    profiles: Vec<ProfileState>,
+    /// Every configured profile, in the order of the configuration.
+    registry: Mutex<Vec<Arc<ProfileState>>>,
+    origin: Origin,
+    managed: bool,
+    /// Held while a configuration is being applied.
+    baseline: tokio::sync::Mutex<Baseline>,
+    /// `None` once the engine is gone.
+    sessions: Mutex<Option<JoinSet<()>>>,
+    /// A part of the engine ended that must not.
+    broken: channel::Sender<bool>,
     queue: Queue,
     clock: Clock,
     tuning: Tuning,
     watches: Arc<Semaphore>,
     /// Counts the times the host was found to have been suspended.
-    resumed: tokio::sync::watch::Sender<u64>,
+    resumed: channel::Sender<u64>,
     /// Why the archive cannot be written, while it cannot.
     fault: Mutex<Option<Error>>,
+    /// The newest committed message ID of all profiles.
+    newest: AtomicI64,
     /// In microseconds; negative before the first commit of this run.
     last_commit: AtomicI64,
     activity: ActivityCounters,
-    authority: Authority,
     /// A place for each change under way.
     controls: Arc<Semaphore>,
     /// Lets a handle reach the writer. Taken away when the engine stops: the
     /// writer finishes when nobody can send to it any more.
     ops: Mutex<Option<mpsc::UnboundedSender<Op>>>,
     started: Instant,
-    ended: tokio::sync::watch::Sender<bool>,
+    ended: channel::Sender<bool>,
 }
 
+/// How far the end of a session is, which a new configuration brings about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Active,
+    /// Nothing is collected any more, and what was accepted is being finished.
+    Retiring,
+    /// Everything is finished, so the connection can be closed.
+    Retired,
+}
+
+/// One configured profile, with its session if it is enabled. Other settings
+/// make another one; it never changes sessions.
 struct ProfileState {
     target: Target,
+    /// `None` for a disabled profile.
+    lane: Option<LaneKey>,
+    phase: channel::Sender<Phase>,
     status: Mutex<Connection>,
     /// The newest committed message ID.
-    feed: tokio::sync::watch::Sender<i64>,
+    feed: channel::Sender<i64>,
     watches: Arc<Semaphore>,
+    /// Closed when the session has ended or there is none.
     commands: mpsc::Sender<Command>,
+    /// How many publishes wait for their outcome.
+    publishing: channel::Sender<usize>,
 }
 
 impl ProfileState {
-    fn new(target: Target, newest: i64, commands: mpsc::Sender<Command>) -> Self {
+    /// Also returns the commands for the supervisor of an enabled profile.
+    fn new(target: Target, queue: &Queue) -> (Arc<Self>, Option<mpsc::Receiver<Command>>) {
         let profile = &target.profile;
         let filters = profile.subscriptions.iter().map(|wanted| FilterStatus {
             filter: wanted.filter.clone(),
             requested_qos: wanted.qos,
             grant: Grant::Pending,
         });
+        let enabled = profile.enabled;
         let status = Connection {
             profile: profile.id.clone(),
             transport: profile.url.scheme(),
             protocol: profile.protocol,
-            state: ConnectionState::Starting,
+            state: if enabled { ConnectionState::Starting } else { ConnectionState::Disabled },
             filters: filters.collect(),
             reconnects: 0,
             generation: None,
             last_error: None,
         };
-        Self {
+        let (commands, inbox) = mpsc::channel(COMMANDS);
+        let state = Self {
+            lane: enabled.then(|| queue.open_lane(profile.id.clone())),
             target,
+            phase: channel::Sender::new(Phase::Active),
             status: Mutex::new(status),
-            feed: tokio::sync::watch::Sender::new(newest),
+            feed: channel::Sender::new(0),
             watches: Arc::new(Semaphore::new(watch::PROFILE_WATCHES)),
             commands,
-        }
+            publishing: channel::Sender::new(0),
+        };
+        (Arc::new(state), enabled.then_some(inbox))
+    }
+
+    fn id(&self) -> &ProfileId {
+        &self.target.profile.id
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.lane.is_some()
+    }
+
+    /// Count a publish until the result is dropped.
+    fn begin_publish(&self) -> UnderWay<'_> {
+        self.publishing.send_modify(|count| *count += 1);
+        UnderWay(&self.publishing)
     }
 
     fn connection(&self) -> Connection {
@@ -241,21 +300,88 @@ impl ProfileState {
     }
 }
 
-impl Shared {
-    fn profile_id(&self, lane: usize) -> &ProfileId {
-        &self.profiles[lane].target.profile.id
+struct UnderWay<'a>(&'a channel::Sender<usize>);
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+/// Reports that the engine is broken unless it is disarmed. This covers a panic
+/// and an early return alike.
+struct Alarm(Option<Arc<Shared>>);
+
+impl Alarm {
+    fn arm(shared: &Arc<Shared>) -> Self {
+        Self(Some(Arc::clone(shared)))
     }
 
-    fn profile(&self, id: &ProfileId) -> Result<&ProfileState, Error> {
-        let found = self.profiles.iter().find(|profile| profile.target.profile.id == *id);
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        if let Some(shared) = &self.0 {
+            shared.broken.send_replace(true);
+        }
+    }
+}
+
+impl Shared {
+    fn profiles(&self) -> Vec<Arc<ProfileState>> {
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn profile(&self, id: &ProfileId) -> Result<Arc<ProfileState>, Error> {
+        let found = self.profiles().into_iter().find(|profile| profile.id() == id);
         found.ok_or_else(|| unknown_profile(id))
+    }
+
+    /// Replace the configured profiles. The new ones have no session yet.
+    fn publish_registry(&self, profiles: Vec<Arc<ProfileState>>) {
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        for profile in &profiles {
+            if !registry.iter().any(|known| Arc::ptr_eq(known, profile)) {
+                // A watch must not take older messages for new ones.
+                profile.feed.send_replace(self.newest.load(Ordering::Relaxed));
+            }
+        }
+        *registry = profiles;
+    }
+
+    fn start_session(
+        self: &Arc<Self>,
+        state: Arc<ProfileState>,
+        inbox: mpsc::Receiver<Command>,
+        ops: mpsc::UnboundedSender<Op>,
+    ) {
+        let Some(lane) = state.lane else { return };
+        let alarm = Alarm::arm(self);
+        let supervisor = Supervisor { shared: Arc::clone(self), state, lane, ops };
+        if let Some(sessions) = &mut *self.sessions.lock().unwrap_or_else(PoisonError::into_inner) {
+            while sessions.try_join_next().is_some() {}
+            sessions.spawn(async move {
+                supervisor.run(inbox).await;
+                alarm.disarm();
+            });
+        }
+    }
+
+    /// End every session at once.
+    fn abort_sessions(&self) {
+        // Dropping the set aborts its tasks.
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
 
     /// Announce committed messages: the newest ID of each profile.
     fn committed(&self, newest: &BTreeMap<&ProfileId, i64>) {
         self.last_commit.store((self.clock)().as_micros(), Ordering::Relaxed);
-        for profile in &self.profiles {
-            if let Some(id) = newest.get(&profile.target.profile.id) {
+        self.newest.fetch_max(newest.values().copied().max().unwrap_or(0), Ordering::Relaxed);
+        for profile in self.profiles() {
+            if let Some(id) = newest.get(profile.id()) {
                 profile.feed.send_replace(*id);
             }
         }
@@ -306,7 +432,6 @@ fn unavailable() -> Error {
 pub struct Engine {
     shared: Running,
     reader: Reader,
-    supervisors: JoinSet<()>,
     writer: JoinSet<Result<(), Error>>,
     stop: oneshot::Sender<Timestamp>,
 }
@@ -327,48 +452,48 @@ impl Engine {
     /// Like [`start`](Self::start), with `options` in place of the defaults.
     /// The retention rules are those in `options.store`.
     pub async fn start_with(config: Config, options: Options) -> Result<Self, Error> {
-        config.check_files()?;
-        let targets: Vec<Target> =
-            config.profiles.iter().cloned().map(Target::prepare).collect::<Result<_, _>>()?;
-        let authority = Authority::load(&config)?;
-        let Options { clock, store: store_options, tuning } = options;
+        let (origin, baseline) = Origin::of(&config)?;
+        let targets = reload::prepare(&config)?;
+        let Options { clock, store: store_options, tuning, managed } = options;
         let batch = store_options.storage;
         let store = Store::open(&config.data_dir, store_options, &config.profiles, clock()).await?;
         let reader = store.reader();
         let newest = reader.newest_seq().await?;
 
         let (ops, reports) = mpsc::unbounded_channel();
-        let (commands, inboxes): (Vec<_>, Vec<_>) =
-            targets.iter().map(|_| mpsc::channel(COMMANDS)).unzip();
         let shared = Arc::new(Shared {
-            queue: Queue::new(targets.len(), config.limits, batch, Arc::clone(&clock)),
-            profiles: targets
-                .into_iter()
-                .zip(commands)
-                .map(|(target, commands)| ProfileState::new(target, newest, commands))
-                .collect(),
+            registry: Mutex::default(),
+            origin,
+            managed,
+            baseline: tokio::sync::Mutex::new(baseline),
+            sessions: Mutex::new(Some(JoinSet::new())),
+            broken: channel::Sender::new(false),
+            queue: Queue::new(config.limits, batch, Arc::clone(&clock)),
             clock,
             tuning,
             watches: Arc::new(Semaphore::new(watch::WATCHES)),
-            resumed: tokio::sync::watch::Sender::new(0),
+            resumed: channel::Sender::new(0),
             fault: Mutex::new(None),
+            newest: AtomicI64::new(newest),
             last_commit: AtomicI64::new(-1),
             activity: ActivityCounters::default(),
-            authority,
             controls: Arc::new(Semaphore::new(CONTROLS)),
             ops: Mutex::new(Some(ops.clone())),
             started: Instant::now(),
-            ended: tokio::sync::watch::Sender::new(false),
+            ended: channel::Sender::new(false),
         });
         let (stop, stopped) = oneshot::channel();
         let mut writer = JoinSet::new();
         writer.spawn(Writer::new(store, Arc::clone(&shared), reports).run(stopped));
-        let mut supervisors = JoinSet::new();
-        for (lane, inbox) in inboxes.into_iter().enumerate() {
-            let supervisor = Supervisor { shared: Arc::clone(&shared), lane, ops: ops.clone() };
-            supervisors.spawn(supervisor.run(inbox));
+        let profiles: Vec<_> =
+            targets.into_iter().map(|target| ProfileState::new(target, &shared.queue)).collect();
+        shared.publish_registry(profiles.iter().map(|(state, _)| Arc::clone(state)).collect());
+        for (state, inbox) in profiles {
+            if let Some(inbox) = inbox {
+                shared.start_session(state, inbox, ops.clone());
+            }
         }
-        Ok(Self { shared: Running(shared), reader, supervisors, writer, stop })
+        Ok(Self { shared: Running(shared), reader, writer, stop })
     }
 
     /// A way to query the engine. Clones are cheap and may outlive it, but then
@@ -378,14 +503,15 @@ impl Engine {
         Handle { shared: Arc::clone(&self.shared.0), reader: self.reader.clone() }
     }
 
-    /// Wait until part of the engine ends by itself, which only a defect in it
-    /// can cause. Collection is then incomplete and does not recover, so shut
-    /// down and start again. Safe to cancel.
+    /// Wait until part of the engine ends by itself. Only a defect can cause
+    /// that, or a new configuration that could not be recorded once its old
+    /// sessions had begun to end. Collection is then incomplete and does not
+    /// recover, so shut down and start again. Safe to cancel.
     pub async fn failed(&mut self) {
+        let mut broken = self.shared.0.broken.subscribe();
         tokio::select! {
             Some(_) = self.writer.join_next() => {}
-            Some(_) = self.supervisors.join_next() => {}
-            else => {}
+            () = async { let _ = broken.wait_for(|broken| *broken).await; } => {}
         }
     }
 
@@ -404,15 +530,13 @@ impl Engine {
         shared.end();
         // The writer cannot have finished: it waits for this.
         let _ = self.stop.send(at);
-        let finish = async {
-            while self.supervisors.join_next().await.is_some() {}
-            self.writer.join_next().await
-        };
-        match tokio::time::timeout_at(deadline.into(), finish).await {
+        // It ends after every session and every change under way, because each
+        // of them can still have something to report.
+        match tokio::time::timeout_at(deadline.into(), self.writer.join_next()).await {
             Ok(Some(Ok(result))) => result.map(|()| ShutdownReport { clean: true, unsaved: 0 }),
             // Out of time, or the writer panicked.
             _ => {
-                self.supervisors.shutdown().await;
+                shared.abort_sessions();
                 self.writer.shutdown().await;
                 // A handle's unfinished read can hold this up, but not for long.
                 let _ = tokio::time::timeout(Duration::from_secs(1), self.reader.close()).await;
@@ -431,10 +555,11 @@ struct Running(Arc<Shared>);
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.end();
+        self.0.abort_sessions();
     }
 }
 
-/// Reads from a running [`Engine`], and changes what its policy allows.
+/// Reads from a running [`Engine`], and changes its brokers and connections.
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Shared>,
@@ -478,61 +603,46 @@ impl Handle {
         self.reader.message(query).await.map_err(|error| self.explain(error))
     }
 
-    /// The collector's own condition. `ready` needs every profile connected
-    /// with all of its subscriptions, and an archive that can be written.
+    /// The collector's own condition, and the receipt of a change if the query
+    /// names one.
     pub async fn status(&self, query: &StatusQuery) -> Result<Answer<Status>, Error> {
-        self.status_as(query, None).await
-    }
-
-    /// Like [`status`](Self::status), for whoever holds `token`: with what they
-    /// may do, and the receipt of a request of theirs.
-    ///
-    /// ## Errors
-    ///
-    /// `mqtt.control.denied` for a token that is not valid, and for a receipt
-    /// without one. A receipt that belongs to someone else, or that no grant
-    /// covers any more, is absent, exactly like one that never was.
-    pub async fn status_as(
-        &self,
-        query: &StatusQuery,
-        token: Option<&ControlToken>,
-    ) -> Result<Answer<Status>, Error> {
         self.running()?;
-        let authority = &self.shared.authority;
-        let principal = authority.authenticate(token);
-        if principal.is_none() && (token.is_some() || query.request_id.is_some()) {
-            return Err(Error::new(ErrorCode::ControlDenied, "this needs a valid control token"));
-        }
-        let receipt = match (principal, query.request_id) {
-            (Some(principal), Some(id)) => {
-                let record = self.reader.control_record(id).await.map_err(|error| self.explain(error))?;
-                record
-                    .filter(|record| {
-                        record.principal == principal.as_str()
-                            && authority.permits(principal, &record.mutation)
-                    })
-                    .map(|record| record.receipt)
-            }
-            _ => None,
+        let receipt = match query.request_id {
+            Some(id) => self.reader.receipt(id).await.map_err(|error| self.explain(error))?,
+            None => None,
         };
         let mut storage = self.reader.storage().await.map_err(|error| self.explain(error))?;
         storage.writable &= !self.shared.has_fault();
-        let profiles = &self.shared.profiles;
-        let connected =
-            profiles.iter().all(|profile| profile.connection().state == ConnectionState::Ready);
+        let enabled = self.shared.profiles().into_iter().filter(|profile| profile.is_enabled());
+        let states: Vec<_> = enabled.map(|profile| profile.connection().state).collect();
+        let ready = states.iter().filter(|state| **state == ConnectionState::Ready).count();
         let data = Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_seconds: self.shared.started.elapsed().as_secs(),
-            ready: connected && storage.writable,
+            ready: ready > 0 && ready == states.len() && storage.writable,
+            idle: states.is_empty(),
+            profiles_ready: ready as u64,
             storage,
             queue: self.shared.queue.status(),
             active_gaps: self.reader.open_gaps().await.map_err(|error| self.explain(error))?,
             last_commit: Some(self.shared.last_commit.load(Ordering::Relaxed))
                 .filter(|micros| *micros >= 0)
                 .and_then(Timestamp::from_micros),
-            capabilities: principal
-                .map_or_else(CapabilitySet::read_only, |principal| authority.capabilities(principal)),
             receipt,
+        };
+        Ok(Answer { data, warnings: Vec::new() })
+    }
+
+    /// Which configuration the engine was started with, for
+    /// [`reload`](Self::reload).
+    pub async fn config_identity(
+        &self,
+        _query: &ConfigIdentityQuery,
+    ) -> Result<Answer<ConfigIdentity>, Error> {
+        self.running()?;
+        let data = ConfigIdentity {
+            binding: self.shared.origin.binding.clone(),
+            managed: self.shared.managed,
         };
         Ok(Answer { data, warnings: Vec::new() })
     }
@@ -544,7 +654,7 @@ impl Handle {
         query: &ConnectionsQuery,
     ) -> Result<Answer<ConnectionPage>, Error> {
         self.running()?;
-        let connections = self.shared.profiles.iter().map(ProfileState::connection).collect();
+        let connections = self.shared.profiles().iter().map(|profile| profile.connection()).collect();
         page_connections(connections, query, (self.shared.clock)())
     }
 
@@ -559,7 +669,7 @@ impl Handle {
     pub async fn watch(&self, query: &WatchQuery) -> Result<Answer<WatchBatch>, Error> {
         self.running()?;
         let profile = self.shared.profile(&query.profile)?;
-        watch::watch(&self.shared, profile, &self.reader, query)
+        watch::watch(&self.shared, &profile, &self.reader, query)
             .await
             .map_err(|error| self.explain(error))
     }

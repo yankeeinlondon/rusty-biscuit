@@ -130,33 +130,12 @@ fn a_missing_password_file_is_reported_by_key_and_not_by_path() {
     assert!(!stderr.contains("venice-password"), "{stderr}");
 }
 
-const GRANT: &str = r#"
-[control]
-enabled = true
-
-[[control.grants]]
-principal = "lab"
-token_file = "lab-token"
-profile = "venice"
-actions = ["publish"]
-topic_prefix = "testing/"
-"#;
-
+/// Rules that are not enforced any more must not look as if they were.
 #[test]
-fn a_control_token_is_checked_and_never_shown() {
-    let directory = workspace(&format!("{CONFIG}{GRANT}"));
-    for (token, reason) in [(None, "does not exist"), (Some("hunter3"), "64 lowercase hexadecimal digits")] {
-        if let Some(token) = token {
-            fs::write(directory.path().join("lab-token"), token).unwrap();
-        }
-        let (code, stderr) = check(&directory);
-        assert_eq!(code, Some(1));
-        assert!(stderr.contains("control.grants[0].token_file") && stderr.contains(reason), "{stderr}");
-        assert!(!stderr.contains("lab-token") && !stderr.contains("hunter3"), "{stderr}");
-    }
-    fs::write(directory.path().join("lab-token"), format!("{}\n", "ab".repeat(32))).unwrap();
-    let (code, stderr) = check(&directory);
-    assert_eq!(code, Some(0), "{stderr}");
+fn a_control_table_is_reported_as_unknown() {
+    let (code, stderr) = check(&workspace(&format!("{CONFIG}\n[control]\nenabled = false\n")));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("config.toml:14:") && stderr.contains("control: "), "{stderr}");
 }
 
 #[test]

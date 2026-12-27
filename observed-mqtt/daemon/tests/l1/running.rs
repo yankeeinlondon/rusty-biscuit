@@ -5,14 +5,15 @@ use std::time::Duration;
 
 use observed_mqtt::ErrorCode;
 use observed_mqtt::model::{Gap, GapReason};
-use observed_mqtt::secret::ControlToken;
 use observed_mqtt::wire::{Operation, Request, RequestFrame};
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection as _, Executor as _};
 
 use crate::broker::{Broker, Peer, Sent, qos0, qos1};
-use crate::process::{Daemon, PATIENCE, Site, args, mqttd};
+use crate::process::{Site, args, mqttd};
+#[cfg(unix)]
+use crate::process::{Daemon, PATIENCE};
 
 /// Nothing listens here.
 const NOWHERE: &str = "mqtt://127.0.0.1:1";
@@ -239,33 +240,20 @@ async fn logs_count_messages_and_never_show_them() {
 async fn logs_say_that_something_was_changed_and_not_what() {
     let broker = Broker::new().await;
     let site = Site::new(&broker.url());
-    let token = "7".repeat(64);
-    std::fs::write(site.path("lab-token"), &token).unwrap();
-    let mut config = std::fs::read_to_string(site.config()).unwrap();
-    config += "[control]\nenabled = true\n[[control.grants]]\nprincipal = 'lab'\n\
-               token_file = 'lab-token'\nprofile = 'venice'\nactions = ['publish']\n\
-               topic_prefix = 'testing/'\n";
-    std::fs::write(site.config(), config).unwrap();
     let mut daemon = site.start(&["--log-level", "debug"]);
     let mut peer = broker.serve().await;
     site.until_ready(&mut daemon).await;
-    let mut ids = Vec::new();
-    for (topic, code) in [("testing/secret-topic", None), ("secret-topic", Some(ErrorCode::ControlDenied))] {
-        let arguments = json!({ "profile": "venice", "topic": topic, "payload": "hunter2" });
-        let request = Request::from_arguments(Operation::Publish, arguments).unwrap();
-        let frame = RequestFrame::new(request).with_token(ControlToken::new(&token).unwrap());
-        let reply = site.client().request::<Value>(&frame).await;
-        assert_eq!(reply.outcome.err().map(|error| error.code()), code);
-        ids.push(frame.request_id.to_string());
-    }
+    let arguments = json!({ "profile": "venice", "topic": "secret-topic", "payload": "hunter2" });
+    let frame = RequestFrame::new(Request::from_arguments(Operation::Publish, arguments).unwrap());
+    site.client().request::<Value>(&frame).await.outcome.unwrap();
     assert_eq!(peer.published_next().await.payload, b"hunter2");
     daemon.ask_to_stop();
     assert_eq!(daemon.exit().await.code(), Some(0));
     let log = daemon.log();
-    for expected in ids.iter().map(String::as_str).chain(["a change was carried out", "a change was denied"]) {
+    for expected in [&frame.request_id.to_string(), "a change was carried out"] {
         assert!(log.contains(expected), "{expected:?} missing from {log}");
     }
-    for private in ["hunter2", "secret-topic", "testing/", "lab-token", &token] {
+    for private in ["hunter2", "secret-topic"] {
         assert!(!log.contains(private), "{private:?} is in {log}");
     }
 }

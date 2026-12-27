@@ -1,5 +1,5 @@
-use observed_mqtt::model::{CapabilitySet, Cursor, Encoding, Message, Page, PayloadView, Seq};
-use observed_mqtt::wire::{Envelope, Operation};
+use observed_mqtt::model::{Cursor, Encoding, Message, Page, PayloadView, Receipt, Seq};
+use observed_mqtt::wire::{Envelope, Operation, OperationClass};
 use observed_mqtt::{Error, ErrorCode, ErrorDetail, Violation};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -30,7 +30,7 @@ fn a_failure_replaces_data_with_a_typed_error() {
     assert_eq!(
         serde_json::from_slice::<Value>(&written).unwrap(),
         json!({
-            "version": 1,
+            "version": 2,
             "request_id": Uuid::nil(),
             "ok": false,
             "error": {
@@ -56,7 +56,7 @@ fn a_contradictory_reply_is_refused() {
         (|r| r["ok"] = json!(false), ErrorCode::RequestInvalid),
         (|r| r["data"] = Value::Null, ErrorCode::RequestInvalid),
         (|r| r["extra"] = json!(1), ErrorCode::RequestInvalid),
-        (|r| r["version"] = json!(2), ErrorCode::DaemonIncompatible),
+        (|r| r["version"] = json!(1), ErrorCode::DaemonIncompatible),
         (|r| r["data"]["items"][0]["seq"] = json!(482), ErrorCode::RequestInvalid),
         (|r| r["warnings"] = json!(["mqtt.unheard.of"]), ErrorCode::RequestInvalid),
     ];
@@ -95,8 +95,9 @@ fn error_codes_are_frozen() {
             "mqtt.config.invalid",
             "mqtt.config.stale_edit",
             "mqtt.setup.probe_failed",
+            "mqtt.service.failed",
+            "mqtt.mcp.approval_failed",
             "mqtt.profile.unknown",
-            "mqtt.profile.origin_changed",
             "mqtt.request.invalid",
             "mqtt.request.canceled",
             "mqtt.topic.invalid",
@@ -109,6 +110,8 @@ fn error_codes_are_frozen() {
             "mqtt.daemon.unavailable",
             "mqtt.daemon.busy",
             "mqtt.daemon.incompatible",
+            "mqtt.daemon.config_mismatch",
+            "mqtt.daemon.restart_required",
             "mqtt.endpoint.owned",
             "mqtt.path.unsafe",
             "mqtt.output.exists",
@@ -117,7 +120,6 @@ fn error_codes_are_frozen() {
             "mqtt.storage.failed",
             "mqtt.storage.low_space",
             "mqtt.query.timeout",
-            "mqtt.control.denied",
             "mqtt.broker.unavailable",
             "mqtt.broker.rejected",
             "mqtt.publish.unknown",
@@ -159,15 +161,38 @@ fn a_cursor_is_an_opaque_token() {
     }
 }
 
+/// A mutation is recorded before it runs, so this decides what leaves a receipt.
 #[test]
-fn read_only_capabilities_grant_every_observation_and_no_control() {
-    let set = CapabilitySet::read_only();
-    assert_eq!(set.operations().len(), 12);
-    for control in [Operation::Connect, Operation::Disconnect, Operation::Publish, Operation::ClearRetained] {
-        assert!(control.is_control() && !set.allows(control), "{control:?}");
+fn every_operation_that_can_change_something_is_a_mutation() {
+    let mutations: Vec<&str> = Operation::ALL
+        .iter()
+        .filter(|operation| operation.class() == OperationClass::Mutation)
+        .map(|operation| operation.wire_name())
+        .collect();
+    assert_eq!(mutations, ["reload", "connect", "disconnect", "publish", "clear_retained"]);
+}
+
+#[test]
+fn a_receipt_says_what_kind_of_change_it_records() {
+    let profile = json!({
+        "kind": "profile", "request_id": Uuid::nil(), "origin": "mcp", "action": "connect",
+        "profile": "a", "outcome": "pending", "started_at": "2026-12-24T02:15:03.100000Z",
+    });
+    let reload = json!({
+        "kind": "reload", "request_id": Uuid::nil(), "origin": "library", "outcome": "applied",
+        "result": {
+            "application": "applied", "added": ["b"], "changed": [], "removed": [], "unchanged": ["a"],
+            "restart": [],
+        },
+        "started_at": "2026-12-24T02:15:03.100000Z", "finished_at": "2026-12-24T02:15:04.100000Z",
+    });
+    for written in [profile.clone(), reload] {
+        let receipt: Receipt = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(serde_json::to_value(receipt).unwrap(), written);
     }
-    // Order and repeats in a reply do not change the set.
-    let shuffled = json!(["stats", "status", "stats"]);
-    let set: CapabilitySet = serde_json::from_value(shuffled).unwrap();
-    assert_eq!(serde_json::to_value(set).unwrap(), json!(["status", "stats"]));
+    for (field, value) in [("kind", json!("other")), ("kind", Value::Null), ("origin", json!("root")), ("outcome", json!("denied"))] {
+        let mut wrong = profile.clone();
+        wrong[field] = value;
+        assert!(serde_json::from_value::<Receipt>(wrong.clone()).is_err(), "accepted {wrong}");
+    }
 }

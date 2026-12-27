@@ -9,7 +9,7 @@ use observed_mqtt::{ErrorCode, ErrorDetail, Violation};
 use observed_mqtt::error::StorageProblem;
 
 use crate::common::{
-    Archive, assert_consistent, at, bound, contents, id, message, numbers, problem, profile, retained,
+    Archive, assert_consistent, at, bound, contents, id, message, numbers, problem, retained,
     two_profiles,
 };
 
@@ -50,20 +50,25 @@ async fn the_database_uses_a_write_ahead_log_and_can_shrink() {
     drop(store);
 }
 
+/// A broker gets a new address without becoming another broker. What it sent
+/// before stays under its name, and so do the numbers of its connections.
 #[tokio::test]
-async fn a_profile_that_moves_to_another_broker_is_refused_unchanged() {
+async fn a_profile_that_moves_to_another_address_keeps_its_history() {
     let archive = Archive::new();
-    archive.open(&two_profiles(), 0).await.close(at(1)).await.unwrap();
-    let before = contents(&mut archive.raw().await).await;
+    let mut store = archive.open(&two_profiles(), 0).await;
+    store.append(&[message("london", "home/a", 1, b"before")]).await.unwrap();
+    store.close(at(2)).await.unwrap();
 
     let mut moved = two_profiles();
-    moved.push(profile("paris", &["#"]));
     moved[1].url = "mqtts://elsewhere.example.com:8883".parse().unwrap();
-    let error = archive.try_open(&moved, 2).await.err().unwrap();
-    assert_eq!(error.code(), ErrorCode::ProfileOriginChanged);
-    assert_eq!(error.detail(), Some(&ErrorDetail::Profile { profile: id("london") }));
-    assert!(!error.to_string().contains("example.com"));
-    assert_eq!(contents(&mut archive.raw().await).await, before);
+    let mut store = archive.open(&moved, 3).await;
+    let after = store.append(&[message("london", "home/a", 4, b"after")]).await.unwrap();
+    assert_eq!(numbers(after), [2]);
+    let query: HistoryQuery =
+        serde_json::from_value(serde_json::json!({ "profile": "london", "topic": "home/a" })).unwrap();
+    let page = store.reader().history(&query, at(5)).await.unwrap().data;
+    let payloads: Vec<_> = page.items.iter().map(|item| item.payload.payload.as_str()).collect();
+    assert_eq!(payloads, ["after", "before"]);
 }
 
 #[tokio::test]

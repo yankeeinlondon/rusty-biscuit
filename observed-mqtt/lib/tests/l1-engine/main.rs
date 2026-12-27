@@ -13,7 +13,11 @@ mod ingestion;
 mod lifecycle;
 mod linked_libraries;
 mod paging;
+#[path = "../common/private_temp.rs"]
+mod private_temp;
+mod probing;
 mod queries;
+mod reloading;
 mod retention;
 mod rig;
 mod subscriptions;

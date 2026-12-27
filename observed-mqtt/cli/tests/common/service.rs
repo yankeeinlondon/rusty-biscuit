@@ -19,13 +19,7 @@ use tokio::sync::watch;
 
 use crate::broker::{Broker, LIMIT, Peer, Publish, Published, Sent};
 use crate::corpus::{Corpus, ProfileCase};
-
-const CONTROL: &str = "[control]\nenabled = true\n\
-    [[control.grants]]\nprincipal = 'lab'\ntoken_file = 'lab'\nprofile = 'venice'\n\
-    actions = ['publish', 'clear_retained']\ntopic_prefix = 'testing/'\nmax_qos = 1\n\
-    allow_retain = true\n\
-    [[control.grants]]\nprincipal = 'ops'\ntoken_file = 'ops'\nprofile = 'venice'\n\
-    actions = ['connect', 'disconnect']\n";
+use crate::private_temp::private_temp;
 
 pub struct Service {
     pub handle: Handle,
@@ -41,20 +35,9 @@ impl Service {
     /// Collect the corpus from two brokers, each delivery and outage at its own
     /// time. The clock then stays at `now`.
     pub async fn collecting(corpus: &str, now: &str) -> Self {
-        Self::configured(corpus, now, "").await
-    }
-
-    /// The same, with broker control on. For the profile `venice`, the owner of
-    /// the token `lab` may publish and clear below `testing/`, and that of `ops`
-    /// may connect and disconnect.
-    #[allow(dead_code)]
-    pub async fn controlled(corpus: &str, now: &str) -> Self {
-        Self::configured(corpus, now, CONTROL).await
-    }
-
-    async fn configured(corpus: &str, now: &str, control: &str) -> Self {
         let corpus: Corpus = serde_json::from_str(corpus).unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        // Connecting and disconnecting write the configuration, which must be private.
+        let dir = private_temp();
         let mut text = "version = 1\ndata_dir = 'data'\nruntime_dir = 'run'\n".to_string();
         let mut brokers = Vec::new();
         for profile in &corpus.profiles {
@@ -71,10 +54,6 @@ impl Service {
                 filters.join(", ")
             );
             brokers.push((broker, None));
-        }
-        text += control;
-        for (name, digit) in [("lab", "1"), ("ops", "2"), ("stranger", "3")] {
-            std::fs::write(dir.path().join(name), digit.repeat(64)).unwrap();
         }
         let path = dir.path().join("mqtt.toml");
         std::fs::write(&path, text).unwrap();
@@ -117,9 +96,9 @@ impl Service {
         self.dir.path().join("run")
     }
 
-    /// The file with the control token `lab`, `ops`, or that of a `stranger`.
+    /// A place for a file of the test's own.
     #[allow(dead_code)]
-    pub fn token_file(&self, name: &str) -> PathBuf {
+    pub fn file(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
@@ -166,6 +145,17 @@ impl Service {
         let mut sent = Vec::new();
         while sent.last() != Some(&Sent::Puback(last)) {
             assert_ne!(sent.last(), Some(&Sent::Nothing), "the connection was lost: {sent:?}");
+            sent.push(peer.next().await);
+        }
+        sent
+    }
+
+    /// Everything the collector sent to a broker until it closed the connection.
+    #[allow(dead_code)]
+    pub async fn sent_until_closed(&mut self, profile: usize) -> Vec<Sent> {
+        let peer = self._brokers[profile].1.as_mut().unwrap();
+        let mut sent = Vec::new();
+        while sent.last() != Some(&Sent::Nothing) {
             sent.push(peer.next().await);
         }
         sent

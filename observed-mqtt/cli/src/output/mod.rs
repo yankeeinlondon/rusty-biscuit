@@ -134,7 +134,7 @@ impl Printer {
 
 /// How to find out what became of a request.
 fn look_up(request_id: Uuid) -> String {
-    format!("Check the device, or `mqtt status --request-id {request_id} --control-token-file FILE`.")
+    format!("Check the device, or `mqtt status --request-id {request_id}`.")
 }
 
 /// Write everything, unless the reader has gone away.
@@ -158,9 +158,6 @@ fn explain(error: &Error) -> String {
         ErrorCode::CursorExpired => "Stored messages have expired since. Start again without --cursor.",
         ErrorCode::CursorInvalid => "Repeat the options of the command that printed the cursor.",
         ErrorCode::WatchUncovered => "`mqtt connections` lists the accepted subscriptions.",
-        ErrorCode::ControlDenied => {
-            "mqttd's configuration decides what each control token allows. Nothing was changed."
-        }
         ErrorCode::PublishUnknown => {
             let advice = match error.detail() {
                 Some(ErrorDetail::Receipt { request_id }) => look_up(*request_id),

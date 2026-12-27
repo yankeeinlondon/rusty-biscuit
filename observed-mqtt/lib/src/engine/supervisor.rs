@@ -1,8 +1,9 @@
 //! Keeping one profile connected.
 //!
-//! Each profile has one task, which holds at most one connection. The task
-//! never waits for the archive: it hands messages to the queue, reports changes
-//! as [`Op`]s, and goes on polling while the writer answers.
+//! Each enabled profile has one task, which holds at most one connection. The
+//! task ends when the engine stops or when the profile is retired, because it
+//! was disabled, removed, or given other settings. It never waits for the archive: it hands messages to the queue, reports changes as
+//! [`Op`]s, and goes on polling while the writer answers.
 
 use std::hash::BuildHasher as _;
 use std::pin::pin;
@@ -15,17 +16,18 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::control::Command;
-use super::ingest::{Gate, Offer, Op, oversize, unseen};
-use super::{Shared, Tuning};
+use super::ingest::{Gate, LaneKey, Offer, Op, oversize, unseen};
+use super::{Phase, ProfileState, Shared, Tuning};
 use crate::broker::{Accepts, Client, End, Event, Failure, Notice, Outgoing, Unsent};
 use crate::error::ConnectionProblem;
-use crate::model::{ConnectionGeneration, ConnectionState, GapReason, Grant};
+use crate::model::{ConnectionGeneration, ConnectionState, Gap, GapReason, Grant};
 use crate::profile::{Profile, Subscription};
 use crate::time::Timestamp;
 
 pub(super) struct Supervisor {
     pub shared: Arc<Shared>,
-    pub lane: usize,
+    pub state: Arc<ProfileState>,
+    pub lane: LaneKey,
     /// Unbounded, but a session has at most a few reports under way at a time.
     pub ops: mpsc::UnboundedSender<Op>,
 }
@@ -46,50 +48,28 @@ enum Exit {
     },
 }
 
-/// When to connect next.
-#[derive(Clone, Copy)]
-enum Next {
-    At(Instant),
-    /// Someone disconnected the profile, and has to connect it again.
-    OnRequest,
-}
-
-/// A request to disconnect that is being carried out.
-struct Leaving {
-    /// When it was asked for. From then on messages are not collected.
-    at: Timestamp,
-    reply: oneshot::Sender<()>,
-}
-
 impl Supervisor {
     pub async fn run(self, mut commands: mpsc::Receiver<Command>) {
         let id = &self.profile().id;
         let mut gate = self.shared.queue.gate();
         let mut backoff = Backoff::new(&self.shared.tuning);
-        let mut next = Next::At(Instant::now());
+        let mut next = Instant::now();
         while let Some(epoch) = self.rest(&mut gate, &mut commands, &mut backoff, next).await {
             self.set_state(ConnectionState::Connecting);
-            let mut session = Session::new(&self, epoch);
-            let exit = session.run(&mut commands).await;
-            if let Some(Leaving { at, reply }) = session.leaving.take() {
-                self.hold(at);
-                let _ = reply.send(());
-                next = Next::OnRequest;
-                continue;
-            }
+            let exit = Session::new(&self, epoch).run(&mut commands).await;
             let Exit::Failed { failure, reason, at, healthy } = exit else { break };
-            let error = self.shared.profiles[self.lane].target.error(failure);
+            let error = self.state.target.error(failure);
             warn!(profile = %id, code = %error.code(), "{}", error.message());
-            self.shared.profiles[self.lane].update(|status| {
+            self.state.update(|status| {
                 status.reconnects += 1;
                 status.last_error = Some(error);
             });
             self.set_offline(ConnectionState::Backoff);
-            self.report(Op::Disconnected { lane: self.lane, reason, at });
+            self.report(Op::Disconnected { lane: self.lane, profile: id.clone(), reason, at });
             if healthy {
                 backoff.reset();
             }
-            next = Next::At(Instant::now() + backoff.next());
+            next = Instant::now() + backoff.next();
         }
         self.set_offline(ConnectionState::Stopped);
     }
@@ -101,15 +81,18 @@ impl Supervisor {
         gate: &mut watch::Receiver<Gate>,
         commands: &mut mpsc::Receiver<Command>,
         backoff: &mut Backoff,
-        mut next: Next,
+        mut next: Instant,
     ) -> Option<u64> {
+        let mut phase = self.state.phase.subscribe();
         loop {
-            let state = *gate.borrow_and_update();
-            let due = match (state, next) {
-                (Gate::Draining | Gate::Drained, _) => return None,
-                (Gate::Open(epoch), Next::At(due)) if due <= Instant::now() => return Some(epoch),
-                (Gate::Open(_), Next::At(due)) => Some(due),
-                (Gate::Halted, _) | (_, Next::OnRequest) => None,
+            if *phase.borrow_and_update() != Phase::Active {
+                return None;
+            }
+            let due = match *gate.borrow_and_update() {
+                Gate::Draining | Gate::Drained => return None,
+                Gate::Open(epoch) if next <= Instant::now() => return Some(epoch),
+                Gate::Open(_) => Some(next),
+                Gate::Halted => None,
             };
             tokio::select! {
                 biased;
@@ -118,54 +101,43 @@ impl Supervisor {
                         return None;
                     }
                 }
+                // The sender lives in `self.state`.
+                _ = phase.changed() => {}
                 Some(command) = commands.recv() => match command {
                     Command::Publish { reply, .. } => {
                         let _ = reply.send(Err(Unsent::NoConnection));
                     }
-                    Command::Connect { reply } if !reply.is_closed() => {
+                    Command::Retry => {
                         backoff.reset();
-                        next = Next::At(Instant::now());
-                        let _ = reply.send(());
+                        next = Instant::now();
                     }
-                    Command::Disconnect { reply } if !reply.is_closed() => {
-                        if !matches!(next, Next::OnRequest) {
-                            self.hold((self.shared.clock)());
-                            next = Next::OnRequest;
-                        }
-                        let _ = reply.send(());
-                    }
-                    Command::Connect { .. } | Command::Disconnect { .. } => {}
                 },
                 () = sleep_until(due) => {}
             }
         }
     }
 
-    /// Stay offline because someone asked for it, from `at` on.
-    fn hold(&self, at: Timestamp) {
-        info!(profile = %self.profile().id, "disconnected on request");
-        self.report(Op::Disconnected { lane: self.lane, reason: GapReason::Disabled, at });
-        self.shared.profiles[self.lane].update(|status| status.last_error = None);
-        self.set_offline(ConnectionState::Stopped);
-    }
-
     fn profile(&self) -> &Profile {
-        &self.shared.profiles[self.lane].target.profile
+        &self.state.target.profile
     }
 
     fn set_state(&self, state: ConnectionState) {
-        self.shared.profiles[self.lane].update(|status| status.state = state);
+        self.state.update(|status| status.state = state);
     }
 
     /// Without a connection there is no generation and nothing is granted.
     fn set_offline(&self, state: ConnectionState) {
-        self.shared.profiles[self.lane].update(|status| {
+        self.state.update(|status| {
             status.state = state;
             status.generation = None;
             for filter in &mut status.filters {
                 filter.grant = Grant::Pending;
             }
         });
+    }
+
+    fn report_loss(&self, gap: Gap) {
+        self.report(Op::Lost { profile: self.profile().id.clone(), gap });
     }
 
     fn report(&self, op: Op) {
@@ -209,6 +181,7 @@ impl Awaiting {
 struct Session<'a> {
     owner: &'a Supervisor,
     gate: watch::Receiver<Gate>,
+    phase: watch::Receiver<Phase>,
     /// The gate this session was let through.
     epoch: u64,
     resumed: watch::Receiver<u64>,
@@ -217,8 +190,11 @@ struct Session<'a> {
     asked: Vec<usize>,
     grants: Vec<Grant>,
     accepts: Accepts,
+    /// Nothing is collected any more, and the connection is kept only to finish
+    /// what was begun.
     stopping: bool,
-    leaving: Option<Leaving>,
+    /// The connection is being closed.
+    leaving: bool,
     healthy_since: Option<Instant>,
     /// The connection, or an answer to a subscription, must arrive by then.
     answer_due: Option<Instant>,
@@ -230,6 +206,7 @@ impl<'a> Session<'a> {
         Self {
             owner,
             gate: owner.shared.queue.gate(),
+            phase: owner.state.phase.subscribe(),
             epoch,
             resumed: owner.shared.resumed.subscribe(),
             generation: None,
@@ -237,7 +214,7 @@ impl<'a> Session<'a> {
             grants: vec![Grant::Pending; owner.profile().subscriptions.len()],
             accepts: Accepts::default(),
             stopping: false,
-            leaving: None,
+            leaving: false,
             healthy_since: None,
             answer_due: Some(Instant::now() + owner.shared.tuning.connect_timeout),
             retry_due: None,
@@ -246,14 +223,15 @@ impl<'a> Session<'a> {
 
     async fn run(&mut self, commands: &mut mpsc::Receiver<Command>) -> Exit {
         let tuning = &self.owner.shared.tuning;
-        let target = &self.owner.shared.profiles[self.owner.lane].target;
+        let target = &self.owner.state.target;
         let Some((client, mut events)) = target.open(tuning.link()) else {
             return self.fail(ConnectionProblem::Protocol, GapReason::TransportOutage);
         };
         let mut awaiting = Awaiting::Nothing;
         let mut connected = false;
-        // The gate may have moved since the supervisor looked at it.
+        // Either may have moved since the supervisor looked at it.
         self.gate.mark_changed();
+        self.phase.mark_changed();
         loop {
             let mut next = pin!(events.next());
             // The network comes last, or a flood of messages would hide
@@ -267,22 +245,32 @@ impl<'a> Session<'a> {
                             return exit;
                         }
                     }
+                    _ = self.phase.changed() => {
+                        if let Some(exit) = self.phase_moved(&client, connected) {
+                            return exit;
+                        }
+                    }
                     _ = self.resumed.changed() => {
                         return self.fail(ConnectionProblem::Suspended, GapReason::TransportOutage);
                     }
                     () = client.overflowed() => {
                         return self.fail(ConnectionProblem::Overload, GapReason::Overload);
                     }
-                    Some(command) = commands.recv(), if self.leaving.is_none() => {
-                        if let Some(exit) = self.obey(command, &client, connected) {
-                            return exit;
+                    Some(command) = commands.recv(), if !self.leaving => match command {
+                        // It is trying already, or needs no other attempt.
+                        Command::Retry => {}
+                        Command::Publish { message, generation, reply } if !reply.is_closed() => {
+                            // If nobody hears the answer now, the outcome is
+                            // recorded as unknown, which it is.
+                            let _ = reply.send(self.publish(message, generation, &client));
                         }
-                    }
+                        Command::Publish { .. } => {}
+                    },
                     recorded = awaiting.recorded() => match recorded {
                         Recorded::Generation(_) if self.stopping => {}
                         Recorded::Generation(generation) => {
                             self.generation = Some(generation);
-                            self.owner.shared.profiles[self.owner.lane].update(|status| {
+                            self.owner.state.update(|status| {
                                 status.generation = Some(generation);
                                 status.state = ConnectionState::Subscribing;
                             });
@@ -325,6 +313,7 @@ impl<'a> Session<'a> {
                     let subscriptions = &self.owner.profile().subscriptions;
                     self.owner.report(Op::Connected {
                         lane: self.owner.lane,
+                        profile: self.owner.profile().id.clone(),
                         filters: subscriptions.iter().map(|wanted| wanted.filter.clone()).collect(),
                         at: self.now(),
                         reply,
@@ -341,15 +330,13 @@ impl<'a> Session<'a> {
                     let Some(generation) = self.generation else {
                         return self.lost(ConnectionProblem::Protocol.into(), GapReason::Malformed);
                     };
-                    let profile = &self.owner.profile().id;
-                    match self.owner.shared.queue.offer(self.owner.lane, profile, generation, publish) {
+                    match self.owner.shared.queue.offer(self.owner.lane, generation, publish) {
                         Offer::Accepted | Offer::Dropped | Offer::Closed => {}
                         Offer::Refused(at) => {
                             return self.fail_at(at, ConnectionProblem::Overload, GapReason::Overload);
                         }
                         Offer::Oversize { topic, at } => {
-                            let gap = oversize(&topic, at);
-                            self.owner.report(Op::Lost { lane: self.owner.lane, gap });
+                            self.owner.report_loss(oversize(&topic, at));
                             self.owner.shared.activity.oversize.fetch_add(1, Ordering::Relaxed);
                             return self.fail_at(at, ConnectionProblem::Oversize, GapReason::TransportOutage);
                         }
@@ -392,32 +379,8 @@ impl<'a> Session<'a> {
 
     /// Fail after receiving something that could not be read.
     fn lost(&self, failure: Failure, reason: GapReason) -> Exit {
-        self.owner.report(Op::Lost { lane: self.owner.lane, gap: unseen(reason, self.now()) });
+        self.owner.report_loss(unseen(reason, self.now()));
         self.fail(failure, GapReason::TransportOutage)
-    }
-
-    /// Carry out a command, unless whoever sent it has given up.
-    fn obey(&mut self, command: Command, client: &Client, connected: bool) -> Option<Exit> {
-        match command {
-            Command::Publish { message, generation, reply } if !reply.is_closed() => {
-                // If nobody hears the answer now, the outcome is recorded as
-                // unknown, which it is.
-                let _ = reply.send(self.publish(message, generation, client));
-            }
-            Command::Connect { reply } if !reply.is_closed() => {
-                let _ = reply.send(());
-            }
-            Command::Disconnect { reply } if !reply.is_closed() => {
-                self.leaving = Some(Leaving { at: self.now(), reply });
-                if !connected || !client.close() {
-                    return Some(Exit::Stopped);
-                }
-                self.stop();
-                self.answer_due = Some(Instant::now() + GOODBYE);
-            }
-            _ => {}
-        }
-        None
     }
 
     fn publish(
@@ -440,18 +403,8 @@ impl<'a> Session<'a> {
         match gate {
             Gate::Open(epoch) if epoch == self.epoch => return None,
             Gate::Open(_) | Gate::Halted => {}
-            Gate::Draining | Gate::Drained if !connected => return Some(Exit::Stopped),
-            // It is saying goodbye already.
-            Gate::Draining | Gate::Drained if self.leaving.is_some() => return None,
-            Gate::Draining => {
-                self.stop();
-                return None;
-            }
-            Gate::Drained => {
-                self.stop();
-                self.answer_due = Some(Instant::now() + GOODBYE);
-                return (!client.close()).then_some(Exit::Stopped);
-            }
+            Gate::Draining => return self.stop(connected),
+            Gate::Drained => return self.leave(client, connected),
         }
         Some(Exit::Failed {
             failure: ConnectionProblem::Storage.into(),
@@ -461,12 +414,41 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Keep the connection only to finish sending acknowledgements.
-    fn stop(&mut self) {
-        self.stopping = true;
-        self.answer_due = None;
-        self.retry_due = None;
-        self.owner.set_state(ConnectionState::Stopping);
+    fn phase_moved(&mut self, client: &Client, connected: bool) -> Option<Exit> {
+        let phase = *self.phase.borrow_and_update();
+        match phase {
+            Phase::Active => None,
+            Phase::Retiring => self.stop(connected),
+            Phase::Retired => self.leave(client, connected),
+        }
+    }
+
+    /// Keep the connection only to finish sending acknowledgements and to learn
+    /// what became of messages that were sent.
+    fn stop(&mut self, connected: bool) -> Option<Exit> {
+        if !connected {
+            return Some(Exit::Stopped);
+        }
+        if !self.stopping {
+            self.stopping = true;
+            self.answer_due = None;
+            self.retry_due = None;
+            self.owner.set_state(ConnectionState::Stopping);
+        }
+        None
+    }
+
+    /// Close the connection after the packets that are under way.
+    fn leave(&mut self, client: &Client, connected: bool) -> Option<Exit> {
+        if self.leaving {
+            return None;
+        }
+        if self.stop(connected).is_some() || !client.close() {
+            return Some(Exit::Stopped);
+        }
+        self.leaving = true;
+        self.answer_due = Some(Instant::now() + GOODBYE);
+        None
     }
 
     fn subscribe(&mut self, client: &Client, wanted: Vec<usize>) -> bool {
@@ -499,7 +481,8 @@ impl<'a> Session<'a> {
             })
             .collect();
         let (reply, recorded) = oneshot::channel();
-        self.owner.report(Op::Subscribed { lane: self.owner.lane, answers, at: self.now(), reply });
+        let profile = self.owner.profile().id.clone();
+        self.owner.report(Op::Subscribed { profile, answers, at: self.now(), reply });
         Some(Awaiting::Answers(recorded, asked.into_iter().zip(grants.iter().copied()).collect()))
     }
 
@@ -523,7 +506,7 @@ impl<'a> Session<'a> {
         if accepted {
             self.healthy_since.get_or_insert_with(Instant::now);
         }
-        let profile = &self.owner.shared.profiles[self.owner.lane];
+        let profile = &self.owner.state;
         let error = refused.map(|reason_code| profile.target.error(Failure::Rejected { reason_code }));
         let state = if satisfied { ConnectionState::Ready } else { ConnectionState::Degraded };
         info!(profile = %self.owner.profile().id, ?state, "subscriptions answered");

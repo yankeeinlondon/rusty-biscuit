@@ -7,18 +7,23 @@ use std::time::{Duration, Instant};
 
 use observed_mqtt::config::Config;
 use observed_mqtt::engine::{Engine, Handle, Options, ShutdownReport};
-use observed_mqtt::model::{Connection, ConnectionState, Gap, GapReason, Grant, Message, Status, WatchBatch};
+use observed_mqtt::model::{
+    ConfigBinding, Connection, ConnectionState, Gap, GapReason, Grant, Message, ReloadResult, Status, WatchBatch,
+};
 use observed_mqtt::query::Answer;
 use observed_mqtt::store::DATABASE_FILE;
 use observed_mqtt::time::Timestamp;
+use observed_mqtt::wire::RequestOrigin;
 use observed_mqtt::{Error, ErrorCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection as _, Executor as _};
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use crate::broker::{Broker, LIMIT, within};
+use crate::private_temp::private_temp;
 
 /// A request, written the way a client sends it.
 pub fn request<T: DeserializeOwned>(arguments: Value) -> T {
@@ -71,7 +76,7 @@ impl Rig {
         options.tuning.storage_retry = Duration::from_millis(10);
         options.tuning.storage_retry_max = Duration::from_millis(40);
         options.tuning.relief = Duration::from_millis(10);
-        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let dir = Arc::new(private_temp());
         Self { dir, free, ahead, options, settings: String::new() }
     }
 
@@ -136,6 +141,17 @@ impl Running {
 
     pub async fn ready(&self, profile: &str) -> Connection {
         self.until(profile, |connection| connection.state == ConnectionState::Ready).await
+    }
+
+    /// What a reload of this engine has to name.
+    pub async fn binding(&self) -> ConfigBinding {
+        self.handle.config_identity(&request(json!({}))).await.unwrap().data.binding
+    }
+
+    pub async fn reload(&self, id: Uuid) -> Result<ReloadResult, Error> {
+        let binding = self.binding().await;
+        let reload = self.handle.reload(id, RequestOrigin::Library, &binding);
+        within("a reload", reload).await.map(|answer| answer.data)
     }
 
     pub async fn status(&self) -> Status {

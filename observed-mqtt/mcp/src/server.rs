@@ -1,15 +1,12 @@
 //! The MCP session.
 
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use observed_mqtt::ipc::Endpoint;
-use observed_mqtt::model::{ControlReceipt, Status};
-use observed_mqtt::secret::ControlToken;
-use observed_mqtt::wire::{Call, Envelope, Operation, Request, RequestFrame, StatusQuery};
-use observed_mqtt::{Client, Error, ErrorCode, locations};
+use observed_mqtt::model::ControlReceipt;
+use observed_mqtt::wire::{Call, Envelope, Operation, Request, RequestFrame, RequestOrigin};
+use observed_mqtt::{ApprovalProblem, Client, Error, ErrorCode, Violation, locations};
 use rmcp::handler::server::common::reject_cursor;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, Implementation,
@@ -18,38 +15,41 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, ServerInitializeError};
 use rmcp::{RoleServer, ServerHandler, ServiceExt as _};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::{AsyncRead, ReadBuf};
-use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use crate::input::{Host, Input};
 use crate::results::{Summary, result};
-use crate::tools;
+use crate::{approval, tools};
 
-/// How long to wait at the start for what the control token allows. A host may
-/// not wait much longer for the session to begin.
-const CAPABILITY_LIMIT: Duration = Duration::from_secs(5);
+/// What was decided when the server was started.
+pub struct Settings {
+    pub runtime_dir: Option<PathBuf>,
+    /// Whether an agent may ask the user for a change.
+    pub allow_control: bool,
+}
 
-/// Serve one session, until the host closes standard input. With a token, also
-/// offer the changes that the daemon allows its owner now.
+/// Serve one session on the standard streams, until the host closes standard
+/// input.
 ///
 /// ## Errors
 ///
 /// A description for people when the session never began or ended abnormally.
-pub async fn serve(
-    runtime_dir: Option<PathBuf>,
-    token: Option<ControlToken>,
-) -> Result<(), &'static str> {
-    let hung_up = CancellationToken::new();
-    let mut server =
-        Server { runtime_dir, hung_up: hung_up.clone(), token, offered: tools::reads().collect() };
-    server.offered.extend(server.granted().await);
+pub async fn serve(settings: Settings) -> Result<(), &'static str> {
     let (stdin, stdout) = rmcp::transport::stdio();
-    let input = Input { stdin, hung_up };
-    let session = match server.serve((input, stdout)).await {
+    serve_on(settings, stdin, stdout).await
+}
+
+async fn serve_on(
+    settings: Settings,
+    input: impl AsyncRead + Send + Unpin + 'static,
+    output: impl AsyncWrite + Send + Unpin + 'static,
+) -> Result<(), &'static str> {
+    let host = Host::default();
+    let input = Input::new(input, host.clone());
+    let session = match (Server { settings, host }).serve((input, output)).await {
         Ok(session) => session,
         Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
         // The error itself can hold what the host sent.
@@ -61,62 +61,31 @@ pub async fn serve(
     Ok(())
 }
 
-/// Standard input, which says when the host has closed it. The MCP library
-/// lets running calls finish for some seconds after that, which is right for a
-/// query but would only keep a watch waiting for nobody.
-struct Input<R> {
-    stdin: R,
-    hung_up: CancellationToken,
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for Input<R> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let before = buffer.filled().len();
-        let read = Pin::new(&mut self.stdin).poll_read(context, buffer);
-        let ended = match &read {
-            Poll::Ready(Ok(())) => buffer.remaining() > 0 && buffer.filled().len() == before,
-            Poll::Ready(Err(_)) => true,
-            Poll::Pending => false,
-        };
-        if ended {
-            self.hung_up.cancel();
-        }
-        read
-    }
-}
-
 struct Server {
-    runtime_dir: Option<PathBuf>,
-    hung_up: CancellationToken,
-    token: Option<ControlToken>,
-    /// Decided once, so that a host never sees a tool come or go. The daemon
-    /// decides again about every call.
-    offered: Vec<Operation>,
+    settings: Settings,
+    host: Host,
 }
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("mqtt-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(tools::instructions(&self.offered))
+            .with_instructions(tools::INSTRUCTIONS)
     }
 
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         reject_cursor(request.as_ref())?;
-        let tools = self.offered.iter().map(|operation| tools::tool(*operation)).collect();
+        let changes = self.settings.allow_control && approval::is_possible(&context);
+        let tools = tools::offered(changes).map(tools::tool).collect();
         Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.named(name).map(tools::tool)
+        tools::named(name, self.settings.allow_control).map(tools::tool)
     }
 
     async fn call_tool(
@@ -124,21 +93,23 @@ impl ServerHandler for Server {
         call: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let Some(operation) = self.named(&call.name) else {
+        let Some(operation) = tools::named(&call.name, self.settings.allow_control) else {
             return Err(ErrorData::invalid_params("this server has no such tool", None));
         };
         let arguments = Value::Object(call.arguments.unwrap_or_default());
+        if operation.is_mutation() {
+            return Ok(self.change(operation, arguments, &context).await.into());
+        }
         let started = Instant::now();
         // Dropping the call closes its connection, which ends the work in the
-        // daemon and frees what it held there. A change goes on regardless, so
-        // its result is still worth having.
+        // daemon and frees what it held there.
         tokio::select! {
             answer = self.answer(operation, arguments) => Ok(answer.into()),
-            () = context.ct.cancelled(), if !operation.is_control() => {
+            () = context.ct.cancelled() => {
                 debug!(tool = operation.mcp_name(), ms = millis(started), "cancelled");
                 Err(ErrorData::internal_error("the call was cancelled", None))
             }
-            () = self.hung_up.cancelled(), if operation == Operation::Watch => {
+            () = self.host.hung_up.cancelled(), if operation == Operation::Watch => {
                 Err(ErrorData::internal_error("the session ended", None))
             }
         }
@@ -146,32 +117,6 @@ impl ServerHandler for Server {
 }
 
 impl Server {
-    fn named(&self, name: &str) -> Option<Operation> {
-        self.offered.iter().copied().find(|operation| operation.mcp_name() == name)
-    }
-
-    /// The changes that the daemon allows the owner of the token. None when it
-    /// cannot say: the reading tools work without a daemon, but a change is
-    /// offered only when it is known to be allowed.
-    async fn granted(&self) -> Vec<Operation> {
-        let Some(token) = self.token.clone() else { return Vec::new() };
-        let status = async {
-            let frame = RequestFrame::new(StatusQuery { request_id: None }.into()).with_token(token);
-            self.client()?.request::<Status>(&frame).await.outcome
-        };
-        let late = || Error::new(ErrorCode::DaemonUnavailable, "the daemon did not answer in time");
-        match timeout(CAPABILITY_LIMIT, status).await.unwrap_or_else(|_| Err(late())) {
-            Ok(status) => {
-                let operations = status.capabilities.operations().iter().copied();
-                operations.filter(|operation| operation.is_control()).collect()
-            }
-            Err(error) => {
-                warn!(code = %error.code(), "no control tools are offered; restart to try again");
-                Vec::new()
-            }
-        }
-    }
-
     async fn answer(&self, operation: Operation, arguments: Value) -> CallToolResult {
         let request = match Request::from_arguments(operation, arguments) {
             Ok(request) => request,
@@ -182,12 +127,7 @@ impl Server {
             Err(error) => return refuse(operation, error),
         };
         match request {
-            // Only a receipt belongs to someone. Without one, the answer must
-            // not depend on the token still being valid.
-            Request::Status(query) => {
-                let token = query.request_id.and(self.token.clone());
-                send::<Status>(&client, query.into(), token).await
-            }
+            Request::Status(query) => ask(&client, query).await,
             Request::Connections(query) => ask(&client, query).await,
             Request::Topics(query) => ask(&client, query).await,
             Request::Latest(query) => ask(&client, query).await,
@@ -199,17 +139,53 @@ impl Server {
             Request::Silent(query) => ask(&client, query).await,
             Request::Gaps(query) => ask(&client, query).await,
             Request::Export(query) => ask(&client, query).await,
-            change @ (Request::Connect(_)
+            // `change` handles those that an agent may ask for.
+            Request::ConfigIdentity(_)
+            | Request::Reload(_)
+            | Request::Connect(_)
             | Request::Disconnect(_)
             | Request::Publish(_)
-            | Request::ClearRetained(_)) => {
-                send::<ControlReceipt>(&client, change, self.token.clone()).await
+            | Request::ClearRetained(_) => {
+                refuse(operation, Error::request(Some("op"), Violation::UnknownVariant))
             }
         }
     }
 
+    /// Ask the user, and then the daemon. Without the user's approval, the daemon
+    /// is not even contacted.
+    async fn change(
+        &self,
+        operation: Operation,
+        arguments: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let request = match Request::from_arguments(operation, arguments) {
+            Ok(request) => request,
+            Err(error) => return refuse(operation, error),
+        };
+        // The user approves this value, and exactly this value is sent.
+        let frame = RequestFrame::new(request).from_origin(RequestOrigin::Mcp);
+        let mut approved = approval::ask(&frame.request, context, &self.host).await;
+        if self.host.hung_up.is_cancelled() {
+            approved = Err(ApprovalProblem::Disconnected);
+        } else if context.ct.is_cancelled() {
+            approved = Err(ApprovalProblem::Canceled);
+        }
+        if let Err(problem) = approved {
+            return refuse(operation, Error::approval(problem));
+        }
+        let client = match self.client() {
+            Ok(client) => client,
+            Err(error) => return refuse(operation, error),
+        };
+        // From here on nothing takes the change back, so the call waits for its
+        // outcome even when it is cancelled.
+        let started = Instant::now();
+        conclude(operation, started, &client.request::<ControlReceipt>(&frame).await)
+    }
+
     fn client(&self) -> Result<Client, Error> {
-        let runtime_dir = match &self.runtime_dir {
+        let runtime_dir = match &self.settings.runtime_dir {
             Some(runtime_dir) => runtime_dir.clone(),
             None => locations::runtime_dir().ok_or_else(|| {
                 let message = "this server was not told a runtime directory";
@@ -225,16 +201,9 @@ where
     Q: Call + Into<Request>,
     Q::Output: Serialize + Summary,
 {
-    send::<Q::Output>(client, query.into(), None).await
-}
-
-async fn send<T>(client: &Client, request: Request, token: Option<ControlToken>) -> CallToolResult
-where
-    T: Serialize + DeserializeOwned + Summary,
-{
-    let frame = RequestFrame { control_token: token, ..RequestFrame::new(request) };
+    let frame = RequestFrame::new(query.into()).from_origin(RequestOrigin::Mcp);
     let started = Instant::now();
-    let reply = client.request::<T>(&frame).await;
+    let reply = client.request::<Q::Output>(&frame).await;
     conclude(frame.request.operation(), started, &reply)
 }
 
@@ -259,4 +228,74 @@ fn conclude<T: Serialize + Summary>(
 
 fn millis(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use observed_mqtt::ipc::Endpoint;
+    use rmcp::model::{
+        CancelledNotificationParam, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationCapability,
+    };
+    use rmcp::service::NotificationContext;
+    use rmcp::{ClientHandler, RoleClient};
+    use serde_json::json;
+
+    use super::*;
+
+    /// A host whose user never answers.
+    #[derive(Clone, Default)]
+    struct Absent {
+        closed: Arc<Mutex<usize>>,
+    }
+
+    impl ClientHandler for Absent {
+        fn get_info(&self) -> ClientConfig {
+            let mut info = ClientConfig::default();
+            info.capabilities.elicitation = Some(ElicitationCapability::new());
+            info
+        }
+
+        async fn create_elicitation(
+            &self,
+            _: ElicitRequestParams,
+            _: RequestContext<RoleClient>,
+        ) -> Result<ElicitResult, ErrorData> {
+            std::future::pending().await
+        }
+
+        async fn on_cancelled(&self, _: CancelledNotificationParam, _: NotificationContext<RoleClient>) {
+            *self.closed.lock().unwrap() += 1;
+        }
+    }
+
+    /// Time passes only when nothing else is left to do, so this takes no two
+    /// minutes.
+    #[tokio::test(start_paused = true)]
+    async fn a_form_without_an_answer_expires_after_two_minutes() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime_dir = dir.path().join("run");
+        // Without a daemon that listens, contacting it would be another error.
+        let _claim = Endpoint::new(&runtime_dir).unwrap().claim().unwrap();
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let (input, output) = tokio::io::split(far);
+        let settings = Settings { runtime_dir: Some(runtime_dir), allow_control: true };
+        let server = tokio::spawn(serve_on(settings, input, output));
+        let user = Absent::default();
+        let client = user.clone().serve(near).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let arguments = json!({ "profile": "venice" });
+        let call = CallToolRequestParams::new("mqtt_disconnect")
+            .with_arguments(arguments.as_object().unwrap().clone());
+        let result = client.call_tool(call).await.unwrap();
+        let waited = started.elapsed();
+        assert!((Duration::from_secs(120)..Duration::from_secs(121)).contains(&waited), "{waited:?}");
+        let error = &result.structured_content.unwrap()["error"];
+        assert_eq!(error["detail"], json!({ "kind": "approval", "problem": "timeout" }));
+        assert_eq!(*user.closed.lock().unwrap(), 1, "the host is told to close the form");
+        client.cancel().await.unwrap();
+        server.await.unwrap().unwrap();
+    }
 }

@@ -27,6 +27,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Value, (Option<String>, Violation)> 
     Ok(value)
 }
 
+/// Whether `bytes` are one JSON value without a repeated key at any depth, for
+/// messages that another library decodes. Such a library may keep either of two
+/// equal keys, so what it acts on could differ from what this program checked.
+#[must_use]
+pub fn is_unambiguous_json(bytes: &[u8]) -> bool {
+    parse(bytes).is_ok()
+}
+
 /// Decode a parsed value, naming the field that breaks the target type.
 /// `parent` is the path of `value` in the whole document.
 pub(crate) fn decode<T: DeserializeOwned>(

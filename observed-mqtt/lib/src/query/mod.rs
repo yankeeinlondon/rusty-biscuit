@@ -546,7 +546,7 @@ mod tests {
         let mut db = <sqlx::SqliteConnection as sqlx::Connection>::connect("sqlite::memory:").await.unwrap();
         sqlx::migrate!("./migrations").run(&mut db).await.unwrap();
         sqlx::raw_sql(
-            "INSERT INTO profiles (id, origin) VALUES ('p', 'o'), ('q', 'o');
+            "INSERT INTO profiles (id) VALUES ('p'), ('q');
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
              INSERT INTO messages (profile_id, generation, topic, received_us, qos, retained, dup, utf8, payload)
              SELECT iif(i % 2, 'p', 'q'), 1, 't/' || (i % 50), i, 0, i % 3 = 0, 0, 1, x'41' FROM n;

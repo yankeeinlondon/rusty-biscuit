@@ -7,10 +7,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use observed_mqtt::control::policy::Permission;
 use observed_mqtt::error::Location;
 use observed_mqtt::profile::{Protocol, Qos};
-use observed_mqtt::wire::Operation;
 use observed_mqtt::{Config, ConfigError, Error, ErrorCode, ErrorDetail, Violation, locations};
 use tempfile::TempDir;
 
@@ -68,7 +66,7 @@ fn check(from: &str, to: &str, field: &str, violation: Violation) {
 fn the_example_loads_with_the_documented_values() {
     let workspace = Workspace::new();
     let config = workspace.load(EXAMPLE).unwrap();
-    let defaults = workspace.load(without_tables(&["storage", "limits", "control"])).unwrap();
+    let defaults = workspace.load(without_tables(&["storage", "limits"])).unwrap();
     assert_eq!((config.storage, config.limits), (defaults.storage, defaults.limits));
     assert_eq!(config.storage.max_payload_bytes, 10_737_418_240);
     assert_eq!(config.limits.queue_bytes, 33_554_432);
@@ -201,7 +199,6 @@ fn a_required_key_must_be_present_and_not_empty() {
         ("subscriptions = [{ filter = \"zigbee2mqtt/#\", qos = 1 }]\n", "profiles[1].subscriptions"),
         ("filter = \"zigbee2mqtt/#\", qos = 1 }]", "profiles[1].subscriptions[0].filter"),
         (", qos = 1 }]", "profiles[1].subscriptions[0].qos"),
-        ("enabled = false\n", "control.enabled"),
     ] {
         let to = match from {
             "filter = \"zigbee2mqtt/#\", qos = 1 }]" => "qos = 1 }]",
@@ -254,7 +251,6 @@ fn an_unknown_key_is_refused_at_every_level() {
         ("retention_days = 30", "days = 1", "storage.days"),
         ("queue_messages = 2048", "burst = 1", "limits.burst"),
         ("id = \"venice\"", "insecure = true", "profiles[0].insecure"),
-        ("enabled = false", "allow = true", "control.allow"),
     ] {
         check(from, &format!("{from}\n{key}"), field, Violation::UnknownField);
     }
@@ -375,202 +371,17 @@ fn tls_files_need_a_tls_url_and_a_complete_pair() {
     }
 }
 
-const TOPIC_GRANT: &str = "[[control.grants]]
-principal = \"lab\"
-token_file = \"lab-token\"
-profile = \"venice\"
-actions = [\"publish\", \"clear_retained\"]
-topic_prefix = \"testing/\"
-max_qos = 1
-allow_retain = true
-";
-const SESSION_GRANT: &str = "[[control.grants]]
-principal = \"ops\"
-token_file = \"/run/secrets/ops\"
-profile = \"london\"
-actions = [\"connect\", \"disconnect\"]
-";
-
-/// The example with broker control on, and these grants.
-fn with_grants(grants: &str) -> String {
-    let tables = format!("[control]\nenabled = true\n{grants}\n[[profiles]]");
-    without_tables(&["control"]).replacen("[[profiles]]", &tables, 1)
-}
-
-/// Edit one valid grant and expect a refusal of `field` in it.
-fn check_grant(grant: &str, from: &str, to: &str, field: &str, violation: Violation) {
-    assert!(grant.contains(from), "the grant no longer contains {from:?}");
-    let contents = with_grants(&grant.replacen(from, to, 1));
-    let (found, line, broken) = refused(&contents);
-    assert_eq!((found, broken), (format!("control.grants[0].{field}"), violation), "{from:?} -> {to:?}");
-    assert!(line >= line_of(&contents, "[[control.grants]]"), "{line}");
-}
-
-fn conflict(with: &str) -> Violation {
-    Violation::Conflict { with: with.to_string() }
-}
-
+/// Older files had a table with rules about who may change what. Accepting one
+/// would suggest that its rules still hold.
 #[test]
-fn grants_load_as_they_are_written() {
-    let workspace = Workspace::new();
-    let config = workspace.load(with_grants(&format!("{TOPIC_GRANT}{SESSION_GRANT}"))).unwrap();
-    let [topics, session] = &config.control[..] else { panic!("expected two grants") };
-    assert_eq!((topics.principal.as_str(), topics.profile.as_str()), ("lab", "venice"));
-    assert_eq!(topics.token_file.0, workspace.0.path().join("lab-token"));
-    let Permission::Topics { actions, prefix, max_qos, allow_retain } = &topics.permission else {
-        panic!("{topics:?}")
-    };
-    assert_eq!(actions[..], [Operation::Publish, Operation::ClearRetained]);
-    assert_eq!((prefix.as_str(), *max_qos, *allow_retain), ("testing/", Qos::AtLeastOnce, true));
-    let expected = Permission::Session(vec![Operation::Connect, Operation::Disconnect]);
-    assert_eq!(session.permission, expected);
-
-    // Whatever a grant leaves out is not allowed.
-    let short = TOPIC_GRANT
-        .replace(", \"clear_retained\"", "")
-        .replace("max_qos = 1\nallow_retain = true\n", "");
-    let config = Workspace::new().load(with_grants(&short)).unwrap();
-    let Permission::Topics { max_qos, allow_retain, .. } = &config.control[0].permission else {
-        panic!("{config:?}")
-    };
-    assert_eq!((*max_qos, *allow_retain), (Qos::AtMostOnce, false));
-}
-
-#[test]
-fn control_is_off_unless_it_is_turned_on() {
-    let absent = Workspace::new().load(without_tables(&["control"])).unwrap();
-    assert!(absent.control.is_empty());
-    assert!(Workspace::new().load(EXAMPLE).unwrap().control.is_empty());
-    let off = with_grants(TOPIC_GRANT).replace("enabled = true", "enabled = false");
-    assert!(Workspace::new().load(&off).unwrap().control.is_empty(), "its grants are not in force");
-    // They are checked all the same.
-    let (field, _, violation) = refused(&off.replace("testing/", "testing/#/"));
-    assert_eq!((field.as_str(), violation), ("control.grants[0].topic_prefix", Violation::TopicWildcard));
-
-    check("enabled = false", "enabled = \"false\"", "control.enabled", Violation::WrongType);
-    check("enabled = false", "enabled = true", "control.grants", Violation::MissingField);
-    let (field, _, violation) = refused(&edited("enabled = false", ""));
-    assert_eq!((field.as_str(), violation), ("control.enabled", Violation::MissingField));
-}
-
-/// Every key of a grant, in each shape that a mistake gives it.
-#[test]
-fn a_malformed_grant_is_refused_at_its_key() {
-    let required = ["principal", "token_file", "profile", "actions"];
-    for key in required {
-        let line = TOPIC_GRANT.lines().find(|line| line.starts_with(key)).unwrap();
-        check_grant(TOPIC_GRANT, &format!("{line}\n"), "", key, Violation::MissingField);
+fn a_control_table_is_an_unknown_field_whatever_it_holds() {
+    for table in ["[control]\nenabled = false", "[control]", "[[control.grants]]\nprincipal = \"lab\""] {
+        let contents = format!("{EXAMPLE}\n{table}\n");
+        let line = line_of(&contents, table.lines().next().unwrap());
+        assert_eq!(refused(&contents), ("control".to_string(), line, Violation::UnknownField), "{table}");
     }
-    for key in required.into_iter().chain(["topic_prefix", "max_qos", "allow_retain"]) {
-        let line = TOPIC_GRANT.lines().find(|line| line.starts_with(key)).unwrap();
-        check_grant(TOPIC_GRANT, line, &format!("{key} = {{}}"), key, Violation::WrongType);
-    }
-    use Violation as V;
-    for (from, to, field, violation) in [
-        ("\"lab\"", "\"\"", "principal", V::Principal),
-        ("\"lab\"", "\"Lab\"", "principal", V::Principal),
-        ("\"lab\"", "\"anonymous\"", "principal", V::Principal),
-        ("\"lab-token\"", "\"\"", "token_file", V::Empty),
-        ("\"venice\"", "\"paris\"", "profile", V::NeedsProfile),
-        ("[\"publish\", \"clear_retained\"]", "\"publish\"", "actions", V::WrongType),
-        ("[\"publish\", \"clear_retained\"]", "[]", "actions", V::OutOfRange { min: 1, max: 4 }),
-        ("\"clear_retained\"", "1", "actions[1]", V::WrongType),
-        ("\"clear_retained\"", "\"clear-retained\"", "actions[1]", V::UnknownVariant),
-        ("\"clear_retained\"", "\"*\"", "actions[1]", V::UnknownVariant),
-        ("\"clear_retained\"", "\"publish\"", "actions[1]", V::DuplicateValue),
-        ("\"clear_retained\"", "\"connect\"", "actions[1]", conflict("publish or clear_retained")),
-        ("topic_prefix = \"testing/\"\n", "", "topic_prefix", V::MissingField),
-        ("\"testing/\"", "\"\"", "topic_prefix", V::TopicEmpty),
-        ("\"testing/\"", "\"testing\"", "topic_prefix", V::PrefixSlash),
-        ("\"testing/\"", "\"+/testing/\"", "topic_prefix", V::TopicWildcard),
-        ("max_qos = 1", "max_qos = 2", "max_qos", V::OutOfRange { min: 0, max: 1 }),
-        ("max_qos = 1", "max_qos = 0", "actions", V::ClearRetainedGrant),
-        ("allow_retain = true", "allow_retain = false", "actions", V::ClearRetainedGrant),
-        ("allow_retain", "allow_retained", "allow_retained", V::UnknownField),
-    ] {
-        check_grant(TOPIC_GRANT, from, to, field, violation);
-    }
-    for line in ["topic_prefix = \"testing/\"", "max_qos = 1", "allow_retain = false"] {
-        let key = line.split(' ').next().unwrap();
-        let to = format!("profile = \"london\"\n{line}");
-        check_grant(SESSION_GRANT, "profile = \"london\"", &to, key, conflict("connect or disconnect"));
-    }
-}
-
-#[test]
-fn a_malformed_list_of_grants_is_refused() {
-    let off = "enabled = false";
-    for grants in ["\"lab\"", "{}", "1"] {
-        check(off, &format!("{off}\ngrants = {grants}"), "control.grants", Violation::WrongType);
-    }
-    let range = Violation::OutOfRange { min: 1, max: 64 };
-    check(off, &format!("{off}\ngrants = []"), "control.grants", range.clone());
-    check(off, &format!("{off}\ngrants = [1]"), "control.grants[0]", Violation::WrongType);
-    check(off, &format!("{off}\ngrant = []"), "control.grant", Violation::UnknownField);
-
-    let (field, _, violation) = refused(&with_grants(&TOPIC_GRANT.repeat(2)));
-    assert_eq!((field.as_str(), violation), ("control.grants[1]", Violation::DuplicateValue));
-    let many = |count: usize| {
-        (0..count).map(|index| TOPIC_GRANT.replace("testing/", &format!("t{index}/"))).collect::<String>()
-    };
-    assert_eq!(Workspace::new().load(with_grants(&many(64))).unwrap().control.len(), 64);
-    let (field, _, violation) = refused(&with_grants(&many(65)));
-    assert_eq!((field.as_str(), violation), ("control.grants", range));
-}
-
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-/// Load two grants and put `tokens` in the files they name.
-fn check_tokens(grants: &str, tokens: &[(&str, &[u8])]) -> Result<usize, ConfigError> {
-    let workspace = Workspace::new();
-    let config = workspace.load(with_grants(grants)).unwrap();
-    for (name, token) in tokens {
-        workspace.write(name, token);
-    }
-    config.control_tokens().map(|tokens| tokens.len())
-}
-
-#[test]
-fn a_token_file_holds_one_token_and_nothing_else() {
-    let load = |bytes: &[u8]| check_tokens(TOPIC_GRANT, &[("lab-token", bytes)]);
-    for ending in ["", "\n", "\r\n"] {
-        assert_eq!(load(format!("{TOKEN}{ending}").as_bytes()).unwrap(), 1, "{ending:?}");
-    }
-    let upper = TOKEN.to_uppercase();
-    let bad = ["", "\n", &TOKEN[1..], &upper, &format!(" {TOKEN}"), &format!("{TOKEN}\n\n"), &TOKEN.repeat(2)];
-    for bytes in bad.iter().map(|text| text.as_bytes()).chain([&[0xff; 64][..]]) {
-        let error = load(bytes).unwrap_err();
-        assert_eq!(error.field(), Some("control.grants[0].token_file"));
-        assert_eq!(error.violation(), &Violation::ControlToken);
-        let text = format!("{error} {error:?}");
-        assert!(!text.contains("lab-token") && !text.contains(&TOKEN[1..]), "{text}");
-    }
-    let error = check_tokens(TOPIC_GRANT, &[]).unwrap_err();
-    assert_eq!(error.violation(), &Violation::NotFound);
-}
-
-#[test]
-fn a_token_belongs_to_exactly_one_principal() {
-    let other = TOKEN.replace('0', "1");
-    let grant = |principal: &str, file: &str, prefix: &str| {
-        TOPIC_GRANT.replace("\"lab\"", &format!("\"{principal}\""))
-            .replace("lab-token", file)
-            .replace("testing/", prefix)
-    };
-    let files = [("one", TOKEN.as_bytes()), ("copy", TOKEN.as_bytes()), ("two", other.as_bytes())];
-    let load = |second: String| check_tokens(&format!("{}{second}", grant("lab", "one", "a/")), &files);
-    assert_eq!(load(grant("lab", "one", "b/")).unwrap(), 1);
-    assert_eq!(load(grant("lab", "copy", "b/")).unwrap(), 1, "the same token in another file");
-    assert_eq!(load(grant("ops", "two", "b/")).unwrap(), 2);
-    for (second, violation) in [
-        (grant("ops", "one", "b/"), Violation::TokenShared),
-        (grant("ops", "copy", "b/"), Violation::TokenShared),
-        (grant("lab", "two", "b/"), Violation::TokenConflict),
-    ] {
-        let error = load(second).unwrap_err();
-        assert_eq!(error.field(), Some("control.grants[1].token_file"));
-        assert_eq!(error.violation(), &violation);
-    }
+    let first = EXAMPLE.replacen("version = 1", "control = 1\nversion = 1", 1);
+    assert_eq!(refused(&first), ("control".to_string(), line_of(&first, "control"), Violation::UnknownField));
 }
 
 /// Document shapes, once for the TOML loader.

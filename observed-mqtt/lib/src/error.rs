@@ -3,7 +3,7 @@
 //! Every failure has a registered [`ErrorCode`] and, where one helps, a typed
 //! [`ErrorDetail`]. Rejected input is described by a [`Violation`], which says
 //! which rule the value broke and never repeats the value: a configuration or
-//! a request can carry a password, a control token, or a broker payload.
+//! a request can carry a password or a broker payload.
 
 use std::fmt;
 use std::io;
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::model::Seq;
+use crate::model::{RestartSetting, Seq};
 use crate::profile::ProfileId;
 use crate::topic::TopicFilter;
 
@@ -51,10 +51,12 @@ error_codes! {
     /// The program that tries out a broker is missing, does not fit this
     /// version, or failed. It says nothing about the broker.
     ProbeFailed => "mqtt.setup.probe_failed", retryable: false;
+    /// The background service could not be installed, started, or stopped.
+    ServiceFailed => "mqtt.service.failed", retryable: false;
+    /// The user of an MCP host did not approve a change. Nothing was sent.
+    ApprovalFailed => "mqtt.mcp.approval_failed", retryable: false;
     /// The profile ID is not configured and has no archived history.
     ProfileUnknown => "mqtt.profile.unknown", retryable: false;
-    /// An archived profile ID now points at a different broker.
-    ProfileOriginChanged => "mqtt.profile.origin_changed", retryable: false;
     /// The request frame or one of its arguments breaks the contract.
     RequestInvalid => "mqtt.request.invalid", retryable: false;
     /// The caller was interrupted before it had a result. Not retryable: a
@@ -80,6 +82,11 @@ error_codes! {
     DaemonBusy => "mqtt.daemon.busy", retryable: true;
     /// The daemon and its caller speak different contract versions.
     DaemonIncompatible => "mqtt.daemon.incompatible", retryable: false;
+    /// The daemon does not use the configuration that the caller means.
+    DaemonConfigMismatch => "mqtt.daemon.config_mismatch", retryable: false;
+    /// The configuration changes settings that are read only at startup.
+    /// Nothing of it was applied.
+    DaemonRestartRequired => "mqtt.daemon.restart_required", retryable: false;
     /// Another daemon serves the same runtime directory.
     EndpointOwned => "mqtt.endpoint.owned", retryable: true;
     /// A directory or socket the service needs is not private to this user, or
@@ -97,8 +104,6 @@ error_codes! {
     StorageLowSpace => "mqtt.storage.low_space", retryable: true;
     /// The query ran out of time before it could make resumable progress.
     QueryTimeout => "mqtt.query.timeout", retryable: true;
-    /// Policy does not permit the action.
-    ControlDenied => "mqtt.control.denied", retryable: false;
     /// The broker cannot be reached, or the connection to it failed.
     BrokerUnavailable => "mqtt.broker.unavailable", retryable: true;
     /// The broker refused the operation.
@@ -195,12 +200,6 @@ violations! {
     ClientCertificatePair => "requires cert_file and key_file together";
     SameDirectory => "data_dir and runtime_dir must be different directories";
     BudgetTooSmall => "is too small to hold one maximum-size message";
-    Principal => "must be a name of 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `_`, or `-`; and not `anonymous`";
-    NeedsProfile => "must be the id of a configured profile";
-    PrefixSlash => "must end in /";
-    ClearRetainedGrant => "clear_retained needs max_qos = 1 and allow_retain = true";
-    TokenShared => "holds the token of another principal; every principal needs its own";
-    TokenConflict => "differs from this principal's token in an earlier grant";
     TopicEmpty => "a topic must not be empty";
     TopicTooLong => "a topic is limited to 65535 bytes";
     TopicNul => "a topic must not contain a NUL character";
@@ -221,7 +220,7 @@ violations! {
     NeedsHistoryScope => "requires scope history";
     Uuid => "must be a UUID";
     RequestIdUsed => "was used before; look up its receipt, or send a new request with a new ID";
-    ControlToken => "must be 64 lowercase hexadecimal digits";
+    ConfigBinding => "must be a configuration identity this service issued";
     Base64 => "must be standard base64";
     PayloadChoice => "requires exactly one of payload or payload_b64";
     RetainedEmpty => "an empty retained publish deletes the retained message; use clear_retained";
@@ -466,6 +465,122 @@ impl fmt::Display for ProbeProblem {
     }
 }
 
+/// Why the background service is not as it was asked to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceProblem {
+    /// The operating system manages no services for this user here.
+    Unavailable,
+    /// There is no service to start.
+    NotInstalled,
+    /// Something that `mqttd` did not install has the service's name.
+    Foreign,
+    /// The service is installed for another configuration file.
+    OtherConfig,
+    /// A daemon that is not the service already uses the configuration.
+    AlreadyRunning,
+    /// A path has a character that the service manager cannot be given.
+    InvalidPath,
+    /// The program that the service would run is not beside `mqttd`.
+    ProgramMissing,
+    /// The service manager reported a failure.
+    Refused,
+    /// The daemon did not answer in time after its start.
+    NoAnswer,
+    /// The daemon did not stop in time.
+    StillRunning,
+    /// Another program is changing the service.
+    Busy,
+    /// `mqttd` gave no usable answer about the service.
+    HelperFailed,
+}
+
+impl fmt::Display for ServiceProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ServiceProblem::Unavailable => "this system has no service manager for your user",
+            ServiceProblem::NotInstalled => "the service is not installed",
+            ServiceProblem::Foreign => {
+                "a service with this name exists that mqttd did not install, or that was edited; it was left alone"
+            }
+            ServiceProblem::OtherConfig => {
+                "the service is installed for another configuration file; uninstall it first"
+            }
+            ServiceProblem::AlreadyRunning => {
+                "mqttd already runs with this configuration, but not as the service; stop it first"
+            }
+            ServiceProblem::InvalidPath => {
+                "a path has characters that the service manager does not accept"
+            }
+            ServiceProblem::ProgramMissing => "the program of the service was not found beside mqttd; install mqttd again",
+            ServiceProblem::Refused => "the service manager reported a failure",
+            ServiceProblem::NoAnswer => "the service was started, but did not answer in time",
+            ServiceProblem::StillRunning => "the service did not stop in time",
+            ServiceProblem::Busy => "another program is changing the service; try again",
+            ServiceProblem::HelperFailed => "mqttd gave no usable answer about the service",
+        })
+    }
+}
+
+/// Why a change that an agent asked for was not approved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalProblem {
+    /// The MCP host cannot show a form.
+    Unsupported,
+    /// The user said no.
+    Declined,
+    /// The user closed the form without an answer.
+    Closed,
+    /// Nobody answered in time.
+    Timeout,
+    /// The answer was neither yes nor no.
+    Malformed,
+    /// The MCP host could not ask.
+    HostFailed,
+    /// The agent withdrew the call.
+    Canceled,
+    /// The MCP host went away.
+    Disconnected,
+}
+
+impl fmt::Display for ApprovalProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ApprovalProblem::Unsupported => "this MCP host cannot ask the user for approval",
+            ApprovalProblem::Declined => "the user did not approve the change",
+            ApprovalProblem::Closed => "the user closed the question without an answer",
+            ApprovalProblem::Timeout => "nobody approved the change in time",
+            ApprovalProblem::Malformed => "the answer to the question for approval cannot be used",
+            ApprovalProblem::HostFailed => "the MCP host failed to ask the user for approval",
+            ApprovalProblem::Canceled => "the call was canceled before the user approved it",
+            ApprovalProblem::Disconnected => "the MCP host left before the user approved the change",
+        })
+    }
+}
+
+/// Why the daemon's configuration is not the one a caller means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigMismatch {
+    /// The daemon was started with another file.
+    OtherFile,
+    /// The path that the daemon was started with leads to another file or
+    /// directory now.
+    PathMoved,
+}
+
+impl fmt::Display for ConfigMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ConfigMismatch::OtherFile => "the service uses another configuration file",
+            ConfigMismatch::PathMoved => {
+                "the service's configuration path leads to another place since it started; restart the service"
+            }
+        })
+    }
+}
+
 /// Why a broker connection failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -545,6 +660,10 @@ pub enum ErrorDetail {
     },
     /// The contract version this side speaks.
     Version { supported: u32 },
+    /// Why a daemon does not reload the configuration.
+    ConfigMismatch { problem: ConfigMismatch },
+    /// The settings that keep a configuration from being applied.
+    Restart { settings: Vec<RestartSetting> },
     Profile { profile: ProfileId },
     Filter { profile: ProfileId, filter: TopicFilter },
     Message { profile: ProfileId, id: Seq },
@@ -577,6 +696,8 @@ pub enum ErrorDetail {
     },
     /// The program that tries out a broker gave no usable answer.
     Probe { problem: ProbeProblem },
+    Service { problem: ServiceProblem },
+    Approval { problem: ApprovalProblem },
     /// The ID to look up a mutation's receipt with.
     Receipt { request_id: uuid::Uuid },
     Connection {
@@ -645,9 +766,34 @@ impl Error {
             .with_detail(ErrorDetail::Path { path: path.to_path_buf(), problem })
     }
 
+    #[cfg(feature = "engine")]
+    pub(crate) fn config_mismatch(problem: ConfigMismatch) -> Self {
+        Self::new(ErrorCode::DaemonConfigMismatch, problem.to_string())
+            .with_detail(ErrorDetail::ConfigMismatch { problem })
+    }
+
     pub(crate) fn probe(problem: ProbeProblem) -> Self {
         Self::new(ErrorCode::ProbeFailed, problem.to_string())
             .with_detail(ErrorDetail::Probe { problem })
+    }
+
+    #[must_use]
+    pub fn service(problem: ServiceProblem) -> Self {
+        Self::new(ErrorCode::ServiceFailed, problem.to_string())
+            .with_detail(ErrorDetail::Service { problem })
+    }
+
+    /// Like [`service`](Self::service), saying also what to do about it.
+    #[must_use]
+    pub fn service_with(problem: ServiceProblem, advice: &str) -> Self {
+        Self::new(ErrorCode::ServiceFailed, format!("{problem}; {advice}"))
+            .with_detail(ErrorDetail::Service { problem })
+    }
+
+    #[must_use]
+    pub fn approval(problem: ApprovalProblem) -> Self {
+        Self::new(ErrorCode::ApprovalFailed, problem.to_string())
+            .with_detail(ErrorDetail::Approval { problem })
     }
 
     /// A file on the caller's side that could not be written.

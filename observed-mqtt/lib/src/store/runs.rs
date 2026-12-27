@@ -14,7 +14,7 @@ use std::time::Duration;
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 
 use super::{Store, begin, commit, corrupt, failure, unknown_profile};
-use crate::error::{Error, ErrorCode, ErrorDetail};
+use crate::error::Error;
 use crate::model::{ConnectionGeneration, Gap, GapReason};
 use crate::profile::{Profile, ProfileId, Qos};
 use crate::time::Timestamp;
@@ -38,6 +38,17 @@ pub enum Heartbeat {
     ClockReversed,
 }
 
+/// A profile that begins to be collected, begins anew with other settings, or
+/// stops being collected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition {
+    pub profile: ProfileId,
+    /// Whether it is collected from now on.
+    pub collects: bool,
+    /// When its previous coverage ended.
+    pub at: Timestamp,
+}
+
 /// The stored name of a reason, which is also its name in results.
 pub(crate) fn reason_text(reason: GapReason) -> Result<String, Error> {
     match serde_json::to_value(reason) {
@@ -46,7 +57,13 @@ pub(crate) fn reason_text(reason: GapReason) -> Result<String, Error> {
     }
 }
 
-/// End the previous run and begin a new one that collects `profiles`.
+/// The profiles that collect.
+pub(super) fn enabled(profiles: &[Profile]) -> Vec<ProfileId> {
+    profiles.iter().filter(|profile| profile.enabled).map(|profile| profile.id.clone()).collect()
+}
+
+/// End the previous run and begin a new one. An archived profile that is
+/// disabled, or that `profiles` does not name, is not being collected.
 pub(super) async fn start(
     writer: &mut SqliteConnection,
     profiles: &[Profile],
@@ -54,19 +71,6 @@ pub(super) async fn start(
 ) -> Result<i64, Error> {
     let now = at.as_micros();
     let mut tx = begin(writer).await?;
-    for profile in profiles {
-        let origin: Option<String> = sqlx::query_scalar("SELECT origin FROM profiles WHERE id = ?")
-            .bind(profile.id.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failure)?;
-        if origin.is_some_and(|origin| origin != profile.url.to_string()) {
-            let message = format!("profile {} has history from a different broker", profile.id);
-            return Err(Error::new(ErrorCode::ProfileOriginChanged, message)
-                .with_detail(ErrorDetail::Profile { profile: profile.id.clone() }));
-        }
-    }
-
     let previous: Option<(i64, Option<i64>, bool)> =
         sqlx::query_as("SELECT heartbeat_us, stopped_us, clean FROM runs ORDER BY id DESC LIMIT 1")
             .fetch_optional(&mut *tx)
@@ -98,18 +102,13 @@ pub(super) async fn start(
     }
 
     for profile in profiles {
-        sqlx::query("INSERT INTO profiles (id, origin) VALUES (?, ?) ON CONFLICT DO NOTHING")
-            .bind(profile.id.as_str())
-            .bind(profile.url.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(failure)?;
+        register(&mut tx, &profile.id).await?;
     }
     let known: Vec<String> =
         sqlx::query_scalar("SELECT id FROM profiles").fetch_all(&mut *tx).await.map_err(failure)?;
     for id in known {
-        let configured = profiles.iter().any(|profile| profile.id.as_str() == id);
-        let reason = if configured { GapReason::Startup } else { GapReason::Disabled };
+        let collects = profiles.iter().any(|profile| profile.enabled && profile.id.as_str() == id);
+        let reason = if collects { GapReason::Startup } else { GapReason::Disabled };
         insert_gap(&mut tx, &id, &Gap::starting(None, reason, at)).await?;
     }
     let run = sqlx::query("INSERT INTO runs (started_us, heartbeat_us) VALUES (?1, ?1)")
@@ -120,6 +119,39 @@ pub(super) async fn start(
         .last_insert_rowid();
     commit(tx).await?;
     Ok(run)
+}
+
+/// Make a profile known to the archive. One that already is keeps its history
+/// and its generations.
+async fn register(tx: &mut Transaction<'_, Sqlite>, profile: &ProfileId) -> Result<(), Error> {
+    sqlx::query("INSERT INTO profiles (id) VALUES (?) ON CONFLICT DO NOTHING")
+        .bind(profile.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(failure)?;
+    Ok(())
+}
+
+/// End a profile's coverage, and every open gap but the one for `reason`, which
+/// begins now unless it is open already.
+async fn interrupt(
+    tx: &mut Transaction<'_, Sqlite>,
+    profile: &ProfileId,
+    reason: GapReason,
+    at: Timestamp,
+) -> Result<(), Error> {
+    end_coverage(tx, Some(profile.as_str()), at.as_micros()).await?;
+    sqlx::query(
+        "UPDATE gaps SET end_us = max(start_us, ?2)
+         WHERE profile_id = ?1 AND end_us IS NULL AND NOT (filter = '' AND reason = ?3)",
+    )
+    .bind(profile.as_str())
+    .bind(at.as_micros())
+    .bind(reason_text(reason)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(failure)?;
+    insert_gap(tx, profile.as_str(), &Gap::starting(None, reason, at)).await
 }
 
 /// End every open interval, of one profile or of all.
@@ -357,19 +389,28 @@ impl Store {
     ) -> Result<(), Error> {
         let mut tx = self.begin().await?;
         require_profile(&mut tx, profile).await?;
-        end_coverage(&mut tx, Some(profile.as_str()), at.as_micros()).await?;
-        sqlx::query(
-            "UPDATE gaps SET end_us = max(start_us, ?2)
-             WHERE profile_id = ?1 AND end_us IS NULL AND NOT (filter = '' AND reason = ?3)",
-        )
-        .bind(profile.as_str())
-        .bind(at.as_micros())
-        .bind(reason_text(reason)?)
-        .execute(&mut *tx)
-        .await
-        .map_err(failure)?;
-        insert_gap(&mut tx, profile.as_str(), &Gap::starting(None, reason, at)).await?;
+        interrupt(&mut tx, profile, reason, at).await?;
         commit(tx).await
+    }
+
+    /// Record, all at once, which profiles start and stop being collected
+    /// while the run goes on. A profile that is new to the archive is added to
+    /// it.
+    pub async fn transition(&mut self, changes: &[Transition]) -> Result<(), Error> {
+        let mut tx = self.begin().await?;
+        for Transition { profile, collects, at } in changes {
+            register(&mut tx, profile).await?;
+            let reason = if *collects { GapReason::Startup } else { GapReason::Disabled };
+            interrupt(&mut tx, profile, reason, *at).await?;
+        }
+        commit(tx).await?;
+        for Transition { profile, collects, .. } in changes {
+            self.profiles.retain(|known| known != profile);
+            if *collects {
+                self.profiles.push(profile.clone());
+            }
+        }
+        Ok(())
     }
 
     /// Record possible loss while a profile stays connected, such as dropped

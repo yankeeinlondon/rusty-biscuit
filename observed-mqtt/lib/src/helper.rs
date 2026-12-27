@@ -4,6 +4,8 @@
 //! [probe protocol](crate::probe). Every trial of a setup then uses that same
 //! program. A failure here is `mqtt.setup.probe_failed`: it says nothing about
 //! the broker, so it never justifies saving settings that were not tried.
+//!
+//! The same program manages the background service, for [`Helper::service`].
 
 use std::env;
 use std::ffi::OsStr;
@@ -19,11 +21,17 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, ProbeProblem};
+use crate::error::{Error, ProbeProblem, ServiceProblem};
 use crate::probe::{MAX_PROBE_BYTES, ProbeReply, ProbeRequest, ProbeVersion};
+use crate::service::{ServiceAction, ServiceReport};
+use crate::wire::Envelope;
 
 /// How long one attempt may take, from starting the program to its answer.
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long a change of the service may take. A daemon that stops may use 20
+/// seconds, and one that starts has 10 to answer.
+const SERVICE_DEADLINE: Duration = Duration::from_secs(90);
 
 /// A program that can try out brokers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +59,7 @@ impl Helper {
         let helper = Self { program, deadline };
         // Whatever an unsuitable program does with an unknown argument, it was
         // told nothing.
-        let output = helper.run(&["probe", "--version"], Zeroizing::default()).await;
+        let output = helper.run(&["probe", "--version"], Zeroizing::default(), deadline).await;
         let output = output.map_err(|problem| match problem {
             ProbeProblem::Failed | ProbeProblem::Malformed => ProbeProblem::Incompatible,
             other => other,
@@ -75,13 +83,42 @@ impl Helper {
     /// broker is an answer.
     pub async fn probe(&self, request: &ProbeRequest) -> Result<ProbeReply, Error> {
         let input = request.encode()?;
-        let output = self.run(&["probe"], input).await.map_err(Error::probe)?;
+        let output = self.run(&["probe"], input, self.deadline).await.map_err(Error::probe)?;
         // Which part of the answer is wrong is of no use to anyone but us.
         ProbeReply::decode(&output, request).map_err(|_| Error::probe(ProbeProblem::Malformed))
     }
 
-    async fn run(&self, arguments: &[&str], input: Zeroizing<Vec<u8>>) -> Result<Vec<u8>, ProbeProblem> {
-        let deadline = Instant::now() + self.deadline;
+    /// Have the same program manage the background service. `config` names the
+    /// configuration to install it for; the other actions find out themselves.
+    ///
+    /// Dropping the future stops the program, which can leave the action half
+    /// done. Repeating it is safe.
+    ///
+    /// ## Errors
+    ///
+    /// `mqtt.service.failed`, or whatever else kept the program from it.
+    pub async fn service(
+        &self,
+        action: ServiceAction,
+        config: Option<&Path>,
+    ) -> Result<ServiceReport, Error> {
+        let mut arguments = vec![OsStr::new("service"), OsStr::new(action.as_str()), OsStr::new("--json")];
+        if let Some(config) = config {
+            arguments.extend([OsStr::new("--config"), config.as_os_str()]);
+        }
+        let output = self.run(&arguments, Zeroizing::default(), SERVICE_DEADLINE).await;
+        let no_answer = || Error::service(ServiceProblem::HelperFailed);
+        let output = output.map_err(|_| no_answer())?;
+        Envelope::<ServiceReport>::decode(&output).map_err(|_| no_answer())?.outcome
+    }
+
+    async fn run(
+        &self,
+        arguments: &[impl AsRef<OsStr>],
+        input: Zeroizing<Vec<u8>>,
+        limit: Duration,
+    ) -> Result<Vec<u8>, ProbeProblem> {
+        let deadline = Instant::now() + limit;
         let mut command = Command::new(&self.program);
         command
             .args(arguments)

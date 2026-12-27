@@ -64,9 +64,10 @@ fn names_filters_and_bounds_follow_the_rules_of_the_library() {
         (&["silent", "--profile", "venice", "#"], "--since <TIME>"),
         (&["export", "--profile", "venice", "a", "--to", "a.json"], "must end in .jsonl or .csv"),
         (&["export", "--profile", "venice", "a"], "--to <FILE>"),
-        (&["publish", "--profile", "venice", "a", "--payload", "on"], "--control-token-file <FILE>"),
-        (&["publish", "--profile", "venice", "a", "--control-token-file", "t"], "--payload <TEXT>"),
-        (&["status", "--request-id", "2da691f2-048c-4dfe-b646-e6f2a715fc28"], "--control-token-file <FILE>"),
+        (&["publish", "--profile", "venice", "a", "--payload", "on", "--control-token-file", "t"], "unexpected argument"),
+        (&["publish", "--profile", "venice", "a"], "--payload <TEXT>"),
+        (&["status", "--control-token-file", "t"], "unexpected argument"),
+        (&["status", "--request-id", "latest"], "--request-id"),
     ] {
         let stderr = refused(arguments);
         assert!(stderr.contains(reason), "{arguments:?}: {stderr}");
@@ -112,9 +113,9 @@ fn every_documented_example_is_a_valid_command() {
 fn help_describes_each_command_on_standard_output() {
     let help = mqtt(None, &["--help"]);
     assert_eq!((help.code, help.stderr.as_str()), (Some(0), ""));
-    for operation in observed_mqtt::wire::Operation::ALL {
-        let listed = help.stdout.lines().any(|line| line.trim_start().split(' ').next() == Some(operation.cli_name()));
-        assert!(listed, "{operation:?}: {}", help.stdout);
+    for name in observed_mqtt::wire::Operation::ALL.iter().filter_map(|operation| operation.cli_name()) {
+        let listed = help.stdout.lines().any(|line| line.trim_start().split(' ').next() == Some(name));
+        assert!(listed, "{name}: {}", help.stdout);
     }
     let history = mqtt(None, &["history", "--help"]).stdout;
     assert!(history.contains("Usage: mqtt history") && history.contains("[default: 1h]"), "{history}");

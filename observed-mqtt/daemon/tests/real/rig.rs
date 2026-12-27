@@ -560,15 +560,7 @@ pub struct Mcp {
 
 impl Mcp {
     pub fn start(container: &Container) -> Self {
-        Self::launch(container, &[])
-    }
-
-    pub fn with_control(container: &Container, token_file: &str) -> Self {
-        Self::launch(container, &["--allow-control", "--control-token-file", token_file])
-    }
-
-    fn launch(container: &Container, more: &[&str]) -> Self {
-        let mut child = container.interactive(&[&["mqtt-mcp", "--runtime-dir", "/run/mqtt"], more].concat());
+        let mut child = container.interactive(&["mqtt-mcp", "--runtime-dir", "/run/mqtt"]);
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut session = Self { child, stdin, stdout, next: 0 };

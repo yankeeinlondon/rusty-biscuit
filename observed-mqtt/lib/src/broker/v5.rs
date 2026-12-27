@@ -11,7 +11,7 @@ use mqtt5::{
     SessionMode, StateError, SubscribeFilter, SubscribeReasonCode, TlsError, Transport,
 };
 
-use super::session::{Client, End, Events, Fate, Link, Requests, Token, connect, io_failure, ipv6_address, websocket_failure};
+use super::session::{Client, End, Events, Fate, Link, Requests, Stream, Token, connect, io_failure, ipv6_address, once, websocket_failure};
 use super::{
     Accepts, Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Outgoing, Publish, Target, encode, io_problem, tls_problem,
     topic,
@@ -31,12 +31,17 @@ pub(crate) struct Source {
 }
 
 /// `None` if the client refuses the URL, which [`Target::prepare`] rules out.
-pub(super) fn open(target: &Target, tuning: LinkOptions) -> Option<(Client, Events)> {
+pub(super) fn open(
+    target: &Target,
+    tuning: LinkOptions,
+    stream: Option<Stream>,
+) -> Option<(Client, Events)> {
     let profile = &target.profile;
     let url = &profile.url;
     let id = profile.client_id.as_str();
     let tcp = || Broker::tcp(url.host(), url.port());
     let mut options = match (url.scheme(), target.tls()) {
+        _ if stream.is_some() => MqttOptions::new(id, tcp()),
         (Scheme::Wss, tls) => {
             MqttOptions::websocket_with_tls_config(id, url.to_string(), tls?).ok()?
         }
@@ -79,7 +84,9 @@ pub(super) fn open(target: &Target, tuning: LinkOptions) -> Option<(Client, Even
         }
         (None, _) => {}
     }
-    if let Some(address) = ipv6_address(url) {
+    if let Some(stream) = stream {
+        options.set_socket_connector(once(stream));
+    } else if let Some(address) = ipv6_address(url) {
         options.set_socket_connector(move |_, _| connect(address.clone()));
     }
     let (client, events) = AsyncClient::builder(options).capacity(tuning.requests()).try_build().ok()?;

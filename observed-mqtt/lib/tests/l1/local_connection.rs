@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use observed_mqtt::error::PathProblem;
 use observed_mqtt::ipc::{Endpoint, Listener, ServerStream, read_frame, write_frame};
-use observed_mqtt::wire::{Envelope, Operation, Request, RequestFrame, StatusQuery};
+use observed_mqtt::wire::{ConfigIdentityQuery, Envelope, Operation, Request, RequestFrame, StatusQuery};
 use observed_mqtt::{Client, Config, Error, ErrorCode, ErrorDetail, Violation};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -76,9 +76,11 @@ async fn a_request_and_its_reply_travel_unchanged() {
     let frame = status();
     let id = frame.request_id;
     let daemon = once(claim.listen().unwrap(), async |request, stream| {
-        assert_eq!(request, json!({ "version": 1, "request_id": id, "op": "status", "args": {} }));
+        assert_eq!(request, json!({
+            "version": 2, "request_id": id, "origin": "library", "op": "status", "args": {},
+        }));
         let reply = json!({
-            "version": 1, "request_id": id, "ok": true, "data": { "é": [1] },
+            "version": 2, "request_id": id, "ok": true, "data": { "é": [1] },
             "warnings": ["mqtt.coverage.gap"],
         });
         write_frame(stream, &serde_json::to_vec(&reply).unwrap()).await.unwrap();
@@ -90,7 +92,7 @@ async fn a_request_and_its_reply_travel_unchanged() {
 
 #[tokio::test]
 async fn a_reply_that_breaks_the_contract_is_refused() {
-    let ok = |id: &Value| json!({ "version": 1, "request_id": id, "ok": true, "data": {} });
+    let ok = |id: &Value| json!({ "version": 2, "request_id": id, "ok": true, "data": {} });
     let bytes = |value: Value| serde_json::to_vec(&value).unwrap();
     assert!(reply_with(|id| bytes(ok(id))).await.outcome.is_ok());
 
@@ -102,14 +104,89 @@ async fn a_reply_that_breaks_the_contract_is_refused() {
     assert_eq!(refused(&reply_with(|_| b"hello".to_vec()).await), incompatible);
     assert_eq!(refused(&reply_with(|_| Vec::new()).await), incompatible);
     let repeated = |id: &Value| {
-        format!(r#"{{"version":1,"request_id":{id},"ok":true,"data":{{"a":1,"a":2}}}}"#).into_bytes()
+        format!(r#"{{"version":2,"request_id":{id},"ok":true,"data":{{"a":1,"a":2}}}}"#).into_bytes()
     };
     assert_eq!(refused(&reply_with(repeated).await), incompatible);
 
-    let newer = reply_with(|id| bytes(json!({ "version": 2, "request_id": id, "new": 1 }))).await;
+    let newer = reply_with(|id| bytes(json!({ "version": 3, "request_id": id, "new": 1 }))).await;
     assert_eq!(refused(&newer), incompatible);
     let detail = newer.outcome.unwrap_err();
-    assert_eq!(detail.detail(), Some(&ErrorDetail::Version { supported: 1 }));
+    assert_eq!(detail.detail(), Some(&ErrorDetail::Version { supported: 2 }));
+}
+
+/// Answer connections in turn, and return the operations that were asked for.
+async fn play(mut listener: Listener, answers: Vec<Option<Value>>) -> Vec<String> {
+    let mut asked = Vec::new();
+    for answer in answers {
+        let mut stream = listener.accept().await.unwrap();
+        let request: Value = serde_json::from_slice(&read_frame(&mut stream).await.unwrap()).unwrap();
+        asked.push(request["op"].as_str().unwrap().to_string());
+        if let Some(mut answer) = answer {
+            answer["request_id"] = request["request_id"].clone();
+            write_frame(&mut stream, &serde_json::to_vec(&answer).unwrap()).await.unwrap();
+            let _ = read_frame(&mut stream).await;
+        }
+    }
+    let more = tokio::time::timeout(std::time::Duration::from_millis(20), listener.accept()).await;
+    assert!(more.is_err(), "the client asked for more");
+    asked
+}
+
+fn publish() -> RequestFrame {
+    let arguments = json!({ "profile": "a", "topic": "b", "payload": "on" });
+    RequestFrame::new(Request::from_arguments(Operation::Publish, arguments).unwrap())
+}
+
+/// A daemon that a package update left running must not see a change that it
+/// may understand differently, or carry out and then answer incomprehensibly.
+#[tokio::test]
+async fn a_change_is_not_sent_to_a_daemon_of_another_version() {
+    let failure = json!({ "code": "mqtt.daemon.incompatible", "message": "m", "retryable": false });
+    let old = json!({ "version": 1, "ok": false, "error": failure });
+    let identity = json!({ "version": 2, "ok": true, "data": { "binding": "ab".repeat(32) } });
+    let outcome = async |answers: Vec<Option<Value>>| {
+        let place = Place::new();
+        let claim = place.endpoint().claim().unwrap();
+        let client = Client::new(place.endpoint());
+        let (frame, listener) = (publish(), claim.listen().unwrap());
+        let (reply, asked) = tokio::join!(client.request::<Value>(&frame), play(listener, answers));
+        (reply.outcome.map_err(|error| error.code()), asked)
+    };
+    let (reply, asked) = outcome(vec![Some(old.clone())]).await;
+    assert_eq!((reply, asked), (Err(ErrorCode::DaemonIncompatible), vec!["config_identity".to_string()]));
+
+    let both = ["config_identity".to_string(), "publish".to_string()];
+    let done = json!({ "version": 2, "ok": true, "data": 1 });
+    let (reply, asked) = outcome(vec![Some(identity.clone()), Some(done)]).await;
+    assert_eq!((reply, &asked[..]), (Ok(json!(1)), &both[..]));
+    // Exchanged between the two requests: it refused, so nothing was sent.
+    let refusal = json!({ "version": 2, "ok": false, "error": {
+        "code": "mqtt.daemon.incompatible", "message": "m", "retryable": false,
+        "detail": { "kind": "version", "supported": 3 },
+    } });
+    for (answer, expected) in
+        [(Some(refusal), ErrorCode::DaemonIncompatible), (None, ErrorCode::PublishUnknown)]
+    {
+        let (reply, asked) = outcome(vec![Some(identity.clone()), answer]).await;
+        assert_eq!((reply, &asked[..]), (Err(expected), &both[..]));
+    }
+}
+
+#[tokio::test]
+async fn a_reload_names_the_configuration_it_is_meant_for() {
+    let place = Place::new();
+    let claim = place.endpoint().claim().unwrap();
+    let client = Client::new(place.endpoint());
+    let binding = "ab".repeat(32);
+    let identity = json!({ "version": 2, "ok": true, "data": { "binding": binding } });
+    let listener = claim.listen().unwrap();
+    let (found, asked) =
+        tokio::join!(client.config_identity(&ConfigIdentityQuery {}), play(listener, vec![Some(identity)]));
+    assert_eq!(asked, ["config_identity"]);
+    let expected = found.unwrap().data.binding;
+    assert_eq!(expected.as_str(), binding);
+    let frame: Value = serde_json::from_slice(&RequestFrame::reload(expected).encode().unwrap()).unwrap();
+    assert_eq!((&frame["op"], &frame["expected_config"]), (&json!("reload"), &json!(binding)));
 }
 
 /// A daemon that cannot read a request cannot repeat its ID either.

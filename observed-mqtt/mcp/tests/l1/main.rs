@@ -14,6 +14,8 @@ mod failures;
 #[path = "../../../cli/tests/common/fake.rs"]
 mod fake;
 mod parity;
+#[path = "../../../lib/tests/common/private_temp.rs"]
+mod private_temp;
 mod process;
 mod protocol;
 mod separation;

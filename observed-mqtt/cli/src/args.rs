@@ -26,7 +26,7 @@ Examples:
   mqtt history --profile venice zigbee2mqtt/kitchen --since 15m
   mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h
   mqtt export --profile venice zigbee2mqtt/kitchen --since 1h --to ./kitchen.jsonl
-  mqtt publish --profile venice testing/lamp --payload on --control-token-file ./lab-token
+  mqtt publish --profile venice testing/lamp --payload on
 
 Quote a filter that contains # or +, so that the shell leaves it alone.
 
@@ -37,8 +37,8 @@ Exit codes:
 
 /// Query the MQTT history that a running mqttd has collected
 ///
-/// connect, disconnect, publish, and clear-retained change something. They need
-/// a control token that mqttd's configuration grants the change.
+/// connect, disconnect, publish, and clear-retained change something, as far as
+/// the broker allows it to mqttd's login. The others only read.
 #[derive(Parser)]
 #[command(name = "mqtt", bin_name = "mqtt", version, after_help = EXAMPLES)]
 #[command(arg_required_else_help = true, disable_help_subcommand = true)]
@@ -108,14 +108,11 @@ fn width(text: &str) -> Result<WidthRequest, WidthError> {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Show whether mqttd is ready, its storage, and what it may do
+    /// Show whether mqttd is ready, and its storage
     Status {
         /// Also show what became of an earlier request to change something
-        #[arg(long, value_name = "ID", requires = "control_token_file")]
+        #[arg(long, value_name = "ID")]
         request_id: Option<Uuid>,
-        /// A file with a control token: the one the request was made with
-        #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
-        control_token_file: Option<PathBuf>,
     },
     /// List the configured brokers and their subscriptions
     Connections {
@@ -254,21 +251,20 @@ pub enum Command {
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, value_parser = OsStringValueParser::new().try_map(ExportPath::parse))]
         to: ExportPath,
     },
-    /// Connect a profile that was disconnected, or that waits to try again
+    /// Enable a profile and connect it, or have it try again now
+    ///
+    /// Saves the choice in mqttd's configuration, so it survives a restart.
     Connect {
         #[command(flatten)]
         profile: ProfileArg,
-        #[command(flatten)]
-        token: TokenArg,
     },
-    /// Disconnect a profile until `connect` or a restart of mqttd
+    /// Disconnect a profile and disable it until `connect`
     ///
-    /// Until then mqttd collects nothing from this broker.
+    /// Until then mqttd collects nothing from this broker. Saves the choice in
+    /// mqttd's configuration, so it survives a restart.
     Disconnect {
         #[command(flatten)]
         profile: ProfileArg,
-        #[command(flatten)]
-        token: TokenArg,
     },
     /// Send one message to a broker
     Publish {
@@ -287,8 +283,6 @@ pub enum Command {
         /// The same topic again, to confirm a retained message
         #[arg(long, value_name = "TOPIC")]
         confirm_topic: Option<TopicName>,
-        #[command(flatten)]
-        token: TokenArg,
     },
     /// Delete the message that a broker keeps for a topic
     ///
@@ -301,8 +295,6 @@ pub enum Command {
         /// The same topic again, to confirm
         #[arg(long, value_name = "TOPIC")]
         confirm_topic: TopicName,
-        #[command(flatten)]
-        token: TokenArg,
     },
     /// Print a script that sets up Tab completion
     Completions { shell: Shell },
@@ -313,13 +305,6 @@ pub struct ProfileArg {
     /// The broker's profile ID, as `mqtt connections` lists it
     #[arg(long, value_name = "ID")]
     pub profile: ProfileId,
-}
-
-#[derive(Args)]
-pub struct TokenArg {
-    /// A file with the control token that allows this
-    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
-    pub control_token_file: PathBuf,
 }
 
 /// Where the payload comes from: exactly one of these.

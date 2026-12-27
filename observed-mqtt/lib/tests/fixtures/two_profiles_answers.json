@@ -2,13 +2,15 @@
     "status": {
         "arguments": {},
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
                 "version": "0.1.0",
                 "uptime_seconds": 0,
                 "ready": false,
+                "idle": false,
+                "profiles_ready": 1,
                 "storage": {
                     "writable": true,
                     "payload_bytes": 11,
@@ -21,28 +23,14 @@
                     "bytes": 0
                 },
                 "active_gaps": 1,
-                "last_commit": "2026-12-24T02:15:03.100000Z",
-                "capabilities": [
-                    "status",
-                    "connections",
-                    "topics",
-                    "latest",
-                    "search",
-                    "history",
-                    "message",
-                    "watch",
-                    "stats",
-                    "silent",
-                    "gaps",
-                    "export"
-                ]
+                "last_commit": "2026-12-24T02:15:03.100000Z"
             }
         }
     },
     "connections": {
         "arguments": {},
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -112,7 +100,7 @@
             "depth": 2
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -146,7 +134,7 @@
             "filter": "#"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -181,7 +169,7 @@
             "since": "1h"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -215,7 +203,7 @@
             "since": "15m"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -262,7 +250,7 @@
             "offset": 1
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -295,7 +283,7 @@
             "after_seq": "0"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -343,7 +331,7 @@
             "filter": "zigbee2mqtt/#"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -372,7 +360,7 @@
             "since": "10m"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -396,7 +384,7 @@
             "since": "24h"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {
@@ -469,7 +457,7 @@
             "topic": "zigbee2mqtt/kitchen"
         },
         "reply": {
-            "version": 1,
+            "version": 2,
             "request_id": "-",
             "ok": true,
             "data": {

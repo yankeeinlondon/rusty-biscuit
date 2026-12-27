@@ -91,6 +91,19 @@ impl Broker {
         drop(self.stream().await);
     }
 
+    /// Take a connection and send `bytes`, whatever the client says first.
+    /// The connection stays open for as long as the result is kept.
+    pub async fn answer_with(&self, bytes: &[u8]) -> TcpStream {
+        let mut stream = self.stream().await;
+        within("sending", stream.write_all(bytes)).await.unwrap();
+        stream
+    }
+
+    /// Whether nobody connects for a moment.
+    pub async fn is_quiet(&self) -> bool {
+        tokio::time::timeout(Duration::from_millis(100), self.listener.accept()).await.is_err()
+    }
+
     /// Refuse a WebSocket with `status`.
     pub async fn refuse_websocket(&self, status: u16) {
         let refuse = |_: &Request, _: Response| {
@@ -125,11 +138,15 @@ impl Broker {
             }
             _ => (stream, None, None),
         };
-        let mut peer = Peer { stream, unframed, version: 0, path, connect: Connect::default() };
+        let connect = Connect::default();
+        let mut peer = Peer { stream, unframed, version: 0, path, connect, session_expiry: 0 };
         let (first, body) = peer.packet().await.expect("a CONNECT");
         assert_eq!(first, 0x10);
         peer.connect = Connect::read(&body);
         peer.version = body[6];
+        if peer.version == 5 {
+            peer.session_expiry = session_expiry(&body[11..][..usize::from(body[10])]);
+        }
         peer
     }
 
@@ -217,6 +234,21 @@ impl Connect {
     }
 }
 
+/// The seconds for which a client wants its session kept, among the
+/// properties of a CONNECT.
+fn session_expiry(mut properties: &[u8]) -> u32 {
+    while let [id, rest @ ..] = properties {
+        properties = match id {
+            0x11 => return u32::from_be_bytes(rest[..4].try_into().unwrap()),
+            0x17 | 0x19 => &rest[1..],
+            0x21 | 0x22 => &rest[2..],
+            0x27 => &rest[4..],
+            other => panic!("unexpected property {other:#x}"),
+        };
+    }
+    0
+}
+
 fn text(rest: &mut &[u8]) -> String {
     let length = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
     let text = String::from_utf8(rest[2..2 + length].to_vec()).unwrap();
@@ -288,6 +320,8 @@ pub struct Peer {
     /// Where a WebSocket was opened.
     pub path: Option<String>,
     pub connect: Connect,
+    /// How long the broker is to keep the session, as MQTT 5 can say.
+    pub session_expiry: u32,
 }
 
 impl Peer {

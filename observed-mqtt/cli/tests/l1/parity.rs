@@ -50,7 +50,7 @@ macro_rules! parity {
         #[test]
         fn every_read_command_is_compared() {
             let mut compared = vec!["export", $(stringify!($name)),+];
-            let reads = Operation::ALL.iter().filter(|operation| !operation.is_control());
+            let reads = Operation::ALL.iter().filter(|operation| !operation.is_mutation() && operation.cli_name().is_some());
             let mut expected: Vec<&str> = reads.map(|operation| operation.wire_name()).collect();
             compared.sort_unstable();
             expected.sort_unstable();
@@ -62,7 +62,7 @@ macro_rules! parity {
 parity! {
     status: {}, ["status"], |reply| {
         assert_eq!(reply["data"]["ready"], false, "one filter was refused");
-        assert_eq!(reply["data"]["capabilities"].as_array().unwrap().len(), 12);
+        assert_eq!((&reply["data"]["profiles_ready"], &reply["data"]["idle"]), (&json!(1), &json!(false)));
     };
     connections: {}, ["connections"], |reply| {
         let venice = &reply["data"]["items"][0];

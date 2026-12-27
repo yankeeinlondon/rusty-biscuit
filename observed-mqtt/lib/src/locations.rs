@@ -32,6 +32,30 @@ pub fn runtime_dir() -> Option<PathBuf> {
     Some(data_home()?.join(APP).join("run"))
 }
 
+/// The directories of a configuration that names none.
+///
+/// A service manager starts the daemon without the variables of the user's
+/// shell, so the standard places can differ there from the ones that the user's
+/// commands expect. The service is therefore told what they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultDirs {
+    pub data_dir: Option<PathBuf>,
+    pub runtime_dir: Option<PathBuf>,
+}
+
+impl DefaultDirs {
+    #[must_use]
+    pub fn standard() -> Self {
+        Self { data_dir: data_dir(), runtime_dir: runtime_dir() }
+    }
+}
+
+/// Where programs that change the background service exclude each other.
+#[must_use]
+pub fn service_dir() -> Option<PathBuf> {
+    Some(data_home()?.join(APP).join("service"))
+}
+
 #[cfg(not(target_os = "macos"))]
 use dirs::{config_dir as config_home, data_local_dir as data_home};
 

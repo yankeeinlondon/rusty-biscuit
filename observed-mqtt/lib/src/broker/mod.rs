@@ -1,6 +1,7 @@
 //! One connection to one broker, the same for both MQTT versions.
 //!
-//! [`Target`] is everything needed to connect, read once at startup.
+//! [`Target`] is everything needed to connect, read once before its session
+//! starts.
 //! [`Target::open`] gives a [`Client`] to send with and [`Events`] to poll.
 //! Each connection gets a fresh pair, so nothing carries over from one MQTT
 //! session to the next: not a topic alias, a subscription, or an
@@ -10,6 +11,7 @@
 //! module. A failure is described by a [`ConnectionProblem`] or by the broker's
 //! reason code.
 
+mod probe;
 mod session;
 mod v4;
 mod v5;
@@ -24,7 +26,7 @@ use mqtt5::TlsConfiguration;
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::config::{MAX_MESSAGE_BYTES, MAX_PROPERTIES_BYTES};
-use crate::control::authorize::Target as MessageTarget;
+use crate::control::Target as MessageTarget;
 use crate::error::{ConnectionProblem, Error, ErrorCode, ErrorDetail, Violation};
 use crate::model::Grant;
 use crate::profile::{Profile, Protocol, Qos};
@@ -33,6 +35,8 @@ use crate::store::StoredProperties;
 use crate::tls;
 use crate::topic::{MAX_TOPIC_BYTES, TopicName};
 
+pub use probe::{TRIAL_LIMIT, probe};
+use session::Stream;
 pub(crate) use session::{Ack, Client, End, Events, Fate, Notice, Unsent};
 
 /// The largest packet read from a broker, whatever `limits.message_bytes` is.
@@ -69,39 +73,84 @@ pub(crate) struct Target {
     pub profile: Profile,
     password: Option<Redacted>,
     tls: Option<Arc<ClientConfig>>,
+    /// Of the files that `tls` was made from.
+    tls_contents: tls::Contents,
 }
 
 impl Target {
     /// Read the credential and certificate files of `profile`.
-    pub fn prepare(profile: Profile) -> Result<Self, Error> {
-        let refuse = |field: &str, violation: Violation| {
-            let field = format!("profiles.{}.{field}", profile.id);
-            Error::new(ErrorCode::ConfigInvalid, format!("{field}: {violation}")).with_detail(
-                ErrorDetail::Config { field: Some(field), line: None, column: None, violation },
-            )
-        };
-        // The clients' URL parser is stricter than the MQTT schemes need.
-        if profile.url.scheme().is_websocket() && profile.url.to_string().parse::<Uri>().is_err() {
-            return Err(refuse("url", Violation::UrlPath));
-        }
+    ///
+    /// ## Errors
+    ///
+    /// The key of the profile that cannot be used, and what is wrong with it.
+    pub fn prepare(profile: Profile) -> Result<Self, (&'static str, Violation)> {
         let password = match &profile.login {
-            Some(login) => login.read_password().map_err(|violation| refuse("password_file", violation))?,
+            Some(login) => login.read_password().map_err(|violation| ("password_file", violation))?,
             None => None,
         };
-        let tls = if profile.url.scheme().is_encrypted() {
-            let config = tls::client_config(&profile.tls, system_roots).map_err(|(field, violation)| refuse(field, violation))?;
-            Some(Arc::new(config))
+        Self::with_password(profile, password)
+    }
+
+    /// Like [`prepare`](Self::prepare), with the password that the login of
+    /// `profile` stands for. Its own password file is not read.
+    fn with_password(
+        profile: Profile,
+        password: Option<Redacted>,
+    ) -> Result<Self, (&'static str, Violation)> {
+        // The clients' URL parser is stricter than the MQTT schemes need.
+        if profile.url.scheme().is_websocket() && profile.url.to_string().parse::<Uri>().is_err() {
+            return Err(("url", Violation::UrlPath));
+        }
+        let (tls, tls_contents) = if profile.url.scheme().is_encrypted() {
+            let loaded = tls::client_config(&profile.tls, system_roots)?;
+            (Some(Arc::new(loaded.config)), loaded.contents)
         } else {
-            None
+            (None, tls::Contents::default())
         };
-        Ok(Self { profile, password, tls })
+        Ok(Self { profile, password, tls, tls_contents })
+    }
+
+    /// Whether a session for `other` would be like one for this. Compares what
+    /// the files hold, not where they are, and ignores the order of
+    /// subscriptions.
+    pub fn is_equivalent(&self, other: &Self) -> bool {
+        // Every field is named, so that a new one cannot be forgotten.
+        let parts = |target: &Self| {
+            let Profile {
+                id,
+                enabled,
+                url,
+                protocol,
+                client_id,
+                login,
+                // A valid profile has the permission wherever it needs it.
+                allow_plaintext: _,
+                tls: _,
+                subscriptions,
+            } = target.profile.clone();
+            let mut wanted = subscriptions;
+            wanted.sort_by(|a, b| a.filter.as_str().cmp(b.filter.as_str()));
+            (id, enabled, url, protocol, client_id, login.map(|login| login.username), wanted)
+        };
+        parts(self) == parts(other) && self.has_credentials_of(other)
+    }
+
+    /// Whether the password and certificate files held the same.
+    pub fn has_credentials_of(&self, other: &Self) -> bool {
+        self.password == other.password && self.tls_contents == other.tls_contents
     }
 
     /// Start connecting. Nothing happens until the events are polled.
     pub fn open(&self, options: LinkOptions) -> Option<(Client, Events)> {
+        self.open_with(options, None)
+    }
+
+    /// Like [`open`](Self::open), on a connection that already stands when
+    /// `stream` is given.
+    fn open_with(&self, options: LinkOptions, stream: Option<Stream>) -> Option<(Client, Events)> {
         match self.profile.protocol {
-            Protocol::V311 => v4::open(self, options),
-            Protocol::V5 => v5::open(self, options),
+            Protocol::V311 => v4::open(self, options, stream),
+            Protocol::V5 => v5::open(self, options, stream),
         }
     }
 
