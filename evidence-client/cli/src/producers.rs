@@ -33,8 +33,10 @@ use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext
 use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 
+use renderable::tree::RenderNode;
+
 use crate::actions::GitHubActions;
-use crate::support::{authority, env, store};
+use crate::support::{OutputArgs, Rendered, authority, env, store};
 
 const EXIT_NOTHING_RECORDED: u8 = 3;
 const EXIT_RETAINED_LOCALLY: u8 = 4;
@@ -45,8 +47,22 @@ pub enum Command {
     RecordCells(RecordCellsArgs),
     /// Record and publish a hook or rig run (exit 0 published, 3 nothing recorded, 4 retained locally).
     PublishReceipt(Box<PublishReceiptArgs>),
+    /// Store a run's saved results directly in the bucket, with this machine's
+    /// writer key. The retry of a `publish-receipt` that could not.
+    PublishBundle(PublishBundleArgs),
     /// Print the observation a retry of a cell supersedes, or an empty line.
     RetryPredecessor(RetryPredecessorArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct PublishBundleArgs {
+    /// The saved bundle's ID.
+    #[arg(long, value_name = "ID")]
+    bundle: String,
+    #[arg(long, value_name = "PATH", default_value = ".")]
+    repo: PathBuf,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Args, Debug)]
@@ -195,6 +211,7 @@ pub fn dispatch(command: &Command) -> ExitCode {
         Command::RecordCells(args) => runtime.block_on(record_cells(args)),
         Command::PublishReceipt(args) if args.kind == Kind::Hook => runtime.block_on(publish_hook(args)),
         Command::PublishReceipt(args) => runtime.block_on(publish_rig(args)),
+        Command::PublishBundle(args) => publish_bundle(args),
         Command::RetryPredecessor(args) => runtime.block_on(retry_predecessor(args)),
     }
 }
@@ -446,7 +463,7 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
     let outcome = if reading.authority == Authority::Paused {
         Err(not_authoritative(&reading, "publish-receipt").to_string())
     } else {
-        submit_once(&args.repo, &bundle).await
+        store_once(&args.repo, &bundle).await
     };
     if args.json {
         let error = outcome.as_ref().err().map_or(Json::Null, |error| Json::string(error));
@@ -461,12 +478,12 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            // A paused authority refuses `inbox submit` too, so only a failed
-            // submission names the retry.
+            // A paused authority refuses the retry too, so only a failed
+            // write names it.
             let retry = if reading.authority == Authority::Paused {
                 String::new()
             } else {
-                format!("; retry with `evidence-client inbox submit --bundle {bundle_id}`")
+                format!("; retry with `evidence-client publish-bundle --bundle {bundle_id}`")
             };
             let _ = writeln!(std::io::stderr(), "publish-receipt: local only - {error}{retry}");
             ExitCode::from(EXIT_RETAINED_LOCALLY)
@@ -493,9 +510,28 @@ fn bundle_of(path: &Path) -> Result<String, EvidenceError> {
     }
 }
 
-/// Submit the saved proof without bucket credentials.
-async fn submit_once(repo: &Path, bundle: &pending::PendingBundle) -> Result<(), String> {
-    crate::inbox::submit_bundle(repo, "origin", bundle).await.map(|_| ()).map_err(|error| error.to_string())
+fn publish_bundle(args: &PublishBundleArgs) -> ExitCode {
+    crate::support::run(&args.output, async {
+        crate::support::require_r2("publish-bundle").await?;
+        let bundle = pending_store(&RepositoryContext::rusty_biscuit())?
+            .bundle(&args.bundle)?
+            .ok_or_else(|| EvidenceError::InvalidInput(format!("no pending bundle {}", args.bundle)))?;
+        let stored = crate::support::store_bundle(&args.repo, &bundle).await?;
+        let cells: Vec<String> = stored
+            .targets
+            .iter()
+            .map(|target| format!("{}/{}/{}", target.cell.package, target.cell.environment, target.cell.gate))
+            .collect();
+        let prose = vec![crate::support::paragraph(vec![
+            crate::support::strong("Stored "),
+            RenderNode::text(cells.join(", ")),
+        ])];
+        Ok((Rendered { data: serde_json::json!({"bundle": stored.bundle_id, "cells": cells}), prose }, 0))
+    })
+}
+
+async fn store_once(repo: &Path, bundle: &pending::PendingBundle) -> Result<(), String> {
+    crate::support::store_bundle(repo, bundle).await.map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// A rig leg that must publish nothing, with the reason to print.
@@ -573,7 +609,7 @@ async fn publish_rig(args: &PublishReceiptArgs) -> ExitCode {
             let label = if outcome == "pass" { "a passing" } else { "a FAILING" };
             let _ = writeln!(
                 std::io::stderr(),
-                "cross-check: recorded {label} {environment} observation for {} locally; it could not be pushed ({reason})",
+                "cross-check: recorded {label} {environment} observation for {} locally; it could not be stored ({reason})",
                 inputs.package
             );
             ExitCode::from(EXIT_RETAINED_LOCALLY)
@@ -936,7 +972,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     if reading.authority == Authority::Paused {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
-    Ok(match submit_once(&args.repo, &finished.bundle).await {
+    Ok(match store_once(&args.repo, &finished.bundle).await {
         Ok(()) => Ok((outcome, head)),
         Err(reason) => Err((outcome, reason)),
     })

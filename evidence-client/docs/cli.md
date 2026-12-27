@@ -191,6 +191,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
 | `capture observe` | — | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
 | `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
+| `publish-bundle` | — | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID [--repo PATH]`; the retry of a `publish-receipt` that exited 4. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
 | `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |
@@ -212,6 +213,8 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
 | `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
+| `plan publish` | — | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. |
+| `plan fetch` | — | reads | Writes a commit's stored list to a file: `--commit SHA --out FILE`. Exit 0 written, 7 none is stored. |
 | `plan candidates` | — | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
 | `operator cutover` | — | reads | The evidence authority. |
 | `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
@@ -385,9 +388,7 @@ receipt they build and the bundle they stage.
   reaches the head, otherwise the scope of the branch `--branch
   refs/heads/<name>` names (source `refs/heads/<name>`), as `record-cells
   --branch` records a hook run. An unmerged pull-request or branch head is
-  therefore submitted under its branch, under either `--proof-writes`;
-  protected ingestion stores it on `main/` instead if `main` reaches the
-  commit by then (see [the inbox](inbox.md#which-scope-a-submission-lands-in)).
+  therefore stored under its branch, under either `--proof-writes`.
   `just cross-check` passes the current branch, and nothing for a detached
   checkout. The remote runs `capture begin` twice in the
   checkout its tests read: once right before the tests and once after them.
@@ -457,14 +458,14 @@ receipt they build and the bundle they stage.
   predecessor stays visible.
   Success prints `cross-check: published a passing|a FAILING <env>
   observation for <pkg> at <head9>.`; a leg kept locally prints `cross-check:
-  recorded … locally; it could not be pushed (<reason>)` on stderr.
+  recorded … locally; it could not be stored (<reason>)` on stderr.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | published |
 | 2 | invalid flags or a receipt that is not `record-cells` output |
 | 3 | nothing recorded: the bundle is not pending here, or the rig leg was declined |
-| 4 | recorded and retained locally: the authority is `paused`, or the inbox submission did not finish (`publish-receipt: local only - <reason>` on stderr) |
+| 4 | recorded and retained locally: the authority is `paused`, or the results could not be stored, for example because this machine has no writer key (`publish-receipt: local only - <reason>` on stderr) |
 | 7 | the authority is `notes`, or it could not be read |
 
 ### `retry-predecessor`

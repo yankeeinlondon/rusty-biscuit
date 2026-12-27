@@ -88,6 +88,10 @@ pub fn client(store: Arc<MemoryStore>) -> EvidenceClient {
 }
 
 pub fn client_over(store: Arc<dyn ObjectStore>) -> EvidenceClient {
+    client_of(RepositoryContext::rusty_biscuit(), store)
+}
+
+pub fn client_of(context: RepositoryContext, store: Arc<dyn ObjectStore>) -> EvidenceClient {
     let services = Services {
         store,
         git: Arc::new(EmptyTree),
@@ -95,7 +99,7 @@ pub fn client_over(store: Arc<dyn ObjectStore>) -> EvidenceClient {
         clock: Arc::new(Epoch),
         local: Arc::new(NativeFiles),
     };
-    EvidenceClient::new(RepositoryContext::rusty_biscuit(), services)
+    EvidenceClient::new(context, services)
 }
 
 pub fn lossless(value: &Value) -> Json {

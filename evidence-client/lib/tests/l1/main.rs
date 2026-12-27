@@ -59,6 +59,7 @@ mod qualification;
 mod qualified_observations;
 mod readers;
 mod real_conditional_writes;
+mod real_direct_writes;
 mod recording;
 mod release;
 mod release_comparison;

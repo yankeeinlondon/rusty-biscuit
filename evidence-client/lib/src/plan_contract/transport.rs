@@ -15,6 +15,9 @@
 //! - [`PlanConflict`] (`plan_conflict` version 1) is the immutable marker at
 //!   `plans/conflicts/sha256/<context-sha256>.json` that disables reuse of a
 //!   context once two eligible producers disagreed on its selection.
+//! - [`CommitPlan`] (`commit_plan` version 1) is the record at
+//!   `plans/commits/<commit>.json` naming the one list of tests computed for
+//!   a pushed commit.
 //! - [`PlannerCompatibility`] (`ci_planner_compatibility` version 1) is the
 //!   report a pinned planner install is checked against.
 //!
@@ -944,6 +947,54 @@ impl Document for PlanConflict {
         }
         problems.extend(self.published.producer.problems("/published/producer"));
         problems.extend(self.conflicting.producer.problems("/conflicting/producer"));
+        if self.recorded_at == 0 {
+            problems.push(problem("invalid-field", "/recorded_at", "must be positive"));
+        }
+        problems
+    }
+}
+
+/// The one list of tests of a pushed commit (`commit_plan` version 1), at
+/// `plans/commits/<commit>.json`. Written create-only: a commit never has a
+/// second list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitPlan {
+    /// The commit the list was computed for.
+    pub head: ObjectId,
+    /// The resolved plan stored at `plans/sha256/<plan_sha256>`.
+    pub plan_sha256: String,
+    /// Unix seconds when it was stored.
+    pub recorded_at: u64,
+}
+
+impl Document for CommitPlan {
+    const KIND: &'static str = "commit_plan";
+    const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+
+    fn read(fields: &mut Fields<'_>) -> Option<Self> {
+        let head = fields.required("head", git_object);
+        let plan_sha256 = fields.required("plan_sha256", sha256);
+        let recorded_at = fields.required("recorded_at", positive);
+        Some(Self { head: ObjectId(head?), plan_sha256: plan_sha256?, recorded_at: recorded_at? })
+    }
+
+    fn body(&self) -> Object {
+        let mut object = Object::new();
+        object
+            .insert("head", self.head.0.as_str())
+            .insert("plan_sha256", self.plan_sha256.as_str())
+            .insert("recorded_at", Json::uint(self.recorded_at));
+        object
+    }
+
+    fn invariants(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if !lower_hex(&self.head.0, 40) {
+            problems.push(problem("invalid-field", "/head", "must be a 40-digit lowercase commit ID"));
+        }
+        if !lower_hex(&self.plan_sha256, 64) {
+            problems.push(problem("invalid-field", "/plan_sha256", "must be a SHA-256 digest"));
+        }
         if self.recorded_at == 0 {
             problems.push(problem("invalid-field", "/recorded_at", "must be positive"));
         }

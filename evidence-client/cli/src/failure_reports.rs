@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::actions::GitHubActions;
 use crate::forge::{GitHubReportForge, ReportForgeOptions, ReportForgeSettings};
-use crate::support::{NoForge, OutputArgs, Rendered, env, heading, paragraph, reasons, require_live_r2, require_r2, run, store, strong};
+use crate::support::{NoForge, OutputArgs, Rendered, env, heading, paragraph, reasons, require_live_r2, require_r2, run, store, strong, today};
 
 /// The refs a fresh pin of `main` reads, in order.
 const MAIN_REFS: [&str; 2] = ["refs/remotes/origin/main", "refs/heads/main"];
@@ -242,14 +242,6 @@ fn pin_main(repo: &Path) -> Result<(ObjectId, &'static str), EvidenceError> {
         repo.display(),
         MAIN_REFS.join(" nor ")
     )))
-}
-
-/// Today's date in UTC, `YYYY-MM-DD`.
-fn today() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-    evidence_client::inspection::format_recorded(seconds)[..10].to_owned()
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), EvidenceError> {

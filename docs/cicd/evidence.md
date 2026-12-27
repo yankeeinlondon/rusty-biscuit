@@ -488,10 +488,15 @@ produce evidence CI can reuse.
 When a pending bundle cannot be pushed to the inbox (for example, the
 network drops), the attempt and its proof stay on the host and nothing is
 reported as published. The hook says the bundle was retained and that the
-inbox submission failed, and CI runs those cells itself; a rig leg prints
-"cross-check: recorded a passing … observation for biscuit-hash locally; it
-could not be pushed (…)" and its publisher exits `4`. The gates' result is
-unchanged either way.
+inbox submission failed, and CI runs those cells itself. The gates' result is
+unchanged.
+
+A rig leg does not use the inbox: it stores its results directly in
+Cloudflare R2 with this machine's
+[writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host).
+When it cannot, it prints "cross-check: recorded a passing … observation for
+biscuit-hash locally; it could not be stored (…)" and its publisher exits `4`.
+Retry that one with `evidence-client publish-bundle --bundle <bundle id>`.
 
 The bundle stays under `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/`.
 Retry it explicitly by its ID, the last component of the path the hook
@@ -521,7 +526,7 @@ whose push ended without any report from the remote, is refused (exit 7)
 unless the evidence store records that lifetime: the client cannot tell a
 push that never landed from one that was ingested and whose ref was deleted.
 Without that record the bundle is kept, but the cell's evidence has to come
-from a new run. Both the pre-push hook and `publish-receipt` print the retry
+from a new run. The pre-push hook prints the retry
 command, `evidence-client inbox submit --bundle <bundle id>`. See
 [submitting: submitted and stored](../../evidence-client/docs/inbox.md#submitting-submitted-and-stored).
 

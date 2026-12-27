@@ -394,17 +394,10 @@ submitting, and a retry prepares the same bytes, so it reaches the same ref.
 
 A submission that cannot be pushed is never reported as published. The
 bundle stays pending on the host, with its attempt proofs, and
-`evidence-client inspect` lists it. For example, a rig leg whose push the
-remote rejects ends with exit 4, and names the retry:
-
-```text
-publish-receipt: local only - evidence unavailable: inbox git push [remote rejected] (pre-receive hook declined); retry with `evidence-client inbox submit --bundle <bundle id>`
-```
-
-The pre-push hook prints the same retry command after
-`Inbox submission failed (…)`. With `--json`, `publish-receipt` prints
-`"published":false` and the same reason as `error`. To retry, submit the
-saved bundle explicitly; the bundle ID is the one `record-cells` or
+`evidence-client inspect` lists it. The pre-push hook names the retry after
+`Inbox submission failed (…)`. (`publish-receipt` does not use the inbox: it
+[stores directly](recording.md#test-outcome-and-publication-outcome-are-separate).)
+To retry, submit the saved bundle explicitly; the bundle ID is the one `record-cells` or
 `capture finish` printed:
 
 ```sh

@@ -410,6 +410,11 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "plan_conflict",
         version: 1,
     },
+    // The one list of tests of a pushed commit, at `plans/commits/`.
+    Generation {
+        kind: "commit_plan",
+        version: 1,
+    },
     Generation {
         kind: "ci_planner_compatibility",
         version: 1,

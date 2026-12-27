@@ -116,12 +116,16 @@ let outcome = recording::publish(&client, &recorded).await;
 So a passing run on a host that cannot reach the bucket is still a passing
 run; its evidence waits on disk.
 
-Hosts and rigs hold no bucket writer. When the authority is `r2`, the
-pre-push hook and `publish-receipt` publish a bundle by **submitting** it
-to the public Git inbox, and protected ingestion appends it later (see
-[inbox.md](inbox.md)). A submission that fails to push leaves the bundle
-pending and is reported as local only, never as published; see
-[a failed push and its retry](inbox.md#a-failed-push-and-its-retry).
+When the authority is `r2`, `publish-receipt` stores the bundle **directly**
+in the bucket with this machine's [writer key](#the-writer-key-of-a-host), so
+its results can be read as soon as the command ends. A machine without the
+key, or a write that fails, leaves the bundle pending and is reported as
+local only, never as published. Retry it with
+`evidence-client publish-bundle --bundle <id>`.
+
+The pre-push hook still **submits** its bundle to the public Git inbox, and
+protected ingestion stores it later (see [inbox.md](inbox.md)). Storing
+directly from the hook is **planned**.
 
 ## From a staged hook run to a collection
 
@@ -910,10 +914,12 @@ Variables come first. Each family is all four values or none:
 
 Empty variables are unset. A partially populated family, two populated
 families, or an invalid value produces an error naming the field.
-Protected commands require the complete writer family.
+Protected commands (promotion, retention, releases, ingestion) require the
+complete writer family and never read a file.
 
 Without variables, the host file
-`<home>/.rusty-biscuit/evidence-client/config.json` is read:
+`<home>/.rusty-biscuit/evidence-client/config.json` is read, and without that
+one the host's [writer key](#the-writer-key-of-a-host):
 
 ```json
 {
@@ -927,7 +933,7 @@ Without variables, the host file
 }
 ```
 
-Host files require `access: read-only`. The endpoint must be `https://` with
+`config.json` requires `access: read-only`. The endpoint must be `https://` with
 an optional port and no path. No file and no variables is no configuration
 (`Ok(None)`), not an error.
 
@@ -947,6 +953,27 @@ The file holds a secret, so it is refused unless only its owner can read it:
 An insecure file is an `InvalidInput` error saying what is wrong with it
 (for example its mode) without quoting any of its contents. A configuration's
 `Debug` output redacts the secret.
+
+### The writer key of a host
+
+A machine that stores its own results or lists of tests holds the bucket's
+writer key in `<home>/.rusty-biscuit/evidence-client/writer.env`: the four
+`EVIDENCE_R2_*` variables above as `NAME=value` lines, each once. Blank lines
+and lines starting with `#` are ignored. This is the file
+`evidence-client operator provision apply` writes, so adding the key to a
+machine is a copy:
+
+```sh
+cd ~/.rusty-biscuit/evidence-client
+cp operations/secrets/writer.env writer.env                       # the machine that provisioned
+scp writer.env build-linux:.rusty-biscuit/evidence-client/writer.env   # another machine
+ssh build-linux chmod 600 .rusty-biscuit/evidence-client/writer.env
+```
+
+It is protected by the same rules as `config.json`. `config::direct_writer`
+finds the key: the writer variables, else this file. Only direct writes use
+it (`publish-receipt`, `publish-bundle`, and `plan publish`). When it is
+missing, the error names the file, the variables, and where to copy it from.
 
 ## Planned
 

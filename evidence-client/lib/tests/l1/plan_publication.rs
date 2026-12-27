@@ -25,7 +25,7 @@ use evidence_client::plan_contract::transport::{
     SelectionClaim,
 };
 use evidence_client::plan_publication::{
-    PublishOutcome, check_selection, collect_candidates, collect_run_selection, publish_selection,
+    PublishOutcome, check_selection, collect_candidates, collect_run_selection, publish_commit_plan, publish_selection,
     publish_submission_selection, submission_producer,
 };
 use evidence_client::provenance::{
@@ -33,7 +33,7 @@ use evidence_client::provenance::{
     ProvenanceOutcome, ReceiptSelection, RuleFact, acknowledge, record_selection_ingestion, verify_submission,
 };
 use evidence_client::qualification::VerifiedInbox;
-use evidence_client::storage::plans::get_lookup;
+use evidence_client::storage::plans::{get_commit_plan, get_lookup};
 use evidence_client::EvidenceError;
 use serde_json::{Value, json};
 
@@ -56,7 +56,7 @@ fn keys() -> Keys {
 
 /// The canonical plan of `head`; `reason` varies the bytes for a
 /// disagreeing selection.
-fn plan(head: &str, reason: &str) -> Vec<u8> {
+pub(crate) fn plan(head: &str, reason: &str) -> Vec<u8> {
     let mut value: Value = serde_json::from_str(PLAN).expect("plan");
     value["head"] = json!(head);
     value["preflight_reason"] = json!(reason);
@@ -147,6 +147,69 @@ fn stored_lookup(store: &MemoryStore, claim: &SelectionClaim) -> Option<PlanEnve
 
 const SUBMISSION_A: &str = "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b";
 const SUBMISSION_B: &str = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c";
+
+mod commit_lists {
+    use super::*;
+
+    const HEAD: &str = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
+
+    fn publish(store: &MemoryStore, list: &[u8], now: u64) -> Result<String, EvidenceError> {
+        let today = PolicyDate::parse("2026-11-25").expect("date");
+        ready(publish_commit_plan(store, &keys(), list, today, now)).map(|record| record.plan_sha256)
+    }
+
+    fn fetch(store: &MemoryStore) -> Option<Vec<u8>> {
+        ready(get_commit_plan(store, &keys(), &ObjectId(HEAD.to_owned()))).expect("readable").map(|(_, bytes)| bytes)
+    }
+
+    #[test]
+    fn a_list_is_found_by_its_commit_and_storing_it_again_changes_nothing() {
+        let store = MemoryStore::new();
+        let list = plan(HEAD, "package-local change");
+        assert_eq!(fetch(&store), None);
+        let digest = publish(&store, &list, NOW).expect("stored");
+        assert_eq!(fetch(&store), Some(list.clone()));
+        let record = store.bytes(&format!("rb/plans/commits/{HEAD}.json")).expect("record");
+        assert_eq!(publish(&store, &list, NOW + 60).expect("stored again"), digest);
+        assert_eq!(store.bytes(&format!("rb/plans/commits/{HEAD}.json")).expect("record"), record);
+    }
+
+    #[test]
+    fn a_different_list_for_the_same_commit_is_refused_naming_both_and_the_first_stays() {
+        let store = MemoryStore::new();
+        let (first, second) = (plan(HEAD, "package-local change"), plan(HEAD, "another reason"));
+        let stored = publish(&store, &first, NOW).expect("stored");
+        let error = publish(&store, &second, NOW).expect_err("a second list").to_string();
+        assert!(error.contains(&stored) && error.contains(&MemberRef::of(&second).sha256) && error.contains(HEAD), "{error}");
+        assert_eq!(fetch(&store), Some(first));
+    }
+
+    #[test]
+    fn a_list_that_already_credits_results_or_is_not_a_plan_is_refused_before_any_write() {
+        let store = MemoryStore::new();
+        let mut credited: Value = serde_json::from_slice(&plan(HEAD, "r")).expect("plan");
+        credited["cells"][0]["state"] = json!("satisfied");
+        credited["accepted_evidence"] = json!([{"package": "claudine"}]);
+        let credited = canonical(&load_strict(credited.to_string().as_bytes(), 1 << 24).expect("loads")).into_bytes();
+        for bytes in [credited, b"{}".to_vec()] {
+            assert!(matches!(publish(&store, &bytes, NOW), Err(EvidenceError::InvalidInput(_))));
+        }
+        assert!(store.keys().is_empty());
+    }
+
+    #[test]
+    fn a_lost_response_is_read_back_and_a_missing_list_is_never_reported_as_no_list() {
+        let store = MemoryStore::new();
+        let list = plan(HEAD, "package-local change");
+        store.hook(Op::PutCreate, "rb/plans/commits/", 1, |_| {
+            Some(Fault::LoseResponse(EvidenceError::Unavailable("response lost".to_owned())))
+        });
+        let digest = publish(&store, &list, NOW).expect("the write committed");
+        ready(evidence_client::ObjectStore::delete(&store, &keys().plan(&digest).unwrap())).expect("deleted");
+        let found = ready(get_commit_plan(&store, &keys(), &ObjectId(HEAD.to_owned())));
+        assert!(matches!(found, Err(EvidenceError::Missing(_))), "{found:?}");
+    }
+}
 
 mod publication {
     use super::*;

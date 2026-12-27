@@ -567,6 +567,59 @@ fn a_host_file_readable_by_others_is_refused_and_an_owner_only_one_is_read() {
 }
 
 #[cfg(unix)]
+fn writer_file(home: &Path, text: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = config::writer_path(home);
+    std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
+    std::fs::write(&path, text).expect("written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_writer_file_grants_direct_writes_and_never_a_protected_one() {
+    let home = tempfile::tempdir().expect("home");
+    let values = ["https://account.r2.cloudflarestorage.com", "rusty-biscuit-evidence", KEY_ID, SECRET];
+    let text: String = WRITER_VARIABLES.iter().zip(values).map(|(name, value)| format!("{name}={value}\n")).collect();
+    writer_file(home.path(), &text, 0o600);
+
+    let direct = config::direct_writer(env(&[]), Some(home.path())).expect("this host's key");
+    assert_eq!((direct.access, &direct.source), (Access::ReadWrite, &ConfigSource::WriterFile(config::writer_path(home.path()))));
+    assert_redacted(&format!("{direct:?}"));
+    assert_eq!(config::load(env(&[]), Some(home.path())).expect("valid").expect("present"), direct);
+    assert!(config::writer(env(&[])).is_err(), "protected operations read no file");
+    private_file(home.path(), &config_text("read-only"), 0o600);
+    assert_eq!(config::load(env(&[]), Some(home.path())).expect("valid").expect("present").access, Access::ReadOnly, "readers use the lesser key");
+
+    let missing_secret = text.lines().take(3).collect::<Vec<_>>().join("\n");
+    for (text, mode, named) in [
+        (text.as_str(), 0o644, "0644"),
+        (missing_secret.as_str(), 0o600, "EVIDENCE_R2_SECRET_ACCESS_KEY"),
+        (&format!("{text}{text}"), 0o600, "line 5"),
+        (&format!("{text}OTHER={SECRET}\n"), 0o600, "line 5"),
+        ("", 0o600, "holds no"),
+    ] {
+        writer_file(home.path(), text, mode);
+        let error = config::direct_writer(env(&[]), Some(home.path())).expect_err(named);
+        assert!(error.to_string().contains(named), "{named}: {error}");
+        assert_secret_free(&format!("{error} {error:?}"));
+    }
+}
+
+#[test]
+fn a_host_without_a_writer_key_is_told_which_file_is_missing_and_where_to_get_it() {
+    let home = tempfile::tempdir().expect("home");
+    let error = config::direct_writer(env(&[]), Some(home.path())).expect_err("no key").to_string();
+    for named in [&config::writer_path(home.path()).display().to_string(), "EVIDENCE_R2_*", "operations/secrets/writer.env", "Cloudflare"] {
+        assert!(error.contains(named), "{named}: {error}");
+    }
+    let values = ["https://account.r2.cloudflarestorage.com", "rusty-biscuit-evidence", KEY_ID, SECRET];
+    let reader: Vec<(&str, &str)> = READER_VARIABLES.iter().copied().zip(values).collect();
+    let error = config::direct_writer(env(&reader), Some(home.path())).expect_err("a read-only job").to_string();
+    assert!(error.contains("read-only"), "{error}");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_host_file_behind_a_symbolic_link_or_not_a_file_is_refused() {
     let home = tempfile::tempdir().expect("home");

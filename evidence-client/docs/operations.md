@@ -203,6 +203,10 @@ Delete the copy in `secrets/` once it is installed. To retire a host,
 revoke its token in the dashboard; the next `inspect` reports it `missing`
 only if you name that host again.
 
+A host that pushes commits or runs `just cross-check` also stores results, so
+it needs the writer key: see
+[the writer key of a host](recording.md#the-writer-key-of-a-host).
+
 ## Set the GitHub environments and secrets
 
 The client never calls GitHub for this; run these `gh` commands yourself

@@ -11,6 +11,7 @@ describes the versioned documents that make that safe, all defined in
 | Selection claim | `plan_selection_claim` | an attachment of a selection-only inbox submission | a producer's claim that a selection answers a context |
 | Lookup record | `plan_context` | `rb/plans/context/sha256/<context sha256>.json` | a claim plus the producer the protected writer verified |
 | Conflict marker | `plan_conflict` | `rb/plans/conflicts/sha256/<context sha256>.json` | records that two producers disagreed; disables reuse of the context |
+| List of a commit | `commit_plan` | `rb/plans/commits/<commit>.json` | names the one list of tests of a pushed commit; see [storage.md](storage.md#the-list-of-a-commit) |
 | Planner compatibility report | `ci_planner_compatibility` | printed by `ci-planner compatibility --json` | what a pinned planner install is checked against |
 | Lookup snapshot | `ci_planner_lookup_snapshot` | a file `evidence-client plan candidates` writes; never stored | what a reader collected for one key, handed to a planner that holds no credential |
 

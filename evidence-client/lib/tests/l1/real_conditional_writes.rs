@@ -6,7 +6,7 @@
 //! including after a failed assertion. It checks API semantics, not speed.
 //!
 //! Credentials come from `EVIDENCE_R2_*` or the owner-restricted host
-//! configuration, as for every command. Without a read-write configuration
+//! files, as for every command. Without a read-write configuration
 //! the test skips, unless `EVIDENCE_CLIENT_REAL_R2_REQUIRED=1` says this host
 //! claims to have one, in which case it fails.
 
@@ -20,7 +20,7 @@ use evidence_client::storage::{ETag, ObjectKey, PutOutcome};
 
 const REQUIRED: &str = "EVIDENCE_CLIENT_REAL_R2_REQUIRED";
 
-fn run<F: Future>(future: F) -> F::Output {
+pub(crate) fn run<F: Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -30,7 +30,7 @@ fn run<F: Future>(future: F) -> F::Output {
 
 /// The production store, or `None` (after saying why) when this host has no
 /// read-write configuration and does not claim one.
-fn production_store() -> Option<R2Store> {
+pub(crate) fn production_store() -> Option<R2Store> {
     let home = std::env::home_dir();
     let loaded = config::load(|name| std::env::var(name).ok(), home.as_deref())
         .expect("the evidence-client configuration is readable and valid");
@@ -45,13 +45,13 @@ fn production_store() -> Option<R2Store> {
                 None => "no EVIDENCE_R2_* variables or host configuration",
             };
             assert!(!required, "{REQUIRED}=1 but {why}");
-            eprintln!("skipping the live R2 conditional-write check: {why}");
+            eprintln!("skipping the live R2 check: {why}");
             None
         }
     }
 }
 
-fn run_id() -> String {
+pub(crate) fn run_id() -> String {
     std::env::var("GITHUB_RUN_ID").unwrap_or_else(|_| {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_nanos();
         format!("{nanos}-{}", std::process::id())

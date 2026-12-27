@@ -347,6 +347,29 @@ Three keys hold one publication (the documents are defined in
 | `rb/plans/context/sha256/<context-sha256>.json` | the lookup record (`plan_context`): the claim and the verified producer | second, create-only |
 | `rb/plans/conflicts/sha256/<context-sha256>.json` | the conflict marker (`plan_conflict`), only after a disagreement | create-only, never replaced |
 
+### The list of a commit
+
+The **list** of a pushed commit is the resolved plan computed for it once, by
+the machine that pushed it. Every other machine and CI run finds it by commit
+alone:
+
+| Key | What it holds | Written |
+| --- | --- | --- |
+| `rb/plans/sha256/<sha256>` | the list | first, create-only |
+| `rb/plans/commits/<commit>.json` | `commit_plan`: the commit, the list's digest, and when it was stored | second, create-only |
+
+```sh
+evidence-client plan publish plan.json
+evidence-client plan fetch --commit 2b2b…2b2b --out plan.json
+```
+
+`plan_publication::publish_commit_plan` accepts only a valid plan in canonical
+text that credits no earlier result: what is proven changes while the list
+does not. Storing the same list again changes nothing. A different list for
+the same commit is an error naming both digests, and the stored one stays.
+`storage::plans::get_commit_plan` returns the list, `None` when the commit has
+none, and an error (never `None`) when the record's list is absent.
+
 ### Publishing: `plan_publication::publish_selection`
 
 Only a protected job holding the writer credential publishes, after the
@@ -550,19 +573,23 @@ The `l1` suite has two fakes under `lib/tests/l1/common/`:
 
 ### The live check
 
-One test runs against the real bucket:
-`real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one`.
-It proves that R2 honors the semantics the fakes model, through the real
+Two tests run against the real bucket.
+`real_direct_writes::a_real_push_and_its_list_are_stored_and_read_back_by_commit_within_five_seconds`
+stores a real macOS push and a list of realistic size directly, then reads
+both back by commit. It writes under a top-level `acceptance-<run-id>/` of its
+own, outside `rb/`, and deletes all of it.
+`real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one`
+proves that R2 honors the semantics the fakes model, through the real
 `R2Store`:
 
 - a second create-only write to a key is refused;
 - a write naming the object's exact quoted ETag replaces it;
 - a write naming the previous (stale) ETag is refused.
 
-Run it with `just test-real` from `evidence-client/`. It needs a read-write
-configuration (`EVIDENCE_R2_*`, or the host configuration file). It writes
+Run them with `just test-real` from `evidence-client/`. They need the writer
+key (`EVIDENCE_R2_*`, or the host's `writer.env`). The second test writes
 one key under `rb/acceptance/<run-id>/`, where `<run-id>` is `GITHUB_RUN_ID`
 or a timestamp and process ID, and it deletes that key even when a check
-fails. Without a read-write configuration it prints why and skips; set
+fails. Without the writer key both print why and skip; set
 `EVIDENCE_CLIENT_REAL_R2_REQUIRED=1` on a host that must have one, and the
 skip becomes a failure. `just test` never runs it.

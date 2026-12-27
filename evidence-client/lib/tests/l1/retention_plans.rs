@@ -19,7 +19,7 @@ use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::Keys;
 use evidence_client::plan_contract::PolicyDate;
 use evidence_client::plan_contract::transport::{
-    BUILD_KEY_VERSION, ChangeInventory, ConflictingSelection, DiffKind, PlanConflict, PlanningContext, Producer,
+    BUILD_KEY_VERSION, ChangeInventory, CommitPlan, ConflictingSelection, DiffKind, PlanConflict, PlanningContext, Producer,
     ProducerKind, SelectionClaim,
 };
 use evidence_client::promotion::{PromotionRequest, PullRequestFacts, PullRequestPage, ReleaseFacts};
@@ -408,6 +408,26 @@ fn plans_cited_only_by_digest_are_kept() {
     assert!(world.has(&promoted) && world.has(&certified), "{later:?}");
     assert_eq!(plans(&later).bytes.cited, 2);
     assert!(later.preserved.iter().any(|entry| entry.key == promoted));
+}
+
+#[test]
+fn a_commit_s_list_is_kept_and_a_record_naming_another_commit_withholds_every_plan_deletion() {
+    let world = world();
+    let (list, sha) = world.plan("list");
+    let record = CommitPlan { head: ObjectId(commit(1)), plan_sha256: sha, recorded_at: T0 };
+    let key = keys().commit_plan(&commit(1)).expect("key").0;
+    world.store.insert(&key, record.to_canonical().expect("valid"));
+
+    world.sweep_at(T0);
+    let later = world.sweep_at(T0 + 40 * DAY);
+    assert!(world.has(&list) && world.has(&key), "{later:?}");
+    assert_eq!(plans(&later).bytes.cited, 1);
+    assert!(later.preserved.iter().any(|entry| entry.key == key));
+
+    let foreign = keys().commit_plan(&commit(2)).expect("key").0;
+    world.store.insert(&foreign, record.to_canonical().expect("valid"));
+    let withheld = world.sweep_at(T0 + 42 * DAY);
+    assert!(plans(&withheld).withheld.iter().any(|why| why.contains(&foreign)), "{withheld:?}");
 }
 
 /// The production rollout records this certificate before plan publication

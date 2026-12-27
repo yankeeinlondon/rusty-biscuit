@@ -504,7 +504,7 @@ impl Keys {
 
 
     /// Everything plan transport stores: `rb/plans/` (plan bytes, lookup
-    /// records, and conflict markers).
+    /// records, conflict markers, and the lists of commits).
     pub fn plans_prefix(&self) -> Result<ObjectKey, EvidenceError> {
         self.key(["plans"], "/")
     }
@@ -530,6 +530,13 @@ impl Keys {
     pub fn plan_context(&self, context_sha256: &str) -> Result<ObjectKey, EvidenceError> {
         require_hex(context_sha256, 64..=64, "planning context digest")?;
         self.key(["plans", "context", "sha256", context_sha256], ".json")
+    }
+
+    /// The record naming the one list of tests of a pushed commit:
+    /// `rb/plans/commits/<commit>.json`.
+    pub fn commit_plan(&self, commit: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(commit, 40..=40, "commit")?;
+        self.key(["plans", "commits", commit], ".json")
     }
 
     /// The immutable conflict marker of a planning context:
