@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import companion_suites  # noqa: E402
+import evidence_report  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import tool_guard  # noqa: E402
@@ -1190,6 +1191,54 @@ class L1ThreadForwardingTests(unittest.TestCase):
         self.assertIsNone(calls[0]["narrow"], "the narrowing leaked into the test processes")
 
 
+def timed_cell(package: str, environment: str, gate: str, **extra: object) -> dict:
+    return {"package": package, "environment": environment, "gate": gate,
+            "execution": "execute", "state": "pending", **extra}
+
+
+class TestEvidenceEstimates(unittest.TestCase):
+    """How the report's times are chosen: per system, and never local for GitHub."""
+
+    WINDOWS = ("alpha", "windows-latest", "L1")
+    LINUX = ("alpha", "ubuntu-latest", "L1")
+
+    def times(self, host: str = "macos-latest", github: dict | None = None, sizes: dict | None = None):
+        one = evidence_report.Estimate
+        recorded = evidence_report.History({self.WINDOWS: one(100, 30.0)}, {self.WINDOWS: one(50, 40.0)}, {"seen-on-github"})
+        return evidence_report.Times(host, recorded, github or {}, sizes or {})
+
+    def test_an_estimate_is_the_median_of_the_newest_whole_runs(self) -> None:
+        runs = [(1, 100, 500.0), *((time, 100, float(time)) for time in range(10, 15)), (20, 3, 0.5)]
+        self.assertEqual(evidence_report.Estimate(100, 12.0), evidence_report.estimate(runs))
+
+    def test_local_and_github_times_stay_apart(self) -> None:
+        cell = timed_cell(*self.WINDOWS)
+        self.assertEqual((100, "GitHub ~1m 20s"), self.times().describe(cell), "twice the recorded tests, twice the time")
+        self.assertEqual((100, "GitHub ~5m 00s"), self.times(github={self.WINDOWS: 300.0}).describe(cell))
+        self.assertEqual((100, "local ~30s"), self.times(host="windows-latest").describe(cell))
+        self.assertEqual((None, ""), self.times().describe(timed_cell(*self.LINUX)))
+
+    def test_a_passed_cell_shows_its_own_result_and_where_it_ran(self) -> None:
+        for observation, place in (("seen-on-github", "GitHub"), ("other", "local")):
+            evidence = {"gate": "L1", "counts": {"total": 7}, "duration_s": 65, "evidence": {"observation": observation}}
+            cell = timed_cell(*self.LINUX, execution="reuse", state="reused", evidence=evidence)
+            self.assertEqual((7, f"{place} 1m 05s"), self.times().describe(cell))
+
+    def test_github_job_names_give_the_package_gate_and_system(self) -> None:
+        for name, expected in (
+            ("area-ci (sniff) / Run package work / check (sniff, check, ubuntu-latest, ubuntu-latest)", ("sniff", "check", "ubuntu-latest")),
+            ("area-ci (a) / Run package work / wsl2 (a-cli, L1, wsl2-ubuntu, windows-latest) / Run guest tests", ("a-cli", "L1", "wsl2-ubuntu")),
+        ):
+            self.assertEqual(expected, evidence_report.JOB_NAME.search(name).groups())
+        self.assertIsNone(evidence_report.JOB_NAME.search("area-ci (sniff) / Check required results"))
+
+    def test_an_earlier_failure_is_marked_until_something_passes(self) -> None:
+        failed = evidence_report.failed_cells({"evidence_rejections": ["failed-cell: alpha/windows-latest/L1 failed; x", "stale: y"]})
+        cell = timed_cell(*self.WINDOWS)
+        self.assertEqual("✗", evidence_report.mark(cell, failed))
+        self.assertEqual("✓", evidence_report.mark({**cell, "execution": "reuse", "state": "reused"}, failed))
+
+
 # ---------------------------------------------------------------------------
 # Frozen contracts for `just test-evidence` (fixes/2026-09-11-cicd-cleanup)
 #
@@ -1448,6 +1497,7 @@ class PlanSurfaceTests(unittest.TestCase):
             )
             (root / "plan.json").write_text(schema.canonical(document), encoding="utf-8")
             shutil.copyfile(CONSTRAINTS, scripts / "constraints.py")
+            shutil.copyfile(ROOT / "scripts" / "ci" / "evidence_report.py", scripts / "evidence_report.py")
             home = root / "home"
             for relative, record in (records or {}).items():
                 path = home / ".rusty-biscuit" / "ci-constraints" / relative
@@ -1456,7 +1506,7 @@ class PlanSurfaceTests(unittest.TestCase):
             if origin:
                 for command in (["git", "init", "-q"], ["git", "remote", "add", "origin", origin]):
                     subprocess.run(command, cwd=root, check=True, capture_output=True, timeout=30)
-            for name in ("cargo", "sniff"):
+            for name in ("cargo", "sniff", "gh"):
                 path = bin_dir / name
                 path.write_text(
                     "#!/usr/bin/env python3\n"
@@ -1524,32 +1574,36 @@ class PlanSurfaceTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
         header = next(line for line in lines if line.startswith("Package"))
-        columns = [header.index(name) for name in ("Package", "Lint", "Unit (L1)", "Terminal (L2)")]
-        self.assertNotIn("Browser", header)
-        self.assertNotIn("Compile", header)
+        names = ("Package", "Lint", "Compile", "Unit tests (L1)", "Terminal tests (L2)", "Browser tests")
+        columns = [header.index(name) for name in names]
 
-        def row(package: str) -> list[str]:
-            line = next(line for line in lines if line.startswith(f"{package} "))
-            return [line[start:end].strip() for start, end in zip(columns, columns[1:] + [None])]
+        def rows(package: str, count: int) -> list[list[str]]:
+            first = next(index for index, line in enumerate(lines) if line.startswith(f"{package} "))
+            return [[line[start:end].strip() for start, end in zip(columns, columns[1:] + [None])]
+                    for line in lines[first : first + count]]
 
-        self.assertEqual(["alpha", "● Linux", "● Linux  ✓ macOS  ✓ WSL2", "○ Windows"], row("alpha"))
-        self.assertEqual(["beta", "● Linux", "–", "–"], row("beta"))
-        for count in ("● will run: 3", "✓ saved result reused: 2", "○ accepted gap, not run: 1"):
-            self.assertIn(count, lines)
+        alpha = rows("alpha", 3)
+        self.assertEqual(["alpha", "● Linux", "–"], alpha[0][:3])
+        self.assertEqual(["✓ macOS", "● Linux", "✓ WSL2"], [" ".join(row[3].split()[:2]) for row in alpha])
+        self.assertEqual("○ Windows", alpha[0][4])
+        self.assertEqual([["beta", "● Linux", "–", "–", "–", "–"]], rows("beta", 1))
+        self.assertIn("✓ passed  ● not tested yet  ○ known gap, not tested", lines)
+        self.assertIn("Browser tests: none of these packages has any.", lines)
+        self.assertRegex(result.stdout, r"(?m)^macOS +1 of 1 +nothing")
+        self.assertRegex(result.stdout, r"(?m)^Linux +0 of 3 +1 test suite, 2 lint +no earlier run +no earlier run")
         self.assertNotIn("alpha/src/lib.rs", result.stdout, "the changed files belong to --verbose")
 
     def test_named_packages_are_the_only_rows(self) -> None:
         result = self.run_plan(document=self.two_package_plan(), selectors=("beta",))
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r"(?m)^beta +● Linux$")
+        self.assertRegex(result.stdout, r"(?m)^beta +● Linux( +–)+$")
         self.assertNotRegex(result.stdout, r"(?m)^alpha ")
-        self.assertIn("● will run: 1", result.stdout.splitlines())
-        self.assertIn("Saved results are looked up only for a branch's changes", result.stdout)
+        self.assertIn("Results saved before the last merge are not looked up here", result.stdout)
 
     def test_plan_marks_a_blocked_cell_in_the_table(self) -> None:
         result = self.run_plan(prohibited_is_covered=False)
-        self.assertIn("✗ WSL2", result.stdout)
-        self.assertIn("✗ blocked by a constraint: 1", result.stdout)
+        self.assertIn("⊘ WSL2", result.stdout)
+        self.assertIn("⊘ blocked on this machine", result.stdout)
 
     def test_verbose_plan_shows_every_cell_disposition(self) -> None:
         result = self.run_plan(verbose=True)
@@ -1695,7 +1749,7 @@ class PlanSurfaceTests(unittest.TestCase):
         for named in ("alpha/README.md", "docs/topics/ci-cd.md"):
             self.assertIn(named, result.stdout, f"the plan never names {named}")
         self.assertIn(
-            "No package test is required: the resolved plan schedules no package cell.",
+            "No package needs testing: nothing in this change reaches one.",
             result.stdout,
         )
 
@@ -1848,7 +1902,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             (root / "justfile").write_text(
                 'red := ""\ngreen := ""\nreset := ""\nimport "ci-local.just"\n', encoding="utf-8"
             )
-            for module in ("constraints.py", "diff_scope.py", "evidence_client.py", "schema.py"):
+            for module in ("constraints.py", "diff_scope.py", "evidence_client.py", "schema.py", "evidence_report.py"):
                 shutil.copyfile(ROOT / "scripts" / "ci" / module, scripts / module)
             (scripts / "local_evidence.py").write_text(self.VERIFIER, encoding="utf-8")
             # Installed before the commits, so the stub is no changed file.
@@ -1984,7 +2038,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         result, calls = self.preview("r2")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(("reuse", "reused"), self.cell_state(result.plan, "ubuntu-latest"), "the bound cell is reused")
-        self.assertRegex(result.stdout, r"(?m)^alpha\s+✓ Linux", "the table shows the bound cell as reused")
+        self.assertRegex(result.stdout, r"(?m)✓ Linux", "the table shows the bound cell as reused")
         (context,) = [c for c in calls if c[:2] == ["planner", "context"]]
         self.assertEqual(result.head, context[context.index("--head") + 1], "the context is the receiver's own head")
         self.assertEqual("1131837348", context[context.index("--repository-id") + 1])

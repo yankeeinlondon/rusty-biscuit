@@ -133,8 +133,9 @@
 
 ### Estimating CI duration
 
-Estimate from the scope, never from a general impression. Count the cells
-`just test-evidence` marks `●` (will run) for the environments the event runs
+Estimate from the scope, never from a general impression. `just test-evidence`
+estimates each operating system's remaining work from past runs. As a check, count
+the cells it marks `●` (not tested yet) for the environments the event runs
 (a pull request runs Linux, and macOS unless reused), then read the band.
 Measured on first-attempt, successful `ci.yml` pull-request runs,
 2026-09-18 → 2026-09-28 (n=24), start to finish:

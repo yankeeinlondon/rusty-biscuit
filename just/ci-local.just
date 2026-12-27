@@ -223,7 +223,7 @@ ci-local *args="":
             --all) select_all=1 ;;
             --dry-run) dry_run=1 ;;
             --plan) show_plan=1 ;;
-            --verbose) verbose_plan=1 ;;
+            -v|--verbose) verbose_plan=1 ;;
             --base) shift; base="${1:?--base needs a ref}"; base_given=1 ;;
             --base=*) base="${1#--base=}"; base_given=1 ;;
             -h|--help) just --list | grep -A1 '^\s*ci-local'; exit 0 ;;
@@ -488,11 +488,13 @@ ci-local *args="":
         # The revision pair is part of the plan: a receipt records the head it
         # tested, and a reviewer reconciles the plan against the outgoing work.
         scope_args+=(--base "${merge_base}" --head "$(git rev-parse HEAD)")
+        # Every environment is listed, so Windows and WSL2 show as still to test
+        # rather than not at all; the push itself plans only the pull request's.
         # The push's review plans a branch as a pull request (an open one, or
         # the provisional one against main), and the bound overlay below
         # refuses a plan whose event is not its context's.
         if (( show_plan == 1 )); then
-            scope_args+=(--event pull_request)
+            scope_args+=(--event pull_request --all-environments)
         fi
         planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
         echo
@@ -519,7 +521,18 @@ ci-local *args="":
     # tree, the `main` scope, and every cell in order. A verifier or binding
     # that fails leaves the pristine plan in place, reuses nothing, and says
     # why.
-    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -n "${preview_authority}" ]]; then
+    # `--all` and named packages have no diff, so their results are looked up
+    # over the branch's own commits, or on `main` over the last merge's: that
+    # range holds the pull request's local evidence. The bound `r2` overlay
+    # needs a planning context only a diff has.
+    evidence_base="${merge_base}"
+    if (( show_plan == 1 )) && [[ -z "${merge_base}" && -z "${plan_in}" && "${preview_authority}" == "notes" ]]; then
+        evidence_base="$(git merge-base "${base}" HEAD 2>/dev/null || true)"
+        if [[ "${evidence_base}" == "$(git rev-parse HEAD)" ]]; then
+            evidence_base="$(git rev-parse -q --verify HEAD^1 || true)"
+        fi
+    fi
+    if (( show_plan == 1 )) && [[ -n "${evidence_base}" ]] && [[ -n "${preview_authority}" ]]; then
         head_sha="$(git rev-parse HEAD)"
         verifier=()
         bound=0
@@ -553,7 +566,7 @@ ci-local *args="":
             step_status=0
             planner calc context --context-out "${context_file}" \
                 --repository-id 1131837348 --integration-ref refs/heads/main \
-                ${generation_args[@]+"${generation_args[@]}"} --event pull_request \
+                ${generation_args[@]+"${generation_args[@]}"} --event pull_request --all-environments \
                 --base "${merge_base}" --head "${head_sha}" "${path_args[@]}" \
                 > /dev/null 2> "${verify_errors}" || step_status=$?
             if (( step_status != 0 )); then
@@ -586,7 +599,7 @@ ci-local *args="":
         elif (( ${#verifier[@]} > 0 )); then
             verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
             verify_status=0
-            "${verifier[@]}" --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
+            "${verifier[@]}" --plan "${plan_view}" --base "${evidence_base}" --head "${head_sha}" \
                 --rejections "${rejected_file}" > "${accepted_file}" 2> "${verify_errors}" || verify_status=$?
             if (( verify_status == 0 )); then
                 planner calc apply --selection "${plan_file}" \
@@ -653,57 +666,19 @@ ci-local *args="":
     fi
 
     if (( show_plan == 1 )); then
-        # The default view: a row per package, a column per gate. A symbol
-        # states a cell's planned disposition, never a test result. `jq`
-        # rather than `ci-plan`, because this view may not depend on a binary
-        # that `--plan` is not allowed to build.
-        # Named packages narrow the rows; otherwise every planned package has one.
+        # The report is `scripts/ci/evidence_report.py` rather than `ci-plan`,
+        # because this view may not depend on a binary that `--plan` is not
+        # allowed to build.
         echo
-        listed=""
+        report_args=()
         if (( ${#selectors[@]} > 0 )); then
-            listed="${packages}"
+            while IFS= read -r listed; do
+                report_args+=(--package "${listed}")
+            done <<< "${packages}"
         fi
-        jq -r --arg listed "${listed}" '
-            def os: {"ubuntu-latest": "Linux", "macos-latest": "macOS",
-                     "windows-latest": "Windows", "wsl2-ubuntu": "WSL2"}[.] // .;
-            def rank: . as $name | ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"] | index($name) // 4;
-            def heading: {"lint": "Lint", "check": "Compile", "L1": "Unit (L1)",
-                          "L2": "Terminal (L2)", "browser": "Browser"}[.] // .;
-            def symbol: if .state == "prohibited" then "✗"
-                elif .execution == "execute" then "●"
-                elif .execution == "reuse" then "✓"
-                else "○" end;
-            def pad($width): . + (" " * ($width - length) // "");
-            ["lint", "check", "L1", "L2", "browser"] as $order
-            | ($listed | split("\n")) as $names
-            | [.cells[] | select(($names | length) == 0 or (.package as $name | $names | index($name)))] as $cells
-            | if ($cells | length) == 0 then
-                "No package test is required: the resolved plan schedules no package cell."
-              else
-                ([$cells[].gate] | unique) as $present
-                | (($order | map(select(. as $gate | $present | index($gate)))) + ($present - $order)) as $gates
-                | ([["Package"] + ($gates | map(heading))]
-                   + ($cells | group_by(.package) | map(. as $row
-                       | [$row[0].package] + ($gates | map(. as $gate
-                           | [$row | sort_by(.environment | rank)[] | select(.gate == $gate) | symbol + " " + (.environment | os)]
-                           | if length == 0 then "–" else join("  ") end))))) as $table
-                | ($table | transpose | map(map(length) | max)) as $widths
-                | (($table | length) as $rows | range($rows)
-                   | (if . == 1 then ($widths | map("─" * .) | join("  ")) else empty end),
-                     ([$table[.], $widths] | transpose | map(.[0] as $text | .[1] as $width | $text | pad($width))
-                      | join("  ") | sub(" +$"; ""))),
-                  "",
-                  ([$cells[] | symbol] as $used
-                   | ([["●", "will run"], ["✓", "saved result reused"], ["○", "accepted gap, not run"],
-                       ["✗", "blocked by a constraint"]][]
-                      | .[0] as $mark | ($used | map(select(. == $mark)) | length) as $count
-                      | select($count > 0) | "\($mark) \(.[1]): \($count)"))
-              end,
-              ((.deferred_environments // []) | select(length > 0)
-               | "Not in this plan (tested after the merge): \(map(.name | os) | join(", "))")
-        ' "${plan_view}"
+        "${python[@]}" scripts/ci/evidence_report.py --plan "${plan_view}" ${report_args[@]+"${report_args[@]}"}
         if [[ -z "${merge_base}" && -z "${plan_in}" ]]; then
-            echo "Saved results are looked up only for a branch's changes, not for --all or named packages."
+            echo "Results saved before the last merge are not looked up here, so an older pass can show as not tested."
         fi
 
         # The detailed surface is `ci-plan`, a TerminalRenderable Table/Prose
@@ -713,7 +688,7 @@ ci-local *args="":
         echo
         plan_bin="${BISCUIT_CI_PLAN_BIN:-target/release/ci-plan}"
         if (( verbose_plan == 0 )); then
-            echo "Every cell, its reason, and the changed files: just test-evidence --verbose"
+            echo "Use --verbose (-v) for more detail."
         elif [[ -x "${plan_bin}" ]] && "${plan_bin}" "${plan_view}"; then
             :
         else
@@ -756,6 +731,13 @@ ci-local *args="":
                 jq -r '(.evidence_rejections // [])[] | "  ✗ \(.)"' "${plan_view}"
             fi
         fi
+        # A ban on an environment the push would not start is shown, not enforced.
+        jq --arg pushed "${merge_base}" 'if $pushed == "" then . else
+              ([.environments[] | select((.events // ["pull_request"]) | index("pull_request")) | .name]) as $started
+              | .cells |= map(select(.environment as $name | $started | index($name)))
+              | .prohibited_cells |= map(select(split("/")[1] as $name | $started | index($name)))
+            end' "${plan_view}" > "${accepted_file}"
+        plan_view="${accepted_file}"
         prohibited="$(jq -r '.prohibited_cells | length' "${plan_view}")"
         if [[ "${prohibited}" != "0" ]]; then
             echo

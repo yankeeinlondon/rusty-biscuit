@@ -185,7 +185,7 @@ RUSTY_BISCUIT_PRE_PUSH=strict git push   # gates on regardless
 
 `just test-evidence --verbose` prints the plan's change inventory before the cell list, from the same field
 `ci-reporting` renders, so the terminal and the GitHub report cannot disagree about what changed.
-When the plan schedules no cell, `just test-evidence` states that no package test is required, and `--verbose`
+When the plan schedules no cell, `just test-evidence` says that no package needs testing, and `--verbose`
 also names the changed documents. That is an **affirmative scheduling decision**, not a warning, a failure, an accepted
 gap, or a fabricated passing result.
 
@@ -264,22 +264,31 @@ the pre-push hook enforce them; **CI never reads them**, so a constraint can onl
 can never make CI silently skip required coverage. An expired record is announced and ignored; a
 malformed one blocks, because an instruction that cannot be read is not one that can be ignored.
 
-`just test-evidence` shows which checks your change needs before you push. Each row is a package
-and each column is a type of check:
+`just test-evidence` shows what your change needs tested on every operating system, what has already
+passed, and how long the rest should take. Each row is a package and each column a type of test:
 
 ```text
-Package       Lint     Compile  Unit (L1)         Terminal (L2)     Browser
-────────────  ───────  ───────  ────────────────  ────────────────  ────────────────
-claudine-cli  ● Linux  –        ✓ Linux  ✓ macOS  ✓ Linux  ✓ macOS  –
-darkmatter    ● Linux  ● Linux  ✓ Linux  ✓ macOS  ○ Linux  ○ macOS  ● Linux  ○ macOS
+Package  Lint                     Compile               Unit tests (L1)
+───────  ───────────────────────  ────────────────────  ──────────────────────────────────────
+sniff    ● Linux  GitHub ~2m 57s  ● Linux  GitHub ~15m  ✓ macOS    3,025 tests  local 1m 53s
+                                                        ✓ Linux    2,999 tests  local 1m 36s
+                                                        ✗ Windows  3,025 tests  GitHub ~2m 39s
+                                                        ● WSL2     3,025 tests  GitHub ~34s
 ```
 
-`●` will run, `✓` reuses a saved result, `○` is an accepted gap that does not run, `✗` is blocked by
-a recorded constraint, and `–` means the package does not need that check. The lines under the
-table count each symbol and name the operating systems that are tested only after the merge.
+`✓` passed, `●` is not tested yet, `✗` failed last time, `○` is a known gap that is not tested, `⊘` is
+blocked by a recorded constraint, and `–` means the package does not need that test. A second table
+totals each operating system and says where its remaining work will run.
+
+Times are labeled `local` (a developer's machine) or `GitHub`, and the two are never mixed. `~` marks an
+estimate: the median of up to five recent passing runs of that package on that system, adjusted to how
+many tests it has now. Local times come from the results each push records. GitHub times come from its
+past job times, read with `gh` and kept in `~/.rusty-biscuit/test-timings/github-jobs.json`, so both
+improve with every run. A job GitHub canceled at its time limit is not counted, so a suite that keeps
+hitting the limit is estimated too low.
 
 It covers the packages your branch changed. On a checkout of `main` nothing differs, so ask for
-packages by name or for all of them; that also plans Windows and WSL2:
+packages by name or for all of them:
 
 ```bash
 just test-evidence                  # what this branch changed
@@ -287,15 +296,15 @@ just test-evidence claudine-cli     # one package, or an area such as `claudine`
 just test-evidence --all            # every package
 ```
 
-Saved results are looked up only for a branch's changes, so with a name or `--all` no check shows as
-reused.
+With a name or `--all`, saved results are looked up only over your branch's own commits, or on `main`
+over the last merge's, so an older pass can show as not tested.
 
 Add `--verbose` for every cell with its execution, origin, state, and reason, the changed files, and
 the evidence that was rejected. Both forms exit non-zero when a prohibited cell has no qualifying
-evidence. Neither runs a gate; the only thing either may build is the planner itself, the first time
+evidence in an environment the push would start. Neither runs a gate; the only thing either may build is the planner itself, the first time
 and after its sources change. `--plan-out <path>` writes
 the same cells as canonical JSON. Over a diff it plans the `pull_request` event, as the hook plans
-a branch push, so the preview shows the environments a pull request runs. Its reuse preview
+a branch push, and adds the environments that run only after the merge. Its reuse preview
 follows the [evidence authority](#the-evidence-authority): `local_evidence.py verify --cells`
 under `notes`, and no reuse under `paused`, which it says. Under `r2` the preview binds evidence
 the way the scope job does. It writes its own planning context for the request it planned
