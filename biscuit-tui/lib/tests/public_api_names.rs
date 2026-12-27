@@ -6,9 +6,9 @@
 use biscuit_tui::{
     BooleanSwitch, BooleanSwitchState, CellState, CellValue, ChoiceInput, ChoiceOption, ChooseMany,
     ChooseManyState, ChooseOne, ChooseOneState, ComponentTheme, EventOutcome, HandleEvent,
-    InputTable, InputTableColumn, InputTableState, KeyBindings, Label, LabelPosition, Row, RowCell,
+    InputTable, InputTableColumn, InputTableState, KeyBindings, Label, LabelPosition, MaskedText, Row, RowCell,
     SelectionMode, SplitDirection, SplitPane, SplitRatio, StandaloneState, TextAreaInput,
-    TextAreaInputState, TextInput, TextInputState, ValidationState,
+    TextAreaInputState, TextInput, TextInputState, ValidationState, run_masked_text_input,
 };
 
 #[test]
@@ -24,6 +24,8 @@ fn canonical_public_names_compile() {
 
     // Components - widgets
     let _text_input = TextInput;
+    let _masked: fn(TextInputState, Option<biscuit_tui::HeightSpec>) -> std::io::Result<MaskedText> =
+        run_masked_text_input;
     let _text_area = TextAreaInput;
     let _switch = BooleanSwitch;
     let _choose_one: ChooseOne = ChooseOne::new();

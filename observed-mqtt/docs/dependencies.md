@@ -6,7 +6,7 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 
 | Package | Links |
 | --- | --- |
-| `observed-mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, subtle (compares control tokens in constant time). The client of a running `mqttd`: tokio, `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the standard places of the configuration and directories), and on Windows `windows` (access lists) |
+| `observed-mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror, subtle (compares control tokens in constant time), rustls (checks certificate and key files). Changing the configuration: toml_edit (keeps comments and order), zeroize (clears passwords from memory), `biscuit-file` (one spelling for each path), and on Unix `rustix` (reaches files through a directory that was checked). The client of a running `mqttd`: tokio (its `process` feature runs `mqttd` to try out a broker), `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the standard places of the configuration and directories), and on Windows `windows` (access lists) |
 | `observed-mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
 | `observed-mqtt-daemon` | `observed-mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, uuid |
 | `observed-mqtt-cli` | `observed-mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json, unicode-width. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
@@ -21,6 +21,12 @@ and `observed-mqtt-mcp` compare their answers with those of a real collector, so
 the `engine` feature and the library half of `observed-mqtt-daemon`, which is its server.
 Those of `observed-mqtt-mcp` also use the client half of rmcp, and `jsonschema`, which
 checks each tool's argument schema.
+
+The default build of `observed-mqtt` links rustls to check files, not to connect. Only the
+`engine` feature adds something that opens a TLS connection.
+
+`observed-mqtt/lib` also builds a small program, `observed-mqtt-fake-helper`. It stands in for
+`mqttd` in the library's tests and is never installed.
 
 ## Two MQTT clients
 

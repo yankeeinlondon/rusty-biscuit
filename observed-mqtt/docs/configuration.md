@@ -52,7 +52,8 @@ mqttd check
 ```
 
 The command reads the file and every password, certificate, key, and control token
-file it names. It creates nothing and contacts no broker.
+file it names. A certificate file must hold valid PEM, and a client key must belong
+to its certificate. The command creates nothing and contacts no broker.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -71,6 +72,19 @@ The rejected value is never printed, because it could be a password. For the
 same reason, a problem with a credential file names the key
 (`profiles[0].password_file`) and not the file's path.
 
+A usable configuration can still deserve attention. These warnings go to standard
+error and leave the exit code at 0:
+
+```text
+mqttd: warning: 1 password file can be read by other users
+mqttd: warning: 2 password files in the secrets directory are not used by this configuration
+```
+
+For the first, take away the access of others, for example with `chmod 600`. It is
+normal for a password that a container mounts read-only. The second counts files that
+[setup made](#where-setup-keeps-passwords) and no profile names any more. You can
+delete them.
+
 These are refused everywhere: a key that is not listed below, a key given
 twice, a value of the wrong type, and a file larger than 1 MiB.
 
@@ -88,17 +102,21 @@ not in the directory you run the command from. With `/etc/mqtt/config.toml`,
 
 ## Profiles
 
-You need 1 to 16 profiles.
+A file has 0 to 16 profiles. To have none, for example before you add the first
+broker, write `profiles = []`. A file that does not mention `profiles` at all is
+refused, because that is more likely a mistake.
 
 | Key | Required | Rule |
 | --- | --- | --- |
 | `id` | yes | Your name for the broker. 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `_`, or `-`. Unique |
+| `enabled` | no | `false` keeps the profile and its history without connecting to the broker. Default `true`. **Planned:** `mqttd` accepts the key but still connects |
 | `url` | yes | See [Broker URLs](#broker-urls) |
 | `protocol` | yes | `"3.1.1"` or `"5"`, in quotes |
 | `client_id` | yes | The MQTT client ID, 1 to 128 bytes. Unique, and not used by any other program on that broker: a broker disconnects the older of two clients that share an ID |
 | `username` | no | Not empty |
 | `password_file` | no | A file holding the password. Requires `username` |
 | `allow_plaintext` | no | `true` permits a `username` over `mqtt` or `ws`, which sends it unencrypted. Default `false` |
+| `plaintext_url` | no | The address that `allow_plaintext` is meant for. See [Logins without encryption](#logins-without-encryption) |
 | `ca_file` | no | A PEM bundle to trust instead of the system's certificate authorities. TLS only |
 | `cert_file`, `key_file` | no | A client certificate and its key, in PEM. Give both or neither. TLS only |
 | `subscriptions` | yes | 1 to 128 entries, each with a `filter` and a `qos` |
@@ -106,6 +124,23 @@ You need 1 to 16 profiles.
 A password file holds up to 16 KiB of UTF-8. One line ending at its very end is
 dropped, so `echo secret > file` works; other spaces and blank lines count as
 part of the password.
+
+### Logins without encryption
+
+Over `mqtt` or `ws`, anyone on the network can read the login. `allow_plaintext = true`
+says that you accept that. To accept it for one address only, name the address too:
+
+```toml
+url = "mqtt://10.0.0.2:1883"
+username = "historian"
+allow_plaintext = true
+plaintext_url = "mqtt://10.0.0.2:1883"
+```
+
+If someone later changes `url` and forgets this line, the file is refused, and the
+password does not travel to the new address. `plaintext_url` needs
+`allow_plaintext = true` and must name the same address as `url`. Changes made through
+the [Rust editor](#change-the-file-from-rust) always write it.
 
 ### Broker URLs
 
@@ -136,6 +171,28 @@ A filter selects topics by level, where `/` separates levels:
 `+` must fill a whole level and `#` must be the whole last level. Shared and
 exclusive subscriptions (`$share/…`, `$exclusive/…`) are not supported. `qos`
 is `0` or `1`. The same filter may appear only once in a profile.
+
+### Where setup keeps passwords
+
+You can keep a password file anywhere. A program that adds a broker for you makes one
+in `secrets`, beside the configuration, and names it in the file:
+
+```text
+~/.config/observed-mqtt/
+├── config.toml
+├── config.toml.lock
+└── secrets/
+    ├── .gitignore
+    └── mqtt-3f0c…e1
+```
+
+- Only your user can read `secrets`. If others can, or if it is a symlink, nothing is
+  written there.
+- Its `.gitignore` contains `*`, so the passwords are never committed. Keep that line:
+  without it, no password is added.
+- Each new password gets a new file. The old file goes away once nothing uses it. Only
+  files with such a generated name are ever deleted, never a file of yours.
+- `config.toml.lock` lets two programs take turns. It is empty and stays there.
 
 ## Storage and limits
 
@@ -194,3 +251,66 @@ match Config::load("config.toml".as_ref()) {
 
 `Config::load` opens only the configuration. Call `config.check_files()` to
 read the credential files too, as `mqttd check` does.
+
+## Change the file from Rust
+
+`observed_mqtt::config_edit` adds, edits, switches, and removes profiles. It keeps
+your comments, the order, and everything that a change does not mention:
+
+```rust
+use observed_mqtt::config_edit::{Change, EditSnapshot};
+
+let snapshot = EditSnapshot::open("config.toml".as_ref())?;
+let saved = snapshot.commit(&[
+    Change::SetEnabled("venice".parse()?, false),
+    Change::Remove("london".parse()?),
+])?;
+```
+
+All changes of one `commit` are saved together, or none is. The new file replaces the
+old one in a single step, so no reader ever sees half of it.
+
+```mermaid
+flowchart TD
+    A[EditSnapshot::open<br/>remembers the file] --> B[commit: wait for the lock]
+    B --> C{Is the file still<br/>as remembered?}
+    C -->|no| D[mqtt.config.stale_edit<br/>nothing was saved]
+    C -->|yes| E[Check the result like mqttd check]
+    E -->|refused| F[mqtt.config.invalid<br/>nothing was saved]
+    E -->|usable| G[Write new password files]
+    G --> H[Replace the configuration]
+    H --> I[Obsolete::discard, when nothing<br/>uses the old settings]
+```
+
+What a change does to the login of a profile:
+
+| Change | Login afterwards |
+| --- | --- |
+| A new `url` | Kept, but the permission to send it without encryption is withdrawn |
+| `LoginEdit::Set` with the same user and no password | Keeps the password |
+| `LoginEdit::Set` with another user and no password | Sends the name alone |
+| `LoginEdit::Clear` | None |
+
+A saved change returns `Saved`. Two of its fields need care:
+
+- `obsolete` holds the password files that the change replaced. Call `discard()` only
+  when no running program uses the old settings. If you drop it, the files stay, and
+  `mqttd check` counts them.
+- `durable` is false when the system did not confirm that the change survives a power
+  failure. It is saved nevertheless.
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `mqtt.config.stale_edit` | Someone changed the file after you read it, even if only a comment | Open it again and repeat the change |
+| `mqtt.config.invalid` | The file, or what the change would make of it, is refused | Correct the named key |
+| `mqtt.profile.unknown` | No profile has this `id` | Take one from the file |
+| `mqtt.path.unsafe` | The file cannot be replaced safely. The message says why | See below |
+
+`mqtt.path.unsafe` appears when the file or a directory above it can be changed by
+other users, when the file is read-only, when it has a second hard link, or when
+another program holds the lock for more than five seconds. The group that many Linux
+systems create for each user, with the user's own number, does not count as other users.
+A symlink is fine: it stays,
+and the file it names is changed. Relative paths in the file, and `secrets`, still
+belong beside the symlink. In a container, a mounted configuration is read-only, so
+edit it on the host.

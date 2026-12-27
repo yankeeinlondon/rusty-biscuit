@@ -93,6 +93,8 @@ fn error_codes_are_frozen() {
         codes,
         [
             "mqtt.config.invalid",
+            "mqtt.config.stale_edit",
+            "mqtt.setup.probe_failed",
             "mqtt.profile.unknown",
             "mqtt.profile.origin_changed",
             "mqtt.request.invalid",

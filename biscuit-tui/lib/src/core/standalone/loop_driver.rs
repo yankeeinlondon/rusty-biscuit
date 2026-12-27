@@ -89,7 +89,9 @@ where
 
         match read_event()? {
             Event::Key(key) => {
-                log_key_event_if_enabled(&key);
+                if !state.is_sensitive() {
+                    log_key_event_if_enabled(&key);
+                }
                 if !should_dispatch_key_event(&key) {
                     continue;
                 }
@@ -159,7 +161,9 @@ where
 
         match read_event()? {
             Event::Key(key) => {
-                log_key_event_if_enabled(&key);
+                if !state.is_sensitive() {
+                    log_key_event_if_enabled(&key);
+                }
                 if !should_dispatch_key_event(&key) {
                     continue;
                 }

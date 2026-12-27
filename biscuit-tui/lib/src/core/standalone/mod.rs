@@ -81,6 +81,13 @@ pub trait StandaloneState {
     fn help_hint(&self) -> &str {
         ""
     }
+
+    /// Whether the keys typed into this component are secret.
+    ///
+    /// The runner then leaves them out of the `BISCUIT_TUI_TRACE_KEYS` log.
+    fn is_sensitive(&self) -> bool {
+        false
+    }
 }
 
 /// Event-handling behaviour for a component widget.

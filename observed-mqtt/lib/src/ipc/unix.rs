@@ -134,8 +134,9 @@ mod tests {
         let path = directory.path().join(SOCKET_FILE);
         let user = current_user().unwrap();
         let mut listener = Listener::bind(directory.path()).unwrap();
-        let _client = UnixStream::connect(&path).await.unwrap();
-        listener.accept().await.unwrap();
+        // macOS forgets who the peer was when it hangs up, so both ends stay open.
+        let served = UnixStream::connect(&path).await.unwrap();
+        let _server = listener.accept().await.unwrap();
 
         listener.user = user + 1;
         let client = UnixStream::connect(&path).await.unwrap();
@@ -144,8 +145,8 @@ mod tests {
         client.readable().await.unwrap();
         assert_eq!(client.try_read(&mut [0; 1]).unwrap(), 0, "the connection is closed");
 
-        assert!(check_peer(&client, user, &path).is_ok());
-        assert_eq!(check_peer(&client, user + 1, &path).unwrap_err().code(), ErrorCode::PathUnsafe);
+        assert!(check_peer(&served, user, &path).is_ok());
+        assert_eq!(check_peer(&served, user + 1, &path).unwrap_err().code(), ErrorCode::PathUnsafe);
         assert_eq!(find_socket(&path, user + 1).unwrap_err().code(), ErrorCode::PathUnsafe);
     }
 }

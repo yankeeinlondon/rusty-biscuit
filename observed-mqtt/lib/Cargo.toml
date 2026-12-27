@@ -8,6 +8,14 @@ publish = false
 build = "build.rs"
 autotests = false
 
+# Stands in for `mqttd probe` in the tests of `helper`.
+[[bin]]
+name = "observed-mqtt-fake-helper"
+path = "tests/bin/fake_helper/main.rs"
+test = false
+bench = false
+doc = false
+
 [lib]
 name = "observed_mqtt"
 path = "src/lib.rs"
@@ -16,8 +24,8 @@ bench = false
 [features]
 default = []
 # Collection and persistence. Without it the crate holds only types, validation,
-# the request contract, and the daemon's client: no SQLite, no MQTT client, no
-# TLS stack.
+# the request contract, the editor of the configuration, and the daemon's
+# client: no SQLite and no MQTT client.
 engine = [
     "dep:async-tungstenite",
     "dep:fs4",
@@ -31,10 +39,14 @@ engine = [
 
 [dependencies]
 base64 = "0.22"
+# One spelling for each path, to compare them.
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false }
 # Binds a cursor to the query it continues, and names the Windows pipe.
 biscuit-hash = { path = "../../biscuit-hash/lib", features = ["blake3"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 dirs = "6"
+# Checks certificate and key files. `ring` for the reason given below.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Names the offending field in a rejected configuration or request.
@@ -45,9 +57,13 @@ subtle = "2.6"
 # Who this user is, and whether two paths name one directory.
 sniff = { path = "../../sniff/lib" }
 thiserror = "2.0"
-tokio = { version = "1.48", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.48", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 toml = "1.0"
+# Edits the configuration and keeps its comments.
+toml_edit = "0.25"
 uuid = { version = "1", features = ["serde", "v4"] }
+# Clears passwords from memory.
+zeroize = "1.8"
 
 # Names the WebSocket errors the MQTT clients return; must match their version.
 async-tungstenite = { version = "0.35", default-features = false, features = ["handshake"], optional = true }
@@ -68,7 +84,11 @@ sqlx = { version = "=0.8.0", default-features = false, features = ["runtime-toki
 rustls-native-certs = { version = "0.8", optional = true }
 tracing = { version = "0.1", optional = true }
 
-# Access lists on the private directories and on the named pipe.
+# Files opened relative to a directory that was checked, without following links.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+# Access lists on private files and directories and on the named pipe.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",

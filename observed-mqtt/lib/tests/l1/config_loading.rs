@@ -267,7 +267,7 @@ fn an_unknown_key_is_refused_at_every_level() {
 }
 
 #[test]
-fn between_one_and_sixteen_profiles_are_allowed() {
+fn up_to_sixteen_profiles_are_allowed() {
     let head = EXAMPLE.split("[[profiles]]").next().unwrap();
     let profiles = |count: usize| {
         let profile = |n: usize| {
@@ -279,11 +279,15 @@ fn between_one_and_sixteen_profiles_are_allowed() {
         head.to_string() + &(0..count).map(profile).collect::<String>()
     };
     assert_eq!(Workspace::new().load(profiles(16)).unwrap().profiles.len(), 16);
-    let violation = Violation::OutOfRange { min: 1, max: 16 };
+    let violation = Violation::OutOfRange { min: 0, max: 16 };
     let (field, _, actual) = refused(&profiles(17));
     assert_eq!((field.as_str(), &actual), ("profiles", &violation));
-    let (field, _, actual) = refused(&head.replacen("version = 1", "version = 1\nprofiles = []", 1));
-    assert_eq!((field.as_str(), &actual), ("profiles", &violation));
+    let list = |value: &str| head.replacen("version = 1", &format!("version = 1\nprofiles = {value}"), 1);
+    assert_eq!(Workspace::new().load(list("[]")).unwrap().profiles, []);
+    for (value, field) in [("\"venice\"", "profiles"), ("{}", "profiles"), ("[1]", "profiles[0]")] {
+        let (actual, _, violation) = refused(&list(value));
+        assert_eq!((actual.as_str(), violation), (field, Violation::WrongType), "{value}");
+    }
     let (field, _, actual) = refused(head);
     assert_eq!((field.as_str(), actual), ("profiles", Violation::MissingField));
 }
@@ -305,6 +309,51 @@ fn credentials_need_encryption_or_explicit_consent() {
     let (field, _, violation) = refused(&edited("username = \"historian\"\n", ""));
     assert_eq!((field.as_str(), violation), ("profiles[0].password_file", Violation::NeedsUsername));
     assert!(Workspace::new().load(edited(password, "")).is_ok(), "a username alone is allowed");
+}
+
+#[test]
+fn a_profile_is_enabled_unless_it_says_otherwise() {
+    let id = "id = \"venice\"";
+    let enabled = |contents: String| Workspace::new().load(contents).unwrap().profiles[0].enabled;
+    assert!(enabled(EXAMPLE.to_string()));
+    assert!(enabled(edited(id, &format!("{id}\nenabled = true"))));
+    assert!(!enabled(edited(id, &format!("{id}\nenabled = false"))));
+    for value in ["\"false\"", "0", "[]"] {
+        check(id, &format!("{id}\nenabled = {value}"), "profiles[0].enabled", Violation::WrongType);
+    }
+}
+
+#[test]
+fn recorded_consent_holds_for_one_address() {
+    let url = "url = \"mqtts://venice.example.com:8883\"";
+    let plain = "url = \"mqtt://venice.example.com:1883\"\nallow_plaintext = true";
+    let bound = |address: &str| format!("{plain}\nplaintext_url = {address}");
+    let load = |to: &str| Workspace::new().load(edited(url, to)).unwrap().profiles[0].allow_plaintext;
+    assert!(load(&bound("\"mqtt://venice.example.com:1883\"")));
+    assert!(load(&bound("\"mqtt://VENICE.example.com:1883/\"")), "another spelling of the address");
+    assert!(load(plain), "consent that somebody wrote by hand");
+    assert!(!load(url));
+
+    let field = "profiles[0].plaintext_url";
+    for (address, violation) in [
+        ("\"mqtt://venice.example.com:1884\"", Violation::PlaintextAddress),
+        ("\"ws://venice.example.com:1883\"", Violation::PlaintextAddress),
+        ("\"venice.example.com\"", Violation::UrlSyntax),
+        ("\"\"", Violation::UrlSyntax),
+        ("1883", Violation::WrongType),
+    ] {
+        check(url, &bound(address), field, violation);
+    }
+    for allow in ["", "allow_plaintext = false"] {
+        let to = bound("\"mqtt://venice.example.com:1883\"").replace("allow_plaintext = true", allow);
+        check(url, &to, field, Violation::NeedsPlaintextConsent);
+    }
+    // Also when the new address needs no consent, or there is no login.
+    let stale = format!("{url}\nallow_plaintext = true\nplaintext_url = \"mqtt://venice.example.com:1883\"");
+    check(url, &stale, field, Violation::PlaintextAddress);
+    let without_login = edited(url, &bound("\"mqtt://venice.example.com:1884\""))
+        .replace("username = \"historian\"\npassword_file = \"/run/secrets/venice\"\n", "");
+    assert_eq!(refused(&without_login).0, field);
 }
 
 #[test]
@@ -592,11 +641,24 @@ fn a_config_error_keeps_its_location_in_the_shared_error() {
     );
 }
 
+/// A self-signed certificate and its key, in PEM.
+fn certificate() -> (String, String) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let certificate = rcgen::CertificateParams::new(vec!["venice".into()]).unwrap().self_signed(&key).unwrap();
+    (certificate.pem(), key.serialize_pem())
+}
+
 /// A workspace whose Venice profile uses all four credential files.
 fn with_credentials() -> (Workspace, PathBuf) {
     let workspace = Workspace::new();
-    for file in ["private-ca", "private-cert", "private-key", "private-login"] {
-        workspace.write(file, "contents\n");
+    let (certificate, key) = certificate();
+    for (file, contents) in [
+        ("private-ca", &certificate),
+        ("private-cert", &certificate),
+        ("private-key", &key),
+        ("private-login", &"contents\n".to_string()),
+    ] {
+        workspace.write(file, contents);
     }
     let one_profile = EXAMPLE.split("[[profiles]]\nid = \"london\"").next().unwrap();
     let contents = one_profile
@@ -612,11 +674,11 @@ fn check_files_names_the_key_whose_file_is_unusable() {
     let config = Config::load(&path).unwrap();
     assert_eq!(config.check_files(), Ok(()));
 
-    for (file, field) in [
-        ("private-login", "password_file"),
-        ("private-ca", "ca_file"),
-        ("private-cert", "cert_file"),
-        ("private-key", "key_file"),
+    for (file, field, unusable) in [
+        ("private-login", "password_file", Violation::NotUtf8),
+        ("private-ca", "ca_file", Violation::Certificate),
+        ("private-cert", "cert_file", Violation::Certificate),
+        ("private-key", "key_file", Violation::PrivateKey),
     ] {
         let refused = || {
             let error = config.check_files().unwrap_err();
@@ -624,12 +686,36 @@ fn check_files_names_the_key_whose_file_is_unusable() {
             assert!(!error.to_string().contains(file), "the credential path leaked: {error}");
             error.violation().clone()
         };
+        let good = fs::read(workspace.0.path().join(file)).unwrap();
         workspace.write(file, "");
         assert_eq!(refused(), Violation::Empty);
+        workspace.write(file, b"\xff\n");
+        assert_eq!(refused(), unusable);
         fs::remove_file(workspace.0.path().join(file)).unwrap();
         assert_eq!(refused(), Violation::NotFound);
-        workspace.write(file, "contents\n");
+        workspace.write(file, good);
     }
+    assert_eq!(config.check_files(), Ok(()));
+}
+
+#[test]
+fn check_files_refuses_broken_pem_and_a_key_of_another_certificate() {
+    let (workspace, path) = with_credentials();
+    let config = Config::load(&path).unwrap();
+    let refused = || {
+        let error = config.check_files().unwrap_err();
+        (error.field().unwrap().to_string(), error.violation().clone())
+    };
+    let (other, other_key) = certificate();
+    workspace.write("private-key", &other_key);
+    assert_eq!(refused(), ("profiles[0].key_file".into(), Violation::PrivateKey));
+    workspace.write("private-cert", &other);
+    assert_eq!(config.check_files(), Ok(()), "a matching pair");
+    // A chain is valid only when each of its certificates is.
+    workspace.write("private-cert", other.clone() + "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n");
+    assert_eq!(refused(), ("profiles[0].cert_file".into(), Violation::Certificate));
+    workspace.write("private-cert", &other_key);
+    assert_eq!(refused(), ("profiles[0].cert_file".into(), Violation::Certificate));
 }
 
 #[test]

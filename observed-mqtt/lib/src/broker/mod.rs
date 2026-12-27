@@ -21,19 +21,16 @@ use async_tungstenite::tungstenite::http::Uri;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use mqtt5::TlsConfiguration;
-use mqtt5::tokio_rustls::rustls;
-use rustls::crypto::{CryptoProvider, ring};
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
 
-use crate::config::{MAX_CERTIFICATE_BYTES, MAX_MESSAGE_BYTES, MAX_PROPERTIES_BYTES, read_bounded};
+use crate::config::{MAX_MESSAGE_BYTES, MAX_PROPERTIES_BYTES};
 use crate::control::authorize::Target as MessageTarget;
 use crate::error::{ConnectionProblem, Error, ErrorCode, ErrorDetail, Violation};
 use crate::model::Grant;
 use crate::profile::{Profile, Protocol, Qos};
 use crate::secret::Redacted;
 use crate::store::StoredProperties;
+use crate::tls;
 use crate::topic::{MAX_TOPIC_BYTES, TopicName};
 
 pub(crate) use session::{Ack, Client, End, Events, Fate, Notice, Unsent};
@@ -92,7 +89,7 @@ impl Target {
             None => None,
         };
         let tls = if profile.url.scheme().is_encrypted() {
-            let config = tls_config(&profile).map_err(|(field, violation)| refuse(field, violation))?;
+            let config = tls::client_config(&profile.tls, system_roots).map_err(|(field, violation)| refuse(field, violation))?;
             Some(Arc::new(config))
         } else {
             None
@@ -213,43 +210,12 @@ fn encode(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-fn tls_config(profile: &Profile) -> Result<ClientConfig, (&'static str, Violation)> {
+/// The authorities the platform trusts. One that cannot be parsed must not
+/// disable the rest; with none at all, every broker is reported as untrusted.
+fn system_roots() -> RootCertStore {
     let mut roots = RootCertStore::empty();
-    match &profile.tls.ca {
-        Some(path) => {
-            for certificate in certificates(path).map_err(|violation| ("ca_file", violation))? {
-                roots.add(certificate).map_err(|_| ("ca_file", Violation::Certificate))?;
-            }
-        }
-        // A certificate the platform cannot parse must not disable the rest.
-        // With none at all, every broker is reported as untrusted.
-        None => {
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        }
-    }
-    // Chosen here because installing a process-wide default is the host
-    // program's decision, and rustls panics when it finds two and no default.
-    let provider = CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(ring::default_provider()));
-    let builder = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| ("url", Violation::NeedsTls))?
-        .with_root_certificates(roots);
-    let Some(identity) = &profile.tls.client else {
-        return Ok(builder.with_no_client_auth());
-    };
-    let chain = certificates(&identity.cert).map_err(|violation| ("cert_file", violation))?;
-    let key = read_bounded(&identity.key, MAX_CERTIFICATE_BYTES)
-        .map_err(|violation| ("key_file", violation))?;
-    let key = PrivateKeyDer::from_pem_slice(&key).map_err(|_| ("key_file", Violation::PrivateKey))?;
-    builder.with_client_auth_cert(chain, key).map_err(|_| ("key_file", Violation::PrivateKey))
-}
-
-fn certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, Violation> {
-    let pem = read_bounded(path, MAX_CERTIFICATE_BYTES)?;
-    let found: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&pem).collect();
-    found.ok().filter(|found| !found.is_empty()).ok_or(Violation::Certificate)
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+    roots
 }
 
 /// Classify a failed read, write, or handshake.

@@ -38,6 +38,11 @@ let state = TextInputState::new()
     .with_value("Alice");
 ```
 
+For a password, use `run_masked_text_input(state, height)`, which returns a zeroizing
+`MaskedText`, or `with_masked(true)` and `masked_text()` in a form. `value()` stays empty
+for a masked input. A component that takes secrets overrides
+`StandaloneState::is_sensitive`, or `BISCUIT_TUI_TRACE_KEYS` logs every key.
+
 #### TextAreaInput
 Multi-line editor. Uses `ratatui_textarea` as private edit engine. Default submit is `Ctrl+S` (not Enter).
 

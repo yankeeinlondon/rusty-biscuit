@@ -30,7 +30,13 @@ pub(crate) fn page_connections(
         Some(cursor) => cursor::decode::<Position>(cursor, Operation::Connections, &binding)?.1.next,
         None => 0,
     };
-    let Some(first) = profiles.get(start) else { return Err(cursor::invalid()) };
+    let Some(first) = profiles.get(start) else {
+        // A position past the end is no page, unless there is nothing to list.
+        return match query.cursor {
+            None => Ok(Answer { data: ConnectionPage { items: Vec::new(), next_cursor: None }, warnings: Vec::new() }),
+            Some(_) => Err(cursor::invalid()),
+        };
+    };
     let deadline = Instant::now() + Duration::from_secs(3600);
     let mut page = PageBuilder::new(first, query.limit, deadline);
     let mut next = start;

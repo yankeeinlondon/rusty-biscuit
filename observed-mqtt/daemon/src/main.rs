@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum, ValueHint};
+use observed_mqtt::config::PasswordWarnings;
 use observed_mqtt::time::QueryDuration;
 use observed_mqtt::{Error, Violation};
 use tracing::level_filters::LevelFilter;
@@ -32,6 +33,8 @@ enum Command {
     /// Validate a configuration without connecting or creating anything
     ///
     /// Reads the file and every password, certificate, and key file it names.
+    /// Also counts password files that other users can read, and those that
+    /// setup made and nothing uses.
     Check {
         /// The TOML configuration file
         ///
@@ -118,6 +121,7 @@ fn main() -> ExitCode {
             Command::Check { config } => {
                 config::load(config).map(|config| {
                     eprintln!("mqttd: configuration is valid ({} profiles)", config.profiles.len());
+                    warn_about_passwords(config.password_warnings());
                     true
                 })
             }
@@ -137,6 +141,19 @@ fn main() -> ExitCode {
             eprintln!("mqttd: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Say how many files, and never which: a path can end up in a public log.
+fn warn_about_passwords(found: PasswordWarnings) {
+    let files = |count| if count == 1 { "1 password file".into() } else { format!("{count} password files") };
+    if found.shared > 0 {
+        eprintln!("mqttd: warning: {} can be read by other users", files(found.shared));
+    }
+    if found.unused > 0 {
+        let verb = if found.unused == 1 { "is" } else { "are" };
+        let files = files(found.unused);
+        eprintln!("mqttd: warning: {files} in the secrets directory {verb} not used by this configuration");
     }
 }
 

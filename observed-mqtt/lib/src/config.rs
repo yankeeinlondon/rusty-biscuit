@@ -13,9 +13,11 @@ use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use rustls::RootCertStore;
 use serde::Deserialize;
 use sniff::filesystem::query::FileIdentity;
 use toml::Spanned;
+use zeroize::Zeroizing;
 
 use crate::control::policy::{
     Action, ControlGrant, MAX_GRANTS, Permission, Principal, TokenFile, read_token,
@@ -27,10 +29,15 @@ use crate::profile::{
     BrokerUrl, ClientId, ClientIdentity, Login, Profile, ProfileId, Protocol, Qos, Subscription,
     TlsFiles,
 };
-use crate::secret::{ControlToken, Redacted};
+use crate::secret::{ControlToken, Password, Redacted, read_to_limit};
+use crate::secrets;
 use crate::strict::{join_path, reportable};
+use crate::tls;
 use crate::topic::{MAX_TOPIC_BYTES, TopicFilter, TopicPrefix};
 use crate::wire::Operation;
+
+/// The most brokers one configuration may have.
+pub const MAX_PROFILES: usize = 16;
 
 /// The largest configuration file that is read.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -61,6 +68,16 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// The grants in force: none unless `control.enabled` is true.
     pub control: Vec<ControlGrant>,
+}
+
+/// See [`Config::password_warnings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PasswordWarnings {
+    /// Password files whose permissions let other users read them.
+    pub shared: usize,
+    /// Files that setup made in the `secrets` directory beside the
+    /// configuration and that the configuration does not name.
+    pub unused: usize,
 }
 
 /// How much history is kept and how it is written.
@@ -107,14 +124,18 @@ impl Config {
     /// itself resolves from the launch directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let refuse = |violation| ConfigError::new(path, None, None, violation);
-        let bytes = read_bounded(path, MAX_CONFIG_BYTES).map_err(refuse)?;
-        let text = String::from_utf8(bytes).map_err(|error| {
-            let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
-            let valid = String::from_utf8_lossy(valid);
+        Self::from_bytes(path, &read_bounded(path, MAX_CONFIG_BYTES).map_err(refuse)?)
+    }
+
+    /// Validate `bytes` as the contents of the configuration at `path`, which
+    /// is not read.
+    pub(crate) fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Self, ConfigError> {
+        let text = std::str::from_utf8(bytes).map_err(|error| {
+            let valid = String::from_utf8_lossy(&bytes[..error.valid_up_to()]);
             let location = Location::of(&valid, valid.len());
             ConfigError::new(path, None, Some(location), Violation::NotUtf8)
         })?;
-        Self::parse(path, &text)
+        Self::parse(path, text)
     }
 
     fn parse(path: &Path, text: &str) -> Result<Self, ConfigError> {
@@ -165,8 +186,7 @@ impl Config {
     }
 
     /// Confirm that every password, certificate, key, and control token file can
-    /// be read and that each password and token is usable. Their contents are
-    /// discarded.
+    /// be read and is usable. Their contents are discarded.
     pub fn check_files(&self) -> Result<(), ConfigError> {
         for (index, profile) in self.profiles.iter().enumerate() {
             let refuse = |field: &str, violation| {
@@ -176,22 +196,35 @@ impl Config {
             if let Some(login) = &profile.login {
                 login.read_password().map_err(|violation| refuse("password_file", violation))?;
             }
-            let identity = profile.tls.client.as_ref();
-            let files = [
-                ("ca_file", profile.tls.ca.as_deref()),
-                ("cert_file", identity.map(|identity| identity.cert.as_path())),
-                ("key_file", identity.map(|identity| identity.key.as_path())),
-            ];
-            for (field, file) in files {
-                let Some(file) = file else { continue };
-                let contents = read_bounded(file, MAX_CERTIFICATE_BYTES)
-                    .map_err(|violation| refuse(field, violation))?;
-                if contents.is_empty() {
-                    return Err(refuse(field, Violation::Empty));
-                }
+            if profile.url.scheme().is_encrypted() {
+                // Without a `ca_file` the platform's authorities apply, which
+                // are not part of the configuration.
+                tls::client_config(&profile.tls, RootCertStore::empty)
+                    .map_err(|(field, violation)| refuse(field, violation))?;
             }
         }
         self.control_tokens().map(drop)
+    }
+
+    /// Count what deserves attention about the password files, although it does
+    /// not make the configuration unusable.
+    #[must_use]
+    pub fn password_warnings(&self) -> PasswordWarnings {
+        let used: Vec<&Path> = self.password_files().collect();
+        PasswordWarnings {
+            shared: used.iter().filter(|file| private_dir::others_can_read(file)).count(),
+            unused: secrets::unused(self.base(), &used),
+        }
+    }
+
+    pub(crate) fn password_files(&self) -> impl Iterator<Item = &Path> {
+        let logins = self.profiles.iter().filter_map(|profile| profile.login.as_ref());
+        logins.filter_map(|login| login.password_file.as_deref())
+    }
+
+    /// The directory that relative paths in the file resolve from.
+    pub(crate) fn base(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
     }
 
     /// Read the token of every principal that has a grant.
@@ -246,33 +279,36 @@ impl Login {
         let Some(path) = &self.password_file else {
             return Ok(None);
         };
-        let bytes = read_bounded(path, MAX_PASSWORD_BYTES)?;
-        let text = String::from_utf8(bytes).map_err(|_| Violation::NotUtf8)?;
-        let password = match text.strip_suffix('\n') {
-            Some(line) => line.strip_suffix('\r').unwrap_or(line),
-            None => &text,
-        };
-        if password.is_empty() {
-            return Err(Violation::Empty);
-        }
-        Ok(Some(Redacted::new(password)))
+        Ok(Some(Password::from_file(path)?.decoded()))
     }
 }
 
 /// Read a regular file of at most `max` bytes.
 pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, Violation> {
-    let unreadable = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => Violation::NotFound,
-        _ => Violation::Unreadable,
-    };
+    let mut bytes = Vec::new();
+    open_regular(path)?.take(max + 1).read_to_end(&mut bytes).map_err(|error| unreadable(&error))?;
+    if bytes.len() as u64 > max { Err(Violation::FileTooLarge) } else { Ok(bytes) }
+}
+
+/// Like [`read_bounded`], in memory that is cleared after use.
+pub(crate) fn read_secret(path: &Path, max: u64) -> Result<Zeroizing<Vec<u8>>, Violation> {
+    let bytes = read_to_limit(open_regular(path)?, max).map_err(|error| unreadable(&error))?;
+    bytes.ok_or(Violation::FileTooLarge)
+}
+
+fn open_regular(path: &Path) -> Result<File, Violation> {
     // Checked before opening: opening a FIFO blocks until something writes.
-    if !fs::metadata(path).map_err(unreadable)?.is_file() {
+    if !fs::metadata(path).map_err(|error| unreadable(&error))?.is_file() {
         return Err(Violation::NotRegularFile);
     }
-    let mut bytes = Vec::new();
-    let file = File::open(path).map_err(unreadable)?;
-    file.take(max + 1).read_to_end(&mut bytes).map_err(unreadable)?;
-    if bytes.len() as u64 > max { Err(Violation::FileTooLarge) } else { Ok(bytes) }
+    File::open(path).map_err(|error| unreadable(&error))
+}
+
+fn unreadable(error: &io::Error) -> Violation {
+    match error.kind() {
+        io::ErrorKind::NotFound => Violation::NotFound,
+        _ => Violation::Unreadable,
+    }
 }
 
 /// `path` with `.` and `..` folded, for comparison only: a `..` after a
@@ -344,12 +380,16 @@ struct RawGrant {
 #[serde(deny_unknown_fields)]
 struct RawProfile {
     id: Spanned<ProfileId>,
+    enabled: Option<bool>,
     url: Spanned<String>,
     protocol: Protocol,
     client_id: Spanned<ClientId>,
     username: Option<Spanned<String>>,
     password_file: Option<Spanned<String>>,
     allow_plaintext: Option<bool>,
+    /// The address that `allow_plaintext` was given for. Setup writes it, so
+    /// that consent does not carry over to another address.
+    plaintext_url: Option<Spanned<String>>,
     ca_file: Option<Spanned<String>>,
     cert_file: Option<Spanned<String>>,
     key_file: Option<Spanned<String>>,
@@ -605,10 +645,20 @@ impl Document<'_> {
         items: &Spanned<Vec<T>>,
         max: usize,
     ) -> Result<(), ConfigError> {
-        if (1..=max).contains(&items.as_ref().len()) {
+        self.count_from(1, field, items, max)
+    }
+
+    fn count_from<T>(
+        &self,
+        min: usize,
+        field: &str,
+        items: &Spanned<Vec<T>>,
+        max: usize,
+    ) -> Result<(), ConfigError> {
+        if (min..=max).contains(&items.as_ref().len()) {
             return Ok(());
         }
-        let violation = Violation::OutOfRange { min: 1, max: max as i64 };
+        let violation = Violation::OutOfRange { min: min as i64, max: max as i64 };
         Err(self.refuse(field, items.span(), violation))
     }
 
@@ -626,7 +676,7 @@ impl Document<'_> {
     }
 
     fn profiles(&self, base: &Path, raw: &Spanned<Vec<RawProfile>>) -> Result<Vec<Profile>, ConfigError> {
-        self.count("profiles", raw, 16)?;
+        self.count_from(0, "profiles", raw, MAX_PROFILES)?;
         let mut ids = HashSet::new();
         let mut client_ids = HashSet::new();
         let mut profiles = Vec::new();
@@ -673,9 +723,11 @@ impl Document<'_> {
 
         Ok(Profile {
             id: raw.id.as_ref().clone(),
+            enabled: raw.enabled.unwrap_or(true),
             protocol: raw.protocol,
             client_id: raw.client_id.as_ref().clone(),
-            login: self.login(base, at, raw, encrypted)?,
+            login: self.login(base, at, raw, &url)?,
+            allow_plaintext: raw.allow_plaintext.unwrap_or(false),
             tls: TlsFiles { ca, client },
             subscriptions: self.subscriptions(at, &raw.subscriptions)?,
             url,
@@ -687,8 +739,18 @@ impl Document<'_> {
         base: &Path,
         at: &str,
         raw: &RawProfile,
-        encrypted: bool,
+        url: &BrokerUrl,
     ) -> Result<Option<Login>, ConfigError> {
+        if let Some(value) = &raw.plaintext_url {
+            let refuse = |violation| self.refuse(format!("{at}.plaintext_url"), value.span(), violation);
+            let consented: BrokerUrl = value.as_ref().parse().map_err(refuse)?;
+            if raw.allow_plaintext != Some(true) {
+                return Err(refuse(Violation::NeedsPlaintextConsent));
+            }
+            if consented != *url {
+                return Err(refuse(Violation::PlaintextAddress));
+            }
+        }
         let field = format!("{at}.password_file");
         let password_file = match &raw.password_file {
             Some(value) if raw.username.is_none() => {
@@ -709,7 +771,7 @@ impl Document<'_> {
         if name.len() > MAX_TOPIC_BYTES {
             return Err(refuse(Violation::OutOfRange { min: 1, max: MAX_TOPIC_BYTES as i64 }));
         }
-        if !encrypted && raw.allow_plaintext != Some(true) {
+        if !url.scheme().is_encrypted() && raw.allow_plaintext != Some(true) {
             return Err(refuse(Violation::PlaintextCredentials));
         }
         Ok(Some(Login { username: name.clone(), password_file }))

@@ -33,6 +33,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   then `USERPROFILE`. A fixture that redirects only `TMPDIR` writes into the
   host's real temp directory, and a later run trips over the leftovers. Set
   all three, as biscuit-speaks' `TtsFixture` does.
+- **`%TEMP%` may be writable by other accounts.** Tools that run commands as
+  a restricted sandbox user give that user modify rights on it, and everything
+  created inside inherits them. A test of code that refuses shared
+  directories needs a directory under `%LOCALAPPDATA%`
+  (`observed-mqtt/lib/tests/common/private_temp.rs`).
 - **Overriding `USERPROFILE` alone breaks the per-user known folders.**
   `dirs::data_local_dir()`/`data_dir()` resolve `AppData\Local`/`Roaming`
   beneath `USERPROFILE` through `SHGetKnownFolderPath` and require them to

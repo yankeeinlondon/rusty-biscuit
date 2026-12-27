@@ -17,6 +17,7 @@ When using the library, you configure the component via `TextInputState`.
 | **Label** | `with_label(Label)` | `None` | An optional `Label` rendered relative to the input body. |
 | **Max Length** | `with_max_length(usize)` | `None` | Caps the number of characters the user can type. |
 | **Initial Value** | `with_value(&str)` | `""` | Initial text to populate the input buffer. |
+| **Masked** | `with_masked(bool)` | `false` | Shows a bullet for each character. See [Passwords](#passwords). |
 | **Theme** | `with_theme(ComponentTheme)` | `Default` | Customizes colors (label, cursor, error) and the help hint. |
 | **Key Bindings** | `with_key_bindings(KeyBindings)` | `Default` | Configures keys for submission (`Enter`) and cancellation (`Esc`). |
 
@@ -50,6 +51,33 @@ let state = TextInputState::new().with_max_length(100);
 // Runs the prompt in the terminal (fullscreen or inline)
 let result = run_standalone(TextInput, state, None);
 ```
+
+### Passwords
+
+`run_masked_text_input` asks for one line of secret text. It shows a bullet for each
+character:
+
+```rust
+use biscuit_tui::prelude::*;
+
+let state = TextInputState::new().with_label(Label::new("Password", LabelPosition::Above));
+let password: MaskedText = run_masked_text_input(state, None)?;
+log_in(password.expose());
+```
+
+`MaskedText` clears its memory when it is dropped and prints as `<masked>` with `{:?}`.
+Only `expose()` gives the text, so every use is easy to find.
+
+In a form of your own, call `with_masked(true)` and read the text with
+`masked_text()`. `value()` returns an empty string for a masked input, so code that
+does not expect a secret cannot pass one on. A masked input always starts empty, even
+after `with_value`.
+
+The runner leaves the keys out of the `BISCUIT_TUI_TRACE_KEYS` log. A component that
+takes secrets in another way gets the same by returning `true` from
+`StandaloneState::is_sensitive`.
+
+The `question` command has no masked mode, because it prints the answer.
 
 ## Behavioral Notes
 
@@ -98,7 +126,6 @@ question text-input --label "Token" --output null
 
 ## Functional Enhancement Suggestions
 
-1.  **Masked Input (Password Mode):** Implement a "sensitive" mode where typed characters are rendered as placeholders (e.g., `*` or `•`). This would allow the component to be used for passwords or API tokens without exposing them on the screen.
-2.  **Placeholder Text:** Support rendering dimmed "hint" text (e.g., "Enter name...") when the input buffer is empty. This provides better UX than a completely blank line.
-3.  **Input Masking & Formatting:** Add support for predefined masks (e.g., `(###) ###-####` for phone numbers) that automatically insert formatting characters and restrict input to specific types (e.g., numeric only).
-4.  **Autocomplete / History:** Integrate a history buffer or a static suggestion list that users can cycle through using `Up` / `Down` keys, similar to a shell prompt.
+1.  **Placeholder Text:** Support rendering dimmed "hint" text (e.g., "Enter name...") when the input buffer is empty. This provides better UX than a completely blank line.
+2.  **Input Masking & Formatting:** Add support for predefined masks (e.g., `(###) ###-####` for phone numbers) that automatically insert formatting characters and restrict input to specific types (e.g., numeric only).
+3.  **Autocomplete / History:** Integrate a history buffer or a static suggestion list that users can cycle through using `Up` / `Down` keys, similar to a shell prompt.

@@ -111,6 +111,15 @@ An `oversize` gap names the topic of a message that was larger than
 | `mqtt.path.unsafe` | You are another user than the service. Run `mqtt` as the same user, and do not open the directory to others |
 | `mqtt.daemon.incompatible` | The programs come from different versions. Install one version |
 
+## A change to the configuration is refused
+
+| Error | What to do |
+| --- | --- |
+| `mqtt.config.stale_edit` | The file changed while you were editing. Start again from what it says now |
+| `mqtt.path.unsafe` | The message names the path and the reason, for example that others can write to a directory above the file. On Windows, look at its access list with `icacls` |
+
+[Changing the file](./configuration.md#change-the-file-from-rust) explains both.
+
 ## The container does not start
 
 `docker logs mqtt-history` says why.

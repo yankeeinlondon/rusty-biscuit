@@ -137,7 +137,7 @@ async fn an_unusable_certificate_file_stops_the_start() {
     let config = rig.config(&[table]);
     let error = observed_mqtt::engine::Engine::start(config).await.err().unwrap();
     assert_eq!(error.code(), ErrorCode::ConfigInvalid);
-    assert!(error.message().contains("profiles.venice.ca_file"), "{}", error.message());
+    assert!(error.message().contains("profiles[0].ca_file"), "{}", error.message());
     assert!(!rig.dir.path().join("data").exists());
 }
 

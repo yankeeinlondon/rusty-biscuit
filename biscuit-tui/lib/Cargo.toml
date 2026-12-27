@@ -27,6 +27,8 @@ unicode-segmentation = "1"
 serde_yaml_ng = "0.10"
 rand = "0.9"
 nucleo-matcher = "0.3"
+# Clears the buffer of a masked text input.
+zeroize = "1.8"
 
 # `renderables` feature only — see [features] above. `ansi-to-tui` 8 tracks
 # ratatui 0.30 (same pairing claudine/cli already ships).

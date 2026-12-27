@@ -36,14 +36,17 @@ topic read ratgdo/#
 ## Passwords and certificates
 
 - The configuration names a file for each password and never holds one, so you can
-  share or commit it. Keep the `secrets` directory out of version control.
+  share or commit it. Keep the `secrets` directory out of version control. One that
+  [setup made](./configuration.md#where-setup-keeps-passwords) sees to that itself.
+- `mqttd check` warns when other users can read a password file.
 - To change a password, replace the file and restart the service.
 - A control token is as powerful as its grants. Keep its file private, give each
   person or agent its own, and never put a token in a command line, an
   environment variable, or the configuration of an AI host. Programs of the
   same user can read each other's files, so tokens do not separate them.
-- A login over an unencrypted connection needs `allow_plaintext = true`. Certificates
-  are always checked, and no option turns that off.
+- A login over an unencrypted connection needs `allow_plaintext = true`,
+  which [`plaintext_url`](./configuration.md#logins-without-encryption) limits to one
+  address. Certificates are always checked, and no option turns that off.
 - Logs and errors never contain a password, a token, a topic, or a payload.
 
 ## Text from strangers

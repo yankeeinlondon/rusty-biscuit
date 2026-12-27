@@ -16,6 +16,12 @@
 //!     .with_value("Alice");
 //! assert_eq!(state.value(), "Alice");
 //! ```
+//!
+//! Passwords use [`run_masked_text_input`], which shows bullets and returns a
+//! [`MaskedText`].
+
+use std::fmt;
+use std::io;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -27,11 +33,100 @@ use ratatui::{
 };
 use tui_input::{Input, InputRequest};
 use unicode_width::UnicodeWidthStr;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::core::{
-    ComponentTheme, EventOutcome, HandleEvent, KeyBindings, Label, StandaloneState,
-    ValidationState, render_with_label,
+    ComponentTheme, EventOutcome, HandleEvent, HeightSpec, KeyBindings, Label, StandaloneState,
+    ValidationState, render_with_label, run_standalone,
 };
+
+/// What a masked input shows for each character.
+const MASK: &str = "•";
+
+/// Text typed into a masked input.
+///
+/// `Debug` does not reveal it, and dropping it clears the memory it used. That
+/// does not reach copies the terminal library or the operating system made of
+/// the individual keys.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MaskedText(Zeroizing<String>);
+
+impl MaskedText {
+    /// The text itself.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for MaskedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<masked>")
+    }
+}
+
+/// The edit buffer of a masked input. `tui_input::Input` cannot serve here: it
+/// rebuilds its string on every edit and leaves the old ones in memory.
+#[derive(Clone, Default)]
+struct MaskedBuffer {
+    text: MaskedText,
+    /// In characters.
+    cursor: usize,
+}
+
+impl fmt::Debug for MaskedBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+impl MaskedBuffer {
+    fn chars(&self) -> usize {
+        self.text.0.chars().count()
+    }
+
+    fn byte_offset(&self, chars: usize) -> usize {
+        let text = &self.text.0;
+        text.char_indices().nth(chars).map_or(text.len(), |(offset, _)| offset)
+    }
+
+    fn handle(&mut self, request: InputRequest) {
+        match request {
+            InputRequest::GoToPrevChar => self.cursor = self.cursor.saturating_sub(1),
+            InputRequest::GoToNextChar => self.cursor = (self.cursor + 1).min(self.chars()),
+            InputRequest::GoToStart => self.cursor = 0,
+            InputRequest::GoToEnd => self.cursor = self.chars(),
+            InputRequest::InsertChar(c) => {
+                self.reserve(c.len_utf8());
+                let offset = self.byte_offset(self.cursor);
+                self.text.0.insert(offset, c);
+                self.cursor += 1;
+            }
+            InputRequest::DeletePrevChar if self.cursor > 0 => {
+                self.cursor -= 1;
+                self.remove_at_cursor();
+            }
+            InputRequest::DeleteNextChar if self.cursor < self.chars() => self.remove_at_cursor(),
+            _ => {}
+        }
+    }
+
+    fn remove_at_cursor(&mut self) {
+        let offset = self.byte_offset(self.cursor);
+        self.text.0.remove(offset).zeroize();
+    }
+
+    /// Grow by moving to a new allocation, because `String` would free the old
+    /// one without clearing it.
+    fn reserve(&mut self, additional: usize) {
+        let text = &self.text.0;
+        let needed = text.len() + additional;
+        if needed > text.capacity() {
+            let mut grown = Zeroizing::new(String::with_capacity(needed.max(64) * 2));
+            grown.push_str(text);
+            self.text = MaskedText(grown);
+        }
+    }
+}
 
 /// Mutable state for a [`TextInput`] widget.
 ///
@@ -45,6 +140,7 @@ pub struct TextInputState {
     theme: ComponentTheme,
     bindings: KeyBindings,
     validation_error: Option<String>,
+    masked: Option<MaskedBuffer>,
 }
 
 impl TextInputState {
@@ -70,8 +166,23 @@ impl TextInputState {
 
     /// Initialises the buffer with `value` and places the cursor at
     /// the end.
+    ///
+    /// Has no effect on a masked input, which always starts empty.
     pub fn with_value(mut self, value: &str) -> Self {
-        self.inner = Input::new(value.to_string());
+        if self.masked.is_none() {
+            self.inner = Input::new(value.to_string());
+        }
+        self
+    }
+
+    /// Shows a bullet for each character, for passwords.
+    ///
+    /// The input starts empty, whatever value was set before. Its text appears
+    /// in neither the display nor `Debug`, and [`value`](Self::value) stays
+    /// empty: read it with [`masked_text`](Self::masked_text).
+    pub fn with_masked(mut self, masked: bool) -> Self {
+        self.inner = Input::default();
+        self.masked = masked.then(MaskedBuffer::default);
         self
     }
 
@@ -87,14 +198,27 @@ impl TextInputState {
         self
     }
 
-    /// Returns the current buffer contents.
+    /// Returns the current buffer contents. Always empty for a masked input.
     pub fn value(&self) -> &str {
         self.inner.value()
     }
 
+    /// Returns a copy of what was typed into a masked input, or `None` when the
+    /// input is not masked.
+    pub fn masked_text(&self) -> Option<MaskedText> {
+        self.masked.as_ref().map(|buffer| buffer.text.clone())
+    }
+
     /// Returns the cursor position as a character offset.
     pub fn cursor(&self) -> usize {
-        self.inner.cursor()
+        self.masked.as_ref().map_or(self.inner.cursor(), |buffer| buffer.cursor)
+    }
+
+    fn chars(&self) -> usize {
+        match &self.masked {
+            Some(buffer) => buffer.chars(),
+            None => self.inner.value().chars().count(),
+        }
     }
 
     /// Returns the configured max length, if any.
@@ -144,6 +268,62 @@ impl StandaloneState for TextInputState {
     fn help_hint(&self) -> &str {
         &self.theme.help_hint
     }
+
+    fn is_sensitive(&self) -> bool {
+        self.masked.is_some()
+    }
+}
+
+/// Asks for one line of secret text in a dedicated terminal.
+///
+/// `state` supplies the label, theme, key bindings, and length limit. It is
+/// masked whether or not it already was. `height` and the errors are those of
+/// [`run_standalone`].
+pub fn run_masked_text_input(
+    state: TextInputState,
+    height: Option<HeightSpec>,
+) -> io::Result<MaskedText> {
+    run_standalone(MaskedInput, MaskedState(state.with_masked(true)), height)
+}
+
+/// [`TextInput`] with a submitted value that stays masked.
+#[derive(Clone, Copy)]
+struct MaskedInput;
+
+struct MaskedState(TextInputState);
+
+impl StatefulWidget for MaskedInput {
+    type State = MaskedState;
+
+    fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
+        TextInput.render(area, buf, &mut state.0);
+    }
+}
+
+impl HandleEvent for MaskedInput {
+    fn handle_event(&self, state: &mut Self::State, event: KeyEvent) -> EventOutcome {
+        TextInput.handle_event(&mut state.0, event)
+    }
+}
+
+impl StandaloneState for MaskedState {
+    type Value = MaskedText;
+
+    fn value(&self) -> MaskedText {
+        self.0.masked_text().unwrap_or_default()
+    }
+
+    fn validation_error(&self) -> Option<&str> {
+        self.0.validation_error.as_deref()
+    }
+
+    fn help_hint(&self) -> &str {
+        StandaloneState::help_hint(&self.0)
+    }
+
+    fn is_sensitive(&self) -> bool {
+        true
+    }
 }
 
 /// Single-line text input widget.
@@ -169,8 +349,11 @@ impl StatefulWidget for TextInput {
         let label_style = state.theme.label_style;
         let cursor_style = state.theme.cursor_style;
         let error_style = state.theme.error_style;
-        let value = state.inner.value().to_string();
-        let cursor = state.inner.cursor();
+        let value = match &state.masked {
+            Some(buffer) => MASK.repeat(buffer.chars()),
+            None => state.inner.value().to_string(),
+        };
+        let cursor = state.cursor();
         let error = state.validation_error.clone();
 
         let inner_area = render_with_label(area, buf, label.as_ref(), label_style, |rect, b| {
@@ -246,7 +429,7 @@ impl HandleEvent for TextInput {
                     return EventOutcome::Ignored;
                 }
                 if let Some(max) = state.max_length
-                    && state.inner.value().chars().count() >= max
+                    && state.chars() >= max
                 {
                     return EventOutcome::Consumed;
                 }
@@ -259,7 +442,12 @@ impl HandleEvent for TextInput {
 
 fn edit(state: &mut TextInputState, request: InputRequest) -> EventOutcome {
     state.clear_validation_error();
-    state.inner.handle(request);
+    match &mut state.masked {
+        Some(buffer) => buffer.handle(request),
+        None => {
+            state.inner.handle(request);
+        }
+    }
     EventOutcome::Consumed
 }
 
@@ -488,5 +676,146 @@ mod tests {
         let mut state = TextInputState::new();
         let outcome = TextInput.handle_event(&mut state, press(KeyCode::Esc));
         assert_eq!(outcome, EventOutcome::Cancelled);
+    }
+
+    const SECRET: &str = "Hé🔑unter2";
+
+    fn masked() -> TextInputState {
+        TextInputState::new().with_masked(true)
+    }
+
+    fn text(state: &TextInputState) -> String {
+        state.masked_text().unwrap().expose().to_string()
+    }
+
+    #[test]
+    fn a_masked_input_edits_whole_characters() {
+        let mut state = masked();
+        type_chars(&TextInput, &mut state, SECRET);
+        assert_eq!((text(&state).as_str(), state.cursor()), (SECRET, 9));
+
+        for (key, expected, cursor) in [
+            (KeyCode::Right, SECRET, 9),
+            (KeyCode::Delete, SECRET, 9),
+            (KeyCode::Backspace, "Hé🔑unter", 8),
+            (KeyCode::Home, "Hé🔑unter", 0),
+            (KeyCode::Backspace, "Hé🔑unter", 0),
+            (KeyCode::Left, "Hé🔑unter", 0),
+            (KeyCode::Right, "Hé🔑unter", 1),
+            (KeyCode::Delete, "H🔑unter", 1),
+            (KeyCode::Delete, "Hunter", 1),
+            (KeyCode::Char('ü'), "Hüunter", 2),
+            (KeyCode::End, "Hüunter", 7),
+        ] {
+            assert_eq!(TextInput.handle_event(&mut state, press(key)), EventOutcome::Consumed);
+            assert_eq!((text(&state).as_str(), state.cursor()), (expected, cursor), "{key:?}");
+        }
+        assert_eq!(TextInput.handle_event(&mut state, press(KeyCode::Enter)), EventOutcome::Submitted);
+        assert_eq!(TextInput.handle_event(&mut state, press(KeyCode::Esc)), EventOutcome::Cancelled);
+    }
+
+    #[test]
+    fn a_masked_input_grows_past_its_first_allocation() {
+        let mut state = masked();
+        let long = "pä".repeat(300);
+        type_chars(&TextInput, &mut state, &long);
+        assert_eq!(text(&state), long);
+    }
+
+    #[test]
+    fn a_masked_input_honors_the_length_limit() {
+        let mut state = masked().with_max_length(3);
+        type_chars(&TextInput, &mut state, "äbcd");
+        assert_eq!(text(&state), "äbc");
+    }
+
+    #[test]
+    fn a_masked_input_starts_empty() {
+        for state in [
+            TextInputState::new().with_value(SECRET).with_masked(true),
+            masked().with_value(SECRET),
+        ] {
+            assert_eq!((text(&state).as_str(), state.value(), state.cursor()), ("", "", 0));
+        }
+        assert!(TextInputState::new().masked_text().is_none());
+    }
+
+    #[test]
+    fn a_masked_input_draws_one_bullet_per_character_and_its_cursor_on_them() {
+        let area = Rect::new(0, 0, 20, 1);
+        let mut state = masked();
+        type_chars(&TextInput, &mut state, SECRET);
+        TextInput.handle_event(&mut state, press(KeyCode::Left));
+        state.theme.cursor_style = Style::new().bold();
+        let mut buf = Buffer::empty(area);
+        TextInput.render(area, &mut buf, &mut state);
+        assert_eq!(buffer_row(&buf, 0), "•".repeat(9));
+        let styled: Vec<u16> =
+            (0..20).filter(|x| buf[(*x, 0)].modifier.contains(ratatui::style::Modifier::BOLD)).collect();
+        assert_eq!(styled, [8]);
+    }
+
+    #[test]
+    fn a_masked_value_is_in_no_frame_and_no_debug_text() {
+        use crate::core::{LoopExit, drive_event_loop};
+        use crossterm::event::Event;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let label = Label::new("Password", LabelPosition::Above);
+        let mut state = MaskedState(masked().with_label(label));
+        let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
+        // One loop per key, so that every frame can be looked at.
+        for c in SECRET.chars() {
+            let mut keys = vec![press(KeyCode::Char(c)), KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)].into_iter();
+            let exit = drive_event_loop(&mut terminal, MaskedInput, &mut state, || Ok(Event::Key(keys.next().unwrap())));
+            assert!(matches!(exit, Ok(LoopExit::CtrlC)));
+            let buffer = terminal.backend().buffer();
+            let frame: Vec<String> = (0..3).map(|y| buffer_row(buffer, y)).collect();
+            assert_eq!(frame[0], "Password");
+            assert!(frame[1].chars().all(|shown| shown == '•') && !frame[2].contains("unter"), "{frame:?}");
+        }
+        let exit = drive_event_loop(&mut terminal, MaskedInput, &mut state, || {
+            Ok(Event::Key(press(KeyCode::Enter)))
+        })
+        .unwrap();
+        let shown = format!("{exit:?} {:?} {:?}", state.0, state.0.masked);
+        assert!(!shown.contains("unter") && !shown.contains('🔑'), "{shown}");
+        let LoopExit::Submitted(value) = exit else { panic!("not submitted") };
+        assert_eq!(value.expose(), SECRET);
+    }
+
+    #[test]
+    fn only_a_masked_input_is_sensitive() {
+        assert!(masked().is_sensitive() && MaskedState(masked()).is_sensitive());
+        assert!(!TextInputState::new().is_sensitive());
+        assert!(!masked().with_masked(false).is_sensitive());
+    }
+
+    /// The trace is an opt-in file in the temp directory, so this looks there.
+    #[test]
+    fn the_key_trace_leaves_out_what_is_typed_into_a_masked_input() {
+        use crate::core::drive_event_loop;
+        use crossterm::event::Event;
+        use ratatui::{Terminal, backend::TestBackend};
+        use test_toolkit::EnvGuard;
+
+        let directory = std::env::temp_dir().join(format!("biscuit-tui-trace-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let _variables = [
+            EnvGuard::set_safe("BISCUIT_TUI_TRACE_KEYS", "1"),
+            EnvGuard::set_safe("TMPDIR", &directory),
+            EnvGuard::set_safe("TMP", &directory),
+            EnvGuard::set_safe("TEMP", &directory),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
+        for (mut state, typed) in [(masked(), 'q'), (TextInputState::new(), 'z')] {
+            let mut keys = vec![KeyCode::Char(typed), KeyCode::Enter].into_iter();
+            drive_event_loop(&mut terminal, TextInput, &mut state, || Ok(Event::Key(press(keys.next().unwrap()))))
+                .unwrap();
+        }
+        let trace = std::fs::read_to_string(directory.join("biscuit-tui-keys.log")).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(trace.contains("Char('z')"), "the trace is on: {trace}");
+        assert!(!trace.contains("Char('q')"), "{trace}");
     }
 }

@@ -64,6 +64,56 @@ fn an_invalid_value_is_reported_at_its_location() {
 }
 
 #[test]
+fn a_flag_of_the_wrong_type_is_reported_at_its_location() {
+    let (code, stderr) = check(&workspace(&CONFIG.replace("url =", "enabled = \"yes\"\nurl =")));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("config.toml:7:11: profiles[0].enabled: has the wrong type"), "{stderr}");
+}
+
+#[test]
+fn malformed_toml_is_reported_at_its_location() {
+    let (code, stderr) = check(&workspace(&CONFIG.replace("id = \"venice\"", "id = \"venice")));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("config.toml:6:"), "{stderr}");
+}
+
+#[test]
+fn a_configuration_without_brokers_is_valid() {
+    let (code, stderr) = check(&workspace("version = 1\nprofiles = []\n"));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("(0 profiles)"), "{stderr}");
+}
+
+/// Mounted secrets are often readable by everyone, so this is no error.
+#[test]
+fn password_files_that_need_attention_are_counted_and_not_named() {
+    let directory = workspace(CONFIG);
+    let secrets = directory.path().join("secrets");
+    fs::create_dir(&secrets).unwrap();
+    let generated = |digit: &str| format!("mqtt-{}", digit.repeat(32));
+    for name in [generated("a"), generated("b"), "mine".into(), "mqtt-short".into()] {
+        fs::write(secrets.join(name), "hunter2").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let password = directory.path().join("venice-password");
+        fs::set_permissions(password, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    let (code, stderr) = check(&directory);
+    assert_eq!(code, Some(0), "{stderr}");
+    #[cfg(unix)]
+    assert!(stderr.contains("warning: 1 password file can be read by other users"), "{stderr}");
+    assert!(stderr.contains("warning: 2 password files in the secrets directory are not used"), "{stderr}");
+    assert!(!stderr.contains("mqtt-a") && !stderr.contains("venice-password"), "{stderr}");
+
+    let used = CONFIG.replace("\"venice-password\"", &format!("\"./secrets/{}\"", generated("a")));
+    fs::write(directory.path().join("config.toml"), used).unwrap();
+    let (_, stderr) = check(&directory);
+    assert!(stderr.contains("warning: 1 password file in the secrets directory is not used"), "{stderr}");
+}
+
+#[test]
 fn a_duplicate_key_is_reported_at_its_location() {
     let (code, stderr) = check(&workspace(&CONFIG.replace("version = 1\n", "version = 1\nversion = 1\n")));
     assert_eq!(code, Some(1));

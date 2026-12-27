@@ -41,10 +41,12 @@ pub fn filter(filter: &str) -> TopicFilter {
 pub fn profile(name: &str, filters: &[&str]) -> Profile {
     Profile {
         id: id(name),
+        enabled: true,
         url: format!("mqtts://{name}.example.com:8883").parse().unwrap(),
         protocol: Protocol::V5,
         client_id: format!("rb-{name}").parse().unwrap(),
         login: None,
+        allow_plaintext: false,
         tls: Default::default(),
         subscriptions: filters
             .iter()

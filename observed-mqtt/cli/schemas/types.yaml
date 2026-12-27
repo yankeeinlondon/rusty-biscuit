@@ -4,7 +4,8 @@ kind: schema
 types:
     failure:
         code: >-
-            enum(mqtt.config.invalid, mqtt.profile.unknown, mqtt.profile.origin_changed,
+            enum(mqtt.config.invalid, mqtt.config.stale_edit, mqtt.setup.probe_failed,
+            mqtt.profile.unknown, mqtt.profile.origin_changed,
             mqtt.request.invalid, mqtt.request.canceled, mqtt.topic.invalid, mqtt.filter.invalid,
             mqtt.limit.exceeded,
             mqtt.cursor.invalid, mqtt.cursor.expired, mqtt.message.unavailable, mqtt.watch.uncovered,

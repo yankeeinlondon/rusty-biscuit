@@ -162,3 +162,14 @@ async fn an_engine_that_loses_its_writer_says_so() {
     broken.store(false, Ordering::Relaxed);
     assert!(!engine.stop().await.clean);
 }
+
+/// The configuration of someone who removed the last broker.
+#[tokio::test]
+async fn a_service_without_brokers_runs_and_answers() {
+    let mut rig = Rig::new();
+    rig.settings = "profiles = []".to_string();
+    let engine = rig.start(&[]).await;
+    let connections = engine.handle.connections(&request(json!({}))).await.unwrap().data;
+    assert!(connections.items.is_empty());
+    assert_eq!(engine.stop().await, ShutdownReport { clean: true, unsaved: 0 });
+}

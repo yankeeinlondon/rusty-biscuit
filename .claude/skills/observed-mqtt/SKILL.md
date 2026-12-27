@@ -11,6 +11,8 @@ changing it, and change it in the same commit. This skill only orients.
 | Topic | Page | Code |
 | --- | --- | --- |
 | Configuration | `observed-mqtt/docs/configuration.md` | `observed-mqtt/lib/src/config.rs`, `profile.rs`, `locations.rs` (standard paths) |
+| Editing the configuration, stored passwords | `observed-mqtt/docs/configuration.md` | `observed-mqtt/lib/src/config_edit/`, `secrets.rs`, `private_dir.rs` |
+| Trying out a broker | module docs | `observed-mqtt/lib/src/probe.rs` (messages), `helper.rs` (finds and runs `mqttd`) |
 | Sessions, acknowledgements, losses | `observed-mqtt/docs/collection.md` | `observed-mqtt/lib/src/broker/`, `engine/` |
 | Archive, coverage, queries | `observed-mqtt/docs/history.md` | `observed-mqtt/lib/src/store/`, `query/`, `migrations/` |
 | Service, local connection | `observed-mqtt/docs/daemon.md` | `observed-mqtt/daemon/src/`, `observed-mqtt/lib/src/ipc/`, `client.rs` |
@@ -46,6 +48,18 @@ changing it, and change it in the same commit. This skill only orients.
   does not allow, but the engine checks every request. A receipt that the caller may
   not see is reported exactly like one that does not exist.
 
+- **One writer of the configuration, too.** Change it only through `config_edit`, which
+  locks `<target>.lock`, compares with what was read, and replaces the file in one step.
+  Reading for a decision that must hold uses `LockedConfig::read`.
+- **An old password outlives its replacement.** `Obsolete::discard` runs only after the
+  new settings are confirmed in use. It deletes nothing but generated names that no
+  profile refers to, compared by file identity.
+- **No password in an argument, a variable, or a `Debug` text.** `Password` and `Redacted`
+  clear their memory. `ProbeRequest::decode` avoids the shared JSON reader because that
+  one leaves copies behind.
+- **A failed helper is not a failed broker.** `mqtt.setup.probe_failed` never justifies
+  saving settings that were not tried.
+
 ## Adding an operation or an error
 
 - Operation: `wire.rs` (arguments and registry), `Handle` and `Client`, the CLI
@@ -63,6 +77,11 @@ changing it, and change it in the same commit. This skill only orients.
 exists only with `--features engine`. The tests of the front ends compile shared
 files from `observed-mqtt/lib/tests/common` and `observed-mqtt/cli/tests/common`, so a change there
 needs all four packages.
+
+Tests that edit a configuration use `private_temp()` from `observed-mqtt/lib/tests/common`,
+because the shared temporary directory of a Windows machine may be open to other
+accounts, and the editor then refuses it. `observed-mqtt-fake-helper` stands in for `mqttd`;
+its `mode` file chooses how it misbehaves.
 
 `just test-l2` runs the CLI in tmux panes (`observed-mqtt/cli/tests/level2`). Change a layout
 in `observed-mqtt/cli/src/output/results.rs`, and its test there needs a look. Two traps:

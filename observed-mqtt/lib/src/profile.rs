@@ -320,10 +320,14 @@ impl fmt::Debug for Login {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub id: ProfileId,
+    /// Whether to collect from this broker.
+    pub enabled: bool,
     pub url: BrokerUrl,
     pub protocol: Protocol,
     pub client_id: ClientId,
     pub login: Option<Login>,
+    /// Whether the login may be sent without encryption.
+    pub allow_plaintext: bool,
     pub tls: TlsFiles,
     pub subscriptions: Vec<Subscription>,
 }

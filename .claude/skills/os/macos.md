@@ -364,6 +364,15 @@ no longer watches files, so its user docs no longer describe fseventsd.
   `claudine compose --dry-run` takes about 5 s, alone or in parallel
   (`context_command::*` too), while the same command outside the fixture
   takes 1 s. The cause is not diagnosed yet.
+- **`just cross-check … --os macos` can wait forever on a dead connection**
+  (seen 2026-12-26). Nothing follows the `== macos` line, and the host has
+  neither the run's lock nor its `sshd-session`. The script's `ssh` sends no
+  keep-alives, so a connection dropped between subnets goes unnoticed. The
+  clone is already synced: run the tests in it with the command of the entry
+  above plus `-o ServerAliveInterval=10`.
+- **A Unix socket forgets its peer.** `peer_cred()` fails on macOS once the
+  other end has hung up, while Linux still answers. Check it on a connection
+  that is open at both ends.
 - **Exec'ing a newly written script over SSH can stall forever (seen
   2026-12-01 on `bolt`).** A `#!/bin/sh` file created and `chmod +x`'d in the
   same SSH session never starts when run by path, in `$TMPDIR` or under

@@ -29,4 +29,4 @@ pub use input_table::{
     RowCell,
 };
 pub use text_area_input::{TextAreaInput, TextAreaInputState};
-pub use text_input::{TextInput, TextInputState};
+pub use text_input::{MaskedText, TextInput, TextInputState, run_masked_text_input};

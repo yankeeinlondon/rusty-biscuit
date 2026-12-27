@@ -45,6 +45,12 @@ macro_rules! error_codes {
 error_codes! {
     /// The configuration file cannot be used.
     ConfigInvalid => "mqtt.config.invalid", retryable: false;
+    /// The configuration changed after it was read for editing. Nothing was
+    /// saved.
+    ConfigStaleEdit => "mqtt.config.stale_edit", retryable: false;
+    /// The program that tries out a broker is missing, does not fit this
+    /// version, or failed. It says nothing about the broker.
+    ProbeFailed => "mqtt.setup.probe_failed", retryable: false;
     /// The profile ID is not configured and has no archived history.
     ProfileUnknown => "mqtt.profile.unknown", retryable: false;
     /// An archived profile ID now points at a different broker.
@@ -179,7 +185,10 @@ violations! {
     UrlQueryOrFragment => "must not contain a query or fragment";
     UrlPath => "has a path this scheme does not allow";
     PlaintextCredentials => "would send credentials unencrypted; use mqtts or wss, or set allow_plaintext = true";
+    NeedsPlaintextConsent => "requires allow_plaintext = true";
+    PlaintextAddress => "differs from url; permission to send credentials unencrypted holds for one address only";
     NeedsUsername => "requires username";
+    NeedsAbsolutePath => "must be an absolute path";
     NeedsTls => "requires an mqtts or wss url";
     Certificate => "holds no usable PEM certificate";
     PrivateKey => "holds no usable PEM private key for the certificate";
@@ -327,7 +336,7 @@ impl fmt::Display for StorageProblem {
     }
 }
 
-/// Why a directory or a socket was refused.
+/// Why a file, a directory, or a socket was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PathProblem {
@@ -338,6 +347,19 @@ pub enum PathProblem {
     ForeignOwner,
     /// Other users can read or change it.
     Shared,
+    /// It is something else than a regular file.
+    NotFile,
+    /// A symlink names a file that does not exist.
+    Dangling,
+    /// The file has a second name, which replacing it would separate.
+    HardLink,
+    /// The file or its directory cannot be written, as in a container that
+    /// mounts it.
+    ReadOnly,
+    /// Another program holds it.
+    Locked,
+    /// The `.gitignore` in the directory of passwords does not cover them.
+    NotIgnored,
     /// Something that is not the service's socket has its name.
     Occupied,
     /// The operating system limits a socket's path to about 100 bytes.
@@ -353,6 +375,12 @@ impl fmt::Display for PathProblem {
             PathProblem::NotDirectory => "is not a directory",
             PathProblem::ForeignOwner => "belongs to another user",
             PathProblem::Shared => "can be used by other users; give access to its owner only",
+            PathProblem::NotFile => "is not a regular file",
+            PathProblem::Dangling => "is a symlink to a file that does not exist",
+            PathProblem::HardLink => "has more than one name; remove the other hard links first",
+            PathProblem::ReadOnly => "is read-only here; if it is mounted into a container, edit it on the host",
+            PathProblem::Locked => "is being changed by another program; try again",
+            PathProblem::NotIgnored => "needs a line with only `*`, so that passwords are never committed",
             PathProblem::Occupied => "is in the way and is not a socket",
             PathProblem::TooLong => "is too long for a socket; choose a shorter runtime directory",
             PathProblem::Unusable => "cannot be created or read",
@@ -401,6 +429,40 @@ impl From<&io::Error> for OutputProblem {
             | io::ErrorKind::FileTooLarge => OutputProblem::Full,
             _ => OutputProblem::Unusable,
         }
+    }
+}
+
+/// Why the program that tries out a broker gave no usable answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeProblem {
+    /// There is no `mqttd` beside this program or in `PATH`.
+    NotFound,
+    /// It is another version, or not `mqttd` at all.
+    Incompatible,
+    /// The operating system did not start it.
+    NotStarted,
+    /// It did not answer in time and was stopped.
+    Timeout,
+    /// It ended with a failure.
+    Failed,
+    /// Its answer does not follow the protocol.
+    Malformed,
+    /// The request cannot be sent: it breaks the protocol or is too large.
+    InvalidRequest,
+}
+
+impl fmt::Display for ProbeProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ProbeProblem::NotFound => "mqttd was not found beside this program or in PATH",
+            ProbeProblem::Incompatible => "mqttd is not from the same version as this program",
+            ProbeProblem::NotStarted => "mqttd could not be started",
+            ProbeProblem::Timeout => "mqttd did not answer in time",
+            ProbeProblem::Failed => "mqttd failed while trying the broker",
+            ProbeProblem::Malformed => "mqttd gave an answer that cannot be used",
+            ProbeProblem::InvalidRequest => "the settings cannot be given to mqttd",
+        })
     }
 }
 
@@ -500,7 +562,8 @@ pub enum ErrorDetail {
         #[serde(serialize_with = "lossy")]
         runtime_dir: PathBuf,
     },
-    /// A data directory, runtime directory, or socket.
+    /// A directory or socket of the service, or a configuration that cannot be
+    /// edited.
     Path {
         #[serde(serialize_with = "lossy")]
         path: PathBuf,
@@ -512,6 +575,8 @@ pub enum ErrorDetail {
         path: PathBuf,
         problem: OutputProblem,
     },
+    /// The program that tries out a broker gave no usable answer.
+    Probe { problem: ProbeProblem },
     /// The ID to look up a mutation's receipt with.
     Receipt { request_id: uuid::Uuid },
     Connection {
@@ -578,6 +643,11 @@ impl Error {
     pub(crate) fn path(path: &Path, problem: PathProblem) -> Self {
         Self::new(ErrorCode::PathUnsafe, format!("{}: {problem}", path.display()))
             .with_detail(ErrorDetail::Path { path: path.to_path_buf(), problem })
+    }
+
+    pub(crate) fn probe(problem: ProbeProblem) -> Self {
+        Self::new(ErrorCode::ProbeFailed, problem.to_string())
+            .with_detail(ErrorDetail::Probe { problem })
     }
 
     /// A file on the caller's side that could not be written.
@@ -711,6 +781,13 @@ impl ConfigError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         ErrorCode::ConfigInvalid
+    }
+}
+
+impl ConfigError {
+    /// The same refusal without line and column, for text that is in no file.
+    pub(crate) fn without_location(self) -> Self {
+        Self { location: None, ..self }
     }
 }
 

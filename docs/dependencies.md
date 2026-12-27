@@ -293,7 +293,10 @@
   `tokio-util`, `tracing`, and `tracing-subscriber` without `tracing-log`, and its
   tests `jsonschema`, `insta`, and rmcp's client. The container tests of
   `observed-mqtt-daemon` read YAML and TOML with `serde_yaml_ng` and `toml`. `observed-mqtt` takes
-  `subtle` 2.6 to compare control tokens in constant time. All were
+  `subtle` 2.6 to compare control tokens in constant time. Its default build also takes
+  `rustls` 0.23 (checks certificate files), `toml_edit` 0.25 (edits the
+  configuration), `zeroize` 1.8, `biscuit-file` without default features, and on Unix
+  `rustix` 1.1 (2026-12-26). `biscuit-tui` takes `zeroize` for its masked input. All were
   already in the graph. `just deps-check` in
   `observed-mqtt/` fails the lint when a
   front end links the engine or the daemon links a user interface. See
@@ -733,7 +736,7 @@ This is a Rust workspace with the following modules:
 - `model-citizen/lib/Cargo.toml` - Local LLM model management library
 - `model-citizen/cli/Cargo.toml` - Model management CLI (`model`)
 - `unchained-ai/model_id/Cargo.toml` - Proc-macro for model ID derivation
-- `observed-mqtt/lib/Cargo.toml` - MQTT history contract and `mqttd` client (tokio, sniff), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, subtle, toml, uuid)
+- `observed-mqtt/lib/Cargo.toml` - MQTT history contract, configuration editor, and `mqttd` client (tokio, sniff, rustls, toml_edit, zeroize), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, subtle, toml, uuid)
 - `observed-mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap, clap_complete, biscuit-terminal, renderable, tempfile, tokio)
 - `observed-mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap, tokio, tracing-subscriber)
 - `observed-mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp, tokio, tracing-subscriber)
