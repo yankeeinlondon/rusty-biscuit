@@ -144,7 +144,13 @@ fn unspelled_source_inputs(workspace: &dyn Workspace, packages: &[(String, Objec
         .filter(|(_, record)| record.get("l1_include_slow") == Some(&Json::Bool(true)))
         .map(|(name, _)| name)
         .collect();
-    let pairs: Vec<(String, &Object)> = packages.iter().map(|(id, record)| (id.clone(), record)).collect();
+    // Only a declarer's references are judged, so only declarers are read.
+    let declarers: BTreeSet<&String> = declared.values().flatten().collect();
+    let pairs: Vec<(String, &Object)> = packages
+        .iter()
+        .filter(|(_, record)| record.str_of("name").is_some_and(|name| declarers.iter().any(|declarer| *declarer == name)))
+        .map(|(id, record)| (id.clone(), record))
+        .collect();
     let paths: Vec<String> = declared.keys().cloned().collect();
     // One search answers every declaration.
     let references = test_input_references(
@@ -270,7 +276,7 @@ fn every_declared_recipe_reader_is_current_and_comparable() {
     assert_eq!(changes.settled_owners, owners, "{:?}", changes.notes);
 
     let target = targets.iter().find(|target| target.name == "just_recipes").expect("the binary");
-    let mut undeclared = l1_tests(target, &reader, false).expect("its tests");
+    let mut undeclared = l1_tests(target, &reader, false).expect("its tests").names().clone();
     undeclared.retain(|test| !declared.iter().any(|declaration| declaration.test == *test));
     let undeclared: Vec<String> = undeclared.into_iter().collect();
     assert_eq!(

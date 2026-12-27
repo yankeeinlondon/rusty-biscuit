@@ -15,13 +15,11 @@ pub mod shipped;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::sync::LazyLock;
 use std::time::Instant;
 
 use evidence_client::plan_contract::selectors::{Selector, TEST_FILTER_LIMIT, fitted};
-use regex::Regex;
 use tree_hugger::blast_radius::snapshot::{
-    ChangeSubject, SnapshotChange, SnapshotReport, SnapshotRequest, SnapshotTarget, SnapshotTest, SnapshotView, analyze,
+    ChangeSubject, SnapshotChange, SnapshotReport, SnapshotRequest, SnapshotTarget, SnapshotTest, analyze,
 };
 use tree_hugger::change::ChangeKind;
 use tree_hugger::package::manifest::CargoTargetKind;
@@ -30,10 +28,11 @@ use crate::doc::Object;
 use crate::error::Result;
 use crate::host::SourceTree;
 use crate::inputs::scan::NON_L1_MARKERS;
+use crate::inputs::written::{BinarySources, Holds};
 use crate::policy::truthy;
 use crate::projection::field;
 use crate::selection::cells::string_list;
-use crate::selection::changes::{TestTargets, binary_id};
+use crate::selection::changes::{TestTargets, binary_id, compiled_sources};
 
 /// How many references away from a change a test is still searched for.
 const DEPTH: NonZeroUsize = NonZeroUsize::new(3).expect("three is not zero");
@@ -49,7 +48,7 @@ const TIERS: &[&str] = &["L1", "L2", "browser"];
 pub struct TierTests {
     /// The selected tests; `None` for the whole tier.
     pub selectors: Option<Vec<Selector>>,
-    /// Why, sorted.
+    /// Why, the widest selection's reasons first.
     pub reasons: Vec<String>,
 }
 
@@ -254,6 +253,8 @@ struct Tiers<'a> {
     declared: Vec<&'static str>,
     include_slow: bool,
     held: BTreeMap<String, Held>,
+    /// What each binary asked about may hold beyond `held`.
+    sources: BTreeMap<String, BinarySources>,
     chosen: BTreeMap<&'static str, Chosen>,
     /// Every test the search named for a change, whatever was then selected.
     named: BTreeMap<&'static str, BTreeSet<Selector>>,
@@ -264,32 +265,77 @@ struct Tiers<'a> {
 struct Chosen {
     whole: bool,
     selectors: BTreeSet<Selector>,
-    reasons: BTreeSet<String>,
+    reasons: BTreeSet<Reason>,
+}
+
+/// Why something was selected. Ordered by how much it selects, so that a
+/// widening is never among the reasons [`listed`] only counts.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Reason(Breadth, String);
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Breadth {
+    Tier,
+    /// The named tests of every binary at once, for want of room.
+    FilterLimit,
+    Binary,
+    Tests,
+}
+
+impl Chosen {
+    fn because(&mut self, breadth: Breadth, why: String) {
+        self.reasons.insert(Reason(breadth, why));
+    }
+
+    /// The selectors a cell may carry, `None` for the whole tier. Records why
+    /// when a filter's length limit widens what was selected.
+    fn fit(&mut self, tier: &str) -> Option<Vec<Selector>> {
+        if self.whole {
+            return None;
+        }
+        let selection = fitted(self.selectors.iter().cloned());
+        match &selection {
+            None => {
+                let why = format!("the whole {tier} tier: a {TEST_FILTER_LIMIT}-byte filter cannot name the tests");
+                self.because(Breadth::Tier, why);
+            }
+            Some(kept) if kept.iter().any(|one| !self.selectors.contains(one)) => {
+                let why = format!("every {tier} test of each selected binary: a {TEST_FILTER_LIMIT}-byte filter cannot name the tests one by one");
+                self.because(Breadth::FilterLimit, why);
+            }
+            Some(_) => {}
+        }
+        selection
+    }
+
+    fn listed_reasons(self) -> Vec<String> {
+        listed(self.reasons.into_iter().map(|Reason(_, why)| why))
+    }
 }
 
 impl<'a> Tiers<'a> {
     fn new(tree: &'a SourceTree, package: &'a str, policy: &Object, report: &SnapshotReport) -> Result<Self> {
         let declared = string_list(policy, "tiers")?;
+        let include_slow = truthy(field(policy, "l1_include_slow")?);
         Ok(Self {
             tree,
             package,
             declared: TIERS.iter().copied().filter(|tier| declared.iter().any(|name| name == tier)).collect(),
-            include_slow: truthy(field(policy, "l1_include_slow")?),
-            held: Self::held(package, &report.tests),
+            include_slow,
+            held: Self::held(package, &report.tests, include_slow),
+            sources: BTreeMap::new(),
             chosen: BTreeMap::new(),
             named: BTreeMap::new(),
             notes: Vec::new(),
         })
     }
 
-    fn held(package: &str, tests: &[SnapshotTest]) -> BTreeMap<String, Held> {
+    fn held(package: &str, tests: &[SnapshotTest], include_slow: bool) -> BTreeMap<String, Held> {
         let mut held: BTreeMap<String, Held> = BTreeMap::new();
         for test in tests {
             let (Some(target), Some(name)) = (&test.target, &test.name) else { continue };
             let binary = held.entry(test_binary(package, target)).or_default();
-            // Which `slow_` tests belong to L1 is the caller's policy, and a
-            // binary holding nothing else is rare enough to run whole.
-            for tier in tiers_of(package, name, false) {
+            for tier in tiers_of(package, name, include_slow) {
                 let certain = test.condition.is_none() && !test.ignored;
                 if certain { &mut binary.certain } else { &mut binary.conditional }.insert(tier);
             }
@@ -310,7 +356,7 @@ impl<'a> Tiers<'a> {
         for tier in self.declared.clone() {
             let chosen = self.chosen.entry(tier).or_default();
             chosen.whole = true;
-            chosen.reasons.insert(format!("the whole {tier} tier: {why}"));
+            chosen.because(Breadth::Tier, format!("the whole {tier} tier: {why}"));
         }
     }
 
@@ -396,11 +442,12 @@ impl<'a> Tiers<'a> {
             }
             let chosen = self.chosen.entry(tier).or_default();
             chosen.selectors.insert(selector_of(&binary, name, test));
-            chosen.reasons.insert(if changed.rsplit("::").next() == name.rsplit("::").next() {
+            let why = if changed.rsplit("::").next() == name.rsplit("::").next() {
                 format!("test `{name}` of {binary} changed ({at})")
             } else {
                 format!("tests of {binary} use `{changed}` ({at})")
-            });
+            };
+            chosen.because(Breadth::Tests, why);
         }
         Some(binary)
     }
@@ -421,54 +468,57 @@ impl<'a> Tiers<'a> {
         let chosen = self.chosen.entry(tier).or_default();
         if certain {
             chosen.selectors.insert(Selector::binary(binary));
-            chosen.reasons.insert(format!("every {tier} test of {binary}: {why}"));
+            chosen.because(Breadth::Binary, format!("every {tier} test of {binary}: {why}"));
         } else {
             chosen.whole = true;
-            chosen.reasons.insert(format!(
-                "the whole {tier} tier: {why}, and no {tier} test of {binary} is certain to run in every environment"
-            ));
+            let why = format!("the whole {tier} tier: {why}, and no {tier} test of {binary} is certain to run in every environment");
+            chosen.because(Breadth::Tier, why);
         }
     }
 
     /// Whether `binary` may hold a test of `tier`. The search does not see a
-    /// test a macro writes, so an L1 tier is ruled out only by tests of
-    /// another tier alone, and another tier only when no module is named for
-    /// it either.
-    fn may_hold(&self, binary: &str, tier: &str) -> bool {
+    /// test that a macro writes, or one in a file outside the package's
+    /// directory, so its files are read for what may write or hold one. A
+    /// binary the search found no test in at all may always hold an L1 test.
+    fn may_hold(&mut self, binary: &str, tier: &str) -> bool {
         let held = self.held.get(binary);
-        if held.is_some_and(|held| held.certain.contains(tier) || held.conditional.contains(tier)) {
+        if held.is_some_and(|held| held.certain.contains(tier) || held.conditional.contains(tier))
+            || (tier == "L1" && held.is_none_or(|held| held.certain.is_empty() && held.conditional.is_empty()))
+        {
             return true;
         }
-        if tier == "L1" {
-            return held.is_none_or(|held| held.certain.is_empty() && held.conditional.is_empty());
-        }
-        static MARKED_MODULE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bmod\s+(level2_|browser_)").expect("the module pattern compiles"));
-        let routes = self.tree.routes();
-        let marker = if tier == "L2" { "level2_" } else { "browser_" };
-        let compiles = |path: &&str| routes.routes(path).iter().any(|route| binary_id(&routes.targets()[route.target]) == binary);
-        routes.files().filter(|path| path.ends_with(".rs")).filter(compiles).any(|path| match self.tree.read(path) {
-            Ok(Some(bytes)) => {
-                MARKED_MODULE.captures_iter(&String::from_utf8_lossy(&bytes)).any(|found| &found[1] == marker)
+        let tree = self.tree;
+        let sources = self.sources.entry(binary.to_owned()).or_insert_with(|| {
+            let mut sources = BinarySources::new(true);
+            for at in (0..tree.routes().targets().len()).filter(|at| binary_id(&tree.routes().targets()[*at]) == binary) {
+                for (module, text) in compiled_sources(tree, at) {
+                    let module: Vec<String> = module.split("::").filter(|part| !part.is_empty()).map(str::to_owned).collect();
+                    match text {
+                        Some(text) => sources.add(&module, &text),
+                        None => sources.add_unknown(),
+                    }
+                }
             }
-            _ => true,
-        })
+            sources
+        });
+        let written = match tier {
+            "L1" => sources.writes_l1(self.include_slow) != Holds::No,
+            "L2" => sources.may_write_marked("level2_"),
+            _ => sources.may_write_marked("browser_"),
+        };
+        written || sources.tests().iter().any(|name| tiers_of(self.package, name, self.include_slow).contains(&tier))
     }
 
     fn decide(self) -> Decision {
         let mut tests = PackageTests { tiers: BTreeMap::new(), notes: self.notes };
-        for (tier, chosen) in self.chosen {
-            let selectors = if chosen.whole { None } else { Some(fitted(chosen.selectors)) };
-            let selectors = match selectors {
-                Some(None) => {
-                    return Decision::Ordinary(format!(
-                        "test code changed in more {tier} tests than a {TEST_FILTER_LIMIT}-byte filter can name"
-                    ));
-                }
-                Some(fitted) => fitted,
-                None => None,
-            };
-            tests.tiers.insert(tier, TierTests { selectors, reasons: listed(chosen.reasons) });
+        for (tier, mut chosen) in self.chosen {
+            let selectors = chosen.fit(tier);
+            if selectors.is_none() && !chosen.whole {
+                return Decision::Ordinary(format!(
+                    "test code changed in more {tier} tests than a {TEST_FILTER_LIMIT}-byte filter can name"
+                ));
+            }
+            tests.tiers.insert(tier, TierTests { selectors, reasons: chosen.listed_reasons() });
         }
         tests.notes.sort();
         tests.notes.dedup();
@@ -480,11 +530,13 @@ fn selector_of(binary: &str, name: &str, test: &SnapshotTest) -> Selector {
     if test.expands { Selector::family(binary, name) } else { Selector::exact(binary, name) }
 }
 
-fn listed(reasons: BTreeSet<String>) -> Vec<String> {
-    let more = reasons.len().saturating_sub(LISTED_REASONS);
-    let mut listed: Vec<String> = reasons.into_iter().take(LISTED_REASONS).collect();
+/// The first [`LISTED_REASONS`] of `reasons`, and how many more there are.
+fn listed(reasons: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut listed: Vec<String> = reasons.into_iter().collect();
+    let more = listed.len().saturating_sub(LISTED_REASONS);
     if more > 0 {
-        listed.push(format!("{more} more reason(s) of the same kinds"));
+        listed.truncate(LISTED_REASONS);
+        listed.push(format!("{more} more reason(s)"));
     }
     listed
 }

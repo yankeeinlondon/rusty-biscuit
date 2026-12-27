@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use evidence_client::git_inputs::routes::{FileUse, IndexedTarget, TargetKind};
 use evidence_client::plan_contract::canonical_plan;
-use evidence_client::plan_contract::selectors::{Selector, TEST_FILTER_LIMIT, fitted};
+use evidence_client::plan_contract::selectors::Selector;
 
 use super::{Affected, Analysis, Chosen, Compiled, DEPTH, TIERS, Tiers, Unavailable, listed};
 use crate::doc::{Json, Object, ObjectExt, canonical, identity, strings};
@@ -140,10 +140,7 @@ impl Candidates {
     fn tier(&mut self, tier: &'static str, environments: &BTreeSet<&str>) -> Json {
         let named = self.named.remove(tier).unwrap_or_default();
         let mut chosen = self.chosen.remove(tier).unwrap_or_default();
-        let selection = if chosen.whole { None } else { fitted(chosen.selectors) };
-        if selection.is_none() && !chosen.whole {
-            chosen.reasons.insert(format!("the whole {tier} tier: a {TEST_FILTER_LIMIT}-byte filter cannot name the tests"));
-        }
+        let selection = chosen.fit(tier);
         let selectors = |selectors: &mut dyn Iterator<Item = Selector>| Json::Array(selectors.map(|one| one.to_json()).collect());
         Json::Object(crate::obj! {
             "gate" => tier,
@@ -151,7 +148,7 @@ impl Candidates {
             "candidates" => selectors(&mut named.into_iter()),
             "whole_tier" => selection.is_none(),
             "selection" => selectors(&mut selection.unwrap_or_default().into_iter()),
-            "reasons" => strings(listed(chosen.reasons)),
+            "reasons" => strings(chosen.listed_reasons()),
         })
     }
 }

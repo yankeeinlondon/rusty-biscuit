@@ -69,6 +69,11 @@ const fn flag(name: &'static str) -> AdapterOption {
     AdapterOption { name, takes_value: false }
 }
 
+/// The packages whose Linux work the proven run did only in part.
+pub const REDUCED_PACKAGES_FILE: &str = "--reduced-packages-file";
+/// The packages whose Linux lint alone is planned again.
+pub const LINT_PACKAGES_FILE: &str = "--lint-packages-file";
+
 /// The trusted inputs of a planning context that a `select` request does not
 /// carry.
 pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
@@ -76,7 +81,8 @@ pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
     value("--integration-ref"),
     value("--request-mode"),
     value("--whole-run-proof"),
-    value("--reduced-packages-file"),
+    value(REDUCED_PACKAGES_FILE),
+    value(LINT_PACKAGES_FILE),
     flag("--partial-paths"),
 ];
 
@@ -212,16 +218,16 @@ impl ContextFlags {
         })
     }
 
-    /// `--reduced-packages-file`, given only with the verified proof whose
-    /// digest covers the list.
+    /// [`REDUCED_PACKAGES_FILE`] or [`LINT_PACKAGES_FILE`], given only with
+    /// the verified proof whose digest covers the list.
     ///
     /// # Errors
     ///
     /// A usage error when `--whole-run-proof` is not given with it.
-    pub fn reduced_packages_file<'s>(&self, split: &'s SplitArgs) -> Result<Option<&'s str>> {
-        let file = split.value("--reduced-packages-file");
+    pub fn package_list_file<'s>(&self, split: &'s SplitArgs, option: &str) -> Result<Option<&'s str>> {
+        let file = split.value(option);
         if file.is_some() && self.whole_run_proof.is_none() {
-            return Err(PlanError::usage("argument --reduced-packages-file: requires --proven-event and --whole-run-proof"));
+            return Err(PlanError::usage(format!("argument {option}: requires --proven-event and --whole-run-proof")));
         }
         Ok(file)
     }

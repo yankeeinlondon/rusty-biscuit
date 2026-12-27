@@ -21,6 +21,7 @@ use ci_planner::adapter::{self, BoundApply, ContextFlags, SplitArgs};
 use ci_planner::doc::{Json, ObjectExt};
 use ci_planner::host::{FsWorkspace, ProcessTools, Revision, Tools, Workspace};
 use ci_planner::request::{FsInputs, Invocation, Request, Surface, parse_legacy_argv, wants_help};
+use ci_planner::selection::readers::{LINT_PACKAGES, REDUCED_PACKAGES, read_package_list};
 use ci_planner::selection::portability::{Portability, SUPPLIERS, Verdict};
 use ci_planner::selection::test_code::shipped::{CANDIDATE_BUDGET, candidate_selection};
 use evidence_client::contracts::Document;
@@ -211,6 +212,8 @@ Options:
   --reduced-packages-file FILE   JSON array of the packages the proven run tested only in
                                  part; their ordinary Linux cells are planned. Requires
                                  --proven-event and --whole-run-proof
+  --lint-packages-file FILE      JSON array of other packages; only their ordinary Linux
+                                 lint cells are planned. Requires the same options
   --partial-paths                the change list is a partial list (never published)
   --context-out FILE             where to write the ci_planning_context document (required)
   -h, --help                     print this help
@@ -224,7 +227,8 @@ usage: ci-planner resolve --repository-id N --integration-ref REF --context FILE
 
 Takes every `select` option but the --candidate ones, and the context options of `ci-planner context`
 (--repository-id, --integration-ref, --request-mode, --whole-run-proof,
---reduced-packages-file, --partial-paths), which must give the context in --context exactly. Stdout is
+--reduced-packages-file, --lint-packages-file, --partial-paths), which must give the
+context in --context exactly. Stdout is
 what `select` prints for the same request; --plan-out receives the pristine
 selection. One line on stderr says whether the selection was reused (and from
 where) or calculated (and the miss reason). A checkout that is not the clean
@@ -468,12 +472,15 @@ fn parse_select(
     let Request::Select(mut request) = request else {
         return Err(PlanError::runtime("the select options parsed as an apply request"));
     };
-    if let Some(path) = flags.reduced_packages_file(split)? {
+    for (option, what, list) in [
+        (adapter::REDUCED_PACKAGES_FILE, REDUCED_PACKAGES, &mut request.reduced_packages),
+        (adapter::LINT_PACKAGES_FILE, LINT_PACKAGES, &mut request.lint_packages),
+    ] {
+        let Some(path) = flags.package_list_file(split, option)? else { continue };
         let bytes = read_file(path)?;
         // Checked by `context` too, before anything is bound to it.
-        ci_planner::selection::readers::read_reduced_packages(&bytes)
-            .map_err(|error| PlanError::runtime(format!("{path}: {error}")))?;
-        request.reduced_packages = Some(bytes);
+        read_package_list(what, &bytes).map_err(|error| PlanError::runtime(format!("{path}: {error}")))?;
+        *list = Some(bytes);
     }
     Ok((checkout_root(repo.as_deref())?, request, plan_out))
 }

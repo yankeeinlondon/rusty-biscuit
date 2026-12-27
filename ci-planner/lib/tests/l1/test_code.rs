@@ -27,7 +27,7 @@ use crate::inputs::Tree;
 use crate::selection::scope::{DISTRIBUTION_RECIPE, cell, cell_keys, list, record, registered_companions, suite_list, texts};
 
 pub(crate) const LINUX: &str = "ubuntu-latest";
-const MACOS: &str = "macos-latest";
+pub(crate) const MACOS: &str = "macos-latest";
 
 /// `alpha` has every tier, an example, and a consumer; `beta` consumes it and
 /// compiles one of its test files; `repo-deps` is a registered suite owner.
@@ -113,10 +113,10 @@ l2-backends = ["tmux"]
 /// Cargo are left to [`Committed`], because this suite is about what is
 /// selected, and a pair of commits costs ten processes.
 pub(crate) struct Change {
-    base: Vec<(String, Vec<u8>)>,
+    pub(crate) base: Vec<(String, Vec<u8>)>,
     pub(crate) head: Tree,
     /// Overrides what the planner's search is allowed or given.
-    budget: Option<Duration>,
+    pub(crate) budget: Option<Duration>,
     pub(crate) tree: Option<TreeAnswer>,
 }
 
@@ -210,6 +210,8 @@ impl Tools for Change {
                             TargetKind::Bin => "bin",
                             TargetKind::Example => "example",
                             TargetKind::Test => "test",
+                            TargetKind::Bench => "bench",
+                            TargetKind::BuildScript => "custom-build",
                             other => panic!("no fixture has a {other:?}"),
                         };
                         json!({
@@ -278,7 +280,7 @@ impl Tools for Change {
 
 /// A [`Change`] as two real commits in a real checkout, planned with the
 /// production tools.
-struct Committed {
+pub(crate) struct Committed {
     repository: Repository,
     root: PathBuf,
     base: String,
@@ -286,7 +288,7 @@ struct Committed {
 }
 
 impl Committed {
-    fn new(change: &Change) -> Self {
+    pub(crate) fn new(change: &Change) -> Self {
         let repository = Repository::new();
         let write = |path: &str, bytes: &[u8]| repository.write(path, std::str::from_utf8(bytes).expect("a text file"));
         change.base.iter().for_each(|(path, bytes)| write(path, bytes));
@@ -316,7 +318,7 @@ impl Committed {
         }
     }
 
-    fn select(&self, request: &SelectRequest) -> Object {
+    pub(crate) fn select(&self, request: &SelectRequest) -> Object {
         plan_of(&ci_planner::select(request, &FsWorkspace::new(&self.root), &ProcessTools).expect("a plan"))
     }
 }
@@ -353,7 +355,7 @@ pub(crate) fn selected(plan: &Object, package: &str, environment: &str, gate: &s
 }
 
 /// The gates `package` has a cell for on Linux.
-fn gates(plan: &Object, package: &str) -> Vec<String> {
+pub(crate) fn gates(plan: &Object, package: &str) -> Vec<String> {
     let held = cell_keys(plan);
     let has = |gate: &str| held.iter().any(|(name, environment, held)| name == package && environment == LINUX && held == gate);
     ["lint", "check", "L1", "L2", "browser"].into_iter().filter(|gate| has(gate)).map(str::to_owned).collect()
@@ -368,7 +370,7 @@ fn reductions(plan: &Object, package: &str) -> Vec<String> {
         .collect()
 }
 
-fn reason(plan: &Object, package: &str) -> String {
+pub(crate) fn reason(plan: &Object, package: &str) -> String {
     record(plan, package).and_then(|record| record.str_of("selection_reason")).unwrap_or_default().to_owned()
 }
 
@@ -637,21 +639,71 @@ fn a_tier_with_no_certain_test_runs_whole() {
     // A filter naming the binary would match nothing where the test is not
     // compiled, which fails its cell.
     assert_eq!(selected(&plan, "alpha", LINUX, "L2"), ["whole"]);
+    let why = "runs all of L2, because `level2_terminal::draws` is compiled only under cfg(unix), and no L2 test of alpha::level2 is certain";
+    assert!(reason(&plan, "alpha").contains(why), "{}", reason(&plan, "alpha"));
+    let because = cell(&plan, "alpha", LINUX, "L2").unwrap().str_of("selection_reason").unwrap();
+    assert!(because.contains(why), "{because}");
     assert!(reductions(&plan, "alpha").iter().all(|entry| entry != "ubuntu-latest L2 filtered" && entry != "ubuntu-latest L2 omitted"));
+}
+
+/// A test file with more tests than a filter can name, each asserting `value`.
+pub(crate) fn long_suite(value: &str) -> String {
+    (0..400).map(|n| format!("#[test]\nfn {}_{n}() {{\n    assert_eq!({value}, {value});\n}}\n", "a_test_with_a_long_name".repeat(3))).collect()
+}
+
+/// Why `gate` of `alpha` runs less on `environment`.
+fn reduced_because(plan: &Object, environment: &str, gate: &str) -> Vec<String> {
+    let mut entries = list(plan, "reductions").into_iter().filter(|entry| entry.str_of("package") == Some("alpha"));
+    texts(entries.find(|entry| (entry.str_of("environment"), entry.str_of("gate")) == (Some(environment), Some(gate))).expect(gate), "reasons")
 }
 
 #[test]
 fn a_filter_too_long_for_a_command_line_names_the_binary() {
+    let main = format!("mod long;\n{}", original("alpha/lib/tests/l1/main.rs"));
+    let plan = Change::over(
+        &[("alpha/lib/tests/l1/main.rs", &main), ("alpha/lib/tests/l1/long.rs", &long_suite("1"))],
+        &[("alpha/lib/tests/l1/long.rs", Some(&long_suite("2")))],
+    )
+    .plan();
+    assert_eq!(selected(&plan, "alpha", LINUX, "L1"), ["binary alpha::l1"]);
+    let reasons = reduced_because(&plan, MACOS, "L1");
+    assert_eq!(reasons[0], "every L1 test of each selected binary: a 16384-byte filter cannot name the tests one by one");
+    assert_eq!((reasons.len(), reasons[12].as_str()), (13, "389 more reason(s)"));
+}
+
+/// The changed tests' own filter just fits, and the document's reader is one
+/// test too many.
+#[test]
+fn a_document_reader_that_overflows_the_filter_says_the_binary_runs() {
+    use evidence_client::plan_contract::selectors::{Selector, TEST_FILTER_LIMIT, selector_filter};
+    let name = |n: usize| format!("{}_{n:03}", "a_test_with_a_long_name".repeat(3));
+    let length = |names: &[String]| {
+        let selectors: Vec<Selector> = names.iter().map(|name| Selector::exact("alpha::l1", format!("long::{name}"))).collect();
+        selector_filter(&selectors).len()
+    };
+    let mut names: Vec<String> = (0..100).map(name).collect();
+    while length(&[names.clone(), vec![name(names.len())]].concat()) <= TEST_FILTER_LIMIT {
+        names.push(name(names.len()));
+    }
+    let room = TEST_FILTER_LIMIT - length(&names);
+    names.last_mut().expect("a test").push_str(&"x".repeat(room));
+    assert_eq!(length(&names), TEST_FILTER_LIMIT);
     let suite = |value: &str| -> String {
-        (0..400).map(|n| format!("#[test]\nfn {}_{n}() {{\n    assert_eq!({value}, {value});\n}}\n", "a_test_with_a_long_name".repeat(3))).collect()
+        names.iter().map(|name| format!("#[test]\nfn {name}() {{\n    assert_eq!({value}, {value});\n}}\n")).collect()
     };
     let main = format!("mod long;\n{}", original("alpha/lib/tests/l1/main.rs"));
     let plan = Change::over(
         &[("alpha/lib/tests/l1/main.rs", &main), ("alpha/lib/tests/l1/long.rs", &suite("1"))],
-        &[("alpha/lib/tests/l1/long.rs", Some(&suite("2")))],
+        &[("alpha/lib/tests/l1/long.rs", Some(&suite("2"))), ("docs/note.md", Some("another note\n"))],
     )
     .plan();
+    assert_eq!(selected(&plan, "alpha", MACOS, "L1").len(), names.len());
     assert_eq!(selected(&plan, "alpha", LINUX, "L1"), ["binary alpha::l1"]);
+    let why = "a 16384-byte filter cannot name them, so every test of their binaries runs";
+    let because = cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("selection_reason").unwrap().to_owned();
+    assert!(because.ends_with(why), "{because}");
+    assert!(reduced_because(&plan, LINUX, "L1").iter().any(|reason| reason.ends_with(why)));
+    assert!(!reduced_because(&plan, MACOS, "L1").iter().any(|reason| reason.contains("cannot name")));
 }
 
 #[test]
@@ -668,6 +720,10 @@ fn a_document_reader_joins_the_linux_cell_alone() {
     }
     let because = cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("selection_reason").unwrap().to_owned();
     assert!(because.contains("only test code of alpha changed") && because.contains("test input docs/note.md changed"), "{because}");
+    let read = "test input docs/note.md changed; runs only the 1 test unit(s) of alpha that read it";
+    let [linux, macos] = [LINUX, MACOS].map(|environment| reduced_because(&plan, environment, "L1"));
+    assert_eq!(linux, [macos.clone(), vec![read.to_owned()]].concat(), "both reasons, on the one system that has both");
+    assert!(!macos.is_empty() && macos.iter().all(|why| why != read), "{macos:?}");
 }
 
 #[test]
@@ -711,12 +767,9 @@ fn only_a_pull_requests_complete_comparison_is_narrowed() {
     }
 }
 
-/// Under the bucket authority a push compares each environment with its own
-/// certified anchor. Test code changed since then is planned whole there, and
-/// a certified narrowed run has no contract that could cover it.
-#[test]
-fn a_push_from_an_anchor_plans_changed_test_code_whole() {
-    let change = Committed::new(&Change::edit("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)"));
+/// The push that merges `change` under the bucket authority, each environment
+/// planned from an anchor certified at its base.
+pub(crate) fn from_anchor(change: &Committed) -> SelectRequest {
     let entries: Vec<String> = [LINUX, MACOS, "windows-latest", "wsl2-ubuntu"]
         .iter()
         .map(|environment| {
@@ -727,7 +780,7 @@ fn a_push_from_an_anchor_plans_changed_test_code_whole() {
         })
         .collect();
     let anchors = format!(r#"{{"schema_version":1,"anchors":[{}]}}"#, entries.join(","));
-    let request = SelectRequest {
+    SelectRequest {
         today: Some(today()),
         resolved_plan: true,
         base: ci_planner::NULL_OID.to_owned(),
@@ -735,8 +788,16 @@ fn a_push_from_an_anchor_plans_changed_test_code_whole() {
         event: Some("push".to_owned()),
         anchors: Some(anchors.into_bytes()),
         ..SelectRequest::default()
-    };
-    let plan = change.select(&request);
+    }
+}
+
+/// Under the bucket authority a push compares each environment with its own
+/// certified anchor. Test code changed since then is planned whole there, and
+/// a certified narrowed run has no contract that could cover it.
+#[test]
+fn a_push_from_an_anchor_plans_changed_test_code_whole() {
+    let change = Committed::new(&Change::edit("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)"));
+    let plan = change.select(&from_anchor(&change));
     for environment in [LINUX, MACOS, "windows-latest", "wsl2-ubuntu"] {
         assert_eq!(selected(&plan, "alpha", environment, "L1"), ["whole"], "{environment}");
     }
@@ -932,6 +993,281 @@ fn one_cell_keeps_a_helper_a_document_reader_and_a_maintenance_check() {
 }
 
 // ---------------------------------------------------------------------------
+// Uses in text the search does not read
+// ---------------------------------------------------------------------------
+
+const DIRECT: &str = "\n#[test]\nfn direct() {\n    let _ = helper();\n}\n";
+
+/// The L1 selection of `alpha` on Linux and the reasons its plan gives, when `source` in
+/// `cases.rs` changes from `= 1;` to `= 2;`.
+fn edited_helper(source: &str) -> (Vec<String>, String) {
+    let path = "alpha/lib/tests/l1/cases.rs";
+    assert_eq!(source.matches("= 1;").count(), 1, "one edit: {source}");
+    let plan = Change::over(&[(path, source)], &[(path, Some(&source.replace("= 1;", "= 2;")))]).plan();
+    let reasons: Vec<String> = list(&plan, "reductions").iter().flat_map(|entry| texts(entry, "reasons")).collect();
+    (selected(&plan, "alpha", LINUX, "L1"), reasons.join("\n"))
+}
+
+#[test]
+fn a_helper_an_attribute_names_runs_its_binary() {
+    let helper = "fn helper() -> u32 { let n = 1; n }\n";
+    let codec = "mod codec { pub fn serialize() { let _n = 1; } }\nuse codec::serialize as helper;\n";
+    let field = |attribute: &str| format!("struct Config {{\n    #[{attribute}]\n    n: u32,\n}}\n#[test]\nfn through() {{\n    let _: Config;\n}}\n");
+    for (label, declared, rest) in [
+        ("default", helper, field("serde(default = \"helper\")")),
+        ("deserialize_with", helper, field("serde(deserialize_with = \"helper\")")),
+        ("serialize_with", helper, field("serde(serialize_with = \"helper\")")),
+        ("skip_serializing_if", helper, field("serde(skip_serializing_if = \"helper\")")),
+        ("with", codec, field("serde(with = \"codec\")")),
+        ("through another helper", helper, format!("fn outer() -> u32 {{ helper() }}\n{}", field("serde(default = \"outer\")"))),
+        ("a case", helper, "#[rstest]\n#[case(helper())]\nfn through(#[case] n: u32) {}\n".to_owned()),
+    ] {
+        let direct = format!("{declared}{rest}{DIRECT}");
+        let line = direct.lines().position(|line| line.trim_start().starts_with("#[serde(") || line.starts_with("#[case(")).unwrap() + 1;
+        let (tests, why) = edited_helper(&direct);
+        assert_eq!(tests, ["binary alpha::l1"], "{label}: {why}");
+        assert!(why.contains(&format!("the attribute or format string at alpha/lib/tests/l1/cases.rs:{line} may use")), "{label}: {why}");
+        // Without a direct caller the binary runs too.
+        let (tests, why) = edited_helper(&format!("{declared}{rest}"));
+        assert_eq!(tests, ["binary alpha::l1"], "{label}, alone: {why}");
+    }
+}
+
+#[test]
+fn a_helper_no_attribute_names_selects_its_callers_alone() {
+    let source = format!(
+        "fn helper() -> u32 {{ let n = 1; n }}\nstruct Config {{\n    #[serde(rename = \"helper\", default = \"other\")]\n    n: u32,\n}}\n\
+         #[test]\nfn also() {{\n    assert!(helper() > 0);\n}}\n#[test]\nfn unrelated() {{}}\n{DIRECT}"
+    );
+    assert_eq!(edited_helper(&source).0, ["exact alpha::l1 cases::also", "exact alpha::l1 cases::direct"]);
+}
+
+// ---------------------------------------------------------------------------
+// The tiers of a binary whose tests are not all visible
+// ---------------------------------------------------------------------------
+
+/// Writes one test under the name it is given.
+const ROWS: &str = "macro_rules! rows {\n    ($name:ident) => { #[test] fn $name() { assert_eq!(1, 1); } };\n}\n";
+/// As [`ROWS`], in a module of that name.
+const MODULES: &str = "macro_rules! modules {\n    ($name:ident) => { mod $name { #[test] fn draws() { assert_eq!(1, 1); } } };\n}\n";
+/// A visible test of L1, and one of L2.
+const PLAIN: &str = "#[test]\nfn plain() {}\n";
+const MARKED: &str = "#[test]\nfn level2_seen() {}\n";
+
+const NONE: &str = "no cell";
+const WHOLE: &str = "whole";
+const BINARY: &str = "binary alpha::level2";
+
+/// Edit `alpha::level2`, whose root is `source` beside `extra`, outside
+/// every function, so that every test it may hold must run. Expect
+/// `[L1, L2, browser]` on Linux and macOS.
+#[track_caller]
+fn assert_widened(label: &str, extra: &[(&str, &str)], source: &str, expected: [&str; 3]) {
+    let path = "alpha/lib/tests/level2/main.rs";
+    let edit = format!("{source}use std::fmt as _;\n");
+    let plan = Change::over(&[&[(path, source)], extra].concat(), &[(path, Some(&edit))]).plan();
+    let tiers = |environment: &str| ["L1", "L2", "browser"].map(|gate| selected(&plan, "alpha", environment, gate).join(", "));
+    assert_eq!(tiers(LINUX), expected, "{label}: {source}");
+    assert_eq!(tiers(MACOS)[..2], expected[..2], "{label} on macOS");
+}
+
+#[test]
+fn a_test_a_macro_writes_keeps_every_tier_it_may_be_in() {
+    for (label, source, expected) in [
+        ("an L1 name beside a visible L2 test", format!("{MARKED}{ROWS}rows!(hidden);\n"), [WHOLE, BINARY, NONE]),
+        ("an L2 function", format!("{ROWS}rows!(level2_draws);\n"), [WHOLE, WHOLE, NONE]),
+        ("an L2 function beside a visible L1 test", format!("{PLAIN}{ROWS}rows!(level2_draws);\n"), [BINARY, WHOLE, NONE]),
+        ("an L2 module", format!("{PLAIN}{MODULES}modules!(level2_draws);\n"), [BINARY, WHOLE, NONE]),
+        ("a browser function", format!("{PLAIN}{ROWS}rows!(browser_opens);\n"), [BINARY, NONE, WHOLE]),
+        ("a browser module", format!("{PLAIN}{MODULES}modules!(browser_opens);\n"), [BINARY, NONE, WHOLE]),
+        ("a macro called by its path", format!("{MARKED}{ROWS}pub(crate) use rows;\ncrate::rows!(hidden);\n"), [WHOLE, BINARY, NONE]),
+        ("a macro called in a module", format!("{MARKED}{ROWS}mod cases {{\n    rows!(hidden);\n}}\n"), [WHOLE, BINARY, NONE]),
+        ("an attribute given as an argument", format!("{MARKED}macro_rules! one {{\n    ($item:item) => {{ $item }};\n}}\none!(#[test] fn hidden() {{}});\n"), [WHOLE, BINARY, NONE]),
+        ("a macro that calls another", format!("{MARKED}{ROWS}macro_rules! outer {{\n    ($name:ident) => {{ rows!($name); }};\n}}\nouter!(hidden);\n"), [WHOLE, BINARY, NONE]),
+        ("a macro given to a macro", format!("{MARKED}{ROWS}macro_rules! table {{\n    ($row:ident) => {{ $row!(hidden); }};\n}}\ntable!(rows);\n"), [WHOLE, BINARY, NONE]),
+    ] {
+        assert_widened(label, &[], &source, expected);
+    }
+}
+
+#[test]
+fn a_tier_marker_inside_a_macro_keeps_its_tier() {
+    let body = |written: &str| format!("{PLAIN}macro_rules! rows {{\n    ($name:ident) => {{ {written} }};\n}}\nrows!(draws);\n");
+    for (label, written) in [
+        ("a module in the body", "mod level2_rows { #[test] fn $name() {} }"),
+        ("a pasted prefix", "paste::paste! { #[test] fn [<level2_ $name>]() {} }"),
+        ("a pasted prefix in two parts", "paste::paste! { #[test] fn [<level2 _ $name>]() {} }"),
+        ("a pasted string", "paste::paste! { #[test] fn [<\"level2_\" $name>]() {} }"),
+    ] {
+        assert_widened(label, &[], &body(written), [BINARY, WHOLE, NONE]);
+    }
+}
+
+#[test]
+fn a_macro_from_elsewhere_keeps_every_declared_tier() {
+    for (label, source, expected) in [
+        ("called directly", format!("{PLAIN}other::cases!(one);\n"), [BINARY, WHOLE, WHOLE]),
+        ("called by a macro here", format!("{PLAIN}macro_rules! rows {{\n    () => {{ other::cases!(one); }};\n}}\nrows!();\n"), [BINARY, WHOLE, WHOLE]),
+        ("given to a macro here", format!("{PLAIN}macro_rules! table {{\n    ($row:path) => {{ $row!(one); }};\n}}\ntable!(other::cases);\n"), [BINARY, WHOLE, WHOLE]),
+        ("beside a visible L2 test", format!("{MARKED}other::cases!(one);\n"), [WHOLE, BINARY, WHOLE]),
+        ("inside an L2 module, where it writes no L1 test", format!("{MARKED}mod level2_more {{\n    other::cases!(one);\n}}\n"), [NONE, BINARY, WHOLE]),
+    ] {
+        assert_widened(label, &[], &source, expected);
+    }
+}
+
+#[test]
+fn a_macro_that_writes_no_such_test_adds_no_tier() {
+    for (label, source, expected) in [
+        ("thread_local!", format!("{MARKED}thread_local! {{\n    static LEVEL: u32 = 1;\n}}\n"), [NONE, BINARY, NONE]),
+        ("a macro called inside an L2 module", format!("{MARKED}{ROWS}mod level2_more {{\n    rows!(hidden);\n}}\n"), [NONE, BINARY, NONE]),
+        ("a macro without a test", format!("{MARKED}macro_rules! value {{\n    ($name:ident) => {{ const $name: u32 = 1; }};\n}}\nvalue!(ONE);\n"), [NONE, BINARY, NONE]),
+        ("a macro called inside a function", format!("{PLAIN}fn helper() {{\n    other::log!(\"level2_\");\n}}\n"), [BINARY, NONE, NONE]),
+        ("a macro called in an expression", format!("{MARKED}const ONE: u32 = other::value!(1);\n"), [NONE, BINARY, NONE]),
+        ("a macro defined and never called", format!("{MARKED}{ROWS}"), [NONE, BINARY, NONE]),
+        ("proptest!, whose names are written out", format!("{MARKED}proptest! {{\n    #[test]\n    fn level2_any(n in 0..4u32) {{ assert!(n < 4); }}\n}}\n"), [NONE, BINARY, NONE]),
+        ("cfg_if! around another module", format!("{MARKED}cfg_if::cfg_if! {{\n    if #[cfg(unix)] {{ const ONE: u32 = 1; }} else {{ const ONE: u32 = 2; }}\n}}\n"), [NONE, BINARY, NONE]),
+        ("a macro given to a macro", format!("{PLAIN}macro_rules! value {{\n    ($name:ident) => {{ const $name: u32 = 1; }};\n}}\nmacro_rules! table {{\n    ($row:ident) => {{ $row!(ONE); }};\n}}\ntable!(value);\n"), [BINARY, NONE, NONE]),
+        ("visible tests alone", MARKED.to_owned(), [NONE, BINARY, NONE]),
+        ("a visible module", "mod level2_visible {\n    #[test]\n    fn draws() {}\n}\n".to_owned(), [NONE, BINARY, NONE]),
+    ] {
+        assert_widened(label, &[], &source, expected);
+    }
+}
+
+#[test]
+fn an_edited_visible_test_is_named_in_its_own_tier_alone() {
+    let path = "alpha/lib/tests/level2/main.rs";
+    for (label, source, expected) in [
+        ("a function", format!("{PLAIN}#[test]\nfn level2_draws() {{\n    assert_eq!(1, 1);\n}}\n"), "exact alpha::level2 level2_draws"),
+        ("a module", "mod level2_visible {\n    #[test]\n    fn draws() {\n        assert_eq!(1, 1);\n    }\n}\n".to_owned(), "exact alpha::level2 level2_visible::draws"),
+    ] {
+        let plan = Change::over(&[(path, &source)], &[(path, Some(&source.replace("1, 1", "2, 2")))]).plan();
+        assert_eq!(gates(&plan, "alpha"), ["lint", "L2"], "{label}");
+        assert_eq!(selected(&plan, "alpha", LINUX, "L2"), [expected], "{label}");
+    }
+}
+
+#[test]
+fn items_a_transparent_macro_holds_are_read_where_they_are_written() {
+    for (label, source, expected) in [
+        ("proptest!", format!("{MARKED}proptest! {{\n    #[test]\n    fn any(n in 0..4u32) {{ assert!(n < 4); }}\n}}\n"), [WHOLE, BINARY, NONE]),
+        ("cfg_if!", format!("{MARKED}{ROWS}cfg_if::cfg_if! {{\n    if #[cfg(unix)] {{ rows!(hidden); }} else {{}}\n}}\n"), [WHOLE, BINARY, NONE]),
+    ] {
+        assert_widened(label, &[], &source, expected);
+    }
+}
+
+#[test]
+fn a_test_in_a_file_the_search_does_not_list_keeps_its_tier() {
+    let outside = "#[path = \"../../../../beta/lib/shared/more.rs\"]\nmod more;\n";
+    let (included, elsewhere) = ("alpha/lib/tests/level2/more.inc", "beta/lib/shared/more.rs");
+    for (label, load, path, text, visible, expected) in [
+        ("an included L2 test", "include!(\"more.inc\");\n", included, MARKED, PLAIN, [BINARY, WHOLE, NONE]),
+        ("an included L1 test", "include!(\"more.inc\");\n", included, PLAIN, MARKED, [WHOLE, BINARY, NONE]),
+        ("an L2 test outside the package", outside, elsewhere, MARKED, PLAIN, [BINARY, WHOLE, NONE]),
+        ("an L1 test outside the package", outside, elsewhere, PLAIN, MARKED, [WHOLE, BINARY, NONE]),
+        ("a helper outside the package", outside, elsewhere, "pub fn level2_helper() {}\n", PLAIN, [BINARY, NONE, NONE]),
+    ] {
+        assert_widened(label, &[(path, text)], &format!("{visible}{load}"), expected);
+    }
+    let unlisted = "#[wasm_bindgen_test]\nfn level2_unlisted() {}\n";
+    assert_widened("an attribute the search does not know", &[], &format!("{PLAIN}{unlisted}"), [BINARY, WHOLE, NONE]);
+}
+
+#[test]
+fn slow_tests_belong_to_l1_where_the_package_keeps_them_there() {
+    let source = format!("{MARKED}#[test]\nfn slow_walk() {{}}\n");
+    assert_widened("a package that leaves slow tests out", &[], &source, [NONE, BINARY, NONE]);
+    let manifest = original("alpha/lib/Cargo.toml").replace("l2-backends", "l1-include-slow = true\nl2-backends");
+    assert_widened("a package that keeps them", &[("alpha/lib/Cargo.toml", &manifest)], &source, [BINARY, BINARY, NONE]);
+}
+
+#[test]
+fn a_binary_that_cannot_be_read_completely_keeps_every_declared_tier() {
+    for (label, source, expected) in [
+        ("a computed include", format!("{PLAIN}include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n"), [BINARY, WHOLE, WHOLE]),
+        ("beside a visible L2 test", format!("{MARKED}include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n"), [WHOLE, BINARY, WHOLE]),
+        ("a module only a macro names", format!("{PLAIN}macro_rules! load {{\n    ($name:ident) => {{ mod $name; }};\n}}\nload!(more);\n"), [BINARY, WHOLE, WHOLE]),
+        ("a computed text, which holds no test", format!("{PLAIN}const TEXT: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/text.txt\"));\n"), [BINARY, NONE, NONE]),
+    ] {
+        assert_widened(label, &[], &source, expected);
+    }
+}
+
+#[test]
+fn a_tier_the_package_does_not_declare_is_never_added() {
+    let path = "beta/lib/tests/l1.rs";
+    let source = format!("{PLAIN}{ROWS}rows!(level2_draws);\nother::cases!(browser_opens);\n");
+    let plan = Change::over(&[(path, &source)], &[(path, Some(&format!("{source}use std::fmt as _;\n")))]).plan();
+    assert_eq!(gates(&plan, "beta"), ["lint", "L1"]);
+    assert_eq!(selected(&plan, "beta", LINUX, "L1"), ["binary beta::l1"]);
+}
+
+/// A helper's reading of a document names its binary only when the filter is
+/// sure to match an L1 test there.
+#[test]
+fn a_document_a_helper_reads_runs_the_tests_a_macro_writes() {
+    let path = "alpha/lib/tests/level2/main.rs";
+    let helper = "fn note() -> &'static str {\n    include_str!(\"../../../../docs/note.md\")\n}\n";
+    let fixed = "macro_rules! modules {\n    ($name:ident) => { mod $name { #[test] fn fixed() { assert!(!include_str!(\"../../../../docs/note.md\").is_empty()); } } };\n}\n";
+    let optional = "macro_rules! maybe {\n    (none) => {};\n    ($name:ident) => { #[test] fn $name() {} };\n}\n";
+    let note = "exact alpha::l1 documents::the_note_is_a_note";
+    let both = vec![BINARY, note];
+    for (label, source, expected) in [
+        ("a macro certain to write an L1 test", format!("{MARKED}{ROWS}{helper}rows!(reads);\n"), both.clone()),
+        ("a read in the test the macro writes", format!("{MARKED}{fixed}modules!(first);\n"), both.clone()),
+        ("a macro that may write none", format!("{MARKED}{optional}{helper}maybe!(reads);\n"), vec![WHOLE]),
+        ("a conditional call", format!("{MARKED}{ROWS}{helper}#[cfg(windows)]\nrows!(reads);\n"), vec![WHOLE]),
+        ("a name that may be another tier's", format!("{ROWS}{helper}rows!(level2_reads);\n"), vec![WHOLE]),
+        ("a macro from elsewhere", format!("{MARKED}{helper}other::cases!(reads);\n"), vec![WHOLE]),
+        ("a macro in an L2 module", format!("{MARKED}{ROWS}{helper}mod level2_more {{\n    rows!(reads);\n}}\n"), vec![note]),
+        ("no macro", format!("{MARKED}{helper}"), vec![note]),
+    ] {
+        let plan = Change::over(&[(path, &source)], &[("docs/note.md", Some("another note\n"))]).plan();
+        let mut l1 = selected(&plan, "alpha", LINUX, "L1");
+        l1.sort();
+        let mut expected = expected;
+        expected.sort_unstable();
+        assert_eq!(l1, expected, "{label}");
+        assert_eq!(gates(&plan, "alpha"), ["L1"], "{label}");
+        let why = reason(&plan, "alpha");
+        assert_eq!(why.contains("because only a macro may write the tests of alpha::level2"), l1 == [WHOLE], "{label}: {why}");
+    }
+}
+
+/// The same reading, in a form only the compiled files show.
+#[test]
+fn an_embed_the_search_does_not_read_follows_the_same_rule() {
+    let path = "alpha/lib/tests/level2/main.rs";
+    let helper = "fn case() -> &'static str {\n    include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data/case.txt\"))\n}\n";
+    for (label, source, expected) in [
+        ("a certain macro", format!("{MARKED}{ROWS}{helper}rows!(reads);\n"), BINARY),
+        ("a macro from elsewhere", format!("{MARKED}{helper}other::cases!(reads);\n"), WHOLE),
+        ("no macro", format!("{MARKED}{helper}"), NONE),
+    ] {
+        let data = "alpha/lib/data/case.txt";
+        let plan = Change::over(&[(path, &source), (data, "one\n")], &[(data, Some("two\n"))]).plan();
+        assert_eq!(selected(&plan, "alpha", LINUX, "L1"), [expected], "{label}");
+    }
+}
+
+/// A whole-tier reader leaves no filter on a cell test code narrowed.
+#[test]
+fn a_reader_that_needs_the_whole_tier_widens_a_narrowed_cell() {
+    let helper = "fn note() -> &'static str {\n    include_str!(\"../../../../docs/note.md\")\n}\n";
+    let source = format!("{MARKED}{helper}other::cases!(reads);\n");
+    let case = edited("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)");
+    let plan = Change::over(
+        &[("alpha/lib/tests/level2/main.rs", &source)],
+        &[("alpha/lib/tests/l1/cases.rs", Some(&case)), ("docs/note.md", Some("another note\n"))],
+    )
+    .plan();
+    assert_eq!(selected(&plan, "alpha", LINUX, "L1"), [WHOLE]);
+    assert_eq!(selected(&plan, "alpha", MACOS, "L1"), ["exact alpha::l1 cases::three"]);
+}
+
+// ---------------------------------------------------------------------------
 // What the merge of a narrowed pull request restores
 // ---------------------------------------------------------------------------
 
@@ -949,6 +1285,11 @@ pub(crate) fn push(reduced: Option<&str>) -> SelectRequest {
         reduced_packages: reduced.map(|text| text.as_bytes().to_vec()),
         ..SelectRequest::default()
     }
+}
+
+/// `request` with `lint`, the packages whose Linux lint alone it plans again.
+pub(crate) fn with_lint(request: SelectRequest, lint: &str) -> SelectRequest {
+    SelectRequest { lint_packages: Some(lint.as_bytes().to_vec()), ..request }
 }
 
 #[test]
@@ -991,13 +1332,55 @@ fn a_narrowed_packages_whole_linux_work_is_restored_beside_the_proven_rest() {
     assert_eq!(owed, BTreeSet::from(["alpha", "beta"]));
 }
 
+/// `alpha` declares every tier and an example, none of which its lint needs.
 #[test]
-fn an_empty_or_absent_list_keeps_the_whole_shortcut() {
+fn a_lint_only_package_gets_its_ordinary_linux_lint_cell_and_nothing_else_there() {
+    let change = Change::edit("docs/note.md", "a note", "another note");
+    let unproven = plan_of(&change.select(&SelectRequest { proven_event: None, ..push(None) }));
+    let linux = |plan: &Object, package: &str| -> Vec<Object> {
+        let mine = |cell: &&&Object| cell.str_of("package") == Some(package) && cell.str_of("environment") == Some(LINUX);
+        list(plan, "cells").iter().filter(mine).map(|cell| cell.without("selection_reason")).collect()
+    };
+    let lints = |plan: &Object, package: &str| -> Vec<Object> {
+        linux(plan, package).into_iter().filter(|cell| cell.str_of("gate") == Some("lint")).collect()
+    };
+    let names = |plan: &Object, member: &str| -> Vec<String> {
+        list(plan, member).iter().filter_map(|entry| entry.str_of("name").map(str::to_owned)).collect()
+    };
+    assert!(linux(&unproven, "alpha").len() > 1);
+
+    // The lint list alone brings Linux back.
+    let plan = plan_of(&change.select(&with_lint(push(None), r#"["alpha"]"#)));
+    assert_eq!(texts(&plan, "restored"), ["alpha"]);
+    assert_eq!(linux(&plan, "alpha"), lints(&unproven, "alpha"));
+    assert_eq!(linux(&plan, "beta"), Vec::<Object>::new());
+    assert!(names(&plan, "environments").contains(&LINUX.to_owned()));
+    assert_eq!(names(&plan, "proven_environments"), [MACOS]);
+    let why = cell(&plan, "alpha", LINUX, "lint").unwrap().str_of("selection_reason").unwrap();
+    assert!(why.ends_with("; restored after the merge: a lint on another system does not check all that Linux lint does"), "{why}");
+    let rows = ci_planner::doc::canonical(plan.get("rows").unwrap());
+    assert!(rows.contains(r#""environment":"ubuntu-latest","gate":"lint""#) && !rows.contains(r#""environment":"ubuntu-latest","gate":"L1""#), "{rows}");
+    // Windows is planned as before, from the package's whole record.
+    assert!(cell(&plan, "alpha", "windows-latest", "L1").is_some());
+    let record = |plan: &Object| {
+        list(plan, "packages").iter().find(|entry| entry.str_of("package") == Some("alpha")).map(|entry| texts(entry, "tiers"))
+    };
+    assert_eq!(record(&plan), record(&unproven));
+
+    // Beside a package restored in full, each gets its own.
+    let plan = plan_of(&change.select(&with_lint(push(Some(r#"["beta"]"#)), r#"["alpha"]"#)));
+    assert_eq!(texts(&plan, "restored"), ["alpha", "beta"]);
+    assert_eq!(linux(&plan, "alpha"), lints(&unproven, "alpha"));
+    assert_eq!(linux(&plan, "beta"), linux(&unproven, "beta"));
+}
+
+#[test]
+fn empty_or_absent_lists_keep_the_whole_shortcut() {
     let change = Change::edit("docs/note.md", "a note", "another note");
     let absent = plan_of(&change.select(&push(None)));
     assert!(!absent.contains("restored"));
     assert!(gates(&absent, "alpha").is_empty() && cell(&absent, "alpha", "windows-latest", "L1").is_some());
-    assert_eq!(plan_of(&change.select(&push(Some("[]")))), absent);
+    assert_eq!(plan_of(&change.select(&with_lint(push(Some("[]")), "[]"))), absent);
 }
 
 #[test]
@@ -1025,6 +1408,14 @@ fn a_list_that_cannot_be_planned_is_refused_where_it_is_wrong() {
     }
     let bytes = SelectRequest { reduced_packages: Some(b"[\"\xff\"]".to_vec()), ..push(None) };
     assert!(refused(&bytes).contains("reduced packages: invalid JSON"));
+    // The lint list is read by the same reader and held to the same request.
+    let lint = |text: &str| refused(&with_lint(push(Some(r#"["alpha"]"#)), text));
+    assert!(lint(r#"["beta", "alpha"]"#).contains("lint packages: [1] 'alpha' is out of order or repeated"));
+    assert!(lint(r#"["gone"]"#).contains("restored packages name ['gone'], which are not workspace members"));
+    let both = lint(r#"["alpha", "beta"]"#);
+    assert!(both.contains("name 'alpha' both for all of its Linux work and for its lint alone"), "{both}");
+    let unproven = SelectRequest { proven_event: None, ..with_lint(push(None), r#"["beta"]"#) };
+    assert!(refused(&unproven).contains("no proven event excused it"), "{}", refused(&unproven));
     let earlier = SelectRequest { plan_generation: Some(12), ..push(Some(r#"["alpha"]"#)) };
     assert!(refused(&earlier).contains("resolved plan version 12 cannot record restored packages"));
     let unproven = SelectRequest { proven_event: None, ..push(Some(r#"["alpha"]"#)) };

@@ -1641,6 +1641,7 @@ mod cells {
             embedded: false,
             product,
             unit: unit.map(selector),
+            whole_tier: false,
         }
     }
 
@@ -1691,7 +1692,7 @@ mod cells {
         ];
         let mut cells = Vec::new();
         let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
-        assert_eq!(selected, BTreeSet::from(["beta-app-id".to_owned(), "gamma-tool-id".to_owned()]));
+        assert_eq!(selected.into_keys().collect::<Vec<_>>(), ["beta-app-id", "gamma-tool-id"]);
         let filters: Vec<(&str, &str)> = cells
             .iter()
             .map(|cell| (cell.str_of("package").expect("package"), cell.str_of("test_filter").expect("a filter")))
@@ -1750,6 +1751,15 @@ mod cells {
         .expect("cells");
         assert_eq!(cells[0].str_of("execution"), Some("execute"));
         assert!(!cells[0].contains("test_filter") && !cells[0].contains("filter_kind"), "{:?}", cells[0]);
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so the whole tier runs"));
+
+        let units: Vec<Selector> = (0..600).map(|n| Selector::exact("reader::l1", format!("{n:0>40}"))).collect();
+        let cells = test_input_only_cells(
+            &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why", &units, COMPATIBLE,
+        )
+        .expect("cells");
+        assert_eq!(cells[0].str_of("test_filter"), Some("(binary_id(=reader::l1))"));
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so every test of their binaries runs"));
     }
 
     #[test]
@@ -3996,6 +4006,27 @@ mod release {
         assert_eq!(result.str_of("outcome"), Some("rejected"));
         assert_eq!(result.str_of("reason"), Some("changelog-input"));
         assert_eq!(result.str_of("path"), Some("alpha/lib/CHANGELOG.md"));
+    }
+
+    /// The compiler follows more spellings than the search for test inputs.
+    #[test]
+    fn a_changelog_only_the_compiled_routes_show_rejects_the_release() {
+        const CHANGELOG: &str = "alpha/lib/CHANGELOG.md";
+        const MANIFEST: &str = "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        for (case, library, notes, read) in [
+            ("an included file", "include!(\"notes.in\");\n", "pub const LOG: &str = include_str!(\"../CHANGELOG.md\");\n", true),
+            ("the package's directory", "pub const LOG: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/CHANGELOG.md\"));\n", "", true),
+            ("nothing", "", "", false),
+        ] {
+            let committed = [(CHANGELOG, "# Changes\n"), ("alpha/lib/src/lib.rs", library), ("alpha/lib/src/notes.in", notes)];
+            let mut fixture = guarded(&pair(), &verdict("conforming"), 0, &committed);
+            fixture.files.extend(committed.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())));
+            fixture.files.insert("Cargo.toml".to_owned(), b"[workspace]\nmembers = [\"alpha/lib\"]\n".to_vec());
+            fixture.files.insert("alpha/lib/Cargo.toml".to_owned(), MANIFEST.as_bytes().to_vec());
+            let result = settled(&fixture, &verified(r#"["alpha-core"]"#));
+            assert_eq!(result.str_of("reason"), Some(if read { "changelog-input" } else { "verified" }), "{case}");
+            assert_eq!(result.str_of("path"), read.then_some(CHANGELOG), "{case}");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use evidence_client::{CellDecision, CellState, RepositoryContext, Scope, Verific
 
 use crate::context::{HEAD, today};
 use crate::selection::scope::{cell, list, texts};
-use crate::test_code::{Change, push};
+use crate::test_code::{Change, Committed, from_anchor, push, with_lint};
 
 const LINUX: &str = "ubuntu-latest";
 const MACOS: &str = "macos-latest";
@@ -231,15 +231,21 @@ fn a_bucket_decision_credits_clippy_as_a_note_does() {
     assert!(!lint(&applied(None), "alpha").contains("clippy_evidence"));
 }
 
-/// `alpha`'s macOS lint stood for Linux's, so the pull request never ran it
-/// there and its receipt lists `alpha`; `beta`'s differs, so Linux ran it.
-#[test]
-fn the_push_that_merges_a_credited_lint_runs_it_on_linux() {
-    let change = Change::new(&[
+fn portable_alpha_and_linux_only_beta() -> Change {
+    Change::new(&[
         ("alpha/lib/src/lib.rs", Some("pub fn double(n: u32) -> u32 {\n    n + n\n}\n\n#[cfg(test)]\nmod tests;\n")),
         ("beta/lib/src/lib.rs", Some("#[cfg(target_os = \"linux\")]\npub fn four() -> u32 {\n    alpha::double(2)\n}\n")),
-    ]);
+    ])
+}
+
+/// `alpha`'s macOS lint stood for Linux's, so the pull request never ran it
+/// there and its receipt lists `alpha` whole; `beta`'s was refused, so its
+/// receipt lists `beta`'s lint. The merge lints both on Linux.
+#[test]
+fn the_push_that_merges_a_credited_or_refused_lint_runs_it_on_linux() {
+    let change = portable_alpha_and_linux_only_beta();
     let pull_request = change.plan();
+    assert_eq!(texts(&pull_request, "reduced_packages"), Vec::<String>::new(), "a verdict takes nothing from the plan");
     assert_eq!(verdict(lint(&pull_request, "alpha"), MACOS), ("eligible", ""));
     assert_eq!(
         verdict(lint(&pull_request, "beta"), MACOS),
@@ -253,14 +259,32 @@ fn the_push_that_merges_a_credited_lint_runs_it_on_linux() {
     assert_eq!((executed(&merged, "alpha").as_deref(), executed(&merged, "beta")), (Some("reuse"), ran.clone()));
 
     let plan = |request: &ci_planner::SelectRequest| change.select(request).plan.as_object().expect("a plan").clone();
-    // What the pull request's receipt says it left out is restored, and
-    // carries no way for a macOS lint to stand for it again.
-    let restored = plan(&push(Some(r#"["alpha"]"#)));
-    assert_eq!((texts(&restored, "restored"), executed(&restored, "alpha")), (vec!["alpha".to_owned()], ran.clone()));
-    assert!(!lint(&restored, "alpha").contains("native_lint"));
-    assert_eq!(executed(&restored, "beta"), None, "the pull request ran it on Linux");
+    // Neither carries a way for a macOS lint to stand for it again.
+    let restored = plan(&with_lint(push(Some(r#"["alpha"]"#)), r#"["beta"]"#));
+    assert_eq!(texts(&restored, "restored"), ["alpha", "beta"]);
+    assert_eq!((executed(&restored, "alpha"), executed(&restored, "beta")), (ran.clone(), ran.clone()));
+    assert!(!lint(&restored, "alpha").contains("native_lint") && !lint(&restored, "beta").contains("native_lint"));
+    let on_linux = |package: &str| -> Vec<&str> {
+        let cells = list(&restored, "cells").into_iter();
+        cells.filter(|cell| (cell.str_of("package"), cell.str_of("environment")) == (Some(package), Some(LINUX))).filter_map(|cell| cell.str_of("gate")).collect()
+    };
+    assert_eq!(on_linux("beta"), ["lint"], "the pull request ran the rest of it on Linux");
+    assert!(on_linux("alpha").contains(&"L1"));
     // Without that pull request's passing run, Linux lints both.
     let unproven = plan(&ci_planner::SelectRequest { proven_event: None, ..push(None) });
     assert_eq!((executed(&unproven, "alpha"), executed(&unproven, "beta")), (ran.clone(), ran));
     assert!(!lint(&unproven, "alpha").contains("native_lint") && !lint(&unproven, "beta").contains("native_lint"));
+}
+
+/// Under the bucket authority the push reads no receipt: each environment's
+/// own comparison plans the lint of both, and admits no other system's.
+#[test]
+fn a_push_from_an_anchor_lints_both_on_linux() {
+    let change = Committed::new(&portable_alpha_and_linux_only_beta());
+    let plan = change.select(&from_anchor(&change));
+    for package in ["alpha", "beta"] {
+        let lint = lint(&plan, package);
+        assert_eq!((lint.str_of("execution"), lint.contains("native_lint")), (Some("execute"), false), "{package}");
+    }
+    assert!(!plan.contains("lint_suppliers") && !plan.contains("restored"));
 }

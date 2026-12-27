@@ -242,6 +242,23 @@ fn a_declared_test_runs_only_when_its_recipes_do_something_else() {
     }
 }
 
+/// The routes show the embed too, and add nothing back for a read the
+/// declaration settled.
+#[test]
+fn a_declared_test_that_embeds_the_file_is_settled_the_same_way() {
+    let tests = "#[test]\nfn install_passes_a_path() {\n    let _ = include_str!(\"../../../../justfile\");\n}\n";
+    for (from, to, expected) in [
+        ("echo other", "echo another", None),
+        ("cargo install --path", "cargo install --locked --path", Some(vec![DECLARED_TEST.to_owned()])),
+    ] {
+        let mut change = change(DECLARED, &[("justfile", Some(&JUSTFILE.replacen(from, to, 1)))]);
+        let path = "tools/test-toolkit/tests/just_recipes/main.rs";
+        change.head.files.insert(path.to_owned(), tests.as_bytes().to_vec());
+        change.base.iter_mut().find(|(name, _)| name == path).unwrap().1 = tests.as_bytes().to_vec();
+        assert_eq!(l1(&change.plan(), "test-toolkit"), expected, "{to}");
+    }
+}
+
 /// The test's source never names the imported file; the declaration covers it.
 #[test]
 fn an_imported_file_selects_a_declared_test_through_what_its_recipe_uses() {
@@ -278,6 +295,29 @@ fn a_stale_declaration_keeps_the_broad_trigger_and_says_why() {
             change.select(&change.request())
         };
         assert_eq!(l1(&plan_of(&outcome), "test-toolkit"), Some(expected.iter().map(|one| (*one).to_owned()).collect()), "{case}");
+        assert!(outcome.diagnostics.iter().any(|line| line.contains(note)), "{case}: {:?}", outcome.diagnostics);
+    }
+}
+
+/// A declared test that a macro writes is not visible by name. Whatever may
+/// hold it runs, and the note does not call it gone.
+#[test]
+fn a_declared_test_a_macro_writes_still_runs() {
+    let path = "tools/test-toolkit/tests/just_recipes/main.rs";
+    let rows = "macro_rules! rows {\n    ($name:ident) => { #[test] fn $name() {} };\n}\nrows!(install_passes_a_path);\n";
+    let binary = "binary test-toolkit::just_recipes";
+    let hidden = "shows no L1 test `install_passes_a_path`, though a macro may write it";
+    for (case, tests, expected, note) in [
+        ("a macro here", rows, Some(binary), hidden),
+        ("a macro from elsewhere", "other::rows!(install_passes_a_path);\n", Some("whole"), hidden),
+        ("no such test", "#[test]\nfn level2_draws() {}\n", None, "has no L1 test `install_passes_a_path`"),
+    ] {
+        let text = SHARED.replacen("./cli", "./app", 1);
+        let mut change = change(DECLARED, &[("just/shared.just", Some(&text))]);
+        change.head.files.insert(path.to_owned(), tests.as_bytes().to_vec());
+        change.base.iter_mut().find(|(name, _)| name == path).unwrap().1 = tests.as_bytes().to_vec();
+        let outcome = change.select(&change.request());
+        assert_eq!(l1(&plan_of(&outcome), "test-toolkit"), expected.map(|one| vec![one.to_owned()]), "{case}");
         assert!(outcome.diagnostics.iter().any(|line| line.contains(note)), "{case}: {:?}", outcome.diagnostics);
     }
 }

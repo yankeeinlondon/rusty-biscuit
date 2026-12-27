@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use evidence_client::plan_contract::selectors::{Match, Selector, fitted, selector_filter};
+use evidence_client::plan_contract::selectors::{Match, Selector, TEST_FILTER_LIMIT, fitted, selector_filter};
 use evidence_client::plan_contract::{REFINED_PLAN_SCHEMA_VERSIONS, is_reporting_generation};
 use evidence_client::plan_contract::fields::{BUILD_GATES, CI_PROFILE, GATES as SCHEMA_GATES};
 use evidence_client::qualification::COMMAND_PASS;
@@ -1189,8 +1189,10 @@ pub fn maintenance_only_reason(owner: &str, suites: &[&crate::maintenance::Maint
 ///
 /// A package whose record already gates `L1` needs nothing. A package the
 /// plan carries for another reason gains `L1` on its existing record (gates,
-/// `tiers = ["L1"]`, `test_args`, and the reason appended). Returns the IDs of
-/// the packages this selection brought in. Every new cell is unprojected.
+/// `tiers = ["L1"]`, `test_args`, and the reason appended). A reader that
+/// stands for the whole tier ([`Reference::whole_tier`]) leaves the cell
+/// without a filter. Returns, by ID, each package this selection brought in
+/// and the reason its cell gives for that. Every new cell is unprojected.
 ///
 /// # Errors
 ///
@@ -1204,7 +1206,7 @@ pub fn select_test_inputs(
     members: &Members<'_>,
     environments: &[Object],
     generation: u32,
-) -> Result<BTreeSet<String>> {
+) -> Result<BTreeMap<String, String>> {
     // A package whose L1 cells all run no Cargo test, or only the ones a
     // test-code change selects, covers no test reader with its L1 gate.
     let partial_l1 = |package: &str| {
@@ -1222,6 +1224,8 @@ pub fn select_test_inputs(
         .filter(|package| !partial_l1(package))
         .collect();
     let mut units: BTreeMap<&str, BTreeMap<&Selector, BTreeSet<&str>>> = BTreeMap::new();
+    // By package, a binary that may turn out to hold no L1 test.
+    let mut whole: BTreeMap<&str, &str> = BTreeMap::new();
     for reference in references {
         let Some(unit) = reference.unit.as_ref() else { continue };
         if reference.product || covered.contains(&reference.package) {
@@ -1233,9 +1237,12 @@ pub fn select_test_inputs(
             .entry(unit)
             .or_default()
             .insert(reference.path.as_str());
+        if reference.whole_tier {
+            whole.entry(reference.package.as_str()).or_insert(&unit.binary_id);
+        }
     }
 
-    let mut selected = BTreeSet::new();
+    let mut selected = BTreeMap::new();
     for (name, read_by) in &units {
         let record = members.policy_of(name)?;
         let tiers = string_list(record, "tiers")?;
@@ -1248,26 +1255,34 @@ pub fn select_test_inputs(
         let read: BTreeSet<&str> = read_by.values().flatten().copied().collect();
         let first = read.iter().next().copied().unwrap_or_default();
         let more = if read.len() > 1 { format!(" (and {} more)", read.len() - 1) } else { String::new() };
-        let reason = format!(
-            "test input {first} changed{more}; runs only the {} test unit(s) of {name} that read it",
-            read_by.len()
-        );
+        let runs = match whole.get(name) {
+            Some(binary) => format!("every L1 test of {name}, because only a macro may write the tests of {binary} that read it"),
+            None => format!("only the {} test unit(s) of {name} that read it", read_by.len()),
+        };
+        let reason = format!("test input {first} changed{more}; runs {runs}");
         let target_kinds = declared_target_kinds(metadata)?;
         let owned = test_input_only_cells(record, &area, &target_kinds, environments, &reason, read_by.keys().copied(), generation)?;
         if owned.is_empty() {
             continue;
         }
-        for narrowed in owned {
+        let mut stated = reason.clone();
+        for mut narrowed in owned {
+            if whole.contains_key(name) {
+                for member in FILTER_MEMBERS {
+                    narrowed.remove(member);
+                }
+            }
             let key = cell_key(&narrowed)?;
+            stated = str_field(&narrowed, "selection_reason")?.to_owned();
             match cells.iter_mut().find(|cell| cell_key(cell).is_ok_and(|existing| existing == key)) {
                 // The narrowed Cargo reader joins the companion-only cell of
                 // the same identity: one cell executes both components.
-                Some(existing) if existing.contains("test_filter") => merge_filters(existing, &narrowed)?,
+                Some(existing) if existing.contains("test_filter") => stated.push_str(&merge_filters(existing, &narrowed)?),
                 Some(existing) => merge_narrowed_reader(existing, narrowed)?,
                 None => cells.push(narrowed),
             }
         }
-        selected.insert(package_id.clone());
+        selected.insert(package_id.clone(), stated);
         let test_args = feature_args(record)?;
         if let Some(existing) = package_records.iter_mut().find(|entry| entry.str_of("package") == Some(name)) {
             let held = existing.strings_of("gates").unwrap_or_default();
@@ -1346,7 +1361,7 @@ pub fn test_code_selection(
         cell.insert("selection_reason", format!("{reason}; {earlier}"));
         let runs_tests = cell.str_of("execution") == Some("execute") && !cell.get("companions_only").is_some_and(truthy);
         if let Some(selectors) = tier.selectors.as_ref().filter(|_| runs_tests) {
-            update(cell, narrowing(selectors, "test-code", generation));
+            update(cell, narrowing(selectors, "test-code", generation).members);
         }
     }
     let package = str_field(record, "package")?;
@@ -1430,9 +1445,10 @@ fn joined_companions(left: &Object, right: &Object) -> Json {
 
 /// Folds the tests a changed test input selects into a cell that test-code
 /// changes already narrow, in place. The kind stays `test-code`, the stricter
-/// of the two; a selection too long to name leaves the whole tier.
-fn merge_filters(existing: &mut Object, narrowed: &Object) -> Result<()> {
-    let reason = format!("{}; {}", str_field(existing, "selection_reason")?, str_field(narrowed, "selection_reason")?);
+/// of the two; a selection too long to name leaves the whole tier. Returns
+/// what joining them added to the reason, empty unless it widened something.
+fn merge_filters(existing: &mut Object, narrowed: &Object) -> Result<String> {
+    let mut reason = format!("{}; {}", str_field(existing, "selection_reason")?, str_field(narrowed, "selection_reason")?);
     let selectors = |cell: &Object| -> Result<Option<Vec<Selector>>> {
         let Some(listed) = cell.array_of("selectors") else { return Ok(None) };
         let read = listed.iter().map(Selector::from_json).collect::<std::result::Result<Vec<_>, _>>();
@@ -1442,11 +1458,15 @@ fn merge_filters(existing: &mut Object, narrowed: &Object) -> Result<()> {
     for name in FILTER_MEMBERS {
         existing.remove(name);
     }
+    let mut widened = String::new();
     if let Some((left, right)) = both {
-        update(existing, narrowing(left.iter().chain(&right), "test-code", evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION));
+        let joined = narrowing(left.iter().chain(&right), "test-code", evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION);
+        update(existing, joined.members);
+        widened = joined.widened;
     }
+    reason.push_str(&widened);
     existing.insert("selection_reason", reason);
-    Ok(())
+    Ok(widened)
 }
 
 /// Folds a narrowed reader's L1 cell into the companion-only cell of the same
@@ -1512,9 +1532,10 @@ pub fn test_input_only_cells<'u>(
         .filter(|cell| cell.str_of("gate") == Some("L1"))
         .collect();
     for cell in &mut owned {
-        cell.insert("selection_reason", reason);
-        if cell.str_of("execution") == Some("execute") {
-            update(cell, filter.clone());
+        let executes = cell.str_of("execution") == Some("execute");
+        cell.insert("selection_reason", if executes { format!("{reason}{}", filter.widened) } else { reason.to_owned() });
+        if executes {
+            update(cell, filter.members.clone());
         }
     }
     Ok(owned)
@@ -1529,21 +1550,36 @@ pub fn earlier_filter(unit: &Selector) -> String {
     }
 }
 
+/// How `narrowing` narrows a cell.
+struct Narrowing {
+    members: Object,
+    /// Text for the end of the cell's reason when the filter's length limit
+    /// made it run more than was selected; empty otherwise.
+    widened: String,
+}
+
 /// The members that narrow an L1 cell to the tests `units` select, empty
 /// when nothing narrower than the whole tier fits. A generation before
 /// [`REFINED_PLAN_SCHEMA_VERSIONS`] has only the filter's text, in the form
 /// its plans were always written.
-fn narrowing<'u>(units: impl IntoIterator<Item = &'u Selector>, kind: &str, generation: u32) -> Object {
+fn narrowing<'u>(units: impl IntoIterator<Item = &'u Selector>, kind: &str, generation: u32) -> Narrowing {
     let mut members = Object::new();
+    let mut widened = String::new();
     if !REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation) {
         let terms: Vec<String> = units.into_iter().map(|unit| format!("({})", earlier_filter(unit))).collect();
         members.insert("test_filter", terms.join(" | "));
-        return members;
+        return Narrowing { members, widened };
     }
-    if let Some(selectors) = fitted(units.into_iter().cloned()) {
+    let given: BTreeSet<Selector> = units.into_iter().cloned().collect();
+    let selection = fitted(given.iter().cloned());
+    if selection.as_ref().is_none_or(|kept| kept.iter().any(|one| !given.contains(one))) {
+        let runs = if selection.is_some() { "every test of their binaries" } else { "the whole tier" };
+        widened = format!("; a {TEST_FILTER_LIMIT}-byte filter cannot name them, so {runs} runs");
+    }
+    if let Some(selectors) = selection {
         members.insert("test_filter", selector_filter(&selectors));
         members.insert("filter_kind", kind);
         members.insert("selectors", Json::Array(selectors.iter().map(Selector::to_json).collect()));
     }
-    members
+    Narrowing { members, widened }
 }

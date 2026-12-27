@@ -16,6 +16,7 @@ use evidence_client::git_inputs::routes::GitTreeView;
 use evidence_client::plan_contract::selectors::Selector;
 
 use super::scan::{Reference, Target, l1_tests};
+use super::written::Holds;
 use super::{InputReader, suffix};
 use crate::doc::{Json, Object, ObjectExt, key_text};
 use crate::error::{PlanError, Result};
@@ -94,39 +95,66 @@ pub struct Readers<'a> {
 }
 
 impl Readers<'_> {
-    /// The unit a declaration selects, and why it is wider than the declared
-    /// test when it is. `None` when no L1 cell could run it.
-    fn unit(&self, declaration: &Declaration) -> Result<(Option<Selector>, Option<String>)> {
+    /// What a declaration selects, and why it is wider than the declared
+    /// test when it is.
+    fn selected(&self, declaration: &Declaration) -> Result<(Selected, Option<String>)> {
         let Declaration { package, binary, test, .. } = declaration;
         let target = self
             .targets
             .iter()
             .find(|target| target.kind == "test" && target.package == *package && target.name == *binary);
         let Some(target) = target else {
-            return Ok((None, Some(format!("{package} has no test binary `{binary}`"))));
+            return Ok((Selected::Nothing, Some(format!("{package} has no test binary `{binary}`"))));
         };
         if !target.built_for_l1 {
-            return Ok((None, Some(format!("CI does not build the test binary `{binary}` of {package}"))));
+            return Ok((Selected::Nothing, Some(format!("CI does not build the test binary `{binary}` of {package}"))));
         }
         let tests = l1_tests(target, self.reader, self.include_slow.contains(package))?;
-        if tests.contains(test) {
-            return Ok((Some(Selector::exact(target.binary_id(), test)), None));
+        if tests.names().contains(test) {
+            return Ok((Selected::Unit(Selector::exact(target.binary_id(), test)), None));
         }
-        let why = format!("`{binary}` of {package} has no L1 test `{test}`");
-        Ok(((!tests.is_empty()).then(|| Selector::binary(target.binary_id())), Some(why)))
+        let why = if tests.may_hold_unnamed() {
+            format!("`{binary}` of {package} shows no L1 test `{test}`, though a macro may write it")
+        } else {
+            format!("`{binary}` of {package} has no L1 test `{test}`")
+        };
+        let selected = match tests.holds() {
+            Holds::No => Selected::Nothing,
+            Holds::Maybe => Selected::WholeTier(Selector::binary(target.binary_id())),
+            Holds::Yes => Selected::Unit(Selector::binary(target.binary_id())),
+        };
+        Ok((selected, Some(why)))
     }
 }
 
-/// A reference standing for `declaration`'s reading of `path`.
-fn reference(declaration: &Declaration, path: &str, unit: Selector) -> Reference {
-    Reference {
-        path: path.to_owned(),
-        package: declaration.package.clone(),
-        source: declaration.binary.clone(),
-        line: 0,
-        embedded: false,
-        product: false,
-        unit: Some(unit),
+/// What L1 runs for a declaration.
+#[derive(Debug, Clone)]
+enum Selected {
+    /// No L1 cell could run the test.
+    Nothing,
+    Unit(Selector),
+    /// This binary may hold the test, and may hold none.
+    WholeTier(Selector),
+}
+
+impl Selected {
+    /// A reference standing for `declaration`'s reading of `path`.
+    fn reference(&self, declaration: &Declaration, path: &str) -> Option<Reference> {
+        let (unit, whole_tier) = match self {
+            Self::Nothing => return None,
+            Self::Unit(unit) => (unit, false),
+            Self::WholeTier(unit) => (unit, true),
+        };
+        Some(Reference {
+            path: path.to_owned(),
+            package: declaration.package.clone(),
+            source: declaration.binary.clone(),
+            line: 0,
+            embedded: false,
+            product: false,
+            unit: Some(unit.clone()),
+            whole_tier,
+        })
     }
 }
 
@@ -141,8 +169,7 @@ pub fn uncompared(changed: &BTreeSet<String>, readers: &Readers<'_>) -> Result<R
     let mut changes = RecipeChanges::default();
     for path in changed.iter().filter(|path| is_just_file(path)) {
         for declaration in readers.declarations {
-            let (unit, _) = readers.unit(declaration)?;
-            changes.readers.extend(unit.map(|unit| reference(declaration, path, unit)));
+            changes.readers.extend(readers.selected(declaration)?.0.reference(declaration, path));
         }
     }
     Ok(changes)
@@ -188,20 +215,20 @@ pub fn compare(
             }
             continue;
         }
-        let (unit, stale) = readers.unit(declaration)?;
+        let (selected, stale) = readers.selected(declaration)?;
         let why = stale.clone().or(difference);
         let Some(why) = why else {
-            changes.settled_reads.extend(unit.map(|unit| (path.clone(), package.clone(), unit)));
+            if let Selected::Unit(unit) = selected {
+                changes.settled_reads.insert((path.clone(), package.clone(), unit));
+            }
             continue;
         };
-        let selects = match (&stale, &unit) {
-            (Some(_), None) => "selects only the tests found to read it",
+        let selects = match (&stale, &selected) {
+            (Some(_), Selected::Nothing) => "selects only the tests found to read it",
             _ => "is a changed input",
         };
         changes.notes.push(format!("{path} {selects} for the declared test `{test}` of {package}: {why}"));
-        if let Some(unit) = unit {
-            changes.readers.extend(touched.into_iter().map(|path| reference(declaration, path, unit.clone())));
-        }
+        changes.readers.extend(touched.into_iter().filter_map(|path| selected.reference(declaration, path)));
     }
     Ok(Some(changes))
 }

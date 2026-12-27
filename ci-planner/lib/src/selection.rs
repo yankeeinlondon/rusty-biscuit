@@ -31,7 +31,7 @@ use crate::policy::{ENVIRONMENTS_TABLE, load_environments, package_ci_policy, re
 use crate::projection::legacy_scope_document;
 use crate::request::{Outcome, SelectRequest};
 use crate::selection::anchors::{coverage_anchor_groups, full_recovery_anchor_input};
-use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_reduced_packages, read_release_packages};
+use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_package_list, read_release_packages};
 use crate::selection::release::{ComparisonRequest, Narrowed, release_comparison, release_diff};
 use crate::selection::scope::{ScopeInputs, ScopePlan, calculate_scope};
 use crate::tables::TEST_INPUT_ENVIRONMENT;
@@ -82,7 +82,11 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     let accepted_cells = request.accepted_cells.as_deref().map(read_accepted_cells).transpose()?.unwrap_or_default();
     let evidence_rejections =
         request.evidence_rejections.as_deref().map(read_evidence_rejections).transpose()?.unwrap_or_default();
-    let restored = request.reduced_packages.as_deref().map(read_reduced_packages).transpose()?.unwrap_or_default();
+    let listed = |what, bytes: &Option<Vec<u8>>| -> Result<Vec<String>> {
+        Ok(bytes.as_deref().map(|bytes| read_package_list(what, bytes)).transpose()?.unwrap_or_default())
+    };
+    let restored = listed(readers::REDUCED_PACKAGES, &request.reduced_packages)?;
+    let restored_lint = listed(readers::LINT_PACKAGES, &request.lint_packages)?;
 
     let environments = load_environments(workspace, ENVIRONMENTS_TABLE, today)?;
     let runner_labels: BTreeSet<String> =
@@ -101,7 +105,7 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
                 &environments,
                 request.event.as_deref(),
                 request.proven_event.as_deref(),
-                (!restored.is_empty()).then_some(TEST_INPUT_ENVIRONMENT),
+                (!restored.is_empty() || !restored_lint.is_empty()).then_some(TEST_INPUT_ENVIRONMENT),
                 request.full_recovery_anchors.as_deref().unwrap_or_default(),
             )?,
         };
@@ -166,6 +170,7 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
         selected_environments: (!request.environments.is_empty()).then(|| request.environments.clone()),
         inventory_changes: comparison.as_ref().map(|_| untrimmed),
         restored,
+        restored_lint,
     };
     let ScopePlan { mut plan, withheld } =
         calculate_scope(&inputs, today, &metadata, &environments, &policy, workspace, tools, &mut diagnostics)?;

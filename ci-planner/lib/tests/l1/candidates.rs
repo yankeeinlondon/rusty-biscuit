@@ -14,7 +14,7 @@ use evidence_client::plan_contract::canonical_plan;
 
 use crate::context::HEAD;
 use crate::selection::scope::{list, texts};
-use crate::test_code::{Change, edited, original, plan_of};
+use crate::test_code::{Change, edited, long_suite, original, plan_of};
 
 const LIB: &str = "alpha/lib/src/lib.rs";
 const TIERS: [&str; 3] = ["L1", "L2", "browser"];
@@ -137,6 +137,23 @@ fn a_widened_proposal_keeps_the_tests_the_search_named() {
     );
 }
 
+/// Shipped code is searched as test code is, so what an attribute may use is
+/// as uncertain, and the tests the search did find stay named.
+#[test]
+fn a_shipped_function_an_attribute_names_proposes_every_tier() {
+    let config = |attribute: &str| format!("{}\npub struct Config {{\n    #[{attribute}]\n    pub n: u32,\n}}\n", original(LIB));
+    let reached = ["exact alpha tests::doubles", "exact alpha::l1 cases::three", "exact alpha::l1 cases::two"];
+    for (attribute, whole) in [("serde(deserialize_with = \"double\")", true), ("serde(rename = \"double\")", false)] {
+        let source = config(attribute);
+        let document = document(&Change::over(&[(LIB, &source)], &[(LIB, Some(&source.replace("n * 2", "n + n")))]));
+        if whole {
+            assert_whole(&document, "the attribute or format string at alpha/lib/src/lib.rs:9 may use `double`");
+        }
+        let row = tier(&document, "L1");
+        assert_eq!((row.bool_of("whole_tier"), selectors(row, "candidates")), (Some(whole), reached.map(str::to_owned).to_vec()), "{attribute}");
+    }
+}
+
 /// The library's own test binary compiles the function and holds no test of
 /// it, which is the outcome a changed test helper has there too.
 #[test]
@@ -159,6 +176,24 @@ fn a_binary_that_compiles_the_edit_without_a_test_of_it_is_proposed() {
     assert_eq!(canonical(&Json::Object(fixture)), canonical(&Json::Object(document)));
 }
 
+/// That binary is proposed in each tier a macro may give it a test of.
+#[test]
+fn a_binary_whose_tests_a_macro_writes_is_proposed_in_their_tier() {
+    let halved = format!("{}\npub fn half(n: u32) -> u32 {{\n    n / 2\n}}\n", original(LIB));
+    let cases = format!("{}\n#[test]\nfn halves() {{\n    assert_eq!(alpha::half(4), 2);\n}}\n", original("alpha/lib/tests/l1/cases.rs"));
+    let tests = format!(
+        "{}\nmacro_rules! rows {{\n    ($name:ident) => {{ #[test] fn $name() {{}} }};\n}}\nrows!(level2_draws);\n",
+        original("alpha/lib/src/tests.rs")
+    );
+    let document = document(&Change::over(
+        &[(LIB, &halved), ("alpha/lib/tests/l1/cases.rs", &cases), ("alpha/lib/src/tests.rs", &tests)],
+        &[(LIB, Some(&halved.replace("n / 2", "n >> 1")))],
+    ));
+    assert_eq!(selectors(tier(&document, "L1"), "selection"), ["binary alpha", "exact alpha::l1 cases::halves"]);
+    assert_eq!(tier(&document, "L2").bool_of("whole_tier"), Some(true));
+    assert_eq!(tier(&document, "browser").bool_of("whole_tier"), Some(false));
+}
+
 #[test]
 fn test_code_changed_beside_shipped_code_is_searched_by_its_own_rules() {
     let library = edited(LIB, "n * 2", "n + n");
@@ -166,6 +201,42 @@ fn test_code_changed_beside_shipped_code_is_searched_by_its_own_rules() {
     let document = document(&Change::new(&[(LIB, Some(&library)), ("alpha/lib/tests/level2/level2_terminal.rs", Some(&draws))]));
     assert_eq!(selectors(tier(&document, "L2"), "selection"), ["exact alpha::level2 level2_terminal::draws"]);
     assert_eq!(selectors(tier(&document, "L1"), "selection").len(), 3);
+}
+
+/// The report shows a bounded list of reasons, and a widening is the one a
+/// reader needs.
+#[test]
+fn a_whole_tier_reason_is_never_among_the_ones_only_counted() {
+    let functions = |operator: &str| (0..14).map(|n| format!("\npub fn used_{n:02}(n: u32) -> u32 {{\n    n {operator} {n}\n}}\n")).collect::<String>();
+    let tests: String = (0..14).map(|n| format!("\n#[test]\nfn uses_{n:02}() {{\n    alpha::used_{n:02}(1);\n}}\n")).collect();
+    let cases = format!("{}{tests}", original("alpha/lib/tests/l1/cases.rs"));
+    let library = |operator: &str, more: &str| format!("{}{}{more}", original(LIB), functions(operator));
+    let document = document(&Change::over(
+        &[(LIB, &library("+", "")), ("alpha/lib/tests/l1/cases.rs", &cases)],
+        &[(LIB, Some(&library("^", "\npub fn zebra(n: u32) -> u32 {\n    n * 3\n}\n")))],
+    ));
+    let row = tier(&document, "L1");
+    let reasons = texts(row, "reasons");
+    assert_eq!((row.bool_of("whole_tier"), reasons.len()), (Some(true), 13), "{reasons:?}");
+    assert!(reasons[0].starts_with("the whole L1 tier: no test was found that uses `zebra`"), "{reasons:?}");
+    assert!(reasons[12].ends_with(" more reason(s)"), "{reasons:?}");
+}
+
+#[test]
+fn a_proposal_too_long_to_name_test_by_test_says_so() {
+    let main = format!("mod long;\n{}", original("alpha/lib/tests/l1/main.rs"));
+    let suite = long_suite("alpha::double(1)");
+    let document = document(&Change::over(
+        &[("alpha/lib/tests/l1/main.rs", &main), ("alpha/lib/tests/l1/long.rs", &suite)],
+        &[(LIB, Some(&edited(LIB, "n * 2", "n + n")))],
+    ));
+    let row = tier(&document, "L1");
+    assert_eq!(selectors(row, "selection"), ["binary alpha", "binary alpha::l1"]);
+    assert!(selectors(row, "candidates").len() > 400, "the search's own answer keeps every test");
+    assert_eq!(
+        texts(row, "reasons")[0],
+        "every L1 test of each selected binary: a 16384-byte filter cannot name the tests one by one"
+    );
 }
 
 /// An embedded file and a manifest have no declaration to search from.

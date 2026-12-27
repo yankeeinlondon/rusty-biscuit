@@ -7,6 +7,7 @@ mod adapter;
 mod admission;
 mod apply;
 mod candidates;
+mod compiled_inputs;
 mod context;
 mod coverage_components;
 mod decisions;

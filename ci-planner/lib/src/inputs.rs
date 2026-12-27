@@ -17,6 +17,7 @@
 
 pub mod recipes;
 pub mod scan;
+pub mod written;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -662,15 +663,47 @@ pub fn test_input_references(
     documents: Option<&[String]>,
     recipes: &RecipeChanges,
 ) -> Result<Vec<Reference>> {
+    let none = BTreeMap::new();
+    let found = input_references(paths, workspace, packages, reader, include_slow, source_inputs, &none, documents, recipes)?;
+    Ok(found.references)
+}
+
+/// What [`input_references`] found.
+#[derive(Debug, Clone, Default)]
+pub struct InputReferences {
+    pub references: Vec<Reference>,
+    /// Every embed of a changed path the search saw, those a declared recipe
+    /// test then settled included.
+    pub embeds: Vec<Reference>,
+}
+
+/// [`test_input_references`], where a changed source path also counts for
+/// the packages `embeds` lists under it, whose tests compile its text in.
+///
+/// # Errors
+///
+/// As [`test_input_references`].
+#[allow(clippy::too_many_arguments)]
+pub fn input_references(
+    paths: &[String],
+    workspace: &dyn Workspace,
+    packages: &[(String, &Object)],
+    reader: &dyn InputReader,
+    include_slow: &BTreeSet<String>,
+    source_inputs: &BTreeMap<String, BTreeSet<String>>,
+    embeds: &BTreeMap<String, BTreeSet<String>>,
+    documents: Option<&[String]>,
+    recipes: &RecipeChanges,
+) -> Result<InputReferences> {
     let candidates: Vec<String> = normalized_paths(paths)
         .into_iter()
         .filter(|path| {
             !tables::INTERNAL_PROMPT_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
-                && (!is_package_source_path(path) || source_inputs.contains_key(path))
+                && (!is_package_source_path(path) || source_inputs.contains_key(path) || embeds.contains_key(path))
         })
         .collect();
     if candidates.is_empty() {
-        return Ok(Vec::new());
+        return Ok(InputReferences::default());
     }
     let searched;
     let documents = match documents {
@@ -686,11 +719,15 @@ pub fn test_input_references(
     let mut scanned = candidates.clone();
     scanned.extend(reached.keys().cloned());
     let mut references: Vec<Reference> = Vec::new();
+    let mut embedded: Vec<Reference> = Vec::new();
     for reference in scan::scan(&targets, reader, &scanned, include_slow)? {
         let named = reference.path.clone();
         // Built once: this runs for every changed path of every reference.
         let below = format!("{named}/");
         let inside = |path: &str| path == named || path.starts_with(&below);
+        if reference.embedded {
+            embedded.push(reference.clone());
+        }
         let settled = !reference.product
             && reference.unit.as_ref().is_some_and(|unit| {
                 recipes.settled_reads.contains(&(named.clone(), reference.package.clone(), unit.clone()))
@@ -715,7 +752,7 @@ pub fn test_input_references(
     }
     references.extend(recipes.readers.iter().cloned());
     let mut seen = std::collections::HashSet::new();
-    Ok(references
+    let references = references
         .into_iter()
         .filter(|reference| seen.insert(reference.clone()))
         .filter(|reference| {
@@ -723,8 +760,11 @@ pub fn test_input_references(
                 || source_inputs
                     .get(&reference.path)
                     .is_some_and(|packages| packages.contains(&reference.package))
+                || reference.embedded
+                    && embeds.get(&reference.path).is_some_and(|packages| packages.contains(&reference.package))
         })
-        .collect())
+        .collect();
+    Ok(InputReferences { references, embeds: embedded })
 }
 
 /// `markdown_documents`: the Markdown files that could transclude one of

@@ -468,9 +468,26 @@ fn reduced_packages_file_loader() {
     assert_refused(&run("context", &proven, &unsorted), 1, "unsorted.json: reduced packages: [1] 'alpha' is out of order", &out);
     let absent = scratch.path().join("absent.json");
     assert_refused(&run("context", &proven, &absent), 1, "absent.json", &out);
-    // `select` binds no proof, so it does not offer the list.
-    let output = ci_planner(&["select", "--reduced-packages-file", path(&list), "--resolved-plan", "--all"]);
-    assert_refused(&output, 2, "--reduced-packages-file", &out);
+    // `select` binds no proof, so it does not offer either list.
+    for option in ["--reduced-packages-file", "--lint-packages-file"] {
+        let output = ci_planner(&["select", option, path(&list), "--resolved-plan", "--all"]);
+        assert_refused(&output, 2, option, &out);
+    }
+
+    // The lint list goes through the same loader, under its own name.
+    let lint = |proven: &[&str], text: &str| {
+        let list = write(scratch.path(), "lint.json", text);
+        let mut args = vec!["context"];
+        args.extend(&shared);
+        args.extend(proven);
+        args.extend(["--lint-packages-file", path(&list), "--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let output = lint(&proven, r#"["alpha"]"#);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&out).expect("remove the context file");
+    assert_refused(&lint(&[], r#"["alpha"]"#), 2, "argument --lint-packages-file: requires --proven-event and --whole-run-proof", &out);
+    assert_refused(&lint(&proven, r#"["beta", "alpha"]"#), 1, "lint.json: lint packages: [1] 'alpha' is out of order", &out);
 }
 
 #[test]

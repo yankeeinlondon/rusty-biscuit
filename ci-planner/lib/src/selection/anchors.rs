@@ -64,6 +64,8 @@ pub struct Group {
     pub inventory: Option<(Vec<String>, Vec<String>)>,
     /// The only packages a `full` group plans; `None` for every one.
     pub packages: Option<BTreeSet<String>>,
+    /// The ones among `packages` that get only their lint cell.
+    pub lint_only: BTreeSet<String>,
 }
 
 /// Why each would-be inherited cell must execute, keyed by cell.
